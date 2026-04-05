@@ -18,6 +18,7 @@ configuration to knowledge base creation with optimized settings.
 # Mark all tests in this module as integration tests
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
+
 class TestAIKnowledgeBaseCreation:
     """Test AI-powered knowledge base creation and configuration."""
 

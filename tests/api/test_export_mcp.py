@@ -14,6 +14,7 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
+
 @pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
 def test_export_mcp_bundle_smoke(_monkeypatch):
     client = TestClient(app)

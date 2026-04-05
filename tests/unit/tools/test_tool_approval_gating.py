@@ -16,6 +16,7 @@ pytestmark = [
     pytest.mark.unit,
 ]
 
+
 @tool(require_approval=True)
 async def _approval_calc(a: int, b: int) -> int:
     return a + b

@@ -20,6 +20,7 @@ pytestmark = [
     pytest.mark.unit,
 ]
 
+
 class MockService:
     """Mock service for testing."""
 

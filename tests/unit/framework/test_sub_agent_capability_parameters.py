@@ -20,6 +20,7 @@ pytestmark = [
     pytest.mark.smoke,
 ]
 
+
 @sub_agent(
     name="TestCapabilitySubAgent",
     description="Test sub-agent for capability parameter testing",

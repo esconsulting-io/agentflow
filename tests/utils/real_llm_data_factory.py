@@ -189,8 +189,7 @@ class RealLLMTestDataFactory:
             },
             "step_by_step": {
                 "prompt": (
-                    "Explain how to make a peanut butter sandwich step by step. "
-                    "Number each step clearly from 1 to 6."
+                    "Explain how to make a peanut butter sandwich step by step. Number each step clearly from 1 to 6."
                 ),
                 "expected_progression": [
                     "Step 1",

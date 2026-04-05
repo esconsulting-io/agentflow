@@ -17,6 +17,7 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
+
 class TextStreamingSubAgent(SubAgent):
     def __init__(self, name: str = "TextStreamer"):
         super().__init__(name=name, description="Streams text and ends")

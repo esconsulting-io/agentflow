@@ -210,8 +210,7 @@ class TestQualityMetrics:
         # Create a valid chunk that meets the token and size requirements
         valid_chunk = (
             "This is a valid chunk with sufficient content and enough tokens "
-            "to meet the minimum requirements for chunk validation. "
-            * 3
+            "to meet the minimum requirements for chunk validation. " * 3
         )
         assert chunker._validate_chunk_quality(valid_chunk)
 

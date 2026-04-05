@@ -40,6 +40,7 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
+
 def validate_python_execution_accuracy(
     result: dict,
     expected_outputs: list[str],

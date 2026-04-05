@@ -7,6 +7,7 @@ from framework.knowledge.search_orchestrator import QueryProcessor
 # Mark all tests in this module
 pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
 
+
 @pytest.mark.asyncio
 async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
     # Create minimal KB with a single file

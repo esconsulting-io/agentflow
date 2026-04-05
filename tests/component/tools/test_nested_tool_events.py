@@ -18,6 +18,7 @@ from tests.utils.mock_services import MockLLMService
 # Mark all tests in this module as core tests
 pytestmark = [pytest.mark.core, pytest.mark.streaming]
 
+
 class TestNestedToolEventStreaming:
     """Test that nested tool events from sub-agents are properly streamed."""
 

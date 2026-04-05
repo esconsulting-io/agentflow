@@ -17,6 +17,7 @@ from tests.conftest import create_unique_tool_copy
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+
 class TestToolDecorator:
     """Test the @tool decorator functionality."""
 

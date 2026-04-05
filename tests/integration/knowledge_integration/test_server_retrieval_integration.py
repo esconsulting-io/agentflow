@@ -34,6 +34,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+
 class ServerIntegrationTest:
     """Test class for server integration testing."""
 
@@ -182,7 +183,8 @@ class ServerIntegrationTest:
                             return True
                         else:
                             print(
-                                f"   Server up but KBs not loaded yet (count: {main_agent.get('knowledge_base_count', 0) if main_agent else 'no agent'})"
+                                "   Server up but KBs not loaded yet "
+                                f"(count: {main_agent.get('knowledge_base_count', 0) if main_agent else 'no agent'})"
                             )
                 except (ConnectionError, TimeoutError) as e:
                     print(f"   Waiting for server... ({e})")
@@ -274,7 +276,9 @@ class ServerIntegrationTest:
 
             # Test non-streaming first for easier debugging
             payload = {
-                "message": "Please use the retrieval tool to search for: How Xplor Growth works in Mariana Tek's product",
+                "message": (
+                    "Please use the retrieval tool to search for: How Xplor Growth works in Mariana Tek's product"
+                ),
                 "conversation_id": "integration-test",
                 "message_id": "test-msg-1",
                 "stream": False,

@@ -19,6 +19,7 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
+
 class TestVerboseFlagBehavior:
     """Test that verbose flag controls START event visibility."""
 

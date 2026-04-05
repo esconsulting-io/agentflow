@@ -149,7 +149,8 @@ class MockLLMService:
                 # Return definitive completion responses after tool calls
                 if "simple_calculator" in tool_name or "math" in tool_name:
                     return (
-                        f"Perfect! I've calculated the result: {tool_content}. The calculation is complete and I have provided the final answer.",
+                        f"Perfect! I've calculated the result: {tool_content}. "
+                        "The calculation is complete and I have provided the final answer.",
                         None,
                     )
                 elif "weather" in tool_name:
@@ -159,7 +160,8 @@ class MockLLMService:
                     )
                 elif "MathHelper" in tool_name:
                     return (
-                        f"The math helper has completed the task: {tool_content}. The mathematical analysis is finished.",
+                        f"The math helper has completed the task: {tool_content}. "
+                        "The mathematical analysis is finished.",
                         None,
                     )
                 elif "DataAnalyzer" in tool_name:
@@ -169,7 +171,8 @@ class MockLLMService:
                     )
                 else:
                     return (
-                        f"I've successfully executed the {tool_name} tool. Result: {tool_content}. The task is complete.",
+                        f"I've successfully executed the {tool_name} tool. "
+                        f"Result: {tool_content}. The task is complete.",
                         None,
                     )
 

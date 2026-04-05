@@ -29,6 +29,7 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
+
 class FakeWordAgent(SubAgent):
     """Deterministic sub-agent that reveals the word only after being asked twice."""
 

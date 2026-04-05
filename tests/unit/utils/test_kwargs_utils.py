@@ -13,6 +13,7 @@ from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overr
 # Mark all tests in this module
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+
 class MockRequest(BaseModel):
     """Mock request model for testing."""
 

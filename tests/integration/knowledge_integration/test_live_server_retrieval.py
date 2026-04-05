@@ -22,6 +22,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+
 class TestLiveServerRetrieval:
     """Integration tests against live server."""
 
@@ -168,7 +169,11 @@ class TestLiveServerRetrieval:
         assert agent_id, "Should find MainAgent"
 
         payload = {
-            "message": "I need you to call the retrieval function with query='Mariana Tek payment processing' to search the knowledge bases. Please use the retrieval tool now.",
+            "message": (
+                "I need you to call the retrieval function with "
+                "query='Mariana Tek payment processing' to search the "
+                "knowledge bases. Please use the retrieval tool now."
+            ),
             "conversation_id": "live-test",
             "message_id": "live-msg-1",
             "stream": False,

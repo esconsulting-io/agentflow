@@ -128,6 +128,7 @@ parent_dir = os.path.dirname(current_dir)
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
+
 # Lazy import to avoid loading framework during pytest collection
 def _get_service_registry():
     try:
@@ -422,7 +423,7 @@ def pytest_runtest_setup(item):
         print(f"\n🧪 Starting test: {item.name}")
 
 
-def pytest_runtest_teardown(_item, _nextitem):
+def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
     """Teardown for each test run."""
     # Ensure complete cleanup between tests
     if TestServiceFactory is not None:
@@ -430,13 +431,13 @@ def pytest_runtest_teardown(_item, _nextitem):
 
 
 # Test session management
-def pytest_sessionstart(_session):
+def pytest_sessionstart(session):  # noqa: ARG001
     """Called after the Session object has been created."""
     print("\n🚀 Starting AgentFlow Test Suite")
     print("=" * 60)
 
 
-def pytest_sessionfinish(_session, exitstatus):
+def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
     print("\n" + "=" * 60)
     if exitstatus == 0:
@@ -801,7 +802,7 @@ async def kb_search(sample_files):
 
 
 # Custom test collection
-def pytest_collection_modifyitems(_config, items):
+def pytest_collection_modifyitems(config, items):  # noqa: ARG001
     """Modify test collection to add markers automatically."""
     for item in items:
         # Auto-mark integration tests

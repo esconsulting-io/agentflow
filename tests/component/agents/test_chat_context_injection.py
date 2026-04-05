@@ -14,6 +14,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""

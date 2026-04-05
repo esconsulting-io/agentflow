@@ -18,6 +18,7 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
+
 class TestModelValidation:
     """Test model validation end-to-end."""
 

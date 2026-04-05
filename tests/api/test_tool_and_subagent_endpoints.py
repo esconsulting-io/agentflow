@@ -18,6 +18,7 @@ from framework.models.executable import Event, ExecutionContext, ExecutionMetric
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
+
 class InMemoryAgentRegistry:
     def __init__(self) -> None:
         self._agents: dict[str, Agent] = {}

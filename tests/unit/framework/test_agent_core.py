@@ -17,6 +17,7 @@ from tests.utils.unified_test_utils import TestServiceFactory
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+
 class TestAgentInitialization:
     """Test agent initialization and basic setup."""
 

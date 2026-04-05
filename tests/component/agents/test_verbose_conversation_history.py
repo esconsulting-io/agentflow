@@ -16,6 +16,7 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
+
 class EchoSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="Echo", description="Echo message")

@@ -227,7 +227,8 @@ class TestRealLLMServiceIntegration:
         streaming_validation = LLMResponseValidator.validate_streaming_coherence(chunks, test_metadata)
 
         print(
-            f"      • Progression found: {streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
+            "      • Progression found: "
+            f"{streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
         )
         print(f"      • Coherence: {'✅ VALID' if streaming_validation['valid'] else '❌ INVALID'}")
 
@@ -312,7 +313,8 @@ class TestRealLLMServiceIntegration:
                 real_llm_environment["total_cost"] += calculated_cost
 
                 print(
-                    f"      📊 Tokens: {usage_data['total_tokens']} (prompt: {usage_data['prompt_tokens']}, completion: {usage_data['completion_tokens']})"
+                    f"      📊 Tokens: {usage_data['total_tokens']} "
+                    f"(prompt: {usage_data['prompt_tokens']}, completion: {usage_data['completion_tokens']})"
                 )
                 print(f"      📊 Calculated cost: ${calculated_cost:.6f}")
 
@@ -322,7 +324,8 @@ class TestRealLLMServiceIntegration:
                 )
                 if token_variance > 0.6:  # Allow 60% variance due to tokenization differences
                     print(
-                        f"      ⚠️ Token count variance: expected ~{expected_prompt_tokens}, got {usage_data['prompt_tokens']}"
+                        f"      ⚠️ Token count variance: expected ~{expected_prompt_tokens}, "
+                        f"got {usage_data['prompt_tokens']}"
                     )
 
                 # REAL VALIDATION: Cost reasonableness

@@ -20,6 +20,7 @@ from framework.knowledge.processors.universal_ml_processor import UniversalMLPro
 # Mark all tests in this module
 pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
 
+
 class TestMLIntegration:
     """Test ML integration components."""
 

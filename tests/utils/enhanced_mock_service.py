@@ -249,7 +249,8 @@ class EnhancedMockLLMService:
                 # Return realistic responses after tool calls
                 if "calculator" in tool_name.lower():
                     return (
-                        f"Based on the calculation result: {tool_content}. Is there anything else you'd like me to calculate?",
+                        f"Based on the calculation result: {tool_content}. "
+                        "Is there anything else you'd like me to calculate?",
                         None,
                     )
                 elif "analyzer" in tool_name.lower():
@@ -259,7 +260,8 @@ class EnhancedMockLLMService:
                     )
                 else:
                     return (
-                        f"I've processed that using {tool_name}. The result is: {tool_content}. What would you like to do next?",
+                        f"I've processed that using {tool_name}. The result is: "
+                        f"{tool_content}. What would you like to do next?",
                         None,
                     )
 

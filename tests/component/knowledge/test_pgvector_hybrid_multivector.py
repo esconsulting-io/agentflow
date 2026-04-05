@@ -10,6 +10,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 # Mark all tests in this module
 pytestmark = [pytest.mark.core, pytest.mark.slow]
 
+
 def _pg_available() -> bool:
     """Check if DATABASE_URL is configured for PGVector tests."""
     return bool(os.getenv("DATABASE_URL"))

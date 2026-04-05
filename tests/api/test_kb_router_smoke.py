@@ -6,6 +6,7 @@ from main import app
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
 
+
 @pytest.mark.asyncio
 async def test_kb_router_list_endpoint_smoke():
     client = TestClient(app)

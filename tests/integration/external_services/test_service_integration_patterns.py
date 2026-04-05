@@ -15,6 +15,7 @@ from tests.utils.unified_test_utils import TestServiceFactory
 # Mark all tests in this module
 pytestmark = [pytest.mark.integration, pytest.mark.mock_only, pytest.mark.slow]
 
+
 def validate_service_registration_accuracy(
     service_registry: ServiceRegistry, expected_services: list[str]
 ) -> dict[str, Any]:

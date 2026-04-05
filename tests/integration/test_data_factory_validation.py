@@ -17,6 +17,7 @@ pytestmark = [
     pytest.mark.fast,
 ]
 
+
 class TestRealDataFactoryValidation:
     """Validate that our test data factory creates REAL data, not fake."""
 

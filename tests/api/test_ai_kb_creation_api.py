@@ -14,6 +14,7 @@ from framework.utils.file_utils import SUPPORTED_FILE_TYPES
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
 
+
 class TestAIKBCreationAPI:
     """Test AI-enhanced KB creation via API endpoints."""
 

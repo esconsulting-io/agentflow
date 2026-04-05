@@ -48,10 +48,10 @@ async def test_get_task_count_overdue_uses_before_operator(
             return fixed_now
 
     async def fake_execute_graphql(
-        _operation_name: str,
-        _query: str,
+        operation_name: str,  # noqa: ARG001
+        query: str,  # noqa: ARG001
         variables: dict[str, object],
-        _tool_name: str,
+        tool_name: str,  # noqa: ARG001
     ) -> dict[str, object]:
         captured["variables"] = variables
         return {"tasks": {"pagination": {"total": 3}}}

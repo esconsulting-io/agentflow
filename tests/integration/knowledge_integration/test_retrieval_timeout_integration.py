@@ -22,6 +22,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+
 class TestRetrievalTimeoutIntegration:
     """Integration tests for retrieval timeout handling."""
 
