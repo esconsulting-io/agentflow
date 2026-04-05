@@ -30,6 +30,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
 import requests
 
 # Mark all tests in this module

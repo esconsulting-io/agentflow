@@ -452,7 +452,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                             print(f"   Result {i + 1}: Headers extracted: {len(parsed_headers)} headers")
                             if parsed_headers:
                                 print(f"              First header: {parsed_headers[0]}")
-                        except:
+                        except Exception:
                             print(f"   Result {i + 1}: Headers present but unparseable: {headers}")
 
                     # Check for keyword extraction
@@ -462,7 +462,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                         try:
                             parsed_keywords = json.loads(keywords) if isinstance(keywords, str) else keywords
                             print(f"   Result {i + 1}: Keywords extracted: {parsed_keywords}")
-                        except:
+                        except Exception:
                             print(f"   Result {i + 1}: Keywords present but unparseable: {keywords}")
 
                     # Check for document structure metadata

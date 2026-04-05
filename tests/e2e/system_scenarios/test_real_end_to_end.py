@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass
 
 import httpx
+import pytest
 
 # Load environment variables from .env file
 from dotenv import load_dotenv
@@ -156,7 +157,7 @@ class RealEndToEndTester:
                 response = await client.get(f"{self.base_url}/")
                 if response.status_code == 200:
                     print(f"   ✅ Server connectivity verified: {response.status_code}")
-        except:
+        except Exception:
             print("   ⚠️  Server not immediately available - HTTP tests may fail")
 
         # 5. Validate no mocks are present

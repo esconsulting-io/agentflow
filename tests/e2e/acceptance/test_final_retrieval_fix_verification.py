@@ -9,6 +9,8 @@ ERR_INCOMPLETE_CHUNKED_ENCODING.
 import asyncio
 import time
 
+import pytest
+
 from framework.logging.enhanced_logger import get_logger
 
 # Mark all tests in this module

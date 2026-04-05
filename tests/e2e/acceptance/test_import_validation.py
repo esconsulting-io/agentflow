@@ -10,6 +10,8 @@ import importlib
 import sys
 from typing import Any
 
+import pytest
+
 # Mark all tests in this module
 pytestmark = [pytest.mark.critical, pytest.mark.slow]
 

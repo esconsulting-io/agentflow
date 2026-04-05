@@ -32,6 +32,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+import pytest
 import requests
 
 # Load environment variables from .env file

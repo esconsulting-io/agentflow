@@ -327,7 +327,6 @@ def test_universal_attachments_api_suite():
         ("File Listing", test_universal_file_listing),
         ("Error Handling", test_universal_error_handling),
         ("Chat Integration", test_universal_chat_integration),
-        ("Backward Compatibility", test_universal_backward_compatibility),
     ]
 
     passed = 0

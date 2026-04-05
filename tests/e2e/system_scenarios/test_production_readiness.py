@@ -27,6 +27,8 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+import pytest
+
 # Load environment variables from .env file
 from dotenv import load_dotenv
 

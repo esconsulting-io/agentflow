@@ -569,7 +569,7 @@ A/B testing and experimentation help validate hypotheses and optimize product fe
         import shutil
 
         shutil.rmtree(temp_dir)
-    except:
+    except Exception:
         pass
 
 
@@ -662,7 +662,7 @@ async def test_kbs():
         import shutil
 
         shutil.rmtree(temp_dir)
-    except:
+    except Exception:
         pass
 
 

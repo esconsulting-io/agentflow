@@ -23,6 +23,8 @@ import sys
 import time
 from typing import Literal
 
+import pytest
+
 # Load environment variables from .env file
 from dotenv import load_dotenv
 

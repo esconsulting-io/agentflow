@@ -532,7 +532,7 @@ if __name__ == "__main__":
             try:
                 size_mb = path.stat().st_size / 1024 / 1024
                 analysis["total_size_mb"] += size_mb
-            except:
+            except Exception:
                 analysis["total_size_mb"] += 1  # Default 1MB
 
         # Set flags based on file types

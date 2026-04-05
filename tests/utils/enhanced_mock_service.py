@@ -70,7 +70,6 @@ class EnhancedMockLLMService:
             "hello": "Hello! I'm here to help you with your request. What would you like me to do?",
             "help": "I'd be happy to help! Let me analyze your request and see what tools I can use.",
             "plan": "Let me create a comprehensive plan for this task. I'll break it down into steps.",
-            "analyze": "I'll analyze this data for you. Let me use the appropriate tools to get insights.",
         }
 
     def _create_imperfect_calculator_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:

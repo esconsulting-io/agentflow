@@ -206,11 +206,11 @@ class ServerIntegrationTest:
             try:
                 self.server_process.terminate()
                 self.server_process.wait(timeout=10)
-            except:
+            except Exception:
                 try:
                     self.server_process.kill()
                     self.server_process.wait(timeout=5)
-                except:
+                except Exception:
                     pass
             self.server_process = None
 

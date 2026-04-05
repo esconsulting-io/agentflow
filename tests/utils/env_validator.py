@@ -68,7 +68,6 @@ def validate_server_available(retries: int = 3, retry_delay: float = 2.0) -> boo
     """Check if the backend server is running on localhost:8000 with retry logic."""
     try:
         import asyncio
-        import time
 
         import httpx
 

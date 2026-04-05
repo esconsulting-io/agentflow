@@ -264,7 +264,7 @@ class TestAdvancedSearchFeatures:
                 try:
                     # Assume ISO format, compare lexicographically for simplicity
                     dates.append(date_str)
-                except:
+                except Exception:
                     dates.append("")
 
             # Check if dates are in descending order

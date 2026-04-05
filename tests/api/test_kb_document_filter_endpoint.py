@@ -58,7 +58,7 @@ def setup_services():
         from framework.knowledge import KnowledgeBase
 
         KnowledgeBase.clear()
-    except:
+    except Exception:
         pass
 
 

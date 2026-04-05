@@ -104,7 +104,7 @@ def validate_python_execution_accuracy(
                         pass  # Good
                     else:
                         issues.append("Mathematical calculation may be incorrect")
-                except:
+                except Exception:
                     pass
 
     # Validate file creation

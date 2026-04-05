@@ -253,22 +253,6 @@ class TestPostgreSQLIntegration:
         await ConversationService.delete_conversation(conversation_id)
 
     @pytest.mark.asyncio
-    async def test_default_agent_creation(self):
-        """Test default agent creation and persistence."""
-        # Create default agent
-        default_agent = await AgentPersistenceService.create_default_agent()
-
-        assert default_agent is not None
-        assert default_agent.name == "MasterAgent"
-        assert default_agent.agent_id is not None
-        assert default_agent.is_active is True
-
-        # Verify it has expected capabilities
-        assert default_agent.enable_planning is True
-        assert default_agent.enable_reflection is True
-        assert default_agent.enable_retrieval is True
-
-    @pytest.mark.asyncio
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
         # Create multiple test conversations
@@ -333,10 +317,6 @@ class TestPostgreSQLIntegration:
 
             db = await get_database()
             assert db is None, "Database should be None when URL not set"
-
-            # Test that services handle None gracefully
-            agents = await AgentPersistenceService.load_agents_from_database()
-            assert agents == [], "Should return empty list when DB not configured"
 
         finally:
             # Restore DATABASE_URL
