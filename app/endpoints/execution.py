@@ -36,7 +36,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
-    MASTER_AGENT_NAME,
+    MAIN_AGENT_NAME,
 )
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -46,6 +46,7 @@ from framework.context.engine import global_context_registry
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.memory.sleep_time import schedule_memory_reflection
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -62,7 +63,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_ids,
 )
-from framework.utils.sse import create_sse_response
+from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 from framework.vision import get_default_vision_model
 
 # Strong references to fire-and-forget tasks to prevent GC before completion.
@@ -129,10 +130,30 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
     }
 
 
+_user_profile_cache: dict[str, tuple[dict[str, Any], float]] = {}
+_USER_PROFILE_CACHE_TTL_SEC = 300
+_USER_PROFILE_CACHE_MAX_ENTRIES = 500
+
+
 async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API."""
+    """Fetch title, department, and manager status from core API (cached 5min per tenant+user)."""
+    import time
+
+    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+
+    user_id = get_user_id()
+    tenant_id = get_tenant_id()
+    cache_key = f"{tenant_id}:{user_id}" if tenant_id and user_id else user_id
+
+    if cache_key:
+        cached = _user_profile_cache.get(cache_key)
+        if cached is not None:
+            profile, cached_at = cached
+            if time.time() - cached_at < _USER_PROFILE_CACHE_TTL_SEC:
+                return dict(profile)
+            del _user_profile_cache[cache_key]
+
     try:
-        from framework.context.tool_context import get_bearer_token
         from tools.graphql.client_singleton import get_graphql_client
 
         client = await get_graphql_client()
@@ -154,6 +175,11 @@ async def _fetch_user_profile() -> dict[str, Any]:
         managed_reps = me.get("managedReps")
         if isinstance(managed_reps, list) and len(managed_reps) > 0:
             profile["is_manager"] = True
+
+        if cache_key:
+            if len(_user_profile_cache) >= _USER_PROFILE_CACHE_MAX_ENTRIES:
+                _user_profile_cache.clear()
+            _user_profile_cache[cache_key] = (profile, time.time())
         return profile
     except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
         logger.debug("Failed to load user profile", exc_info=True)
@@ -432,18 +458,18 @@ async def _ensure_conversation_exists(
     title: str = "New Conversation",
     agent_config: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
-) -> bool:
+) -> tuple[bool, Any]:
     """Ensure a conversation exists and is accessible.
 
     Returns:
-        True when this request created the conversation, False when it already existed.
+        (is_new, conversation) — conversation is the existing record (or None if new).
     """
     existing = await ConversationService.get_conversation(conversation_id)
     if existing:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
-        return False
+        return False, existing
 
-    _, was_created = await ConversationService.ensure_conversation(
+    conv, was_created = await ConversationService.ensure_conversation(
         user_id=current_user.auth0_user_id,
         conversation_id=conversation_id,
         title=title,
@@ -453,20 +479,22 @@ async def _ensure_conversation_exists(
     )
     if not was_created:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
-    return was_created
+    return was_created, conv
 
 
-async def _resolve_checkpoint_window(
+def _resolve_checkpoint_window(
     agent: Any,
-    conversation_id: str,
+    conversation: Any,
 ) -> tuple[int | None, str | None]:
     """Check if a compatible memory checkpoint can window the parts query.
 
-    Returns (min_seq, summary_text).  If no usable checkpoint exists, both
-    are None and the caller should do a full parts load.
+    Extracts the checkpoint from the conversation metadata directly
+    (no additional DB call). Returns (min_seq, summary_text). If no
+    usable checkpoint exists, both are None.
     """
     try:
-        raw = await ConversationService.get_memory_checkpoint(conversation_id)
+        conv_metadata = getattr(conversation, "metadata", None) or {}
+        raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
         if not isinstance(raw, dict) or not raw.get("summary_text"):
             return None, None
 
@@ -483,8 +511,8 @@ async def _resolve_checkpoint_window(
             return None, None
 
         return covered_until_seq, raw["summary_text"]
-    except Exception as e:  # noqa: BLE001 — DB read + dict access; any failure returns (None, None)
-        logger.debug("Checkpoint window check failed for '%s': %s", conversation_id, e)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Checkpoint window check failed: %s", e)
         return None, None
 
 
@@ -571,7 +599,7 @@ async def warm_context(
     if personalization_data is not None:
         set_personalization(personalization_data)
 
-    await global_context_registry.build_blocks(MASTER_AGENT_NAME)
+    await global_context_registry.build_blocks(MAIN_AGENT_NAME)
     return {"status": "ok"}
 
 
@@ -637,7 +665,7 @@ async def chat_with_agent(
             if page_data.get("page_id"):
                 conv_metadata["page_id"] = page_data["page_id"]
 
-            is_new = await _ensure_conversation_exists(
+            is_new, conversation = await _ensure_conversation_exists(
                 conversation_id=conversation_id,
                 current_user=current_user,
                 agent_id=agent_id,
@@ -647,8 +675,8 @@ async def chat_with_agent(
             if not is_new:
                 from framework.agents.agent import Agent
 
-                checkpoint_min_seq, summary_text = await _resolve_checkpoint_window(
-                    agent, conversation_id,
+                checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+                    agent, conversation,
                 )
 
                 try:
@@ -829,12 +857,19 @@ async def chat_with_agent(
 
         # Return response
         if request.stream:
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _execution_handed_off = True
             if is_new_conversation:
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
-            return create_sse_response(event_generator)
+            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+            try:
+                return create_sse_response(event_generator)
+            except Exception:
+                release_sse_slot()
+                raise
         else:
             _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
@@ -842,6 +877,7 @@ async def chat_with_agent(
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
+            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             return {"events": events}
 
     except HTTPException:
@@ -915,13 +951,20 @@ async def run_tool_directly(
         # If tool not found on main agent and looking up by name, search sub-agents
         if not tool and not is_uuid:
             sub_agent_ids = agent.list_sub_agent_ids()
-            for sub_agent_id in sub_agent_ids:
-                sub_agent = await agent.get_sub_agent(sub_agent_id)
-                if sub_agent:
-                    tool = sub_agent.tool_manager.get_tool(tool_id)
-                    if tool:
-                        logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
-                        break
+            sub_agents = await asyncio.gather(
+                *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
+                return_exceptions=True,
+            )
+            for sub_agent in sub_agents:
+                if isinstance(sub_agent, BaseException):
+                    logger.debug("Sub-agent load failed during tool lookup: %s", sub_agent)
+                    continue
+                if not sub_agent:
+                    continue
+                tool = sub_agent.tool_manager.get_tool(tool_id)
+                if tool:
+                    logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
+                    break
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
@@ -936,7 +979,13 @@ async def run_tool_directly(
         )
 
         if request.stream:
-            return create_sse_response(event_generator)
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
+            try:
+                return create_sse_response(event_generator)
+            except Exception:
+                release_sse_slot()
+                raise
 
         events = await collect_events_to_json(event_generator)
         return {"events": events}
@@ -1033,8 +1082,14 @@ async def run_sub_agent_directly(
 
         # Return streaming or collected response based on user preference
         if request.stream:
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _execution_handed_off = True
-            return create_sse_response(event_generator)
+            try:
+                return create_sse_response(event_generator)
+            except Exception:
+                release_sse_slot()
+                raise
         else:
             _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
@@ -1413,4 +1468,10 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-    return create_sse_response(compress_stream())
+    if not await try_acquire_sse_slot():
+        raise HTTPException(status_code=503, detail="Server at streaming capacity")
+    try:
+        return create_sse_response(compress_stream())
+    except Exception:
+        release_sse_slot()
+        raise

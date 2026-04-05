@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -21,7 +21,7 @@ logger = get_logger()
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     label="Get User Location",
     icon="map_pin",
     icon_color="green",

@@ -21,8 +21,9 @@ async def test_wrap_stream_with_metrics_preserves_operation_cancelled():
     wrapped = service._wrap_stream_with_metrics(
         stream_generator=stream_generator(),
         messages=[],
-        model="openai/gpt-5.2",
+        model="openai/gpt-5.4",
         context=context,
+        stream=True,
     )
 
     with pytest.raises(OperationCancelled):

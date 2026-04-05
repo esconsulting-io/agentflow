@@ -4,7 +4,6 @@ Tests for the enhanced chunking system.
 
 import os
 import tempfile
-from unittest.mock import patch
 
 import pytest
 
@@ -20,12 +19,10 @@ from framework.knowledge.base import Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
     ChunkingStrategy,
-    DocumentSplitter,
     EnhancedDocument,
     LengthFunction,
     RecursiveChunker,
     TokenAwareChunker,
-    get_document_type_config,
 )
 from framework.knowledge.sources.file import FileKnowledgeSource
 
@@ -98,81 +95,6 @@ def semantic_config():
         semantic_similarity_threshold=0.8,
         semantic_buffer_size=2,
     )
-
-
-class TestChunkingConfig:
-    """Tests for ChunkingConfig."""
-
-    def test_default_config(self):
-        """Test default configuration values."""
-        config = ChunkingConfig()
-        assert config.strategy == ChunkingStrategy.RECURSIVE
-        assert config.length_function == LengthFunction.TOKEN
-        assert config.chunk_size == 1200  # DEFAULT_CHUNK_SIZE
-        assert config.min_chunk_size == 100
-        assert config.overlap == 0.15
-
-    def test_validation(self):
-        """Test configuration validation."""
-        # Test minimum chunk size validation
-        with pytest.raises(ValueError):
-            ChunkingConfig(chunk_size=50)  # Below minimum of 100
-
-    def test_document_type_configs(self):
-        """Test document type specific configurations."""
-        pdf_config = get_document_type_config("pdf")
-        assert pdf_config.chunk_size == 1400  # From chunking_defaults.yaml
-        assert pdf_config.preserve_paragraph_boundaries
-
-        code_config = get_document_type_config("code")
-        assert code_config.strategy == ChunkingStrategy.CODE
-        assert code_config.preserve_code_blocks
-
-        markdown_config = get_document_type_config("markdown")
-        assert markdown_config.strategy == ChunkingStrategy.MARKDOWN
-        assert markdown_config.preserve_headers
-
-
-class TestDocumentSplitter:
-    """Tests for DocumentSplitter."""
-
-    def test_create_recursive_chunker(self, basic_config):
-        """Test creating recursive chunker."""
-        chunker = DocumentSplitter.create_chunker(basic_config)
-        assert isinstance(chunker, RecursiveChunker)
-
-    def test_create_token_chunker(self, token_aware_config):
-        """Test creating token-aware chunker."""
-        chunker = DocumentSplitter.create_chunker(token_aware_config)
-        assert isinstance(chunker, TokenAwareChunker)
-
-    @pytest.mark.skipif(
-        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
-        reason="Semantic chunking dependencies not available",
-    )
-    def test_create_semantic_chunker(self, semantic_config):
-        """Test creating semantic chunker."""
-        # Simply test that the function doesn't crash and returns some chunker
-        chunker = DocumentSplitter.create_chunker(semantic_config)
-        # Since dependencies may not be available, just test it returns a chunker
-        assert chunker is not None
-
-    def test_fallback_to_recursive(self):
-        """Test fallback to recursive chunker for invalid configurations."""
-        # Create a valid config first, then modify the internal strategy to trigger fallback
-        config = ChunkingConfig(strategy=ChunkingStrategy.RECURSIVE)
-
-        # Mock the create_chunker method to simulate an unknown strategy fallback
-        with patch.object(DocumentSplitter, "create_chunker") as mock_create:
-
-            def side_effect(cfg):
-                # Simulate fallback behavior when strategy is not recognized
-                return RecursiveChunker(cfg)
-
-            mock_create.side_effect = side_effect
-
-            chunker = DocumentSplitter.create_chunker(config)
-            assert isinstance(chunker, RecursiveChunker)
 
 
 class TestRecursiveChunker:

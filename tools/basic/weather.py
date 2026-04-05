@@ -6,7 +6,7 @@ from typing import Literal
 import aiohttp
 from pydantic import BaseModel, Field
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.models.core_models import RetryConfig, RetryStrategy
 
@@ -22,7 +22,7 @@ class WeatherInput(BaseModel):
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     label="Get Current Weather",
     icon="cloud",
     icon_color="blue",
@@ -107,7 +107,7 @@ async def get_current_weather(
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     label="Get Weather Forecast",
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],

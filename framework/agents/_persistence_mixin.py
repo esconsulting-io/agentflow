@@ -55,13 +55,7 @@ class PersistenceMixin:
             )
         except Exception as e:
             logger.error(
-                "record_text_segment (%s) failed: %s | conv=%s call=%s seq=%s len=%d",
-                phase,
-                e,
-                context.conversation_id,
-                context.call_id,
-                seq,
-                len(content),
+                f"record_text_segment ({phase}) failed: {e} | conv={context.conversation_id} call={context.call_id} seq={seq} len={len(content)}",
                 exc_info=True,
             )
 

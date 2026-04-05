@@ -56,15 +56,16 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
     return await KnowledgeBase.load_from_database(record.id)
 
 
-async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
+async def list_kbs_from_database(
+    limit: int = 100,
+    kb_ids: list[str] | None = None,
+) -> list[KnowledgeBase]:
     """
-    List all knowledge bases from the database.
+    List knowledge bases from the database, optionally filtered by IDs.
 
     Args:
         limit: Maximum number of KBs to return
-
-    Returns:
-        List of KnowledgeBase instances
+        kb_ids: If provided, only load KBs with these IDs or names
     """
     import sqlalchemy as sa
 
@@ -73,7 +74,21 @@ async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel).limit(limit)
+        query = sa.select(KnowledgeBaseModel)
+        if kb_ids:
+            import uuid as _uuid
+
+            uuid_ids = []
+            for kid in kb_ids:
+                try:
+                    uuid_ids.append(_uuid.UUID(kid))
+                except (ValueError, AttributeError):
+                    pass
+            clauses = [KnowledgeBaseModel.name.in_(kb_ids)]
+            if uuid_ids:
+                clauses.append(KnowledgeBaseModel.id.in_(uuid_ids))
+            query = query.where(sa.or_(*clauses))
+        query = query.limit(limit)
         result = await session.execute(query)
         kb_records = result.scalars().all()
 

@@ -65,7 +65,6 @@ class ConversationMemoryManager:
     - Summary checkpoint is persisted per conversation for incremental updates.
     """
 
-    MAX_FORMATTED_SUMMARY_CHARS = 20_000
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
 
@@ -542,8 +541,6 @@ class ConversationMemoryManager:
     ) -> str:
         formatted = self._format_messages(messages)
         conversation_text = "\n".join(formatted)
-        if len(conversation_text) > self.MAX_FORMATTED_SUMMARY_CHARS:
-            conversation_text = conversation_text[-self.MAX_FORMATTED_SUMMARY_CHARS :]
 
         prompt = self._build_summary_prompt(
             conversation_text=conversation_text,
@@ -564,10 +561,10 @@ class ConversationMemoryManager:
 
     async def _compact_summary_text(self, summary_text: str) -> str:
         prompt = f"""Condense this running conversation summary while preserving key facts:
-- what was accomplished so far (decisions made, actions taken)
-- user goals and constraints
-- important tool outputs and outcomes
-- what needs to happen next or remains unresolved
+- The user's original request and any constraints they stated
+- Decisions made and why
+- Tool call outcomes and how they informed next steps
+- What was accomplished and what remains unresolved
 
 Keep it concise and faithful. Do not add new information.
 
@@ -601,20 +598,20 @@ New conversation messages:
 
 Rewrite the full summary so it includes both the existing context and the new messages.
 Focus on information that would be helpful for continuing the conversation:
-- What was accomplished so far (decisions made, data retrieved, actions taken)
-- What the user is currently trying to do and any constraints they stated
-- Which tools, records, or resources were referenced
-- What needs to happen next or remains unresolved
+- The user's original request and any constraints they stated
+- Decisions made and why (what options were considered, what was chosen)
+- Tool call outcomes: what was searched/retrieved, what the results were, and how they informed next steps
+- What was accomplished and what remains unresolved
 Keep it concise and factual. Do not add information not present in the messages.
 
 Updated summary:"""
 
         return f"""Summarize this conversation between a user and an AI assistant.
 Focus on information that would be helpful for continuing the conversation:
-- What was accomplished so far (decisions made, data retrieved, actions taken)
-- What the user is currently trying to do and any constraints they stated
-- Which tools, records, or resources were referenced
-- What needs to happen next or remains unresolved
+- The user's original request and any constraints they stated
+- Decisions made and why (what options were considered, what was chosen)
+- Tool call outcomes: what was searched/retrieved, what the results were, and how they informed next steps
+- What was accomplished and what remains unresolved
 Keep it concise and factual. Do not include speculation.
 
 Conversation messages:
@@ -650,10 +647,7 @@ Summary:"""
 
             if role in (MessageRole.TOOL, "tool"):
                 if content_text:
-                    if len(content_text) > 500:
-                        formatted.append(f"Tool result: {content_text[:500]}...")
-                    else:
-                        formatted.append(f"Tool result: {content_text}")
+                    formatted.append(f"Tool result: {content_text}")
                 continue
 
             if content_text:

@@ -15,4 +15,3 @@ def test_mainagent_relationship_sync_uses_explicit_master_agent_metadata():
     assert "RecordsAgent" in child_names
     assert "MeetingsAgent" in child_names
     assert "EmailsAgent" in child_names
-    assert "SalesforceAgent" not in child_names

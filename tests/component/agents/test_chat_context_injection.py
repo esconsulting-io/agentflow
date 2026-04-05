@@ -15,6 +15,34 @@ pytestmark = [
 from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
 
 
+def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
+    """Patch auth, conversation, and user-profile internals so chat_with_agent
+    can be called directly (outside FastAPI dependency injection)."""
+    from framework.context.tool_context import set_full_context
+
+    async def _fake_init_auth(*, current_user, credentials, agent_id):
+        set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
+        return {}, fake_agent
+
+    async def _fake_ensure_conversation(*, conversation_id, current_user, agent_id, title="New Conversation", agent_config=None, metadata=None):
+        return True, None
+
+    async def _fake_fetch_user_profile():
+        return {}
+
+    def _fake_build_request_context(**kwargs):
+        return {}
+
+    async def _fake_reserve_seq(**kwargs):
+        return 0
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
+    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation)
+    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+
+
 # Utilities
 class FakeAgent:
     def __init__(self, name: str = "TestAgent"):
@@ -75,19 +103,24 @@ async def test_text_only_attachments_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
     # Minimal stubs
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
     # Attachment content stub
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -108,7 +141,9 @@ async def test_text_only_attachments_injected(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     # Act
     req = exec_mod.BaseAgentRequest(
@@ -123,9 +158,7 @@ async def test_text_only_attachments_injected(monkeypatch):
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
-    # The text fallback includes "You have been provided with the following document"
-    assert "You have been provided" in fake_agent.last_input
-    assert "Document 1: report.pdf" in fake_agent.last_input
+    assert "report.pdf" in fake_agent.last_input
     assert "PDF content goes here" in fake_agent.last_input
 
 
@@ -135,17 +168,22 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -166,7 +204,9 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     req = exec_mod.BaseAgentRequest(
         message="Please summarize @[{}]".format("notes.docx"),
@@ -180,8 +220,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
     # Ensure DOCX text made it into the prompt
-    assert "You have been provided" in fake_agent.last_input
-    assert "Document 1: notes.docx" in fake_agent.last_input
+    assert "notes.docx" in fake_agent.last_input
     assert "DOCX text content here" in fake_agent.last_input
 
 
@@ -190,16 +229,21 @@ async def test_processing_placeholder_injection(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -217,7 +261,9 @@ async def test_processing_placeholder_injection(monkeypatch):
             "content": {"text": "", "structured": {}, "summary": "Processing..."},
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     req = exec_mod.BaseAgentRequest(
         message="Please process the big file",
@@ -242,12 +288,17 @@ async def test_kb_only_context_injected(monkeypatch):
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -270,19 +321,21 @@ This paragraph repeats the keyword widgets multiple times so that keyword search
             ).strip()
         )
 
+    import uuid as _uuid
+
+    kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
     kb = KnowledgeBase(
-        name="AcmeKB",
+        name=kb_name,
         description="Acme KB for tests",
         source_paths=[kb_file],
         tags=["test"],
-        search_type="hybrid",
         chunk_size=100,
     )
     try:
         await KnowledgeBase.register(kb, auto_initialize=True)
 
         req = exec_mod.BaseAgentRequest(
-            message="Use the @AcmeKB context to discuss widgets",
+            message=f"Use the @{kb_name} context to discuss widgets",
             conversation_id="conv2",
             message_id="m2",
             stream=False,
@@ -292,8 +345,8 @@ This paragraph repeats the keyword widgets multiple times so that keyword search
 
         assert isinstance(resp, dict) and "events" in resp
         assert fake_agent.last_input is not None
-        # Should contain the KB context block
-        assert "<knowledge_base_context" in fake_agent.last_input
+        # Should contain the KB context block (XML-style <KB> tags)
+        assert "<KB " in fake_agent.last_input
         assert "KB fact about widgets" in fake_agent.last_input
     finally:
         with contextlib.suppress(Exception):
@@ -311,16 +364,21 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -337,7 +395,9 @@ async def test_combined_files_and_kb_injected(monkeypatch):
             "content": {"text": "col1,col2\n1,2", "structured": {}, "summary": "CSV"},
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     # Create a real KB with content
     temp_dir = tempfile.mkdtemp()
@@ -355,12 +415,14 @@ This ensures combined context formatting includes a knowledge_base_context block
             ).strip()
         )
 
+    import uuid as _uuid
+
+    kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
     kb = KnowledgeBase(
-        name="AcmeKB",
+        name=kb_name,
         description="KB for combined test",
         source_paths=[kb_file],
         tags=["test"],
-        search_type="hybrid",
         chunk_size=100,
     )
     try:
@@ -378,8 +440,8 @@ This ensures combined context formatting includes a knowledge_base_context block
 
         assert isinstance(resp, dict) and "events" in resp
         assert fake_agent.last_input is not None
-        assert "<combined_context>" in fake_agent.last_input
-        assert "Uploaded Documents" in fake_agent.last_input
+        assert "<KB " in fake_agent.last_input
+        assert "<DOCUMENT " in fake_agent.last_input
         assert "data.csv" in fake_agent.last_input
         assert "KB content here" in fake_agent.last_input
     finally:
@@ -393,17 +455,22 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
-    monkeypatch.setattr(exec_mod, "collect_events_to_json", lambda gen: [])
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request, **kwargs: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
     # Image attachment
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -424,7 +491,9 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     # Ensure vision path can build image content without real file IO
     import sys
@@ -482,10 +551,10 @@ async def test_llm_receives_combined_context(monkeypatch):
     # Patch agent lookup to return our agent instance
     from app.endpoints import execution as exec_mod
 
-    monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: agent)
+    _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
 
     # Stub attachment content (small text file)
-    async def fake_get_attachment_content(file_id: str):
+    async def fake_get_attachment_content(file_id: str, **kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -506,7 +575,9 @@ async def test_llm_receives_combined_context(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
+    from app.execution import attachments as attach_mod
+
+    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
     # Create a real KB and register it
     import os
@@ -529,19 +600,21 @@ Including multiple sentences and keywords like Tech info, API, guides, and examp
             ).strip()
         )
 
+    import uuid as _uuid
+
+    kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
     kb = KnowledgeBase(
-        name="AcmeKB",
+        name=kb_name,
         description="KB for LLM combined test",
         source_paths=[kb_file],
         tags=["test"],
-        search_type="hybrid",
         chunk_size=100,
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
 
     # Build request that includes both file and KB
     req = exec_mod.BaseAgentRequest(
-        message="Use @AcmeKB and the attached doc about Tech info",
+        message=f"Use @{kb_name} and the attached doc about Tech info",
         conversation_id="conv-ctx",
         message_id="m-ctx",
         stream=False,
@@ -561,9 +634,9 @@ Including multiple sentences and keywords like Tech info, API, guides, and examp
     user_msgs = [m for m in messages if m.get("role") == "user"]
     assert user_msgs, "Expected a user message"
     user_text = user_msgs[-1].get("content")
-    assert isinstance(user_text, str) and "<combined_context>" in user_text
-    assert "Uploaded Documents" in user_text and "doc.txt" in user_text
-    assert "knowledge_base_context" in user_text
+    assert isinstance(user_text, str) and "<KB " in user_text
+    assert "doc.txt" in user_text
+    assert "<DOCUMENT " in user_text or "<file_document " in user_text
     # Cleanup KB
     with contextlib.suppress(Exception):
         KnowledgeBase.clear()

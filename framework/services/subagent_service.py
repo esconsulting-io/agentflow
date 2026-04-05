@@ -142,8 +142,6 @@ class SubAgentService:
             return False
         if getattr(agent, "implementation_type", "user") == "system":
             raise PermissionError("Cannot delete system agents")
-        if agent.name == "MainAgent":
-            raise PermissionError("Cannot delete main agent")
 
         success = await db.delete_agent(agent_id)
         if success:

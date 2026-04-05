@@ -101,11 +101,16 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
         elif database_url.startswith("postgres://"):
             database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
 
+        # Connection math for multi-replica deployment:
+        # Total PG connections = replicas * tenants * (pool_size + max_overflow)
+        # E.g. 4 replicas * 20 tenants * 15 = 1,200 connections.
+        # Aurora max_connections scales with instance size (~2000 for db.r6g.large).
+        # Tune via DB_POOL_SIZE / DB_MAX_OVERFLOW env vars.
         return DatabaseConfig(
             database_type="postgresql",
             connection_string=database_url,
-            pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
-            max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
+            pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+            max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
             pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
             pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "3600")),
             echo=os.getenv("DB_ECHO", "false").lower() == "true",

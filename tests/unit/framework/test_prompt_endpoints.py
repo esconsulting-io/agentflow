@@ -302,10 +302,10 @@ class TestPromptConfigurationEndpoints:
             ),
             "salesforce-only-skill": Skill(
                 name="salesforce-only-skill",
-                description="Only for SalesforceAgent",
+                description="Only for RecordsAgent",
                 root=Path("/tmp/salesforce-only-skill"),
                 body="Salesforce only skill body",
-                agents=["SalesforceAgent"],
+                agents=["RecordsAgent"],
             ),
         }
 
@@ -314,9 +314,9 @@ class TestPromptConfigurationEndpoints:
             main_agent.name = "MainAgent"
             main_agent.get_sub_agent.return_value = None
 
-            salesforce_agent = AsyncMock()
-            salesforce_agent.name = "SalesforceAgent"
-            salesforce_agent.get_sub_agent.return_value = None
+            records_agent = AsyncMock()
+            records_agent.name = "RecordsAgent"
+            records_agent.get_sub_agent.return_value = None
 
             request = PromptConfigurationRequest(
                 selected_blocks=["available_skills"],
@@ -326,7 +326,7 @@ class TestPromptConfigurationEndpoints:
             with (
                 patch(
                     "app.endpoints.prompts.get_agent_by_id",
-                    side_effect=[main_agent, salesforce_agent],
+                    side_effect=[main_agent, records_agent],
                 ),
                 patch(
                     "framework.prompts.builder.prompt_builder.get_agent_blocks",

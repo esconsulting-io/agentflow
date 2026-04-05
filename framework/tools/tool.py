@@ -118,10 +118,10 @@ class Tool(Executable):
         secure_execution: bool = True,
         execution_timeout: float = 10.0,
         # Retry configuration
-        retry_strategy: RetryStrategy | None = None,
-        max_retries: int | None = None,
-        retry_delay: float | None = None,
-        backoff_factor: float | None = None,
+        retry_strategy: RetryStrategy = RetryStrategy.NONE,
+        max_retries: int = 3,
+        retry_delay: float = 0.5,
+        backoff_factor: float = 2.0,
         retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
         # Approval configuration
@@ -197,10 +197,10 @@ class Tool(Executable):
         self._secure_executor = None
 
         # Retry configuration
-        self.retry_strategy = retry_strategy or RetryStrategy.NONE
-        self.max_retries = max_retries if max_retries is not None else 3
-        self.retry_delay = retry_delay if retry_delay is not None else 0.5
-        self.backoff_factor = backoff_factor if backoff_factor is not None else 2.0
+        self.retry_strategy = retry_strategy
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
+        self.backoff_factor = backoff_factor
         self.retry_on_exceptions = retry_on_exceptions
         self.max_retry_time = max_retry_time
 
@@ -444,8 +444,9 @@ class Tool(Executable):
             base_schema["required"] = [r for r in required if r != "blocking"]
         return base_schema
 
-    def get_tool_definition(self) -> dict[str, Any]:
-        """Return the tool definition in OpenAI function calling format."""
+    @cached_property
+    def _tool_definition(self) -> dict[str, Any]:
+        """Cached OpenAI function calling format. Built once since name/description/schema are immutable."""
         return {
             "type": "function",
             "function": {
@@ -455,11 +456,16 @@ class Tool(Executable):
             },
         }
 
-    @property
+    def get_tool_definition(self) -> dict[str, Any]:
+        """Return a copy of the tool definition in OpenAI function calling format."""
+        import copy
+
+        return copy.deepcopy(self._tool_definition)
+
+    @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
-        """Get OpenAI schema for compatibility."""
-        tool_def = self.get_tool_definition()
-        return tool_def["function"]["parameters"]
+        """Get OpenAI parameters schema for compatibility."""
+        return self._openai_parameters_schema
 
     def register_with_agent(self, agent) -> None:
         """Register this tool with an agent."""

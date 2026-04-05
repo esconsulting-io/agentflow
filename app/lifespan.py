@@ -60,23 +60,29 @@ async def lifespan(app: FastAPI):
         logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
     logger.info("Database-backed registry connected to endpoints")
 
-    # Start in-process background batch worker
+    # WORKER_MODE controls which background tasks run in this process:
+    #   "both"   (default) — HTTP serving + background workers
+    #   "web"    — HTTP only, no background workers
+    #   "worker" — background workers only (still serves /health for probes)
+    worker_mode = os.getenv("WORKER_MODE", "both").lower()
+
     global _batch_worker_task, _stale_calls_cleanup_task, _expired_cache_cleanup_task, _scheduled_job_worker_task
-    _batch_worker_task = asyncio.create_task(_run_batch_worker())
-    logger.info("Background batch worker started")
+    if worker_mode in ("both", "worker"):
+        _batch_worker_task = asyncio.create_task(_run_batch_worker())
+        logger.info("Background batch worker started")
 
-    # Start periodic stale ACTIVE_CALLS cleanup
-    _stale_calls_cleanup_task = asyncio.create_task(_run_stale_calls_cleanup())
-    logger.info("Stale calls cleanup task started")
+        _stale_calls_cleanup_task = asyncio.create_task(_run_stale_calls_cleanup())
+        logger.info("Stale calls cleanup task started")
 
-    # Start periodic expired cache cleanup
-    _expired_cache_cleanup_task = asyncio.create_task(_run_expired_cache_cleanup())
-    logger.info("Expired cache cleanup task started")
+        _expired_cache_cleanup_task = asyncio.create_task(_run_expired_cache_cleanup())
+        logger.info("Expired cache cleanup task started")
 
-    _scheduled_job_worker_task = asyncio.create_task(_run_scheduled_job_worker())
-    logger.info("Scheduled job worker started")
+        _scheduled_job_worker_task = asyncio.create_task(_run_scheduled_job_worker())
+        logger.info("Scheduled job worker started")
+    else:
+        logger.info("Background workers disabled (WORKER_MODE=%s)", worker_mode)
 
-    logger.info("Application startup complete.")
+    logger.info("Application startup complete (WORKER_MODE=%s).", worker_mode)
 
     try:
         yield
@@ -119,25 +125,54 @@ async def _cleanup_knowledge_bases():
         logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)
 
 
-async def _run_batch_worker() -> None:
-    """Poll queued background tasks across tenant databases active in this process."""
+def _get_all_tenant_names() -> set[str]:
+    """Discover all tenants this process should service.
+
+    Unions:
+    - TENANT_NAMES env var (comma-separated, authoritative for worker replicas)
+    - Tenants initialized from HTTP traffic in this process
+    - Default tenant from DATABASE_URL / TENANT env var
+    """
     from urllib.parse import urlparse
 
-    from framework.database.connection import get_initialized_tenants, set_current_tenant
-    from framework.workers.batch_worker import BatchJobWorker
+    from framework.database.connection import get_initialized_tenants
 
-    database_url = os.getenv("DATABASE_URL", "")
-    default_tenant = (urlparse(database_url).path or "").lstrip("/") or os.getenv("TENANT")
+    names: set[str] = set(get_initialized_tenants())
+
+    env_tenants = os.getenv("TENANT_NAMES", "")
+    if env_tenants:
+        for t in env_tenants.split(","):
+            t = t.strip()
+            if t:
+                names.add(t)
+
+    default_tenant = os.getenv("TENANT")
+    if not default_tenant:
+        database_url = os.getenv("DATABASE_URL", "")
+        if database_url:
+            default_tenant = (urlparse(database_url).path or "").lstrip("/") or None
+    if default_tenant:
+        names.add(default_tenant)
+
+    return names
+
+
+_WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
+
+
+async def _run_batch_worker() -> None:
+    """Poll queued background tasks across all known tenants concurrently."""
+    from framework.database.connection import set_current_tenant
+    from framework.workers.batch_worker import BatchJobWorker
 
     POLL_INTERVAL = 10
     workers: dict[str, BatchJobWorker] = {}
+    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
     warned_missing_tenants = False
 
     while True:
         try:
-            tenant_names = set(get_initialized_tenants())
-            if default_tenant:
-                tenant_names.add(default_tenant)
+            tenant_names = _get_all_tenant_names()
 
             if not tenant_names:
                 if not warned_missing_tenants:
@@ -145,22 +180,26 @@ async def _run_batch_worker() -> None:
                     warned_missing_tenants = True
             else:
                 warned_missing_tenants = False
-                for tenant_name in sorted(tenant_names):
-                    set_current_tenant(tenant_name)
-                    worker = workers.get(tenant_name)
-                    if worker is None:
-                        worker = BatchJobWorker(tenant=tenant_name)
-                        workers[tenant_name] = worker
-                    try:
-                        await worker.poll()
-                    except Exception:
-                        logger.error("Batch worker poll failed for tenant %s", tenant_name, exc_info=True)
+
+                async def _poll_tenant(name: str) -> None:
+                    async with sem:
+                        set_current_tenant(name)
+                        try:
+                            worker = workers.get(name)
+                            if worker is None:
+                                worker = BatchJobWorker(tenant=name)
+                                workers[name] = worker
+                            await worker.poll()
+                        except Exception:
+                            logger.error("Batch worker poll failed for tenant %s", name, exc_info=True)
+                        finally:
+                            set_current_tenant(None)
+
+                await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.error("Batch worker poll error", exc_info=True)
-        finally:
-            set_current_tenant(None)
 
         await asyncio.sleep(POLL_INTERVAL)
 
@@ -199,29 +238,36 @@ async def _run_expired_cache_cleanup() -> None:
 
 
 async def _run_scheduled_job_worker() -> None:
-    """Poll for due scheduled jobs across all tenants."""
-    from framework.database.connection import get_initialized_tenants, set_current_tenant
+    """Poll for due scheduled jobs across all known tenants concurrently."""
+    from framework.database.connection import set_current_tenant
     from framework.workers.scheduled_job_handlers import register_all_handlers
     from framework.workers.scheduled_job_worker import poll_tenant
 
     register_all_handlers()
     POLL_INTERVAL = 60
+    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
 
     while True:
         try:
-            tenant_names = set(get_initialized_tenants())
-            for tenant_name in sorted(tenant_names):
-                set_current_tenant(tenant_name)
-                try:
-                    await asyncio.wait_for(poll_tenant(tenant_name), timeout=120)
-                except asyncio.TimeoutError:
-                    logger.warning("Scheduled job worker poll timed out for tenant %s", tenant_name)
+            tenant_names = _get_all_tenant_names()
+
+            async def _poll_tenant(name: str) -> None:
+                async with sem:
+                    set_current_tenant(name)
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=120)
+                    except asyncio.TimeoutError:
+                        logger.warning("Scheduled job worker poll timed out for tenant %s", name)
+                    except Exception:
+                        logger.error("Scheduled job worker poll failed for tenant %s", name, exc_info=True)
+                    finally:
+                        set_current_tenant(None)
+
+            await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.error("Scheduled job worker poll error", exc_info=True)
-        finally:
-            set_current_tenant(None)
 
         await asyncio.sleep(POLL_INTERVAL)
 

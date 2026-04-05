@@ -4,22 +4,16 @@ Email Tools for EmailsAgent
 GraphQL-based tools for email search, detail, threads, inbox management, drafting, and sending.
 """
 
-import asyncio
-import base64
 import html
 import logging
-import mimetypes
 import re
 from typing import Any, Literal
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import get_attachment_metadata
+from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.services.s3_service import get_s3_service
-from tools.internal.graphql_helper import execute_graphql
+from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
 
 EMAILS_AGENT_NAME = "EmailsAgent"
 
@@ -174,20 +168,7 @@ mutation RestoreEmail($input: RestoreEmailInput!) {
 # ---------------------------------------------------------------------------
 
 
-def _extract_required_payload(
-    response: dict[str, Any],
-    key: str,
-    *,
-    tool_name: str,
-) -> Any:
-    if key in response:
-        return response[key]
-    if isinstance(response.get("data"), dict) and key in response["data"]:
-        return response["data"][key]
-    raise ToolError(
-        f"Missing required GraphQL key `{key}` in {tool_name} response",
-        tool_name=tool_name,
-    )
+
 
 
 def _recipient_emails(value: Any) -> list[str]:
@@ -277,57 +258,6 @@ def _compact_thread(thread: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-async def _resolve_tool_attachments(
-    attachments: list[str] | None,
-) -> list[dict[str, str]]:
-    if not attachments:
-        return []
-
-    tenant_id = get_tenant_id()
-    if not tenant_id:
-        raise ToolError(
-            "Tenant context is required to resolve email attachments",
-            tool_name="emails",
-        )
-
-    # Filter valid IDs
-    valid_ids = [fid for raw in attachments if (fid := str(raw or "").strip())]
-    if not valid_ids:
-        return []
-
-    s3_service = get_s3_service(tenant_id)
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-    async def _resolve_one(file_id: str) -> dict[str, str]:
-        async with sem:
-            metadata = await get_attachment_metadata(file_id)
-            if not metadata:
-                raise ToolError(f"Attachment {file_id} not found", tool_name="emails")
-
-            s3_key = metadata.get("s3_key")
-            if not s3_key:
-                raise ToolError(f"Attachment {file_id} is missing storage key", tool_name="emails")
-
-            content_bytes = await s3_service.download_file(s3_key, return_content=True)
-            if not isinstance(content_bytes, (bytes, bytearray)):
-                raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name="emails")
-
-            filename = str(metadata.get("original_name") or file_id)
-            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-            return {
-                "fileId": file_id,
-                "name": filename,
-                "contentType": content_type,
-                "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
-            }
-
-    results = await asyncio.gather(*(_resolve_one(fid) for fid in valid_ids), return_exceptions=True)
-    for result in results:
-        if isinstance(result, Exception):
-            raise result
-    return [r for r in results if not isinstance(r, BaseException)]
-
-
 async def _fetch_email_detail(
     email_id: str,
     *,
@@ -373,7 +303,7 @@ async def _fetch_email_detail(
     description="Get a specific email by email_id. Returns {email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}.",
     tags=["emails", "read", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -392,15 +322,20 @@ async def get_email(email_id: str) -> dict[str, Any]:
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="emails",
-    label="List Emails",
-    description="List recent emails with flexible filters (rep, account, sender, recipient, direction, date range). Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp.",
+    label="Search Emails",
+    description=(
+        "Search and filter emails. Supports keyword search (subject + preview) and structured filters "
+        "(rep, account, sender, recipient, direction, date range). "
+        "Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp."
+    ),
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
 async def emails(
+    query: str | None = None,
     rep_ids: list[str] | None = None,
     account_ids: list[str] | None = None,
     linked_only: bool | None = None,
@@ -415,9 +350,10 @@ async def emails(
     offset: int | None = 0,
 ) -> dict[str, Any]:
     """
-    Fetch emails with flexible DB-backed filters.
+    Search and filter emails. Supports keyword search and structured filters.
 
     Args:
+        query: Keyword search across email subject and preview text.
         rep_ids: Rep scope. Pass ["self"] for current user, explicit IDs, or ["all"] for managed team.
         account_ids: Account IDs to scope by multiple accounts.
         account_id: Single account ID convenience filter. Use account_ids for multiple.
@@ -432,6 +368,7 @@ async def emails(
         offset: Pagination offset.
     """
     field_map: dict[str, Any] = {
+        "query": query,
         "repIds": rep_ids,
         "accountIds": account_ids,
         "linkedOnly": linked_only,
@@ -453,7 +390,7 @@ async def emails(
         {"input": input_payload},
         tool_name="emails",
     )
-    result = _extract_required_payload(response, "searchSynclyEmails", tool_name="emails")
+    result = extract_graphql_payload(response, "searchSynclyEmails", tool_name="emails")
     raw_emails = result.get("data") if isinstance(result, dict) else result
     if not isinstance(raw_emails, list):
         raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="emails")
@@ -472,7 +409,7 @@ async def emails(
     description="Get email threads for a record or account. Pass record_id for CRM record threads or account_id for account-level threads with pagination. Returns {threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -511,7 +448,7 @@ async def email_threads(
         {"input": query_input},
         tool_name="email_threads",
     )
-    search_result = _extract_required_payload(response, "searchSynclyEmails", tool_name="email_threads")
+    search_result = extract_graphql_payload(response, "searchSynclyEmails", tool_name="email_threads")
     raw_emails = search_result.get("data") if isinstance(search_result, dict) else search_result
     if not isinstance(raw_emails, list):
         raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="email_threads")
@@ -554,7 +491,7 @@ async def email_threads(
     description="Perform common inbox actions in one call: mark read/unread, star/unstar, trash, or restore. Returns {success, action, message_id}.",
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -625,7 +562,7 @@ async def manage_email(
         {"input": input_payload},
         tool_name="manage_email",
     )
-    result = _extract_required_payload(response, payload_key, tool_name="manage_email")
+    result = extract_graphql_payload(response, payload_key, tool_name="manage_email")
     if not isinstance(result, dict) or not result.get("success"):
         error_msg = result.get("message", "Unknown error") if isinstance(result, dict) else "No response"
         raise ToolError(f"Failed to {action}: {error_msg}", tool_name="manage_email")
@@ -643,46 +580,51 @@ async def manage_email(
     name="draft_email",
     label="Draft Email",
     description=(
-        "Create an email draft in your inbox (Gmail or Outlook). Works for both new emails and "
-        "replies — pass in_reply_to and thread_id to create a reply draft in an existing thread. "
+        "Create an email draft in your inbox. Works for new emails, "
+        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
         "Returns {success, draft_id}."
     ),
-    tags=["emails", "draft", "compose", "reply", "graphql"],
+    tags=["emails", "draft", "compose", "reply", "forward", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
 )
 async def draft_email(
     to: str,
-    subject: str,
-    body: str,
+    subject: str = "",
+    body: str = "",
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
+    forwarded_message_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Create an email draft that appears in your connected email provider's drafts.
     For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
+    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
 
     Args:
         to: Recipient email address.
-        subject: Email subject line.
-        body: Email body content. Supports HTML.
+        subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
+        body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
         references: Space-separated Message-IDs for threading (from the email headers).
-        thread_id: Provider thread ID (e.g. Gmail threadId from thread data). Ensures draft appears in the thread.
+        thread_id: Provider thread ID (from thread data). Ensures draft appears in the thread.
+        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
     """
+    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
+
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
-    if not subject or not subject.strip():
+    if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="draft_email")
-    if not body or not body.strip():
+    if not is_forward and (not body or not body.strip()):
         raise ToolError("Email body content is required", tool_name="draft_email")
 
     to = to.strip()
@@ -692,8 +634,8 @@ async def draft_email(
     variables: dict[str, Any] = {
         "input": {
             "to": to,
-            "subject": subject.strip(),
-            "body": body.strip(),
+            "subject": (subject or "").strip(),
+            "body": (body or "").strip(),
         }
     }
     if cc and cc.strip():
@@ -706,7 +648,9 @@ async def draft_email(
         variables["input"]["references"] = references.strip()
     if thread_id and thread_id.strip():
         variables["input"]["threadId"] = thread_id.strip()
-    cleaned_attachments = await _resolve_tool_attachments(attachments)
+    if is_forward:
+        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
+    cleaned_attachments = await resolve_file_attachments(attachments or [], tool_name="draft_email")
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
 
@@ -716,7 +660,7 @@ async def draft_email(
         variables,
         tool_name="draft_email",
     )
-    draft_result = _extract_required_payload(response, "createEmailDraft", tool_name="draft_email")
+    draft_result = extract_graphql_payload(response, "createEmailDraft", tool_name="draft_email")
     if not isinstance(draft_result, dict) or not draft_result.get("success"):
         error_msg = draft_result.get("message", "Unknown error") if isinstance(draft_result, dict) else "No response"
         raise ToolError(f"Failed to create draft: {error_msg}", tool_name="draft_email")
@@ -733,46 +677,51 @@ async def draft_email(
     name="send_email",
     label="Send Email",
     description=(
-        "Send an email via your connected provider (Gmail or Outlook). Works for both new emails "
-        "and replies — pass in_reply_to and thread_id to send a reply in an existing thread. "
+        "Send an email via your connected email provider. Works for new emails, "
+        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
         "Returns {success, message_id}."
     ),
-    tags=["emails", "send", "reply", "graphql"],
+    tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
 )
 async def send_email(
     to: str,
-    subject: str,
-    body: str,
+    subject: str = "",
+    body: str = "",
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
+    forwarded_message_id: str | None = None,
 ) -> dict[str, Any]:
     """
-    Send an email using the connected email integration (Google or Microsoft).
+    Send an email using the connected email integration.
     For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
+    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
 
     Args:
         to: Recipient email address.
-        subject: Email subject line.
-        body: Email body content. Supports HTML.
+        subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
+        body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
         references: Space-separated Message-IDs for threading.
-        thread_id: Provider thread ID (e.g. Gmail threadId). Ensures email appears in the thread.
+        thread_id: Provider thread ID. Ensures email appears in the thread.
+        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
     """
+    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
+
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")
-    if not subject or not subject.strip():
+    if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="send_email")
-    if not body or not body.strip():
+    if not is_forward and (not body or not body.strip()):
         raise ToolError("Email body content is required", tool_name="send_email")
 
     to = to.strip()
@@ -782,8 +731,8 @@ async def send_email(
     variables: dict[str, Any] = {
         "input": {
             "to": to,
-            "subject": subject.strip(),
-            "body": body.strip(),
+            "subject": (subject or "").strip(),
+            "body": (body or "").strip(),
         }
     }
     if cc and cc.strip():
@@ -796,7 +745,9 @@ async def send_email(
         variables["input"]["references"] = references.strip()
     if thread_id and thread_id.strip():
         variables["input"]["threadId"] = thread_id.strip()
-    cleaned_attachments = await _resolve_tool_attachments(attachments)
+    if is_forward:
+        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
+    cleaned_attachments = await resolve_file_attachments(attachments or [], tool_name="send_email")
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
 
@@ -806,7 +757,7 @@ async def send_email(
         variables,
         tool_name="send_email",
     )
-    send_result = _extract_required_payload(response, "sendEmail", tool_name="send_email")
+    send_result = extract_graphql_payload(response, "sendEmail", tool_name="send_email")
     if not isinstance(send_result, dict) or not send_result.get("success"):
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")
@@ -938,7 +889,7 @@ async def _resolve_thread_participants(
     ),
     tags=["emails", "contacts", "thread", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )

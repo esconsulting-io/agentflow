@@ -18,7 +18,7 @@ When a new tenant signs up in Syncly, the following must happen:
 
 ### What Gets Synced
 
-1. **System Agents**: MainAgent, SalesforceAgent, MeetingsAgent, EmailsAgent, TasksAgent
+1. **System Agents**: MainAgent, RecordsAgent, MeetingsAgent, EmailsAgent, TasksAgent
 2. **Agent Relationships**: MainAgent → sub-agents in `agent_subagents` table  
 3. **System Tools**: All code-defined tools (~100+) in `tools` table
 4. **Tool Assignments**: Tool → Agent mappings in `agent_tools` table

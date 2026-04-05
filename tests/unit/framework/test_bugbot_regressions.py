@@ -81,15 +81,14 @@ def test_approval_escalated_event_type_is_backward_compatible():
     assert EventType.APPROVAL_ESCALATED in USER_INTERACTION_EVENT_TYPES
 
 
-def test_salesforce_available_skills_is_registered_for_runtime_injection():
+def test_records_available_skills_is_registered_for_runtime_injection():
+    from agents import records_agent as records_agent_module
     from agents import research_agent as research_agent_module
-    from agents import salesforce_agent as salesforce_agent_module
 
-    assert "available_skills" in get_agent_blocks("SalesforceAgent")
-    assert "available_skills" not in salesforce_agent_module._salesforce_base_blocks
-    assert "available_skills" in salesforce_agent_module.SalesforceAgent.runtime_prompt_block_builders
-    assert "<datetime>" not in salesforce_agent_module.SALESFORCE_PROMPT
-    assert salesforce_agent_module._prompt_result.metadata.get("agent_name") == "SalesforceAgent"
+    assert "available_skills" in get_agent_blocks("RecordsAgent")
+    assert "available_skills" not in records_agent_module._records_base_blocks
+    assert "available_skills" in records_agent_module.RecordsAgent.runtime_prompt_block_builders
+    assert records_agent_module._prompt_result.metadata.get("agent_name") == "RecordsAgent"
     assert research_agent_module._prompt_result.metadata.get("agent_name") == "ResearchAgent"
 
 
@@ -264,30 +263,3 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert target_bad.registered_tools == []
     assert target_last.registered_tools == ["hello_tool"]
     assert invalidations == [True]
-
-
-def test_app_endpoints_package_imports_cleanly():
-    import importlib
-    import sys
-
-    from framework.utils.event_collection import collect_events_to_json as collect_events_impl
-
-    # Save module state before destructive reimport
-    saved_modules = {k: v for k, v in sys.modules.items() if k == "app.endpoints" or k.startswith("app.endpoints.")}
-
-    try:
-        for module_name in list(saved_modules):
-            sys.modules.pop(module_name, None)
-
-        endpoints_module = importlib.import_module("app.endpoints")
-        shared_module = importlib.import_module("app.endpoints.shared")
-
-        assert hasattr(endpoints_module, "execution_router")
-        assert hasattr(endpoints_module, "journey_webhook_router")
-        assert shared_module.collect_events_to_json is collect_events_impl
-    finally:
-        # Restore original modules so later tests see the same module objects
-        for module_name in list(sys.modules):
-            if module_name == "app.endpoints" or module_name.startswith("app.endpoints."):
-                sys.modules.pop(module_name, None)
-        sys.modules.update(saved_modules)

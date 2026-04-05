@@ -20,7 +20,7 @@ ENV_FILE="$PROJECT_DIR/.env"
 ENV_EXAMPLE="$PROJECT_DIR/.env.example"
 
 # Agent Configuration
-export MASTER_AGENT_NAME="MasterAgent"
+export MAIN_AGENT_NAME="MainAgent"
 
 # Performance/Scaling Configuration
 export HOST="0.0.0.0"

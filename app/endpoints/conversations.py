@@ -882,11 +882,10 @@ async def get_conversation_llm_format(
             current_user.auth0_user_id,
         )
 
-        conv_parts = await ConversationService.get_conversation_parts(
-            conversation_id,
-            limit=None,
+        conv_parts, llm_history = await asyncio.gather(
+            ConversationService.get_conversation_parts(conversation_id, limit=None),
+            Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
         )
-        llm_history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
         llm_messages = []
         for h in llm_history:
             role = h.get("role")

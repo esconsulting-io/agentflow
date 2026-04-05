@@ -22,8 +22,8 @@ class DatabaseConfig(BaseModel):
 
     database_type: str  # "postgresql", "snowflake", "sqlite"
     connection_string: str
-    pool_size: int = 10
-    max_overflow: int = 20
+    pool_size: int = 5
+    max_overflow: int = 10
     pool_timeout: int = 30
     pool_recycle: int = 3600
     echo: bool = False  # SQLAlchemy echo for debugging
@@ -152,6 +152,19 @@ class UserSettingsData(BaseModel):
     updated_at: datetime
 
 
+class MemoryBlockData(BaseModel):
+    """Data structure for memory block records."""
+
+    id: str
+    subject_type: str
+    subject_id: str
+    block_type: str
+    content: str
+    owner_user_id: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class ArtifactData(BaseModel):
     """Data structure for artifact records.
 
@@ -216,6 +229,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
+        """Atomically merge metadata_delta into a conversation's metadata."""
+        pass
+
+    @abstractmethod
     async def delete_conversation(self, conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         pass
@@ -252,6 +270,11 @@ class DatabaseInterface(ABC):
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
         If min_seq is provided, only parts with seq > min_seq are returned.
         """
+        pass
+
+    @abstractmethod
+    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
+        """Get aggregate stats (type counts, total, latest timestamp) in a single query."""
         pass
 
     @abstractmethod

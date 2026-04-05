@@ -191,38 +191,18 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     Delete an agent from the database.
 
     This will permanently remove the agent and invalidate any cached instances.
-    System agents (MainAgent, MeetingsAgent, SalesforceAgent, etc.) are protected
+    System agents (MainAgent, MeetingsAgent, etc.) are protected
     and cannot be deleted.
     """
     try:
-        # System agent UUIDs
-        SYSTEM_AGENT_IDS = [
-            "314c9222-262c-4110-822f-f81e34b7859f",  # MainAgent
-            "038f1be6-fe25-4fc2-af2b-6c9666705ec1",  # MeetingsAgent
-            "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",  # SalesforceAgent
-            "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",  # EmailsAgent
-            "d7908fea-8020-4832-be39-7e329947662e",  # WordOfTheDayAgent
-        ]
-
-        # Prevent deletion of system agents
-        if agent_id in SYSTEM_AGENT_IDS:
-            raise HTTPException(
-                status_code=403, detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
-            )
-
-        # Get database connection
         db = await get_database()
-
-        # Check if agent exists
         agent = await db.get_agent(agent_id)
         if not agent:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
 
-        # Prevent deletion of MainAgent even if IDs drift across environments.
-        if getattr(agent, "name", None) == "MainAgent":
+        if getattr(agent, "implementation_type", "system") == "system":
             raise HTTPException(
-                status_code=403,
-                detail="Cannot delete required system agent 'MainAgent'.",
+                status_code=403, detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
             )
 
         # Delete from database

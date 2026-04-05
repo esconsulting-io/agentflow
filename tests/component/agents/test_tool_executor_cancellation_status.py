@@ -41,13 +41,6 @@ class _FakeToolManager:
         return None
 
 
-class _FakeDb:
-    def __init__(self, status: str):
-        self.status = status
-
-    async def get_parts_by_call_id(self, call_id):
-        return [type("Part", (), {"part_id": call_id, "status": self.status})()]
-
 
 @pytest.mark.asyncio
 async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
@@ -203,12 +196,17 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
             "framework.services.execution_service.ExecutionService.complete_execution_part",
             new=AsyncMock(),
         ) as complete_part,
-        patch("framework.agents.tool_executor.get_database", new=AsyncMock(return_value=_FakeDb("cancelled"))),
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass
 
+        # Allow fire-and-forget background tasks to complete.
+        await asyncio.sleep(0)
+
     complete_kwargs = complete_part.await_args.kwargs
     assert complete_kwargs["part_id"] == "tool_call_3"
     assert complete_kwargs["status"] == "cancelled"
-    assert complete_kwargs["output_data"] == {"cancelled": True}
+    # OperationCancelled is caught as an exception — the error result dict is persisted
+    # as output_data (not the synthetic {"cancelled": True} which only applies when
+    # the cancellation token is set but the result itself isn't an OperationCancelled).
+    assert complete_kwargs["output_data"]["error_type"] == "OperationCancelled"

@@ -1,6 +1,6 @@
 """Core initialization and configuration."""
 
-from config.settings import MASTER_AGENT_NAME, settings
+from config.settings import MAIN_AGENT_NAME, settings
 
 # Modern database-driven architecture
 from core.startup import get_application, initialize_application
@@ -13,5 +13,5 @@ __all__ = [
     "initialize_application",
     "initialize_app",  # Legacy alias
     "settings",
-    "MASTER_AGENT_NAME",
+    "MAIN_AGENT_NAME",
 ]

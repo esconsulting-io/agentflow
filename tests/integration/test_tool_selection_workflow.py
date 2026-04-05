@@ -437,8 +437,8 @@ class TestRealToolSelectionScenarios:
             "conversation_id": self.factory.create_unique_id("conv"),
             "message_id": self.factory.create_unique_id("msg"),
             "selected_tools": [
-                "SalesforceAgent::search_opportunities",
-                "SalesforceAgent::get_account_details",
+                "RecordsAgent::search_opportunities",
+                "RecordsAgent::get_account_details",
                 "analyze_data",
                 "generate_report",
             ],
@@ -453,7 +453,7 @@ class TestRealToolSelectionScenarios:
         request = BaseAgentRequest(**request_data)
         assert request.selected_tools is not None
         assert len(request.selected_tools) == 4
-        assert "SalesforceAgent::search_opportunities" in request.selected_tools
+        assert "RecordsAgent::search_opportunities" in request.selected_tools
 
         # Test kwargs building
         from framework.utils.kwargs_utils import build_execution_kwargs

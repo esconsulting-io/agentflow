@@ -394,6 +394,33 @@ class UserSettings(Base):
     __table_args__ = (Index("idx_user_settings_user_id", "user_id", unique=True),)
 
 
+class MemoryBlock(Base):
+    """Agent-maintained memory blocks. FOR MIGRATIONS ONLY.
+
+    subject_type + subject_id scope what the memory is about (user now, contact/account later).
+    owner_user_id tracks who created the block.
+    """
+
+    __tablename__ = "memory_blocks"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    subject_type = Column(String(50), nullable=False)
+    subject_id = Column(String(255), nullable=False)
+    block_type = Column(String(100), nullable=False)
+    content = Column(Text, nullable=False, server_default="")
+    owner_user_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("idx_memory_blocks_owner_subject", "owner_user_id", "subject_type"),
+        sa.UniqueConstraint(
+            "subject_type", "subject_id", "block_type", "owner_user_id",
+            name="uq_memory_blocks_subject_block_owner",
+        ),
+    )
+
+
 class ToolModel(Base):
     """Tool table for persistent tool storage. FOR MIGRATIONS ONLY.
 

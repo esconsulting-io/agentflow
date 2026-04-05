@@ -11,7 +11,7 @@ from typing import Any
 
 from typing_extensions import NotRequired, TypedDict
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
@@ -66,7 +66,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",

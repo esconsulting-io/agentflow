@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import os
 import time
 import warnings
@@ -19,8 +21,8 @@ import litellm
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
-    LITELLM_BUDGET_DURATION,
-    LITELLM_MAX_BUDGET,
+    LLM_BUDGET_PER_TENANT,
+    REDIS_URL,
 )
 from framework.cancellation import OperationCancelled
 from framework.llm.llm_protocol import ResponseMetadata
@@ -109,6 +111,71 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
     return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
+def build_tenant_cache_key(
+    tenant_id: str | None,
+    model: str,
+    inputs: list,
+    temperature: float | None = None,
+    tools: list | None = None,
+    tool_choice: str | None = None,
+) -> str | None:
+    """Build a tenant-scoped cache key for LiteLLM's preset_cache_key parameter.
+
+    inputs can be LLM messages (list[dict]) or embedding/reranker texts (list[str]).
+    Returns None when tenant_id is absent (lets LiteLLM use default key generation).
+    """
+    if not tenant_id:
+        return None
+    if inputs and isinstance(inputs[0], dict):
+        content_key = [(m.get("role", ""), str(m.get("content", ""))) for m in inputs]
+    else:
+        content_key = inputs
+    key_parts: list = [model, content_key]
+    if temperature is not None:
+        key_parts.append(temperature)
+    if tools:
+        key_parts.append(len(tools))
+    if tool_choice:
+        key_parts.append(tool_choice)
+    digest = hashlib.sha256(
+        json.dumps(key_parts, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()[:24]
+    return f"{tenant_id}:{digest}"
+
+
+# ============================================================================
+# PER-TENANT BUDGET ENFORCEMENT
+# ============================================================================
+# In-memory spend counter per tenant per monthly period. Resets on process
+# restart; future: back with Redis or DB for cross-replica accuracy.
+
+_tenant_spend: dict[str, float] = {}
+
+
+def _budget_key(tenant_id: str) -> str:
+    from datetime import datetime, timezone
+
+    return f"{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+
+
+def check_tenant_budget(tenant_id: str | None) -> None:
+    if not tenant_id:
+        return
+    current = _tenant_spend.get(_budget_key(tenant_id), 0.0)
+    if current >= LLM_BUDGET_PER_TENANT:
+        raise RuntimeError(
+            f"Tenant '{tenant_id}' LLM budget exceeded: "
+            f"${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
+        )
+
+
+def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
+    if not tenant_id or cost <= 0:
+        return
+    key = _budget_key(tenant_id)
+    _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
+
+
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
     """
     Normalize LLM parameters based on model-specific requirements.
@@ -180,10 +247,9 @@ class LiteLLMService:
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
-        # Set budget limits to prevent runaway costs
-        _litellm_any.max_budget = LITELLM_MAX_BUDGET
-        _litellm_any.budget_duration = LITELLM_BUDGET_DURATION
-        logger.info(f"Budget limit: ${_litellm_any.max_budget} per {_litellm_any.budget_duration}")
+        # Cap concurrent outbound LLM calls to avoid flooding provider rate limits.
+        _llm_concurrency = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+        self._llm_semaphore = asyncio.Semaphore(_llm_concurrency)
 
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":
@@ -197,29 +263,41 @@ class LiteLLMService:
         # Lazy initialization (only created when tenant_id is provided)
         self._tenant_llm_service = None
 
-        # Semantic caching configuration (for completions, embeddings, rerank)
+        # Semantic caching — tenant isolation is enforced via preset_cache_key on
+        # every call, not by LiteLLM's built-in key generation.
         enable_semantic_cache = (
             os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         )
 
         if enable_semantic_cache:
+            cache_call_types = [
+                "completion",
+                "acompletion",
+                "embedding",
+                "aembedding",
+                "rerank",
+                "arerank",
+            ]
             try:
-                # Use in-memory cache for simplicity (can upgrade to Redis/S3 later)
                 enable_cache = getattr(_litellm_any, "enable_cache", None)
                 if callable(enable_cache):
-                    enable_cache(
-                        type="local",  # In-memory cache (no Redis needed)
-                        supported_call_types=[
-                            "completion",
-                            "acompletion",
-                            "embedding",
-                            "aembedding",
-                            "rerank",
-                            "arerank",
-                        ],
-                    )
+                    if REDIS_URL:
+                        from urllib.parse import urlparse
+
+                        parsed = urlparse(REDIS_URL)
+                        enable_cache(
+                            type="redis",
+                            host=parsed.hostname or "localhost",
+                            port=parsed.port or 6379,
+                            password=parsed.password or None,
+                            supported_call_types=cache_call_types,
+                        )
+                        logger.info("LiteLLM cache: Redis (%s:%s)", parsed.hostname, parsed.port)
+                    else:
+                        enable_cache(type="local", supported_call_types=cache_call_types)
+                        logger.warning("LiteLLM cache: in-memory (set REDIS_URL for cross-replica sharing)")
             except Exception as e:
-                logger.warning(f"Failed to enable semantic cache: {e}")
+                logger.warning(f"Failed to enable LiteLLM cache: {e}")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 
@@ -240,6 +318,7 @@ class LiteLLMService:
         llmobs_model_provider: str | None = None,
         llmobs_reasoning_summary: str | None = None,
         llmobs_operation: str = "responses_api",
+        tenant_id: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -365,6 +444,9 @@ class LiteLLMService:
                 except Exception as e:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
 
+            if total_cost is not None:
+                record_tenant_spend(tenant_id, total_cost)
+
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 context.add_llm_metrics(
                     input_tokens,
@@ -489,10 +571,10 @@ class LiteLLMService:
 
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
-        # Use provided model or fall back to default
+        check_tenant_budget(tenant_id)
+
         target_model = model or self.default_model
 
-        # Validate model is provided
         if not target_model:
             raise ValueError(
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
@@ -503,32 +585,40 @@ class LiteLLMService:
         if response_format and response_format.get("type") == "json_object":
             working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
 
-        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
-        normalized_messages: list[dict[str, Any]] = []
-        for i, msg in enumerate(working_messages):
-            if not isinstance(msg, dict):
-                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields).
+        # Fast-path: skip copying if all messages are already valid dicts with string roles.
+        needs_normalization = False
+        for msg in working_messages:
+            if not isinstance(msg, dict) or not msg.get("role"):
+                needs_normalization = True
+                break
+            role = msg["role"]
+            if hasattr(role, "value") or not isinstance(role, str):
+                needs_normalization = True
+                break
+            if role != "user" and "name" in msg:
+                needs_normalization = True
+                break
 
-            role = msg.get("role")
-            if not role:
-                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-
-            # Convert Enum roles to plain strings
-            if hasattr(role, "value"):
-                role = role.value  # type: ignore
-
-            if not isinstance(role, str):
-                raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
-
-            # Shallow copy & set normalized role
-            nm = dict(msg)
-            nm["role"] = role
-
-            # Universally avoid 'name' on non-user roles for provider compatibility
-            if role != "user" and "name" in nm:
-                nm.pop("name", None)
-
-            normalized_messages.append(nm)
+        if needs_normalization:
+            normalized_messages: list[dict[str, Any]] = []
+            for i, msg in enumerate(working_messages):
+                if not isinstance(msg, dict):
+                    raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+                role = msg.get("role")
+                if not role:
+                    raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+                if hasattr(role, "value"):
+                    role = role.value  # type: ignore
+                if not isinstance(role, str):
+                    raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
+                nm = dict(msg)
+                nm["role"] = role
+                if role != "user" and "name" in nm:
+                    nm.pop("name", None)
+                normalized_messages.append(nm)
+        else:
+            normalized_messages = [dict(msg) for msg in working_messages]
 
         # Convert to LiteLLM parameters
         litellm_params = {
@@ -598,6 +688,17 @@ class LiteLLMService:
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
+
+        cache_key = build_tenant_cache_key(
+            tenant_id,
+            target_model,
+            normalized_messages,
+            temperature=litellm_params.get("temperature"),
+            tools=litellm_params.get("tools"),
+            tool_choice=litellm_params.get("tool_choice"),
+        )
+        if cache_key:
+            litellm_params["preset_cache_key"] = cache_key
 
         operation_type = "stream" if stream else "completion"
         request_start = time.perf_counter()
@@ -676,7 +777,8 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    result = await litellm.acompletion(**litellm_params)
+                    async with self._llm_semaphore:
+                        result = await litellm.acompletion(**litellm_params)
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
@@ -699,6 +801,7 @@ class LiteLLMService:
                     llmobs_input_data=_cc_llmobs_input_data,
                     llmobs_model_provider=_cc_model_provider,
                     llmobs_operation="chat_completion",
+                    tenant_id=tenant_id,
                 )
             except Exception as e:
                 with contextlib.suppress(Exception):
@@ -738,7 +841,8 @@ class LiteLLMService:
                             },
                             tags=_cc_llmobs_tags,
                         )
-                        result = await litellm.acompletion(**litellm_params)
+                        async with self._llm_semaphore:
+                            result = await litellm.acompletion(**litellm_params)
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
@@ -762,6 +866,8 @@ class LiteLLMService:
                             cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
                         except Exception as e:
                             logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
+
+                    record_tenant_spend(tenant_id, cost)
 
                     if context and hasattr(context, "add_llm_metrics"):
                         context_window = get_model_context_window(target_model) if self.enable_token_counting else None
@@ -1281,6 +1387,8 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
         """
+        check_tenant_budget(tenant_id)
+
         target_model = model or self.default_model
         if not target_model:
             raise ValueError("Model must be specified")
@@ -1378,6 +1486,17 @@ class LiteLLMService:
 
         params["drop_params"] = True
 
+        cache_key = build_tenant_cache_key(
+            tenant_id,
+            target_model,
+            normalized_messages,
+            temperature=params.get("temperature"),
+            tools=params.get("tools"),
+            tool_choice=params.get("tool_choice"),
+        )
+        if cache_key:
+            params["preset_cache_key"] = cache_key
+
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         llmobs_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
@@ -1440,11 +1559,12 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                raw_stream = await _litellm_any.aresponses(
-                    **params,
-                    num_retries=3,
-                    retry_strategy="exponential_backoff_retry",
-                )
+                async with self._llm_semaphore:
+                    raw_stream = await _litellm_any.aresponses(
+                        **params,
+                        num_retries=3,
+                        retry_strategy="exponential_backoff_retry",
+                    )
             request_duration = time.perf_counter() - request_start
             logger.info(
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
@@ -1474,6 +1594,7 @@ class LiteLLMService:
                 llmobs_input_data=llmobs_input_data,
                 llmobs_model_provider=llmobs_model_provider,
                 llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+                tenant_id=tenant_id,
             )
         except Exception as e:
             import sys as _sys

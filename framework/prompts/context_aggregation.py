@@ -200,8 +200,8 @@ def _group_kb_results(
             snippet = _middle_truncate(
                 snippet,
                 max_chars=snippet_chars,
-                head_chars=snippet_chars,
-                tail_chars=0,
+                head_chars=int(snippet_chars * 0.7),
+                tail_chars=int(snippet_chars * 0.3),
             )
             r_attrs = f'index="{i}" file="{_xml_attr(source_file)}" type="kb"'
             if kb_id:

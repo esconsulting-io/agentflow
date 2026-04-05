@@ -14,6 +14,8 @@ Startup is split into two phases:
 import os
 from pathlib import Path
 
+from config.settings import MAIN_AGENT_NAME
+
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, set_current_tenant
@@ -156,7 +158,7 @@ class Application:
 
             # Load main agent
             logger.info("Loading main agent from database...")
-            self.main_agent = await self.registry.get_agent_by_name("MainAgent")
+            self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
             if self.main_agent:
                 logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
@@ -312,14 +314,14 @@ class Application:
                 AGENT_NAME_ALIASES.get(config.get("name") or cls.__name__, config.get("name") or cls.__name__)
                 for _, cls, config in discovered
                 if issubclass(cls, SubAgentBase)
-                and "MainAgent" in (
+                and MAIN_AGENT_NAME in (
                     getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", [])
                 )
             ]
             if child_names:
                 await _sync_agent_relationships(
                     db=db,
-                    parent_agent_name="MainAgent",
+                    parent_agent_name=MAIN_AGENT_NAME,
                     child_agent_names=child_names,
                     dry_run=False,
                     rebuild=False,

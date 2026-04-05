@@ -4,6 +4,7 @@ import os
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
+from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import health_check_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import get_current_user
@@ -64,9 +65,9 @@ async def list_all_tools():
             if not target_agents:
                 target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
-                primary_agent_name = "MainAgent" if "MainAgent" in target_agents else next(iter(target_agents))
+                primary_agent_name = MAIN_AGENT_NAME if MAIN_AGENT_NAME in target_agents else next(iter(target_agents))
             else:
-                primary_agent_name = "MainAgent"
+                primary_agent_name = MAIN_AGENT_NAME
 
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(
@@ -277,7 +278,7 @@ async def health_check():
         # Main agent
         try:
             registry = get_agent_registry()
-            main_agent = await registry.get_agent_by_name("MainAgent")
+            main_agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
             if main_agent:
                 health_status["checks"]["main_agent"] = {
                     "status": "healthy",

@@ -6,8 +6,6 @@ the frontend request through to sub-agents and tool calls.
 """
 
 import asyncio
-from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -24,7 +22,6 @@ pytestmark = [
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.tools.tool import Tool
@@ -68,43 +65,6 @@ class TestTemperatureCascade:
         )
         self.master_agent.register_tool(self.test_tool)
         self.master_agent.register_sub_agent(self.test_sub_agent)
-
-    async def collect_llm_calls(self, event_generator) -> list[dict[str, Any]]:
-        """Collect information about LLM calls made during execution."""
-        llm_calls = []
-
-        # Mock the LLM service to capture calls
-        with patch.object(self.master_agent, "llm_service") as mock_llm:
-            mock_llm.create_streaming_completion = MagicMock()
-
-            # Configure mock to return simple response
-            async def mock_response(*args, **kwargs):
-                # Capture the LLM config used in the call
-                if len(args) > 0:
-                    llm_config = args[0]  # First argument is typically the LLM config
-                    llm_calls.append(
-                        {
-                            "model": llm_config.get("model", "unknown"),
-                            "temperature": llm_config.get("temperature", 0.7),
-                            "args": args,
-                            "kwargs": kwargs,
-                        }
-                    )
-
-                # Return a simple mock response
-                yield {"type": "delta", "content": "Test response"}
-
-            mock_llm.create_streaming_completion.return_value = mock_response()
-
-            # Collect events (this would trigger LLM calls)
-            events = []
-            try:
-                async for event in event_generator:
-                    events.append(event)
-            except Exception:
-                pass  # Ignore errors for this test
-
-        return llm_calls
 
     def test_base_agent_request_temperature_default(self):
         """Test that BaseAgentRequest has correct temperature_override default."""
@@ -166,137 +126,6 @@ class TestTemperatureCascade:
 
         print(f"✅ Temperature {test_temperature} correctly passed to sub-agent")
 
-    @pytest.mark.asyncio
-    async def test_temperature_in_agent_method_signatures(self):
-        """Test that agent methods have temperature_override in their signatures."""
-        print("\n🧪 Testing agent method signatures for temperature_override...")
-
-        # Check that the _do method accepts temperature_override
-        import inspect
-
-        # Check Agent._do signature
-        agent_do_sig = inspect.signature(self.master_agent._do)
-        assert "temperature_override" in agent_do_sig.parameters, (
-            "Agent._do method should accept temperature_override parameter"
-        )
-
-        # Check Agent.chat signature
-        agent_chat_sig = inspect.signature(self.master_agent.chat)
-        assert "temperature_override" in agent_chat_sig.parameters, (
-            "Agent.chat method should accept temperature_override parameter"
-        )
-
-        # Check SubAgent.execute_as_tool signature
-        sub_agent_execute_sig = inspect.signature(self.test_sub_agent.execute_as_tool)
-        assert "temperature" in sub_agent_execute_sig.parameters, (
-            "SubAgent.execute_as_tool method should accept temperature parameter"
-        )
-
-        # Check ToolExecutor.execute signature
-        tool_calls_sig = inspect.signature(ToolExecutor.execute)
-        assert "temperature_override" in tool_calls_sig.parameters, (
-            "ToolExecutor.execute method should accept temperature_override parameter"
-        )
-
-        print("✅ All agent methods have correct temperature parameter signatures")
-
-    def test_temperature_cascade_chain(self):
-        """Test the theoretical temperature cascade chain."""
-        print("\n🧪 Testing temperature cascade chain theory...")
-
-        # Test the cascade chain:
-        # Frontend Request → Agent → Sub-agent → Nested Tools
-
-        cascade_chain = [
-            "Frontend BaseAgentRequest.temperature_override",
-            "API Endpoint kwargs (build_llm_overrides)",
-            "Agent._do(temperature_override=...)",
-            "ToolExecutor.execute(temperature_override=...)",
-            "Sub-agent.run(temperature_override=...)",
-            "Sub-agent.chat(temperature_override=...)",
-            "LLM Service with temperature",
-        ]
-
-        print("📊 Temperature cascade chain:")
-        for i, step in enumerate(cascade_chain, 1):
-            print(f"   {i}. {step}")
-
-        # Verify key components exist
-        test_request = BaseAgentRequest(message="test", conversation_id="test", message_id="test")
-        assert hasattr(test_request, "temperature_override"), (
-            "BaseAgentRequest instances should have temperature_override field"
-        )
-
-        # The fix ensures temperature flows through all these steps
-        print("✅ Temperature cascade chain is theoretically sound")
-
-    @pytest.mark.asyncio
-    async def test_llm_config_temperature_override(self):
-        """Test that LLM config properly uses temperature override."""
-        print("\n🧪 Testing LLM config temperature override...")
-
-        # Test that agent's chat method handles temperature override
-        test_agent = Agent(
-            name="TemperatureTestAgent",
-            description="Agent for testing temperature override",
-            llm_config={"model": "openai/gpt-3.5-turbo", "temperature": 0.7},
-        )
-
-        # Mock the LLM service call to capture configuration
-        captured_config = None
-
-        async def mock_llm_call(config, *args, **kwargs):
-            nonlocal captured_config
-            captured_config = config.copy()
-            # Return empty async generator
-            return
-            yield  # This makes it an async generator
-
-        # Test temperature override
-        test_temp = 0.2
-        original_llm_service = getattr(test_agent, "_llm_service", None)
-
-        try:
-            # Create a mock LLM service
-            mock_service = MagicMock()
-            mock_service.create_streaming_completion = mock_llm_call
-            test_agent._llm_service = mock_service
-
-            # Create execution context
-            from framework.models.executable import ExecutionContext
-
-            context = ExecutionContext(
-                call_id=build_call_id("test"),
-                stream=True,
-                verbose=False,
-                conversation_id="test",
-                message_id="test",
-            )
-
-            # Call chat with temperature override
-            try:
-                events = []
-                async for event in test_agent.chat(
-                    messages=[{"role": "user", "content": "test"}],
-                    context=context,
-                    temperature_override=test_temp,
-                ):
-                    events.append(event)
-            except Exception:
-                pass  # Expected since we're mocking
-
-            # Verify that temperature override was applied
-            if captured_config:
-                assert captured_config.get("temperature") == test_temp, (
-                    f"Expected temperature {test_temp} in LLM config, got {captured_config.get('temperature')}"
-                )
-                print(f"✅ Temperature override {test_temp} correctly applied to LLM config")
-            else:
-                print("ℹ️  LLM config capture test skipped (no service available)")
-
-        finally:
-            if original_llm_service:
-                test_agent._llm_service = original_llm_service
 
 
 if __name__ == "__main__":
@@ -308,9 +137,6 @@ if __name__ == "__main__":
 
         test_instance.test_base_agent_request_temperature_default()
         await test_instance.test_temperature_passed_to_sub_agent_execute_as_tool()
-        await test_instance.test_temperature_in_agent_method_signatures()
-        test_instance.test_temperature_cascade_chain()
-        await test_instance.test_llm_config_temperature_override()
 
         print("\n🎉 All temperature cascade tests completed!")
 

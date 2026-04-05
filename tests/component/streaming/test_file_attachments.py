@@ -12,7 +12,6 @@ This is a minimal test suite to validate the core components work correctly.
 """
 
 import asyncio
-import json
 import tempfile
 from typing import Any
 
@@ -29,8 +28,6 @@ from framework.attachments.parsers import (
     TextParser,
     get_parser,
 )
-from framework.models.enums import FileType
-
 
 def validate_text_parsing_accuracy(result: dict, original_content: str) -> dict[str, Any]:
     """
@@ -552,68 +549,7 @@ def test_unsupported_file_type():
     print("✅ Unsupported file type tests passed")
 
 
-def test_malformed_json():
-    """Test handling of malformed JSON"""
-    parser = get_parser(FileType.JSON)
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        f.write('{"invalid": json syntax}')
-        f.flush()
-
-        # The parser might handle errors gracefully and return an error result
-        # rather than raising an exception
-        try:
-            result = parser.parse(f.name)
-            # If it returns a result, check that it indicates an error
-            if "error" in result.get("summary", "").lower() or "invalid" in result.get("summary", "").lower():
-                print("✅ Malformed JSON handled gracefully")
-            else:
-                print("⚠️  Malformed JSON parsed unexpectedly")
-        except json.JSONDecodeError:
-            print("✅ Malformed JSON raises JSONDecodeError as expected")
-        except Exception as e:
-            print(f"⚠️  Malformed JSON handled with different error: {e}")
-
-    print("✅ Malformed JSON tests completed")
-
-
-def test_file_attachment_core_suite():
-    """Run all core file attachment tests"""
-    print("\n🧪 Running File Attachment Core Tests...")
-
-    test_functions = [
-        test_token_estimation,
-        test_text_parser,
-        test_json_parser,
-        test_csv_parser,
-        test_unsupported_file_type,
-        test_malformed_json,
-    ]
-
-    passed = 0
-    failed = 0
-
-    for test_func in test_functions:
-        try:
-            test_func()
-            passed += 1
-        except Exception as e:
-            print(f"❌ {test_func.__name__} FAILED: {str(e)}")
-            failed += 1
-            import traceback
-
-            traceback.print_exc()
-
-    print("\n📊 File Attachment Core Test Results:")
-    print(f"   ✅ Passed: {passed}")
-    print(f"   ❌ Failed: {failed}")
-
-    if failed == 0:
-        print("   🎉 All tests passed!")
-
-    return failed == 0
 
 
 if __name__ == "__main__":
-    success = test_file_attachment_core_suite()
-    exit(0 if success else 1)
+    pytest.main([__file__, "-v", "-s"])

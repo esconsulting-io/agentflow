@@ -65,12 +65,12 @@ def master_agent():
 
 @pytest.fixture
 def mock_salesforce_sub_agent(mock_salesforce_response):
-    """Create a mock SalesforceAgent that returns structured JSON."""
+    """Create a mock RecordsAgent that returns structured JSON."""
 
-    class MockSalesforceAgent(SubAgent):
+    class MockRecordsAgent(SubAgent):
         def __init__(self):
             super().__init__(
-                name="MockSalesforceAgent",
+                name="MockRecordsAgent",
                 description="Mock Salesforce agent for testing JSON streaming",
             )
 
@@ -103,7 +103,7 @@ def mock_salesforce_sub_agent(mock_salesforce_response):
                 metadata=context.metadata,
             )
 
-    return MockSalesforceAgent()
+    return MockRecordsAgent()
 
 
 class TestSubAgentJSONStreaming:
@@ -133,7 +133,7 @@ class TestSubAgentJSONStreaming:
         # Call the sub-agent
         events = []
         async for event in master_agent.call_sub_agent(
-            agent_name="MockSalesforceAgent",
+            agent_name="MockRecordsAgent",
             message="Get the first account",
             context=context,
             request_context={
@@ -190,7 +190,7 @@ class TestSubAgentJSONStreaming:
         # Collect all events
         events = []
         async for event in master_agent.call_sub_agent(
-            agent_name="MockSalesforceAgent",
+            agent_name="MockRecordsAgent",
             message="SELECT Id, Name FROM Account LIMIT 1",
             context=context,
         ):
@@ -236,7 +236,7 @@ class TestSubAgentJSONStreaming:
 
         events = []
         async for event in master_agent.call_sub_agent(
-            agent_name="MockSalesforceAgent",
+            agent_name="MockRecordsAgent",
             message="Get account data",
             context=context,
         ):
@@ -313,7 +313,7 @@ class TestSubAgentJSONStreaming:
         master_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         # Verify sub-agent is available as tool
-        assert "MockSalesforceAgent" in master_agent._sub_agents, "Sub-agent not registered"
+        assert "MockRecordsAgent" in master_agent._sub_agents, "Sub-agent not registered"
 
         # Create mock tool call data
         tool_calls = [
@@ -321,7 +321,7 @@ class TestSubAgentJSONStreaming:
                 "id": "test_tool_call_123",
                 "type": "function",
                 "function": {
-                    "name": "MockSalesforceAgent",
+                    "name": "MockRecordsAgent",
                     "arguments": json.dumps({"message": "Get first account"}),
                 },
             }

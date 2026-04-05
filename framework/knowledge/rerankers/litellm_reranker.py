@@ -13,7 +13,9 @@ Replaces the no-op reranker with actual learned reranking.
 
 import litellm
 
+from framework.database.connection import get_current_tenant
 from framework.knowledge.base import Document
+from framework.llm.litellm_service import build_tenant_cache_key
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -89,15 +91,19 @@ class LiteLLMReranker:
             # LiteLLM rerank accepts either strings or dicts with "text" key
             doc_texts = [doc.content for doc in documents]
 
-            # Call LiteLLM rerank
-            response = await litellm.arerank(
-                model=self.model,
-                query=query,
-                documents=doc_texts,
-                top_n=top_n,
-                custom_llm_provider=self.provider,
-                return_documents=self.return_documents,
-            )
+            rerank_kwargs: dict = {
+                "model": self.model,
+                "query": query,
+                "documents": doc_texts,
+                "top_n": top_n,
+                "custom_llm_provider": self.provider,
+                "return_documents": self.return_documents,
+            }
+            cache_key = build_tenant_cache_key(get_current_tenant(), self.model, [query, *doc_texts])
+            if cache_key:
+                rerank_kwargs["preset_cache_key"] = cache_key
+
+            response = await litellm.arerank(**rerank_kwargs)
 
             # Map reranked results back to original documents
             reranked_docs = []

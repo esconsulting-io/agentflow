@@ -860,14 +860,28 @@ class ToolExecutor:
                             cached_meta = None
                             if cached_summary is not None:
                                 cached_meta = {"cached_tool_result": cached_summary}
-                            await ExecutionService.complete_execution_part(
-                                part_id=tool_call_id,
-                                output_data=output_data,
-                                error_info=exec_error,
-                                status=exec_status,
-                                seq=terminal_part_seq,
-                                extra_metadata=cached_meta,
+                            _complete_task = asyncio.create_task(
+                                ExecutionService.complete_execution_part(
+                                    part_id=tool_call_id,
+                                    output_data=output_data,
+                                    error_info=exec_error,
+                                    status=exec_status,
+                                    seq=terminal_part_seq,
+                                    extra_metadata=cached_meta,
+                                )
                             )
+                            _background_tasks.add(_complete_task)
+
+                            def _on_complete_done(t: asyncio.Task) -> None:
+                                _background_tasks.discard(t)
+                                with contextlib.suppress(Exception):
+                                    if not t.cancelled() and t.exception():
+                                        _record_context_error(
+                                            "ExecutionService.complete_execution_part (background)",
+                                            t.exception(),
+                                        )
+
+                            _complete_task.add_done_callback(_on_complete_done)
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
 

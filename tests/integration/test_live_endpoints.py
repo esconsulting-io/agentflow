@@ -565,7 +565,7 @@ class TestNestedToolCalls:
 
         # Check for specific sub-agent tools
         tool_names = {t["name"] for t in tools}
-        expected_subagent_tools = ["MeetingsAgent", "SalesforceAgent"]
+        expected_subagent_tools = ["MeetingsAgent", "RecordsAgent"]
 
         for expected in expected_subagent_tools:
             if expected in agents:  # Only check if the sub-agent exists
@@ -575,7 +575,7 @@ class TestNestedToolCalls:
         """Each sub-agent should have domain-specific tools."""
         subagent_expectations = {
             "MeetingsAgent": ["meeting"],
-            "SalesforceAgent": ["salesforce", "soql", "query"],
+            "RecordsAgent": ["salesforce", "soql", "query"],
             "EmailsAgent": ["email", "inbox", "gmail"],
         }
 

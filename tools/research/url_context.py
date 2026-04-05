@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -69,7 +69,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
 
 
 @tool(
-    agent=[MASTER_AGENT_NAME, "ResearchAgent"],
+    agent=[MAIN_AGENT_NAME, "ResearchAgent"],
     label="Get URL Context",
     tags=["web", "search", "url"],
     group="Web & Search",

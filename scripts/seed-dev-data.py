@@ -20,14 +20,9 @@ from uuid import uuid4
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-# Default agent IDs from migration 002_seed_default_agents
-# These agents are created by the migration, we just reference them here
-DEFAULT_AGENT_IDS = {
-    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
-    "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
-    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
-}
+from scripts.seed_system_agents import AGENT_IDS
+
+DEFAULT_AGENT_IDS = AGENT_IDS
 
 
 async def seed_database():

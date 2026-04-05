@@ -632,7 +632,6 @@ async def test_kbs():
         name="test_semantic_kb",
         description="Semantic search knowledge base",
         source_paths=[semantic_file],
-        search_type="semantic",
         tags=["semantic", "test"],
     )
 
@@ -640,7 +639,6 @@ async def test_kbs():
         name="test_keyword_kb",
         description="Keyword search knowledge base",
         source_paths=[keyword_file],
-        search_type="keyword",
         tags=["keyword", "test"],
     )
 
@@ -648,7 +646,6 @@ async def test_kbs():
         name="test_hybrid_kb",
         description="Hybrid search knowledge base",
         source_paths=[hybrid_file],
-        search_type="hybrid",
         tags=["hybrid", "test"],
     )
 
@@ -786,13 +783,12 @@ async def kb_search(sample_files):
     # Import here to avoid circular imports
     from framework.knowledge.knowledge_base import KnowledgeBase
 
+    import uuid as _uuid
+
     kb = KnowledgeBase(
-        name="test_search_final",
+        name=f"test_search_{_uuid.uuid4().hex[:8]}",
         description="Test search functionality",
         source_paths=sample_files,
-        search_type="semantic",
-        top_k=3,
-        similarity_threshold=0.3,
     )
 
     # Initialize the knowledge base

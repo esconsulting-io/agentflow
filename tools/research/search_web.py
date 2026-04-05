@@ -3,7 +3,7 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -11,7 +11,7 @@ logger = get_logger()
 
 
 @tool(
-    agent=[MASTER_AGENT_NAME, "ResearchAgent", "SubAgent"],
+    agent=[MAIN_AGENT_NAME, "ResearchAgent", "SubAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
