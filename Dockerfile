@@ -90,7 +90,8 @@ ENV LOG_LEVEL=INFO \
     DD_VERSION=unknown \
     DD_RUNTIME_METRICS_ENABLED=true \
     DD_TRACE_ENABLED=false \
-    DD_SITE=datadoghq.com
+    DD_SITE=datadoghq.com \
+    DD_TRACE_OPENAI_AGENTS_ENABLED=false
 
 # Run the application via ddtrace-run for APM instrumentation.
 # ddtrace-run is a no-op when DD_TRACE_ENABLED is not set.
