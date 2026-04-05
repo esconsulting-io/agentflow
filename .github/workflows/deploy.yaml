@@ -263,6 +263,12 @@ jobs:
           jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
           jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
 
+          # Ensure DD_API_KEY is set alongside DATADOG_API_KEY for ddtrace
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          if [ -n "$DATADOG_KEY" ]; then
+            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
+          fi
+
           # Add deployment-specific variables
           echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
           echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
