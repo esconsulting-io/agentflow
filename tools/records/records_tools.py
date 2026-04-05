@@ -552,6 +552,7 @@ def _translate_field_filter(
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
+    object_type: RecordObjectType | None = None,
 ) -> dict[str, Any]:
     if not isinstance(raw_filter, dict):
         raise ToolError(
@@ -567,6 +568,7 @@ def _translate_field_filter(
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
+        object_type=object_type,
     )
     path = _resolve_filter_path(
         resolved_field_name,
@@ -671,6 +673,7 @@ def _resolve_sort_path(
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
+    object_type: RecordObjectType | None = None,
 ) -> str | None:
     if sort_field is None:
         return None
@@ -681,6 +684,7 @@ def _resolve_sort_path(
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
+        object_type=object_type,
     )
 
     if field_kind == "metric":
@@ -754,6 +758,7 @@ async def _build_search_input(
                 field_mappings=field_mappings,
                 object_definition=object_definition,
                 tool_name=tool_name,
+                object_type=object_type,
             )
             for raw_filter in field_filters
         ]
@@ -765,6 +770,7 @@ async def _build_search_input(
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
+        object_type=object_type,
     )
     if resolved_sort_path is not None:
         search_input["sorting"] = {
@@ -1084,29 +1090,57 @@ def _find_builtin_field_or_none(
     return _find_in_list_by_name(object_definition, field_name)
 
 
-def _reverse_lookup_camel_case(field_name: str) -> str | None:
-    """Check if *field_name* matches the camelCase API name in any known field tuple.
+def _reverse_lookup_camel_case(
+    field_name: str,
+    object_type: RecordObjectType | None = None,
+) -> tuple[str, dict[str, Any] | None] | None:
+    """Check if *field_name* matches a camelCase API name in known field tuples.
 
     ``_SEARCH_FIELDS``, ``_COMMON_TAIL``, ``_DETAIL_FIELDS``, and
     ``_COMMON_DETAIL_TAIL`` all store ``(snake_case, camelCase)`` pairs.
     When the LLM passes the camelCase form directly we can resolve it to the
     correct API field name without hitting the metadata endpoint.
+
+    When *object_type* is provided, only fields valid for that type (plus
+    the shared ``_COMMON_*`` tails) are searched, preventing cross-type
+    mismatches (e.g. ``healthFlag`` matching when querying contacts).
+
+    Returns ``(api_field_name, builtin_meta)`` or ``None``.
     """
     lowered = field_name.lower()
-    for tuples in _SEARCH_FIELDS.values():
-        for _snake, camel in tuples:
-            if camel is not None and camel.lower() == lowered:
-                return camel
+
+    # Build a combined list of (camelCase, type_hint) tuples scoped to object_type.
+    _candidates: list[tuple[str, str | None]] = []
+
+    if object_type and object_type in _SEARCH_FIELDS:
+        for _snake, camel in _SEARCH_FIELDS[object_type]:
+            if camel is not None:
+                _candidates.append((camel, "text" if _snake in {"display_name", "name", "email", "title"} else None))
+    else:
+        for tuples in _SEARCH_FIELDS.values():
+            for _snake, camel in tuples:
+                if camel is not None:
+                    _candidates.append((camel, None))
+
     for _snake, camel in _COMMON_TAIL:
-        if camel.lower() == lowered:
-            return camel
-    for tuples in _DETAIL_FIELDS.values():
-        for _snake, camel in tuples:
-            if camel.lower() == lowered:
-                return camel
+        _candidates.append((camel, None))
+
+    if object_type and object_type in _DETAIL_FIELDS:
+        for _snake, camel in _DETAIL_FIELDS[object_type]:
+            _candidates.append((camel, "text" if _snake in {"first_name", "last_name", "email", "title"} else None))
+    else:
+        for tuples in _DETAIL_FIELDS.values():
+            for _snake, camel in tuples:
+                _candidates.append((camel, None))
+
     for _snake, camel in _COMMON_DETAIL_TAIL:
+        _candidates.append((camel, None))
+
+    for camel, type_hint in _candidates:
         if camel.lower() == lowered:
-            return camel
+            builtin_meta = {"name": camel, "type": type_hint} if type_hint else None
+            return camel, builtin_meta
+
     return None
 
 
@@ -1117,6 +1151,7 @@ def _resolve_search_field(
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
+    object_type: RecordObjectType | None = None,
 ) -> tuple[str, FieldKind, dict[str, Any] | None]:
     normalized_field_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
     explicit_kind = _normalize_optional_field_kind(field_kind, tool_name=tool_name)
@@ -1156,14 +1191,16 @@ def _resolve_search_field(
 
     # Reverse lookup: the LLM often passes camelCase API field names (e.g. "accountId")
     # instead of snake_case names (e.g. "account_id"). Check known field tuples.
-    reverse_hit = _reverse_lookup_camel_case(normalized_field_name)
+    reverse_hit = _reverse_lookup_camel_case(normalized_field_name, object_type=object_type)
     if reverse_hit is not None:
+        api_name, builtin_meta = reverse_hit
         logger.debug(
-            "Reverse camelCase lookup matched '%s' -> API field '%s'",
+            "Reverse camelCase lookup matched '%s' -> API field '%s' (object_type=%s)",
             normalized_field_name,
-            reverse_hit,
+            api_name,
+            object_type,
         )
-        return reverse_hit, "builtin", None
+        return api_name, "builtin", builtin_meta
 
     raise ToolError(
         f"No API field metadata found for `{normalized_field_name}`. "
