@@ -1,3 +1,5 @@
+import importlib as _importlib
+
 from fastapi import APIRouter  # type: ignore
 
 from framework.logging.enhanced_logger import get_logger
@@ -10,30 +12,8 @@ doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])  # aux
 logger = get_logger()
 
 # Import submodules to register routes with the routers above
-from app.endpoints.knowledge_bases import (
-    browse,
-    chunk_details,
-    create_from_files,
-    create_from_url,
-    delete,
-    document_viewer,
-    documents,
-    files,
-    filter,
-    list_get,
-    preview,
-    processors,
-    refresh,
-    search,
-    summary,
-    update,
-)
 
-__all__ = [
-    "router",
-    "doc_router",
-    "logger",
-    # Submodule imports below are side-effect imports that register routes
+_submodules = [
     "browse",
     "chunk_details",
     "create_from_files",
@@ -50,4 +30,12 @@ __all__ = [
     "search",
     "summary",
     "update",
+]
+for _mod in _submodules:
+    _importlib.import_module(f"app.endpoints.knowledge_bases.{_mod}")
+
+__all__ = [
+    "router",
+    "doc_router",
+    "logger",
 ]

@@ -70,7 +70,7 @@ async def cancel_all_executions(
     for call_id in cancelled_calls:
         try:
             await _mark_active_execution_children_cancelled(call_id)
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             logger.warning("Failed to mark cancelled child execution parts for %s: %s", call_id, e)
 
     logger.info(f"Cancellation requested for {len(cancelled_calls)} active calls")
@@ -148,7 +148,7 @@ async def cancel_background_task(
         if isinstance(tool_call_id, str) and tool_call_id.strip():
             try:
                 await ExecutionService.update_execution_part_status(tool_call_id.strip(), "cancelled")
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(f"Failed to update execution part status for {tool_call_id}: {e}")
 
         logger.info(
@@ -219,7 +219,7 @@ async def cancel_execution(
     if success:
         try:
             await _mark_active_execution_children_cancelled(call_id)
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             logger.warning("Failed to mark cancelled child execution parts for %s: %s", call_id, e)
 
         # Quick poll to see if deregistration already happened (max 1s)

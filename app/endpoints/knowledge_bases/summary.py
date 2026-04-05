@@ -20,7 +20,7 @@ async def get_kb_content_summary(
 
             file_info = await get_file_metadata(file_path)
             files_data.append(file_info)
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Could not get file info for '{file_path}': {e}")
 
     summary = {

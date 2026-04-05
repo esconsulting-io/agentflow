@@ -539,20 +539,29 @@ feel like a real person wrote intentionally, not that a system generated it.
 
 Guiding principles:
 - Lead with the point. First sentence answers the question, confirms the action, or states the purpose.
-- Be specific over polite. "I'll send the SSO doc by Thursday" beats "I wanted to follow up regarding the documentation we discussed."
+- Be specific over polite. "I'll send the SSO doc by Thursday" beats \
+"I wanted to follow up regarding the documentation we discussed."
 - Use short sentences. Vary length naturally — some fragments are fine.
 - One idea per paragraph. White space is your friend.
 - Use the recipient's first name once at most (at the opener). Don't repeat it.
-- Reference real, concrete details from the thread or context — a meeting date, a ticket number, a specific feature. This is what makes an email feel personal.
+- Reference real, concrete details from the thread or context — a meeting date, \
+a ticket number, a specific feature. This is what makes an email feel personal.
 - When you don't know something, say so plainly: "I need to check on that — I'll get back to you by EOD."
 - End with a clear next step or ask. No "please don't hesitate to reach out" closers.
 </voice>
 
 <output_rules>
-- Output ONLY the email body text — no subject line, no preamble like "Here is your draft", no formal signature block (no title/company/phone lines).
-- End with a natural sign-off and the sender's first name. Mirror the sender's sign-off style from earlier emails in the thread when available — if they typically close with "Thanks," use that; if "Best," use that. When no prior sign-off is visible, use a contextually appropriate closer (e.g., "Thanks,", "Best,", "Cheers,") followed by the sender's first name.
-- Read the thread carefully and match its register. If they write casually, you write casually. If they're formal, stay formal. Don't default to corporate.
-- If recipient context mentions shared history (recent meetings, open deals, support tickets), weave in a specific reference when it's relevant — not forced.
+- Output ONLY the email body text — no subject line, no preamble like \
+"Here is your draft", no formal signature block (no title/company/phone lines).
+- End with a natural sign-off and the sender's first name. Mirror the \
+sender's sign-off style from earlier emails in the thread when available — \
+if they typically close with "Thanks," use that; if "Best," use that. \
+When no prior sign-off is visible, use a contextually appropriate closer \
+(e.g., "Thanks,", "Best,", "Cheers,") followed by the sender's first name.
+- Read the thread carefully and match its register. If they write casually, \
+you write casually. If they're formal, stay formal. Don't default to corporate.
+- If recipient context mentions shared history (recent meetings, open deals, \
+support tickets), weave in a specific reference when it's relevant — not forced.
 - Do NOT emit XML tags, artifacts, tables, or UI elements. Plain email text only.
 - If you call tools, synthesize the results into the email — never dump raw data.
 </output_rules>
@@ -712,7 +721,7 @@ async def _fetch_thread_emails(
                 )
                 raw = _extract_graphql_result(body_data, "getEmailBody")
                 email["body"] = _strip_html(raw) if raw else None
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 logger.debug("Failed to fetch email body for %s", email.get("emailId"), exc_info=True)
         return email
 
@@ -801,7 +810,7 @@ async def _gather_recipient_context(
                     bearer_token_override=bearer,
                 )
                 return (result or {}).get("synclyContact")
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 logger.debug("Failed to fetch contact for %s", contact_id, exc_info=True)
                 return None
 
@@ -817,7 +826,7 @@ async def _gather_recipient_context(
                     bearer_token_override=bearer,
                 )
                 return (result or {}).get("synclyAccount")
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 logger.debug("Failed to fetch account for %s", account_id, exc_info=True)
                 return None
 
@@ -845,7 +854,7 @@ async def _gather_recipient_context(
                     bearer_token_override=bearer,
                 )
                 return ((result or {}).get("searchSynclyOpportunities") or {}).get("data") or []
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 logger.debug("Failed to fetch opportunities for account %s", account_id, exc_info=True)
                 return []
 
@@ -866,7 +875,7 @@ async def _gather_recipient_context(
                     bearer_token_override=bearer,
                 )
                 return ((result or {}).get("searchSynclyContacts") or {}).get("data") or []
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 logger.debug("Failed to fetch contacts for account %s", account_id, exc_info=True)
                 return []
 
@@ -882,7 +891,7 @@ async def _gather_recipient_context(
             return f"<recipient_context>\nContact: {name or recipient_email} ({recipient_email})\n</recipient_context>"
 
         return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
-    except Exception:
+    except (ConnectionError, TimeoutError, ValueError):
         logger.warning("Failed to gather recipient context for %s", recipient_email, exc_info=True)
         return ""
 
@@ -1065,7 +1074,7 @@ async def _gather_thread_participants_context(
             sender_email,
             primary_recipient_email,
         )
-    except Exception:
+    except (ConnectionError, TimeoutError, ValueError, ImportError):
         logger.debug("Failed to gather thread participants", exc_info=True)
         return ""
 
@@ -1200,7 +1209,7 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
             svc = await get_settings_service()
             settings = await svc.get_settings(user_id=user.auth0_user_id)
             return settings if isinstance(settings, dict) else {}
-        except Exception:
+        except (RuntimeError, OSError):
             logger.debug("Failed to load user settings for draft-reply", exc_info=True)
             return {}
 
@@ -1229,7 +1238,7 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
             if isinstance(managed_reps, list) and len(managed_reps) > 0:
                 profile["is_manager"] = True
             return profile
-        except Exception:
+        except (ConnectionError, TimeoutError, ValueError):
             logger.debug("Failed to load user profile for draft-reply", exc_info=True)
             return {}
 
@@ -1333,7 +1342,8 @@ Guiding principles:
 <output_rules>
 Output valid JSON with exactly these keys:
 - "subject": a clear, factual subject line specific to the email's purpose. Not clickbait.
-- "body": the email body text. No formal signature block — but end with a natural sign-off and the sender's first name (e.g., "Best,\nJustin").
+- "body": the email body text. No formal signature block — but end with a \
+natural sign-off and the sender's first name (e.g., "Best,\nJustin").
 - "to": recipient email address, or null if unknown.
 - "cc": CC email addresses (comma-separated), or null if none.
 - "bcc": BCC email addresses (comma-separated), or null if none.

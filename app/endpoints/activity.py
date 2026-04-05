@@ -253,7 +253,7 @@ async def _fetch_meeting_attendees_with_fallback(
             meeting_uuids=meeting_uuids,
             bearer_token=bearer_token,
         )
-    except Exception as exc:
+    except (ConnectionError, TimeoutError, ValueError) as exc:
         logger.warning("Batch meeting attendee lookup failed, falling back to per-meeting queries: %s", exc)
 
     fallback_results = await asyncio.gather(

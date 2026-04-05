@@ -37,7 +37,7 @@ async def get_chunk_details(
                 "status": "not_found",
                 "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'",
             }
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning(f"Error searching for chunk '{chunk_id}': {e}")
         chunk_details = {
             "chunk_id": chunk_id,

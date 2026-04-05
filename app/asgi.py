@@ -210,7 +210,7 @@ async def readiness_check():
 
     try:
         db_ok = await health_check_database()
-    except Exception:
+    except (RuntimeError, OSError):
         db_ok = False
 
     if db_ok:

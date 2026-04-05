@@ -88,9 +88,9 @@ class BaseAgentRequest(BaseModel):
     knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
 
     # Unified context references (CRM records, Slack channels/users, future sources)
-    context_refs: list[dict[str, str]] | None = (
-        None  # [{"system": "crm", "type": "account", "id": "001xxx"}, {"system": "slack", "type": "public_channel", "id": "C0123..."}]
-    )
+    # Example: [{"system": "crm", "type": "account", "id": "001xxx"},
+    #           {"system": "slack", "type": "public_channel", "id": "C0123..."}]
+    context_refs: list[dict[str, str]] | None = None
 
     # Execution control
     stream: bool = True

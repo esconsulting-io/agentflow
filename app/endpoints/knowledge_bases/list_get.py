@@ -26,7 +26,7 @@ async def _load_agents_for_kb_usage() -> list:
     try:
         registry = get_agent_registry()
         return await registry.list_active_agents()
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning(f"Could not load agents for KB usage lookup: {e}")
         return []
 
@@ -55,7 +55,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
             if not kb._initialized:
                 try:
                     await kb.initialize()
-                except Exception as e:
+                except (RuntimeError, OSError) as e:
                     logger.debug(f"Could not initialize KB '{kb.name}': {e}")
             return kb
 
@@ -85,7 +85,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                     file_count = len(documents)
                 else:
                     file_count = len(kb.source_paths)
-            except Exception:
+            except (RuntimeError, OSError):
                 stats_errors += 1
                 file_count = len(kb.source_paths)
 
@@ -137,7 +137,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
         if not kb._initialized:
             try:
                 await kb.initialize()
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(f"Could not initialize KB '{kb.name}': {e}")
 
         kb_stats = await kb.get_stats()
@@ -168,7 +168,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
                     )
                     # Estimate size from chunk count
                     total_size += doc.get("chunk_count", 0) * 500  # Rough estimate
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
         else:
             # Fallback to source_paths for non-PGVector KBs

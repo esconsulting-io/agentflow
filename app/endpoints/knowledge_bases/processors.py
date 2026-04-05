@@ -117,7 +117,7 @@ def apply_adaptive_chunking_defaults(
                 ext = Path(p).suffix.lower().lstrip(".")
                 if ext:
                     ext_counts[ext] = ext_counts.get(ext, 0) + 1
-            except Exception:
+            except (ValueError, OSError):
                 pass
 
         # Find predominant extension
@@ -263,7 +263,7 @@ async def process_and_index_kb(
             )
             s3_keys.append(s3_key)
             logger.info(f"Uploaded {Path(file_path).name} → {s3_key}")
-        except Exception as e:
+        except OSError as e:
             logger.error(f"Failed to upload {file_path} to S3: {e}")
 
     # Save KB metadata to database
@@ -436,7 +436,7 @@ async def generate_kb_description_if_missing(
                 logger.info(f"Auto-generated KB description: {generated[:100]}...")
                 return generated
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError) as e:
         logger.warning(f"Failed to auto-generate KB description: {e}")
 
     return description or ""
@@ -452,7 +452,7 @@ async def register_kb_in_registry(kb: KnowledgeBase) -> None:
     try:
         await KnowledgeBase.register(kb, auto_initialize=False)
         logger.info(f"Registered KB '{kb.name}' (ID: {kb.id}) in registry")
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning(f"Failed to register KB in registry: {e}")
 
 

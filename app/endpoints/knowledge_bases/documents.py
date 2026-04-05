@@ -83,7 +83,7 @@ async def delete_kb_document(
             s3_service = get_s3_service(current_user.tenant_name)
             s3_deleted = await s3_service.delete_file(s3_key)
             logger.info(f"Deleted S3 file: {s3_key}")
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Failed to delete S3 file {s3_key}: {e}")
 
     return {

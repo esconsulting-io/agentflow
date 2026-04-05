@@ -171,14 +171,14 @@ async def get_system_info():
                 agent_dict["id"] = cfg.agent_id
                 agent_dict["status"] = "active"
                 agents_info.append(agent_dict)
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(f"Error getting info for agent {cfg.agent_id}: {e}")
         try:
             from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
             kbs = await list_kbs_from_database()
             kb_count = len(kbs)
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             logger.warning(f"Error getting KB count: {e}")
             kb_count = 0
         return {
@@ -240,7 +240,7 @@ async def health_check():
             }
             if not db_healthy:
                 health_status["status"] = "unhealthy"
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             health_status["checks"]["database"] = {"status": "error", "error": str(e)}
             health_status["status"] = "degraded"
 
@@ -258,7 +258,7 @@ async def health_check():
                     "status": "healthy",
                     "message": "Registry available (not yet initialized for this tenant)",
                 }
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             health_status["checks"]["agent_registry"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "unhealthy"
 
@@ -271,7 +271,7 @@ async def health_check():
                 "status": "healthy",
                 "kb_count": len(kbs),
             }
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             health_status["checks"]["knowledge_bases"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "degraded"
 
@@ -290,7 +290,7 @@ async def health_check():
                     "error": "Main agent not found",
                 }
                 health_status["status"] = "unhealthy"
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             health_status["checks"]["main_agent"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "unhealthy"
 

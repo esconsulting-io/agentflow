@@ -59,7 +59,7 @@ async def _write_action_context_if_transitioned(
                     timestamp=str(timestamp) if timestamp else None,
                     summary=summary,
                 )
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(
                     "Failed to write action context for %s:%s action=%s: %s",
                     artifact.artifact_type,
@@ -478,7 +478,8 @@ async def update_artifact_state(
 
     Example state updates:
     - Email sent: {"sent": true, "sent_at": "2026-01-24T10:30:00Z"}
-    - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
+    - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z",
+      "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
     artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
@@ -526,7 +527,7 @@ async def update_artifact_content(
             content=content_dict,
             state=state_dict,
         )
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
 
     return _artifact_to_response(updated)
@@ -633,7 +634,7 @@ async def create_task_from_artifact(
                             "create_failed_at": datetime.now(timezone.utc).isoformat(),
                         },
                     )
-                except Exception:
+                except (RuntimeError, OSError):
                     logger.warning(
                         "Failed to clear creating state for artifact_id=%s",
                         artifact_id,

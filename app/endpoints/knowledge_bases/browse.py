@@ -75,7 +75,7 @@ async def browse_kb_content(
                     start_idx = (page - 1) * page_size
                     end_idx = start_idx + page_size
                     documents = items[start_idx:end_idx]
-                except Exception as e:
+                except (RuntimeError, OSError) as e:
                     logger.error(f"Error querying Chroma for KB '{id}': {e}", exc_info=True)
                     documents = []
                     total_count = 0
@@ -123,7 +123,7 @@ async def browse_kb_content(
                             if isinstance(metadata, str):
                                 try:
                                     metadata = json.loads(metadata)
-                                except Exception:
+                                except (json.JSONDecodeError, KeyError):
                                     metadata = {}
                             documents.append(
                                 KBDocument(
@@ -132,7 +132,7 @@ async def browse_kb_content(
                                     metadata=metadata,
                                 )
                             )
-                except Exception as e:
+                except (RuntimeError, OSError) as e:
                     logger.error(f"Error querying PGVector for KB '{id}': {e}", exc_info=True)
                     documents = []
                     total_count = 0
@@ -220,7 +220,7 @@ async def browse_kb_content(
                     "has_previous": page > 1,
                     "filter": {"source_file": source_file},
                 }
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
             content_result = {
                 "chunks": [],

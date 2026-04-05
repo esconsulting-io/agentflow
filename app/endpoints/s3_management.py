@@ -72,7 +72,7 @@ async def get_s3_status(current_user: Auth0User = Depends(get_current_user)):
             "region": s3_service.aws_region,
         }
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, OSError) as e:
         logger.error(f"S3 status check failed for tenant {current_user.tenant_name}: {e}")
         return {
             "s3_available": False,
@@ -314,7 +314,7 @@ async def cleanup_temp_files(
                 try:
                     await s3_service.delete_file(file_info["key"])
                     deleted_files.append(file_info["key"])
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Failed to delete temp file {file_info['key']}: {e}")
 
         logger.info(f"Cleaned up {len(deleted_files)} temp files older than {older_than_hours} hours")
