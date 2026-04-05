@@ -9,29 +9,20 @@ These tests MUST FAIL if the code is broken. They test real functionality,
 not just that requests don't crash.
 """
 
-import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
-
-# Mark all tests in this module
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
-
-# Load environment variables for any real API testing
 from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add agentflow root to path
-current_dir = Path(__file__).parent
-agentflow_root = current_dir.parent.parent
-sys.path.append(str(agentflow_root))
-
-from typing import Any
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
+
+load_dotenv()
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 
 class TestKnowledgeBaseSearchIntegration:
@@ -40,7 +31,7 @@ class TestKnowledgeBaseSearchIntegration:
     def validate_search_result_accuracy(
         self,
         results: list,
-        query: str,
+        _query: str,
         relevant_keywords: list[str],
         irrelevant_keywords: list[str] = None,
     ) -> dict[str, Any]:

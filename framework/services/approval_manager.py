@@ -313,7 +313,7 @@ class ApprovalManager:
                 request.timeout_seconds + 60,
                 request.model_dump_json(),
             )
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to persist approval request %s to Redis: %s", request.id, e)
 
     async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
@@ -357,12 +357,12 @@ class ApprovalManager:
         """Persist approval artifact and Redis state without blocking the caller."""
         try:
             await self._ensure_persisted_request(request)
-        except Exception:
+        except (ConnectionError, TimeoutError, ValueError):
             logger.warning("Failed to persist approval artifact for %s", request.id, exc_info=True)
         try:
             if self.redis:
                 await self._store_request_in_redis(request)
-        except Exception:
+        except (ConnectionError, TimeoutError, ValueError):
             logger.warning("Failed to store approval in Redis for %s", request.id, exc_info=True)
 
     async def _ensure_persisted_request(self, request: ApprovalRequest):
@@ -436,7 +436,7 @@ class ApprovalManager:
         if self.redis:
             try:
                 await self.redis.delete(f"approval:request:{request_id}")
-            except Exception as e:
+            except (ConnectionError, TimeoutError, ValueError) as e:
                 logger.warning("Failed to delete approval request %s from Redis: %s", request_id, e)
 
 

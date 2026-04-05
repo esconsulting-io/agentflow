@@ -23,6 +23,13 @@ from datetime import datetime, timezone
 
 import pytest
 
+from framework.services import ServiceRegistry
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_llm_data_factory import (
+    LLMResponseValidator,
+    RealLLMTestDataFactory,
+)
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.real_api,
@@ -30,13 +37,6 @@ pytestmark = [
     pytest.mark.critical,
     pytest.mark.llm_integration,
 ]
-
-from framework.services import ServiceRegistry
-from tests.utils.mock_services import MockLLMService
-from tests.utils.real_llm_data_factory import (
-    LLMResponseValidator,
-    RealLLMTestDataFactory,
-)
 
 
 class TestRealLLMServiceIntegration:
@@ -212,7 +212,7 @@ class TestRealLLMServiceIntegration:
                         if chunk_count > 200:
                             break
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             pytest.fail(f"Real streaming failed: {e}")
 
         duration = time.time() - start_time
@@ -227,7 +227,8 @@ class TestRealLLMServiceIntegration:
         streaming_validation = LLMResponseValidator.validate_streaming_coherence(chunks, test_metadata)
 
         print(
-            f"      • Progression found: {streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
+            "      • Progression found: "
+            f"{streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
         )
         print(f"      • Coherence: {'✅ VALID' if streaming_validation['valid'] else '❌ INVALID'}")
 
@@ -312,7 +313,8 @@ class TestRealLLMServiceIntegration:
                 real_llm_environment["total_cost"] += calculated_cost
 
                 print(
-                    f"      📊 Tokens: {usage_data['total_tokens']} (prompt: {usage_data['prompt_tokens']}, completion: {usage_data['completion_tokens']})"
+                    f"      📊 Tokens: {usage_data['total_tokens']} "
+                    f"(prompt: {usage_data['prompt_tokens']}, completion: {usage_data['completion_tokens']})"
                 )
                 print(f"      📊 Calculated cost: ${calculated_cost:.6f}")
 
@@ -322,7 +324,8 @@ class TestRealLLMServiceIntegration:
                 )
                 if token_variance > 0.6:  # Allow 60% variance due to tokenization differences
                     print(
-                        f"      ⚠️ Token count variance: expected ~{expected_prompt_tokens}, got {usage_data['prompt_tokens']}"
+                        f"      ⚠️ Token count variance: expected ~{expected_prompt_tokens}, "
+                        f"got {usage_data['prompt_tokens']}"
                     )
 
                 # REAL VALIDATION: Cost reasonableness
@@ -445,7 +448,7 @@ class TestRealLLMServiceIntegration:
 
         print("   ✅ End-to-end LLM workflow validation PASSED")
 
-    async def test_llm_error_resilience_and_recovery(self, real_llm_environment):
+    async def test_llm_error_resilience_and_recovery(self, _real_llm_environment):
         """
         Test LLM service error handling and recovery mechanisms.
 
@@ -484,13 +487,13 @@ class TestRealLLMServiceIntegration:
             print(f"   🧪 Testing {scenario['name']}...")
 
             try:
-                response = await llm_service.create_chat_completion(**scenario["request"])
+                await llm_service.create_chat_completion(**scenario["request"])
 
                 # If it succeeds unexpectedly, that's actually good resilience
                 print(f"      ✅ Service handled {scenario['name']} gracefully")
                 error_results.append({"scenario": scenario["name"], "handled": True, "error": None})
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 # Error is expected - validate it's handled appropriately
                 error_msg = str(e)
 

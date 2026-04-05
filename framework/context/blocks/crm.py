@@ -17,7 +17,7 @@ from tools.internal.graphql_helper import execute_graphql
 def _safe_str(value: Any) -> str:
     try:
         return "" if value is None else str(value)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return ""
 
 

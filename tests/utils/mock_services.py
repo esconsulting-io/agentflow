@@ -124,7 +124,7 @@ class MockLLMService:
                             arguments[param_name] = {}
                         else:
                             arguments[param_name] = f"test_{param_name}"
-            except Exception:
+            except (ConnectionError, TimeoutError):
                 # Fallback to original arguments if schema parsing fails
                 pass
 
@@ -149,7 +149,8 @@ class MockLLMService:
                 # Return definitive completion responses after tool calls
                 if "simple_calculator" in tool_name or "math" in tool_name:
                     return (
-                        f"Perfect! I've calculated the result: {tool_content}. The calculation is complete and I have provided the final answer.",
+                        f"Perfect! I've calculated the result: {tool_content}. "
+                        "The calculation is complete and I have provided the final answer.",
                         None,
                     )
                 elif "weather" in tool_name:
@@ -159,7 +160,8 @@ class MockLLMService:
                     )
                 elif "MathHelper" in tool_name:
                     return (
-                        f"The math helper has completed the task: {tool_content}. The mathematical analysis is finished.",
+                        f"The math helper has completed the task: {tool_content}. "
+                        "The mathematical analysis is finished.",
                         None,
                     )
                 elif "DataAnalyzer" in tool_name:
@@ -169,7 +171,8 @@ class MockLLMService:
                     )
                 else:
                     return (
-                        f"I've successfully executed the {tool_name} tool. Result: {tool_content}. The task is complete.",
+                        f"I've successfully executed the {tool_name} tool. "
+                        f"Result: {tool_content}. The task is complete.",
                         None,
                     )
 
@@ -232,9 +235,9 @@ class MockLLMService:
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
-        reasoning_effort: str | None = None,
-        tenant_id: str | None = None,
-        response_metadata: dict[str, Any] | None = None,
+        _reasoning_effort: str | None = None,
+        _tenant_id: str | None = None,
+        _response_metadata: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Mock create_response -- delegates to create_chat_completion."""
@@ -266,8 +269,8 @@ class MockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
         context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a mock completion response - matches real service interface exactly."""
         # Record the call
@@ -329,14 +332,14 @@ class MockLLMService:
     async def create_stream(
         self,
         messages: list[dict],
-        model: str,
-        temperature: float,
+        _model: str,
+        _temperature: float,
         tools: list[dict] | None = None,
-        tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
-        context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _tool_choice: str = "auto",
+        _response_format: dict[str, str] | None = None,
+        _context: Any | None = None,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a streaming mock response."""
         # Get the response content and tool calls

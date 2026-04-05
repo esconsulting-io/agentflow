@@ -119,7 +119,7 @@ def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
 
         # Fallback to string form
         return str(annotation)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return None
 
 
@@ -149,7 +149,7 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
 
         return param_descriptions
 
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.debug(f"Failed to parse docstring with docstring_parser: {e}")
         # Fallback to basic parsing if library fails
         return _fallback_param_extraction(docstring)
@@ -391,7 +391,7 @@ def tool(
                     func_description = parsed.long_description.split("\n")[0].strip()
                 else:
                     func_description = docstring.split("\n")[0].strip()
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 func_description = docstring.split("\n")[0].strip()
         else:
             func_description = f"Tool: {func_name}"
@@ -400,7 +400,7 @@ def tool(
         try:
             parsed_for_returns = docstring_parser.parse(docstring) if docstring else None
             has_returns_in_doc = bool(getattr(parsed_for_returns, "returns", None))
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             # Fallback: basic substring check
             has_returns_in_doc = "Returns:" in docstring
 
@@ -410,10 +410,10 @@ def tool(
             try:
                 hints = get_type_hints(func)
                 return_annotation = hints.get("return", inspect.signature(func).return_annotation)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 try:
                     return_annotation = inspect.signature(func).return_annotation
-                except Exception:
+                except (ValueError, TypeError, RuntimeError):
                     return_annotation = None
 
             return_type_str = _map_return_annotation_to_openai_type(return_annotation)
@@ -452,7 +452,7 @@ def tool(
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
             # Keep global target-agent mapping in sync for re-decorated tools.
@@ -482,7 +482,8 @@ def tool(
             tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
 
             logger.debug(
-                f"Created and registered new tool '{func_name}' (ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
+                f"Created and registered new tool '{func_name}' "
+                f"(ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
             )
 
         if cache_ref and summarizer is not None:
@@ -574,6 +575,7 @@ def _register_cache_ref_artifact(
             display_mode="panel",
         )
         from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+
         invalidate_artifact_type_caches()
 
 

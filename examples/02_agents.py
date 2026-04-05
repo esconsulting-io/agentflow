@@ -42,9 +42,7 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
 
     async def _resolve_agent_id(name: str) -> str:
@@ -186,4 +184,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

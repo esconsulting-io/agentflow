@@ -7,6 +7,7 @@ and validates metadata filtering on enriched fields.
 This is a REAL integration test - no mocks, actual files, actual LLM calls.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -261,7 +262,8 @@ class TestKBBatchEnrichmentEndToEnd:
             assert "error" in support_content or "broken" in support_content or "frustrat" in support_content
             print("   ✓ Verified Support document contains relevant keywords")
             print(
-                f"   ✓ Document metadata: category={support_results[0].metadata.get('category')}, urgency={support_results[0].metadata.get('urgency')}"
+                f"   ✓ Document metadata: category={support_results[0].metadata.get('category')}, "
+                f"urgency={support_results[0].metadata.get('urgency')}"
             )
 
             # Test 2: Filter by urgency = "Critical" or "High" (list = IN operator)
@@ -298,7 +300,8 @@ class TestKBBatchEnrichmentEndToEnd:
 
             # Test 5: Combined filters using $and - Support AND High/Critical urgency
             print(
-                "\n   Test 6.5: KB Search with combined filter: $and [category='Support', urgency IN ['Critical','High']]"
+                "\n   Test 6.5: KB Search with combined filter: "
+                "$and [category='Support', urgency IN ['Critical','High']]"
             )
             urgent_support = await kb.search(
                 query="help support",
@@ -389,15 +392,11 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             # Cleanup
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
 
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_complete_enrichment_workflow_with_pgvector(self):
         """
@@ -485,7 +484,8 @@ class TestKBBatchEnrichmentEndToEnd:
             print(f"   Total documents in PGVector: {len(all_docs)}")
             for i, doc in enumerate(all_docs[:4]):
                 print(
-                    f"   Doc {i + 1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}, sentiment={doc.metadata.get('sentiment')}"
+                    f"   Doc {i + 1}: category={doc.metadata.get('category')}, "
+                    f"urgency={doc.metadata.get('urgency')}, sentiment={doc.metadata.get('sentiment')}"
                 )
 
             # Test 1: Simple filter
@@ -575,7 +575,8 @@ class TestKBBatchEnrichmentEndToEnd:
             print(f"   Found {len(combined_results)} results")
             for i, doc in enumerate(combined_results):
                 print(
-                    f"     Result {i + 1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}"
+                    f"     Result {i + 1}: category={doc.metadata.get('category')}, "
+                    f"urgency={doc.metadata.get('urgency')}"
                 )
 
             # Should find exactly 1: the urgent support ticket
@@ -604,15 +605,11 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             # Cleanup
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
 
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_metadata_only_filtering_without_search(self):
         """
@@ -737,14 +734,10 @@ class TestKBBatchEnrichmentEndToEnd:
             print("=" * 60 + "\n")
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_batch_enrichment_performance(self):
         """Test that batch enrichment is faster than sequential enrichment."""
@@ -808,11 +801,7 @@ class TestKBBatchEnrichmentEndToEnd:
             assert batch_time < 10, f"Batch enrichment should be fast, took {batch_time:.2f}s"
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass

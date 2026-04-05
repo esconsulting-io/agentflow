@@ -150,7 +150,7 @@ class TestInitialSeqPropagation:
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
 
-            async def _do(self, input, context, **kwargs):
+            async def _do(self, _input, context, **_kwargs):
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
                 yield Event.delta(
                     call_id=context.call_id,
@@ -197,7 +197,7 @@ class TestInitialSeqPropagation:
             captured_initial_seq: int | None = None
             captured_kwargs: dict[str, object] = {}
 
-            async def _do(self, input, context, **kwargs):
+            async def _do(self, _input, context, **kwargs):
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
                 SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
@@ -288,7 +288,7 @@ class TestInitialSeqPropagation:
         """ToolExecutor non-blocking path must persist the worker dispatch payload."""
 
         class NoopSub(SubAgent):
-            async def _do(self, input, context, **kwargs):
+            async def _do(self, _input, context, **_kwargs):
                 yield Event.delta(
                     call_id=context.call_id,
                     content="ok",
@@ -393,7 +393,7 @@ class TestInitialSeqPropagation:
             captured_initial_seq: int | None = None
             captured_kwargs: dict[str, object] = {}
 
-            async def _do(self, input, context, **kwargs):
+            async def _do(self, _input, context, **kwargs):
                 SeqCapturingBatchSub.captured_initial_seq = context.initial_seq
                 SeqCapturingBatchSub.captured_kwargs = kwargs
                 yield Event.delta(

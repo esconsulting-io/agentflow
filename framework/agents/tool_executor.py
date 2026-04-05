@@ -475,7 +475,7 @@ class ToolExecutor:
 
                             _task.add_done_callback(_on_done)
                             _start_part_coro = None  # already scheduled
-                    except Exception as e:
+                    except (ValueError, TypeError, RuntimeError) as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
                         _start_part_coro = None
 
@@ -557,7 +557,7 @@ class ToolExecutor:
                                         else "ExecutionService.record_delegated_query"
                                     )
                                     _record_context_error(label, res)
-                        except Exception as e:
+                        except (ValueError, TypeError, RuntimeError) as e:
                             _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
@@ -695,7 +695,7 @@ class ToolExecutor:
                                         },
                                         part_id=f"fg_interaction_{ie.call_id}_{ie.seq}",
                                     )
-                                except Exception:
+                                except (ValueError, TypeError, RuntimeError):
                                     logger.warning("Failed to persist foreground interaction event", exc_info=True)
 
                             _task = asyncio.create_task(_persist_interaction())
@@ -749,7 +749,7 @@ class ToolExecutor:
                     "cached_summary": cached_summary,
                 }
 
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 safe_call_id = tool_call_id or context.call_id
                 safe_tool_name = tool_name or "<unknown>"
 
@@ -882,7 +882,7 @@ class ToolExecutor:
                                         )
 
                             _complete_task.add_done_callback(_on_complete_done)
-                    except Exception as e:
+                    except (ValueError, TypeError, RuntimeError) as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
 
                 completed_count += 1
@@ -935,7 +935,7 @@ class ToolExecutor:
             try:
                 _te_dispatch_span.set_tag("tools.completed", completed_count)
                 _te_dispatch_cm.__exit__(None, None, None)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
 
         # Update conversation history with tool results

@@ -1,24 +1,21 @@
-#!/usr/bin/env python3
-"""
-Test Data Factory Self-Validation
-
-This tests that our RealTestDataFactory actually creates REAL, meaningful test data
-and validates that we're following our own guidelines.
-
-This is a meta-test that ensures we're not creating more useless tests.
-"""
-
 import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.utils.real_data_factory import RealTestDataFactory, TestDataValidator
+
+#!/usr/bin/env python3
+"""
+Test Data Factory Self-Validation
+This tests that our RealTestDataFactory actually creates REAL, meaningful test data
+and validates that we're following our own guidelines.
+This is a meta-test that ensures we're not creating more useless tests.
+"""
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.fast,
 ]
-
-from tests.utils.real_data_factory import RealTestDataFactory, TestDataValidator
 
 
 class TestRealDataFactoryValidation:

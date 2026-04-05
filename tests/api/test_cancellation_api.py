@@ -30,6 +30,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
 import requests
 
 # Mark all tests in this module
@@ -272,7 +273,11 @@ class CancellationAPITests:
 
     def start_long_running_agent_task(
         self,
-        message: str = "Please calculate 10 + 20, then calculate 15 * 3, then calculate 100 / 4, then tell me a detailed story about each calculation",
+        message: str = (
+            "Please calculate 10 + 20, then calculate 15 * 3, "
+            "then calculate 100 / 4, then tell me a detailed "
+            "story about each calculation"
+        ),
     ) -> threading.Thread:
         """Start a long-running agent task in a background thread."""
 
@@ -299,7 +304,7 @@ class CancellationAPITests:
                     if chunk:
                         time.sleep(0.2)  # Slow down processing to keep task active longer
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 print(f"Background agent task completed/cancelled: {e}")
 
         thread = threading.Thread(target=run_agent)
@@ -331,7 +336,7 @@ class CancellationAPITests:
 
                 return ExecutionType.TOOL
 
-            async def _do(self, input, context):
+            async def _do(self, _input, context):
                 # Simulate a long-running operation with many events
                 for i in range(20):  # More events to ensure we can catch it
                     yield Event.delta(call_id=context.call_id, content=f"Processing step {i}...")
@@ -349,7 +354,7 @@ class CancellationAPITests:
                         events.append(event)
                         if len(events) % 5 == 0:  # Log progress every 5 events
                             print(f"   Processed {len(events)} events...")
-                except Exception as e:
+                except (RuntimeError, OSError, ValueError) as e:
                     print(f"   Execution stopped: {e}")
                 return events
 
@@ -397,10 +402,10 @@ class CancellationAPITests:
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
                     raise AssertionError()  # Test failed
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 print("   ❌ Task did not complete in time")
                 task.cancel()
-                raise AssertionError()  # Test failed
+                raise AssertionError() from exc  # Test failed
 
         try:
             print_test("Testing direct cancellation flow")
@@ -427,7 +432,7 @@ class CancellationAPITests:
 
         except Exception as e:
             print(f"❌ Test execution failed: {e}")
-            raise AssertionError()  # Test failed
+            raise AssertionError() from e  # Test failed
 
     @measure_time
     def test_cancel_all_functionality(self) -> bool:
@@ -562,7 +567,7 @@ class CancellationAPITests:
                     print(f"✅ {category_name} - PASSED")
                 else:
                     print(f"❌ {category_name} - FAILED")
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 print(f"💥 {category_name} - ERROR: {e}")
                 category_results.append((category_name, False))
 
@@ -611,7 +616,8 @@ class CancellationAPITests:
             print(f"   All {total_categories} test categories completed successfully.")
             if self.failed_tests > 0:
                 print(
-                    f"   Note: {self.failed_tests} HTTP requests returned error codes as expected (testing error handling)."
+                    f"   Note: {self.failed_tests} HTTP requests returned error codes "
+                    f"as expected (testing error handling)."
                 )
         else:
             print("\n⚠️  Some cancellation test categories failed.")

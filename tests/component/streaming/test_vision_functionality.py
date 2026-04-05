@@ -13,16 +13,6 @@ from unittest.mock import patch
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-]
-
 # Import vision module components
 from framework.vision import (
     ImageProcessor,
@@ -36,6 +26,16 @@ from framework.vision import (
     is_text_only_model,
     supports_vision_model,
 )
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
 
 
 class TestVisionModelDetection:
@@ -454,7 +454,7 @@ class TestVisionEndpointIntegration:
     """Test vision functionality through API endpoints."""
 
     @pytest.mark.asyncio
-    async def test_chat_endpoint_image_detection(self, sample_chat_request):
+    async def test_chat_endpoint_image_detection(self, _sample_chat_request):
         """Test that chat endpoint properly detects images and uses vision models."""
         # This would require setting up the full FastAPI test client
         # For now, we test the core logic components

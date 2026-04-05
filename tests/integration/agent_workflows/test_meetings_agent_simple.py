@@ -19,15 +19,6 @@ import time
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.real_api,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
-
 # Agent imports
 from agents.meetings_agent import MeetingsAgent
 
@@ -36,6 +27,15 @@ from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
 
 logger = get_logger()
 
@@ -158,7 +158,7 @@ class TestMeetingsAgentSimple:
 
     # Test 4: Master Agent Integration
     @pytest.mark.asyncio
-    async def test_master_agent_integration(self, master_agent, meetings_agent):
+    async def test_master_agent_integration(self, master_agent, _meetings_agent):
         """Test MeetingsAgent integration with master agent."""
 
         # Verify sub-agent registration
@@ -209,7 +209,7 @@ class TestMeetingsAgentSimple:
         """Test error handling scenarios."""
 
         # Test calling non-existent tool
-        with pytest.raises(Exception):
+        with pytest.raises((ValueError, RuntimeError)):
             events = []
             async for event in meetings_agent.call_tool("non_existent_tool", {}, execution_context):
                 events.append(event)
@@ -218,7 +218,7 @@ class TestMeetingsAgentSimple:
         try:
             invalid_agent = MeetingsAgent()
             assert invalid_agent is not None
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             pytest.fail(f"Agent creation should not fail: {e}")
 
         print("✅ Error handling verified: proper exceptions for invalid operations")

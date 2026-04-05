@@ -178,7 +178,10 @@ async def get_reminder(uuid: str) -> dict[str, Any]:
 # @tool(
 #     name="create_reminder",
 #     label="Create Reminder",
-#     description="Create a reminder for the user. Specify title, scheduled time, and optionally link to a meeting or task.",
+#     description=(
+#         "Create a reminder for the user. Specify title, scheduled time, "
+#         "and optionally link to a meeting or task."
+#     ),
 #     tags=["reminders", "create", "graphql"],
 #     group="Reminders",
 #     icon="bell_alert",

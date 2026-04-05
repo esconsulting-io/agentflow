@@ -72,6 +72,6 @@ async def test_sse_chat_with_grok4_streaming(monkeypatch):
             obj = json.loads(data_lines[0])
             # Accept either Event object or plain serialized content
             assert isinstance(obj, (dict, list))
-        except Exception:
+        except (json.JSONDecodeError, ValueError):
             # If not JSON (e.g., safe serialization fallback), ensure non-empty text
             assert len(data_lines[0].strip()) > 0

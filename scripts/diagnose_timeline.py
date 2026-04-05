@@ -1,4 +1,5 @@
 """End-to-end diagnostic: simulates timeline builder + frontend processing."""
+
 import asyncio
 import os
 import sys
@@ -17,24 +18,39 @@ async def main():
         conv_id = r.scalar()
         print(f"Conversation: {conv_id}\n")
 
-        r = await conn.execute(text("""
+        r = await conn.execute(
+            text("""
             SELECT part_id, seq, part_type, call_id, parent_call_id, root_call_id,
                    tool_name, status, content, started_at, completed_at, duration_ms,
                    display_metadata, output_data, error_info
             FROM conversation_parts
             WHERE conversation_id = :cid
             ORDER BY seq
-        """), {"cid": conv_id})
+        """),
+            {"cid": conv_id},
+        )
         rows = r.all()
 
         # Build part objects (simulate ConversationPartData)
         class Part:
             def __init__(self, row):
-                (self.part_id, self.seq, self.part_type, self.call_id,
-                 self.parent_call_id, self.root_call_id, self.tool_name,
-                 self.status, self.content, self.started_at, self.completed_at,
-                 self.duration_ms, self.display_metadata, self.output_data,
-                 self.error_info) = row
+                (
+                    self.part_id,
+                    self.seq,
+                    self.part_type,
+                    self.call_id,
+                    self.parent_call_id,
+                    self.root_call_id,
+                    self.tool_name,
+                    self.status,
+                    self.content,
+                    self.started_at,
+                    self.completed_at,
+                    self.duration_ms,
+                    self.display_metadata,
+                    self.output_data,
+                    self.error_info,
+                ) = row
 
         parts = [Part(r) for r in rows]
 
@@ -49,13 +65,22 @@ async def main():
 
         print("=== Root parts ===")
         for p in root_parts:
-            print(f"  seq={p.seq} type={p.part_type} call_id=...{(p.call_id or '')[-12:]} content={repr((p.content or '')[:60])}")
+            print(
+                f"  seq={p.seq} type={p.part_type} "
+                f"call_id=...{(p.call_id or '')[-12:]} "
+                f"content={repr((p.content or '')[:60])}"
+            )
 
         print("\n=== Children groups ===")
         for parent_id, children in children_by_parent.items():
             print(f"  parent=...{parent_id[-12:]}: {len(children)} children")
             for c in children:
-                print(f"    seq={c.seq} type={c.part_type} call_id=...{(c.call_id or '')[-12:]} tool={c.tool_name or ''} content={repr((c.content or '')[:50])}")
+                print(
+                    f"    seq={c.seq} type={c.part_type} "
+                    f"call_id=...{(c.call_id or '')[-12:]} "
+                    f"tool={c.tool_name or ''} "
+                    f"content={repr((c.content or '')[:50])}"
+                )
 
         # Build turns
         turns = []
@@ -93,59 +118,91 @@ async def main():
         def _tool_events(ep):
             events = []
             call_type = ep.part_type
-            events.append({
-                "type": "start", "call_id": ep.call_id, "parent_call_id": ep.parent_call_id,
-                "call_type": call_type, "call_name": ep.tool_name, "seq": ep.seq,
-                "timestamp": ep.started_at.isoformat() if ep.started_at else None,
-            })
+            events.append(
+                {
+                    "type": "start",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": ep.seq,
+                    "timestamp": ep.started_at.isoformat() if ep.started_at else None,
+                }
+            )
             if ep.call_id and ep.call_id in children_by_parent:
                 for child in children_by_parent[ep.call_id]:
                     if child.part_type == "agent" and child.content:
-                        events.append({
-                            "type": "delta", "call_id": ep.call_id, "parent_call_id": ep.parent_call_id,
-                            "call_type": call_type, "content_len": len(child.content),
-                            "seq": child.seq,
-                            "timestamp": child.started_at.isoformat() if child.started_at else None,
-                        })
+                        events.append(
+                            {
+                                "type": "delta",
+                                "call_id": ep.call_id,
+                                "parent_call_id": ep.parent_call_id,
+                                "call_type": call_type,
+                                "content_len": len(child.content),
+                                "seq": child.seq,
+                                "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            }
+                        )
                     elif child.part_type in ("tool_request", "sub_agent_request"):
                         events.extend(_tool_events(child))
             if ep.status == "completed" and ep.completed_at:
-                events.append({
-                    "type": "end", "call_id": ep.call_id, "parent_call_id": ep.parent_call_id,
-                    "call_type": call_type, "seq": ep.seq,
-                    "output_data_len": len(str(ep.output_data or "")),
-                    "timestamp": ep.completed_at.isoformat() if ep.completed_at else None,
-                })
+                events.append(
+                    {
+                        "type": "end",
+                        "call_id": ep.call_id,
+                        "parent_call_id": ep.parent_call_id,
+                        "call_type": call_type,
+                        "seq": ep.seq,
+                        "output_data_len": len(str(ep.output_data or "")),
+                        "timestamp": ep.completed_at.isoformat() if ep.completed_at else None,
+                    }
+                )
             return events
 
         unified_events = []
         # Agent start
         if root_call_id and exec_parts:
             first = agent_parts[0]
-            unified_events.append({
-                "type": "start", "call_id": root_call_id, "parent_call_id": None,
-                "call_type": "agent", "seq": first.seq - 1 if first.seq > 0 else 0,
-                "timestamp": first.started_at.isoformat() if first.started_at else None,
-            })
+            unified_events.append(
+                {
+                    "type": "start",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "call_type": "agent",
+                    "seq": first.seq - 1 if first.seq > 0 else 0,
+                    "timestamp": first.started_at.isoformat() if first.started_at else None,
+                }
+            )
         # Agent deltas
         for ap in agent_parts:
             if ap.content:
-                unified_events.append({
-                    "type": "delta", "call_id": root_call_id, "parent_call_id": None,
-                    "call_type": "agent", "content_len": len(ap.content), "seq": ap.seq,
-                    "timestamp": ap.started_at.isoformat() if ap.started_at else None,
-                })
+                unified_events.append(
+                    {
+                        "type": "delta",
+                        "call_id": root_call_id,
+                        "parent_call_id": None,
+                        "call_type": "agent",
+                        "content_len": len(ap.content),
+                        "seq": ap.seq,
+                        "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                    }
+                )
         # Tool/sub-agent events
         for ep in exec_parts:
             unified_events.extend(_tool_events(ep))
         # Agent end
         if root_call_id and exec_parts:
             last = agent_parts[-1]
-            unified_events.append({
-                "type": "end", "call_id": root_call_id, "parent_call_id": None,
-                "call_type": "agent", "seq": last.seq,
-                "timestamp": last.started_at.isoformat() if last.started_at else None,
-            })
+            unified_events.append(
+                {
+                    "type": "end",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "call_type": "agent",
+                    "seq": last.seq,
+                    "timestamp": last.started_at.isoformat() if last.started_at else None,
+                }
+            )
 
         # Sort
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e["type"] == "start" else 1))
@@ -157,7 +214,12 @@ async def main():
             extra = f" content_len={ev.get('content_len', '')}" if "content_len" in ev else ""
             extra += f" output_len={ev.get('output_data_len', '')}" if "output_data_len" in ev else ""
             ts = str(ev.get("timestamp", ""))[-15:] if ev.get("timestamp") else "NULL"
-            print(f"  {i:>2}. seq={ev['seq']:>4} {ev['type']:<6} call_type={ev.get('call_type',''):<10} call_id={cid:<15} parent={pcid:<15} ts={ts}{extra}")
+            print(
+                f"  {i:>2}. seq={ev['seq']:>4} {ev['type']:<6} "
+                f"call_type={ev.get('call_type', ''):<10} "
+                f"call_id={cid:<15} parent={pcid:<15} "
+                f"ts={ts}{extra}"
+            )
 
         # ===== SIMULATE FRONTEND processTimelineEvents =====
         print("\n=== Frontend simulation ===")
@@ -167,9 +229,13 @@ async def main():
             cid = ev["call_id"]
             if cid not in containers:
                 containers[cid] = {
-                    "id": cid, "call_id": cid, "parent_call_id": ev.get("parent_call_id"),
-                    "call_type": ev.get("call_type", "agent"), "call_name": ev.get("call_name"),
-                    "chunks": [], "children": [],
+                    "id": cid,
+                    "call_id": cid,
+                    "parent_call_id": ev.get("parent_call_id"),
+                    "call_type": ev.get("call_type", "agent"),
+                    "call_name": ev.get("call_name"),
+                    "chunks": [],
+                    "children": [],
                 }
                 if not ev.get("parent_call_id"):
                     root_containers.append(containers[cid])
@@ -189,7 +255,11 @@ async def main():
             parent_short = "..." + (c["parent_call_id"] or "ROOT")[-12:]
             chunk_types = [ch["type"] for ch in c["chunks"]]
             child_names = [ch.get("call_name", "?") for ch in c["children"]]
-            print(f"    {short} parent={parent_short} type={c['call_type']:<10} chunks={chunk_types} children={child_names}")
+            print(
+                f"    {short} parent={parent_short} "
+                f"type={c['call_type']:<10} "
+                f"chunks={chunk_types} children={child_names}"
+            )
 
         # Check sub-agent container
         sa_containers = [c for c in containers.values() if c["call_type"] == "sub_agent"]
@@ -198,7 +268,11 @@ async def main():
             delta_events = [ch for ch in sa["chunks"] if ch["type"] == "delta"]
             print(f"    Delta events: {len(delta_events)}")
             for d in delta_events:
-                print(f"      seq={d['seq']} ts={str(d.get('timestamp',''))[-15:]} content_len={d.get('content_len','?')}")
+                print(
+                    f"      seq={d['seq']} "
+                    f"ts={str(d.get('timestamp', ''))[-15:]} "
+                    f"content_len={d.get('content_len', '?')}"
+                )
 
             child_tools = sa["children"]
             print(f"    Child tool containers: {len(child_tools)}")
@@ -214,16 +288,26 @@ async def main():
                     se = next((ch for ch in ct["chunks"] if ch["type"] == "start"), None)
                     if se and se.get("timestamp"):
                         from datetime import datetime
+
                         t = datetime.fromisoformat(se["timestamp"])
                         tool_start_times.append(t.timestamp() * 1000)
 
-                sorted_deltas = sorted(delta_events, key=lambda d: datetime.fromisoformat(d["timestamp"]).timestamp() if d.get("timestamp") else 0)
+                sorted_deltas = sorted(
+                    delta_events,
+                    key=lambda d: datetime.fromisoformat(d["timestamp"]).timestamp() if d.get("timestamp") else 0,
+                )
 
                 segments = []
                 current_seg = []
                 for delta in sorted_deltas:
-                    delta_time = datetime.fromisoformat(delta["timestamp"]).timestamp() * 1000 if delta.get("timestamp") else 0
-                    last_time = datetime.fromisoformat(current_seg[-1]["timestamp"]).timestamp() * 1000 if current_seg and current_seg[-1].get("timestamp") else 0
+                    delta_time = (
+                        datetime.fromisoformat(delta["timestamp"]).timestamp() * 1000 if delta.get("timestamp") else 0
+                    )
+                    last_time = (
+                        datetime.fromisoformat(current_seg[-1]["timestamp"]).timestamp() * 1000
+                        if current_seg and current_seg[-1].get("timestamp")
+                        else 0
+                    )
                     has_tool_before = any(t > last_time and t < delta_time for t in tool_start_times)
                     if has_tool_before and current_seg:
                         segments.append(current_seg)
@@ -236,8 +320,12 @@ async def main():
                 print(f"\n    Text segments (after grouping): {len(segments)}")
                 items = []
                 for idx, seg in enumerate(segments):
-                    ts_val = datetime.fromisoformat(seg[0]["timestamp"]).timestamp() * 1000 if seg[0].get("timestamp") else 0
-                    items.append(("text", ts_val, f"text_{idx} (seq={seg[0]['seq']}, len={seg[0].get('content_len','?')})"))
+                    ts_val = (
+                        datetime.fromisoformat(seg[0]["timestamp"]).timestamp() * 1000 if seg[0].get("timestamp") else 0
+                    )
+                    items.append(
+                        ("text", ts_val, f"text_{idx} (seq={seg[0]['seq']}, len={seg[0].get('content_len', '?')})")
+                    )
                 for ct in child_tools:
                     se = next((ch for ch in ct["chunks"] if ch["type"] == "start"), None)
                     if se and se.get("timestamp"):

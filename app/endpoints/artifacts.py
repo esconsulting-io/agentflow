@@ -59,11 +59,15 @@ async def _write_action_context_if_transitioned(
                     timestamp=str(timestamp) if timestamp else None,
                     summary=summary,
                 )
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(
                     "Failed to write action context for %s:%s action=%s: %s",
-                    artifact.artifact_type, artifact.artifact_id, action_name, e,
+                    artifact.artifact_type,
+                    artifact.artifact_id,
+                    action_name,
+                    e,
                 )
+
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
@@ -474,7 +478,8 @@ async def update_artifact_state(
 
     Example state updates:
     - Email sent: {"sent": true, "sent_at": "2026-01-24T10:30:00Z"}
-    - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
+    - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z",
+      "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
     artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
@@ -522,7 +527,7 @@ async def update_artifact_content(
             content=content_dict,
             state=state_dict,
         )
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
 
     return _artifact_to_response(updated)
@@ -629,7 +634,7 @@ async def create_task_from_artifact(
                             "create_failed_at": datetime.now(timezone.utc).isoformat(),
                         },
                     )
-                except Exception:
+                except (RuntimeError, OSError):
                     logger.warning(
                         "Failed to clear creating state for artifact_id=%s",
                         artifact_id,
@@ -699,7 +704,8 @@ async def create_task_from_artifact(
                     "creating": False,
                 }
                 created_state, previous_state = await ArtifactService.update_artifact_state_with_previous(
-                    artifact_id, new_task_state,
+                    artifact_id,
+                    new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -1116,7 +1122,8 @@ async def schedule_meeting_from_artifact(
                 "meeting_link": meeting_link,
             }
             updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-                artifact_id, new_meeting_state,
+                artifact_id,
+                new_meeting_state,
             )
             if updated_artifact is None:
                 raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")

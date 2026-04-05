@@ -12,11 +12,12 @@ from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
+import httpx
+
 from agentflow.client import Client
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-
     from agentflow.tool import Tool
 
 T = TypeVar("T")
@@ -179,10 +180,7 @@ class Agent:
             payload["knowledge_bases"] = knowledge_bases
 
         # Use sub-agent endpoint if parent specified, otherwise create top-level agent
-        if parent_agent_id:
-            path = f"/agent/{parent_agent_id}/subagents"
-        else:
-            path = "/agents"
+        path = f"/agent/{parent_agent_id}/subagents" if parent_agent_id else "/agents"
 
         response = await client.post(path, payload)
         config = AgentConfig.from_api_response(response)
@@ -213,7 +211,7 @@ class Agent:
             response = await client.get(f"/agent/{agent_id_or_name}")
             config = AgentConfig.from_api_response(response)
             return cls(config, client)
-        except Exception:
+        except (KeyError, ValueError, TypeError, httpx.HTTPStatusError):
             pass
 
         # Try to find by name in agent list
@@ -557,10 +555,7 @@ class Agent:
             await agent.register_knowledge_base(kb)
         """
         # Get the KB name
-        if hasattr(kb_or_name, "name"):
-            kb_name = kb_or_name.name
-        else:
-            kb_name = str(kb_or_name)
+        kb_name = kb_or_name.name if hasattr(kb_or_name, "name") else str(kb_or_name)
 
         # Get current knowledge bases and add the new one
         current_kbs = list(self.config.knowledge_bases)
@@ -594,17 +589,11 @@ class Agent:
             Updated Agent instance (self)
         """
         # Get the KB name
-        if hasattr(kb_or_name, "name"):
-            kb_name = kb_or_name.name
-        else:
-            kb_name = str(kb_or_name)
+        kb_name = kb_or_name.name if hasattr(kb_or_name, "name") else str(kb_or_name)
 
         # Remove from current knowledge bases
         current_kbs = list(self.config.knowledge_bases)
-        updated_kbs = [
-            kb for kb in current_kbs
-            if (kb.get("name") if isinstance(kb, dict) else kb) != kb_name
-        ]
+        updated_kbs = [kb for kb in current_kbs if (kb.get("name") if isinstance(kb, dict) else kb) != kb_name]
 
         if len(updated_kbs) == len(current_kbs):
             logger.warning(f"Knowledge base '{kb_name}' not found on agent '{self.name}'")
@@ -659,7 +648,7 @@ class Agent:
                 "query": query,
                 "limit": limit,
                 "threshold": threshold,
-            }
+            },
         )
         return response.get("documents", [])
 
@@ -769,14 +758,15 @@ class Agent:
 
         try:
             data = json.loads(json_str)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             # Try to find JSON object in the text
             import re
-            match = re.search(r'\{[^{}]*\}', text, re.DOTALL)
+
+            match = re.search(r"\{[^{}]*\}", text, re.DOTALL)
             if match:
                 data = json.loads(match.group())
             else:
-                raise ValueError(f"Could not parse JSON from response: {text[:200]}")
+                raise ValueError(f"Could not parse JSON from response: {text[:200]}") from exc
 
         try:
             # Pydantic v2
@@ -836,8 +826,7 @@ class Agent:
             List of conversation data
         """
         response = await self._client.get(
-            "/conversations",
-            params={"agent_id": self.id, "limit": limit, "offset": offset}
+            "/conversations", params={"agent_id": self.id, "limit": limit, "offset": offset}
         )
         return response.get("conversations", [])
 
@@ -875,4 +864,3 @@ class Agent:
 
 # Convenience alias for SubAgent (same class, different mental model)
 SubAgent = Agent
-

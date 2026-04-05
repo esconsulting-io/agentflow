@@ -126,7 +126,7 @@ class BypassManager:
                 if rule.condition(context, request):
                     logger.info(f"Approval bypass triggered by rule '{rule.name}': {rule.reason}")
                     return True, rule.reason
-            except Exception as e:
+            except (ConnectionError, TimeoutError, ValueError) as e:
                 logger.warning(f"Error evaluating bypass rule '{rule.name}': {e}")
                 continue
 
@@ -212,7 +212,7 @@ class BypassManager:
             except ImportError:
                 pass
 
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             pass
 
         return False
@@ -234,7 +234,7 @@ class BypassManager:
             if hasattr(ipython, "execution_count") and ipython.execution_count > 0:
                 return True
 
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             pass
 
         return False
@@ -247,7 +247,7 @@ class BypassManager:
                 # Common server launchers should NOT be treated as scripts
                 argv0 = sys.argv[0].lower()
                 return not any(x in argv0 for x in ("uvicorn", "gunicorn", "hypercorn"))
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             pass
 
         # Default: not a script (treat as API/UI unless explicitly detected)

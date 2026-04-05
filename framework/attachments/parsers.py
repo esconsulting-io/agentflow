@@ -12,8 +12,13 @@ from typing import Any, Protocol, runtime_checkable
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
+from framework.vision.analyzer import VisionAnalyzer
 
 logger = get_logger()
+
+# Configuration constants
+MAX_PREVIEW_ROWS = 10
+MAX_TEXT_LENGTH = 100_000
 
 
 class PDFParser:
@@ -54,20 +59,13 @@ class PDFParser:
                 "structured": {"filename": filename},
                 "summary": f"PDF file: {filename} (parsing unavailable)",
             }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"Error parsing PDF file {file_path}: {e}")
             return {
                 "text": f"Error reading PDF file: {str(e)}",
                 "structured": None,
                 "summary": "Error reading PDF file",
             }
-
-
-from framework.vision.analyzer import VisionAnalyzer
-
-# Configuration constants
-MAX_PREVIEW_ROWS = 10
-MAX_TEXT_LENGTH = 100_000
 
 
 @runtime_checkable
@@ -97,7 +95,7 @@ class TextParser:
                 "structured": None,
                 "summary": f"Text file with {word_count:,} words",
             }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"Error parsing text file {file_path}: {e}")
             return {
                 "text": f"Error reading text file: {str(e)}",
@@ -138,7 +136,7 @@ class CSVParser:
                 },
                 "summary": f"CSV with {len(df):,} rows, {len(df.columns)} columns",
             }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"Error parsing CSV file {file_path}: {e}")
             return {
                 "text": f"Error reading CSV file: {str(e)}",
@@ -162,7 +160,7 @@ class JSONParser:
             text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
 
             return {"text": text, "structured": {"data": data}, "summary": "JSON file"}
-        except Exception as e:
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
             logger.error(f"Error parsing JSON file {file_path}: {e}")
             return {
                 "text": f"Error reading JSON file: {str(e)}",
@@ -189,7 +187,7 @@ class DocxParser:
                 "structured": {"paragraph_count": len(doc.paragraphs)},
                 "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
             }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"Error parsing DOCX file {file_path}: {e}")
             return {
                 "text": f"Error reading DOCX file: {str(e)}",
@@ -223,7 +221,7 @@ class ExcelParser:
                 "structured": {"sheets": excel_file.sheet_names},
                 "summary": f"Excel file with {len(excel_file.sheet_names)} sheets",
             }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"Error parsing Excel file {file_path}: {e}")
             return {
                 "text": f"Error reading Excel file: {str(e)}",
@@ -244,7 +242,10 @@ class ImageParser:
 
         # Only attempt vision analysis if VisionAnalyzer is properly configured
         try:
-            analysis_prompt = "Analyze this image and provide a detailed description, including any text, objects, or scenes you can identify."
+            analysis_prompt = (
+                "Analyze this image and provide a detailed description, "
+                "including any text, objects, or scenes you can identify."
+            )
             vision_summary = await self.vision_analyzer.analyze_image_from_path(file_path, prompt=analysis_prompt)
 
             if (
@@ -255,7 +256,7 @@ class ImageParser:
                 parsed_data["text"] = vision_summary
                 parsed_data["summary"] = f"Image analysis: {vision_summary[:100]}..."
                 parsed_data["structured"]["vision_analysis"] = vision_summary
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.debug(f"Vision analysis skipped for {file_name}: {e}")
 
         return parsed_data
@@ -278,7 +279,7 @@ class ImageParser:
                     },
                     "summary": summary,
                 }
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.warning(f"Could not read image metadata for {file_name}: {e}")
             summary = f"Image: {file_name}"
             return {"text": summary, "structured": {}, "summary": summary}

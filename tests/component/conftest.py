@@ -67,7 +67,7 @@ async def clean_test_kbs():
                     await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == uid))
                     await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == uid))
                 await session.commit()
-        except Exception:
+        except (ConnectionError, TimeoutError):
             pass  # Best-effort cleanup
     # Cleanup: clear in-memory registry
     from framework.knowledge.knowledge_base import KnowledgeBase

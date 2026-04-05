@@ -10,7 +10,8 @@ from textwrap import dedent
 # Multi-query expansion prompt for generating diverse query variants
 MULTI_QUERY_EXPANSION_PROMPT = dedent(
     """\
-You are a retrieval assistant. Generate {num_queries} diverse alternative queries for the user's question to improve recall.
+You are a retrieval assistant. Generate {num_queries} diverse alternative queries \
+for the user's question to improve recall.
 
 Rules:
 - Return EXACTLY {num_queries} lines
@@ -42,13 +43,17 @@ Here is the chunk we want to situate within the whole document:
 {chunk_content}
 </chunk>
 
-Please give a short succinct context to situate this chunk within the overall document for the purposes of improving search retrieval of the chunk. Answer only with the succinct context and nothing else."""
+Please give a short succinct context to situate this chunk within the overall \
+document for the purposes of improving search retrieval of the chunk. Answer \
+only with the succinct context and nothing else."""
 )
 
 # HyDE (Hypothetical Document Embedding) prompt
 HYDE_PROMPT = dedent(
     """\
-Given the following question, generate a hypothetical document passage that would directly answer this question. The passage should be detailed and informative, written as if it were from a real document.
+Given the following question, generate a hypothetical document passage that \
+would directly answer this question. The passage should be detailed and \
+informative, written as if it were from a real document.
 
 Question: {question}
 
@@ -68,7 +73,8 @@ Return each sub-question on a separate line, with no numbering or bullets."""
 # Step-back prompting for generating broader conceptual queries
 STEP_BACK_PROMPT = dedent(
     """\
-Given the following specific question, generate a more general, conceptual question that would help provide background context:
+Given the following specific question, generate a more general, conceptual \
+question that would help provide background context:
 
 Specific question: {question}
 

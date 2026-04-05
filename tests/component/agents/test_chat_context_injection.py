@@ -2,6 +2,8 @@ import contextlib
 
 import pytest
 
+from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
@@ -12,28 +14,28 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
-
 
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
     from framework.context.tool_context import set_full_context
 
-    async def _fake_init_auth(*, current_user, credentials, agent_id):
+    async def _fake_init_auth(*, _current_user, _credentials, _agent_id):
         set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
         return {}, fake_agent
 
-    async def _fake_ensure_conversation(*, conversation_id, current_user, agent_id, title="New Conversation", agent_config=None, metadata=None):
+    async def _fake_ensure_conversation(
+        *, _conversation_id, _current_user, _agent_id, _title="New Conversation", _agent_config=None, _metadata=None
+    ):
         return True, None
 
     async def _fake_fetch_user_profile():
         return {}
 
-    def _fake_build_request_context(**kwargs):
+    def _fake_build_request_context(**_kwargs):
         return {}
 
-    async def _fake_reserve_seq(**kwargs):
+    async def _fake_reserve_seq(**_kwargs):
         return 0
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
@@ -66,7 +68,7 @@ class FakeAgent:
                 self.preserve_recent_turns = 10
 
         self.config = Cfg(self._config_overrides)
-        self.tool_manager = type("TM", (), {"list_tools": lambda _self, format="openai": []})()
+        self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
         self.last_input = None
         self.last_conversation_history = None
 
@@ -77,12 +79,12 @@ class FakeAgent:
         self,
         input: str,
         stream: bool,
-        verbose: bool,
-        call_id: str,
-        conversation_id: str,
-        message_id: str,
+        _verbose: bool,
+        _call_id: str,
+        _conversation_id: str,
+        _message_id: str,
         conversation_history: list,
-        **kwargs,
+        **_kwargs,
     ):
         self.last_input = input
         self.last_conversation_history = conversation_history
@@ -115,12 +117,12 @@ async def test_text_only_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Attachment content stub
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -179,11 +181,11 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -230,6 +232,7 @@ async def test_processing_placeholder_injection(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+
     async def _fake_collect(gen):
         async for _ in gen:
             pass
@@ -239,11 +242,11 @@ async def test_processing_placeholder_injection(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -289,6 +292,7 @@ async def test_kb_only_context_injected(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+
     async def _fake_collect(gen):
         async for _ in gen:
             pass
@@ -298,9 +302,9 @@ async def test_kb_only_context_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Create a real KB with content
     temp_dir = tempfile.mkdtemp()
@@ -316,7 +320,8 @@ Widgets enable dashboards, widgets support status indicators, widgets provide fi
 When integrating widgets, developers consider accessibility, performance, and modularity across the stack.
 A widget library might include charts, tables, forms, buttons, inputs, cards, lists, and panels.
 Widgets can be themed and localized; widgets can be extended and composed; widgets power dynamic layouts.
-This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets and more widgets.
+This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets
+and more widgets.
 """
             ).strip()
         )
@@ -365,6 +370,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+
     async def _fake_collect(gen):
         async for _ in gen:
             pass
@@ -374,11 +380,11 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -409,7 +415,8 @@ async def test_combined_files_and_kb_injected(monkeypatch):
 KB content here for combined context test. This knowledge base contains details about product docs and references.
 Product documentation often includes setup guides, API references, troubleshooting tips, and examples.
 The knowledge base should return at least one matching chunk for queries that mention KB content here or product docs.
-By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and indexing.
+By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and
+indexing.
 This ensures combined context formatting includes a knowledge_base_context block with formatted_kb_documents content.
 """
             ).strip()
@@ -456,6 +463,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+
     async def _fake_collect(gen):
         async for _ in gen:
             pass
@@ -465,12 +473,12 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, **kwargs: {},
+        lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Image attachment
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -503,18 +511,18 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     import os as _os
 
     img_utils_mod.os = _os
-    img_utils_mod.encode_image_to_base64 = lambda p: "base64"
-    img_utils_mod.get_image_mime_type = lambda p: "image/png"
-    img_utils_mod.get_image_size = lambda p: (640, 480)
-    img_utils_mod.determine_detail_level = lambda p, d: "low"
-    img_utils_mod.validate_image_file = lambda p: True
-    img_utils_mod.is_image_url = lambda u: False
+    img_utils_mod.encode_image_to_base64 = lambda _p: "base64"
+    img_utils_mod.get_image_mime_type = lambda _p: "image/png"
+    img_utils_mod.get_image_size = lambda _p: (640, 480)
+    img_utils_mod.determine_detail_level = lambda _p, _d: "low"
+    img_utils_mod.validate_image_file = lambda _p: True
+    img_utils_mod.is_image_url = lambda _u: False
     monkeypatch.setitem(sys.modules, "framework.vision.image_utils", img_utils_mod)
     # Ensure message_formatter uses permissive validators
     from framework.vision import message_formatter as _mf
 
-    monkeypatch.setattr(_mf, "validate_image_file", lambda p: True, raising=False)
-    monkeypatch.setattr(_mf, "encode_image_to_base64", lambda p: "base64", raising=False)
+    monkeypatch.setattr(_mf, "validate_image_file", lambda _p: True, raising=False)
+    monkeypatch.setattr(_mf, "encode_image_to_base64", lambda _p: "base64", raising=False)
 
     req = exec_mod.BaseAgentRequest(
         message="What is in this image?",
@@ -554,7 +562,7 @@ async def test_llm_receives_combined_context(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
 
     # Stub attachment content (small text file)
-    async def fake_get_attachment_content(file_id: str, **kwargs):
+    async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
             "metadata": {
                 "file_id": file_id,
@@ -594,8 +602,10 @@ async def test_llm_receives_combined_context(monkeypatch):
                 """
 Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details.
 This text ensures the vector database has content sufficient for chunking and retrieval for the test query.
-When users ask about Tech info or API details, the knowledge base should provide background context with relevant content.
-Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return results.
+When users ask about Tech info or API details, the knowledge base should provide background context with relevant
+content.
+Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return
+results.
 """
             ).strip()
         )

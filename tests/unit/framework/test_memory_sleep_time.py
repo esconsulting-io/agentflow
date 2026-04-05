@@ -44,6 +44,7 @@ async def test_schedule_counter_clears_at_cap():
         _schedule_counter[f"c{i}"] = 1
 
     from framework.memory.sleep_time import schedule_memory_reflection
+
     schedule_memory_reflection("new", "u1", "t1")
 
     assert len(_schedule_counter) == 1

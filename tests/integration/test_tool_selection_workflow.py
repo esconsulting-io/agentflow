@@ -79,7 +79,7 @@ class TestToolSelectionWorkflow:
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             # Mock chat response with tool calls
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 # Verify that only selected tools were passed
                 tools = kwargs.get("tools", [])
                 tool_names = [tool["function"]["name"] for tool in tools]
@@ -129,7 +129,7 @@ class TestToolSelectionWorkflow:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 # Verify that all tools were passed
                 tools = kwargs.get("tools", [])
                 tool_names = [tool["function"]["name"] for tool in tools]
@@ -177,7 +177,7 @@ class TestToolSelectionWorkflow:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 # Verify that no tools were passed
                 tools = kwargs.get("tools", [])
                 assert len(tools) == 0
@@ -219,7 +219,7 @@ class TestToolSelectionWorkflow:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 tools = kwargs.get("tools", [])
                 tool_names = [tool["function"]["name"] for tool in tools]
 
@@ -262,7 +262,7 @@ class TestToolSelectionWorkflow:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 tools = kwargs.get("tools", [])
                 tool_names = [tool["function"]["name"] for tool in tools]
 
@@ -403,7 +403,7 @@ class TestRealToolSelectionScenarios:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
-            async def mock_chat(*args, **kwargs):
+            async def mock_chat(*_args, **kwargs):
                 tools = kwargs.get("tools", [])
                 tool_names = [tool["function"]["name"] for tool in tools]
 

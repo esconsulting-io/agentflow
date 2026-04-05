@@ -40,4 +40,3 @@ async def load_skill(skill_name: str, file_path: str | None = None) -> str:
         ) from e
 
     return content
-

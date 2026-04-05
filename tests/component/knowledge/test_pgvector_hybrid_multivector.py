@@ -4,11 +4,11 @@ import uuid
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core, pytest.mark.slow]
-
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 
 def _pg_available() -> bool:
@@ -21,7 +21,7 @@ def _pg_available() -> bool:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
+async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(_tmp_path):
     kb = KnowledgeBase(
         name=f"pg_hybrid_kb_{uuid.uuid4().hex[:8]}",
         description="PG hybrid test",
@@ -63,7 +63,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
+async def test_pgvector_multivector_title_alpha_affects_ranking(_tmp_path):
     kb = KnowledgeBase(
         name=f"pg_multivector_kb_{uuid.uuid4().hex[:8]}",
         description="PG multi-vector test",
@@ -102,7 +102,7 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
     # Query emphasizes title via title_alpha, with query title embedding similar to d1
     query = "Alpha Topic"
     query_body_emb = await kb.embedder.embed_query(query)
-    query_title_emb = await kb.embedder.embed_query(query)
+    await kb.embedder.embed_query(query)
 
     results = await kb.vector_db.search(
         query_embedding=query_body_emb,

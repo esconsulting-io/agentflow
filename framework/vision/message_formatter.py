@@ -195,7 +195,7 @@ def create_image_content(file_content: dict[str, Any], detail_level: str = "auto
             },
         }
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error processing image attachment: {e}")
         return None
 

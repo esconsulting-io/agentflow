@@ -13,6 +13,7 @@ These tests do NOT test tool availability (all capability tools are always avail
 import time
 
 import pytest
+import requests
 
 # Mark all tests in this module
 pytestmark = [
@@ -21,9 +22,7 @@ pytestmark = [
     pytest.mark.streaming,
     pytest.mark.sub_agents,
 ]
-import requests
 
-# Base URL for API calls
 BASE_URL = "http://localhost:8000"
 
 
@@ -122,7 +121,8 @@ class TestCapabilityOverridesPositive:
 
         # Verify that retrieval was triggered
         assert len(retrieval_events) > 0, (
-            f"Expected retrieval events when enable_retrieval=True, but got 0. All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
+            "Expected retrieval events when enable_retrieval=True, but got 0. "
+            f"All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
         )
 
         # Verify we have START events for retrieval (capability override is working)
@@ -137,7 +137,8 @@ class TestCapabilityOverridesPositive:
             print(f"✅ Retrieval override test passed: {len(retrieval_events)} retrieval events completed")
         else:
             print(
-                f"⚠️ Retrieval was triggered ({len(start_events)} START events) but didn't complete ({len(end_events)} END events)"
+                f"⚠️ Retrieval was triggered ({len(start_events)} START events) "
+                f"but didn't complete ({len(end_events)} END events)"
             )
             print("This indicates capability override is working but retrieval tool may have issues")
 

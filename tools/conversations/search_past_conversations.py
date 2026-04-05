@@ -246,7 +246,7 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
                 conversation.conversation_id,
                 parent_call_id=None,
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, KeyError) as e:
             logger.warning(
                 "search_past_conversations: failed to rebuild conversation_id=%s error=%s",
                 conversation.conversation_id,

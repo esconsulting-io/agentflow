@@ -58,12 +58,9 @@ def upgrade() -> None:
 
     op.execute(sa.text("CREATE INDEX IF NOT EXISTS idx_batch_jobs_status ON batch_jobs(status)"))
     op.execute(sa.text("CREATE INDEX IF NOT EXISTS idx_batch_jobs_created_at ON batch_jobs(created_at)"))
-    op.execute(
-        sa.text("CREATE INDEX IF NOT EXISTS idx_batch_job_items_job_status ON batch_job_items(job_id, status)")
-    )
+    op.execute(sa.text("CREATE INDEX IF NOT EXISTS idx_batch_job_items_job_status ON batch_job_items(job_id, status)"))
 
 
 def downgrade() -> None:
     op.execute(sa.text("DROP TABLE IF EXISTS batch_job_items"))
     op.execute(sa.text("DROP TABLE IF EXISTS batch_jobs"))
-

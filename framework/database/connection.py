@@ -161,7 +161,7 @@ async def get_database() -> DatabaseInterface:
             database_url = os.getenv("DATABASE_URL", "")
             parsed = urlparse(database_url)
             tenant_name = (parsed.path or "").lstrip("/") or None
-        except Exception:
+        except (ConnectionError, RuntimeError, OSError):
             tenant_name = None
     if not tenant_name:
         raise RuntimeError("Tenant is required. Set tenant via Auth0 request context or set TENANT env var.")
@@ -191,7 +191,7 @@ async def close_database() -> None:
         for tenant_name, db in list(_tenant_database_instances.items()):
             try:
                 await db.close()
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
         _tenant_database_instances.clear()
         logger.info("Tenant database connections closed")
@@ -210,7 +210,7 @@ async def health_check_database() -> bool:
     try:
         db = await get_database()
         return await db.health_check()
-    except Exception as e:
+    except (ConnectionError, RuntimeError, OSError) as e:
         logger.error(f"Database health check failed: {e}")
         return False
 

@@ -261,7 +261,7 @@ class S3Service:
         )
         try:
             etag = (await self.get_file_metadata(s3_key)).get("etag", "")
-        except Exception:
+        except (ConnectionError, TimeoutError, OSError):
             logger.warning(f"Could not get etag for KB file '{s3_key}'", exc_info=True)
             etag = ""
         return (s3_key, etag)

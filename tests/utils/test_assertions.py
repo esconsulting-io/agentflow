@@ -5,6 +5,8 @@ This module provides domain-specific assertions that make tests
 more readable and provide better error messages.
 """
 
+import pytest
+
 # Mark all tests in this module
 pytestmark = [pytest.mark.medium, pytest.mark.streaming]
 

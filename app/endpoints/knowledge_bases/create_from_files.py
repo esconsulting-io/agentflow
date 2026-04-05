@@ -128,13 +128,13 @@ async def create_kb_from_files(
                                         f.content_type = mime or "application/octet-stream"
                                     all_files.append(f)
 
-                        except Exception as e:
+                        except OSError as e:
                             logger.warning(f"Failed to process zip file: {e}")
 
                     else:
                         all_files.append(file_obj)
 
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
 
         # Handle archive parameter (alternative zip upload method)
@@ -147,15 +147,15 @@ async def create_kb_from_files(
             elif archive is not None:
                 try:
                     data_bytes = await archive.read()
-                except Exception:
+                except OSError:
                     try:
                         await archive.seek(0)
                         data_bytes = await archive.read()
-                    except Exception:
+                    except OSError:
                         try:
                             archive.file.seek(0)
                             data_bytes = archive.file.read()
-                        except Exception:
+                        except OSError:
                             data_bytes = b""
 
             if data_bytes:
@@ -181,7 +181,7 @@ async def create_kb_from_files(
                                 f.content_type = mime or "application/octet-stream"
                             all_files.append(f)
 
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Failed to process archive: {e}")
 
         # Validate files
@@ -278,7 +278,7 @@ async def create_kb_from_files(
                 import shutil
 
                 shutil.rmtree(dir_path, ignore_errors=True)
-        except Exception as cleanup_error:
+        except OSError as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
 
         raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}") from e

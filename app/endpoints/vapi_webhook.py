@@ -26,6 +26,7 @@ from tools.calls.call_state import (
 logger = get_logger()
 router = APIRouter(tags=["vapi"])
 
+
 def _verify_vapi_secret(request: Request) -> bool:
     """Verify the x-vapi-secret header matches the configured webhook secret."""
     secret = os.getenv("VAPI_WEBHOOK_SECRET")

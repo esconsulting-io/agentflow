@@ -337,7 +337,7 @@ async def preview_system_prompt(
 
     except HTTPException:
         raise
-    except Exception:
+    except (RuntimeError, OSError):
         logger.error("Error previewing system prompt for agent %s", agent_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to preview system prompt") from None
 

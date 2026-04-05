@@ -81,11 +81,13 @@ async def main():
             continue
         agent_tools = await api_get(f"/agent/{agent_id}/tools")
         for tool in agent_tools:
-            all_tools.append({
-                "agent_name": agent.get("name"),
-                "name": tool.get("name"),
-                "description": tool.get("description"),
-            })
+            all_tools.append(
+                {
+                    "agent_name": agent.get("name"),
+                    "name": tool.get("name"),
+                    "description": tool.get("description"),
+                }
+            )
 
     print(f"Found {len(all_tools)} tools across agents:\n")
     for tool in all_tools[:15]:
@@ -136,9 +138,7 @@ async def main():
         if conv_id:
             full = await api_get(f"/api/conversations/{conv_id}/timeline")
             msgs = full.get("messages", [])
-            print(
-                f"Conversation: {full.get('conversation', {}).get('title') or 'Untitled'}"
-            )
+            print(f"Conversation: {full.get('conversation', {}).get('title') or 'Untitled'}")
             print(f"Messages: {len(msgs)}\n")
             for msg in msgs[:5]:
                 role = (msg.get("role") or "").upper()

@@ -464,10 +464,12 @@ class TestAdvancedFeaturesEffectiveness:
 
             print("📊 RRF Fusion Test Results:")
             print(
-                f"   Default RRF (k=60): {len(baseline_results)} results, scores: {[f'{s:.3f}' for s in baseline_scores[:2]]}"
+                f"   Default RRF (k=60): {len(baseline_results)} results, "
+                f"scores: {[f'{s:.3f}' for s in baseline_scores[:2]]}"
             )
             print(
-                f"   Modified RRF (k=20): {len(enhanced_results)} results, scores: {[f'{s:.3f}' for s in enhanced_scores[:2]]}"
+                f"   Modified RRF (k=20): {len(enhanced_results)} results, "
+                f"scores: {[f'{s:.3f}' for s in enhanced_scores[:2]]}"
             )
             print(f"   Scores changed: {scores_different}")
 
@@ -599,13 +601,16 @@ class TestAdvancedFeaturesEffectiveness:
                         f"""Advanced Features Test for {backend_type.upper()}
 
 Database Technology Section:
-{backend_type.capitalize()} is a vector database that supports advanced search capabilities including semantic similarity, keyword matching, and hybrid fusion approaches.
+{backend_type.capitalize()} is a vector database that supports advanced search capabilities including semantic
+similarity, keyword matching, and hybrid fusion approaches.
 
 Customer Success Section:
-Customer onboarding involves systematic user enablement and value realization processes. Account management includes health scoring and renewal optimization.
+Customer onboarding involves systematic user enablement and value realization processes. Account management includes
+health scoring and renewal optimization.
 
 Machine Learning Section:
-Neural networks and embedding models enable semantic understanding. Similarity algorithms calculate vector distances for relevance scoring.
+Neural networks and embedding models enable semantic understanding. Similarity algorithms calculate vector distances
+for relevance scoring.
 """
                     )
                     test_file = f.name
@@ -676,7 +681,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 # Cleanup
                 os.unlink(test_file)
 
-            except Exception as e:
+            except OSError as e:
                 backend_tests.append({"backend": backend_type, "status": "failed", "error": str(e)})
                 print(f"   ❌ {backend_type.upper()}: {e}")
 

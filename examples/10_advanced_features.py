@@ -22,6 +22,7 @@ import httpx
 # Define tools as regular Python functions
 # The SDK extracts name, description (from docstring), and code automatically
 
+
 async def calculate(operation: str, x: float, y: float) -> float:
     """
     Perform a mathematical calculation.
@@ -41,7 +42,7 @@ async def calculate(operation: str, x: float, y: float) -> float:
     elif operation == "multiply":
         return x * y
     elif operation == "divide":
-        return x / y if y != 0 else float('inf')
+        return x / y if y != 0 else float("inf")
     else:
         raise ValueError(f"Unknown operation: {operation}")
 
@@ -65,7 +66,7 @@ async def get_weather(city: str) -> dict:
     }
 
 
-async def search_documents(query: str, limit: int = 5) -> list[dict]:
+async def search_documents(query: str, _limit: int = 5) -> list[dict]:
     """
     Search internal documents for relevant information.
 
@@ -109,15 +110,13 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
 
     agents = await api_get("/agents")
-    root = next(
-        (a for a in agents if a.get("name") == "MainAgent"), None
-    ) or next((a for a in agents if a.get("id")), None)
+    root = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not root:
         raise RuntimeError("No agents found. Is the server seeded/started?")
     root_id = root["id"]
@@ -257,7 +256,7 @@ async def main():
                 else SentimentAnalysis.parse_raw(parsed)
             )
             print(f"\nSentiment: {sentiment.sentiment} (confidence={sentiment.confidence})")
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             print("\nModel did not return valid JSON for typed parsing; skipping strict validation.")
     except ImportError:
         print("Pydantic not installed. Skipping typed response examples.")
@@ -274,4 +273,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

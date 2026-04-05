@@ -27,6 +27,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tools.data.load_data import load_data
+from tools.data.python_analysis import python_analysis, python_stats
+from tools.data.python_runner import python_runner
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.critical,
@@ -35,9 +39,6 @@ pytestmark = [
     pytest.mark.mock_only,
     pytest.mark.slow,
 ]
-from tools.data.load_data import load_data
-from tools.data.python_analysis import python_analysis, python_stats
-from tools.data.python_runner import python_runner
 
 
 def validate_python_execution_accuracy(
@@ -104,7 +105,7 @@ def validate_python_execution_accuracy(
                         pass  # Good
                     else:
                         issues.append("Mathematical calculation may be incorrect")
-                except:
+                except (RuntimeError, OSError, ValueError):
                     pass
 
     # Validate file creation
@@ -558,7 +559,7 @@ class TestPythonAnalysisIntegration:
         df.to_csv(csv_path, index=False)
 
         # Mock attachment system for load_data
-        def mock_get_attachment_content(file_id):
+        def mock_get_attachment_content(_file_id):
             return {
                 "metadata": {
                     "original_name": "sample_products.csv",
@@ -963,7 +964,7 @@ class TestPythonStatsIntegration:
         df.to_csv(csv_path, index=False)
 
         # Mock and load data
-        def mock_get_attachment_content(file_id):
+        def mock_get_attachment_content(_file_id):
             return {
                 "metadata": {
                     "original_name": "numeric_data.csv",
@@ -1056,7 +1057,7 @@ class TestPythonToolsEndToEndIntegration:
         csv_path = tmp_path / "customer_data.csv"
         sample_data.to_csv(csv_path, index=False)
 
-        def mock_get_attachment_content(file_id):
+        def mock_get_attachment_content(_file_id):
             return {
                 "metadata": {
                     "original_name": "customer_data.csv",

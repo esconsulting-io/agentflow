@@ -117,8 +117,12 @@ class HybridSearchMixin(MetadataFilterMixin):
         """
         if search_type == "semantic":
             results = await self._semantic_search(
-                query_embedding, top_k, threshold, metadata_filters,
-                filters_sql=filters_sql, title_alpha=title_alpha,
+                query_embedding,
+                top_k,
+                threshold,
+                metadata_filters,
+                filters_sql=filters_sql,
+                title_alpha=title_alpha,
                 query_title_embedding=query_title_embedding,
             )
         elif search_type == "keyword":
@@ -179,8 +183,12 @@ class HybridSearchMixin(MetadataFilterMixin):
         """Execute hybrid search with both semantic and keyword."""
         # Run both searches in parallel
         semantic_task = self._semantic_search(
-            query_embedding, top_k, threshold, metadata_filters,
-            filters_sql=filters_sql, title_alpha=title_alpha,
+            query_embedding,
+            top_k,
+            threshold,
+            metadata_filters,
+            filters_sql=filters_sql,
+            title_alpha=title_alpha,
             query_title_embedding=query_title_embedding,
         )
         keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
@@ -267,4 +275,3 @@ class HybridSearchMixin(MetadataFilterMixin):
             semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
 
         return semantic_results
-

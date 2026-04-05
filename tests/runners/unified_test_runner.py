@@ -324,7 +324,7 @@ class UnifiedTestRunner:
                         default_config[key].update(value)
                     else:
                         default_config[key] = value
-            except Exception as e:
+            except OSError as e:
                 print(f"⚠️  Warning: Failed to load config {config_path}: {e}")
 
         return default_config
@@ -673,7 +673,7 @@ class UnifiedTestRunner:
                 error_details=f"Test timed out after {timeout}s",
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             duration = time.time() - start_time
             return TestResult(
                 test_file=test_file,
@@ -684,7 +684,7 @@ class UnifiedTestRunner:
                 error_details=str(e),
             )
 
-    def _parse_test_failures(self, output: str, test_file: TestFile) -> list[dict[str, Any]]:
+    def _parse_test_failures(self, output: str, _test_file: TestFile) -> list[dict[str, Any]]:
         """Parse test output to extract specific failure information."""
         failures = []
 
@@ -766,7 +766,7 @@ class UnifiedTestRunner:
                 try:
                     result = future.result()
                     results.append(result)
-                except Exception as e:
+                except (RuntimeError, OSError, ValueError) as e:
                     # Create error result for exception
                     results.append(
                         TestResult(
@@ -1135,7 +1135,7 @@ class UnifiedTestRunner:
 
             return comparison
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"⚠️  Failed to compare with baseline: {e}")
             return None
 
@@ -1358,7 +1358,7 @@ Examples:
     except KeyboardInterrupt:
         print("\n\n⚠️  Test execution interrupted by user")
         sys.exit(130)
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"\n💥 CRITICAL ERROR: {e}")
         import traceback
 

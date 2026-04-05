@@ -61,7 +61,7 @@ async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
     except httpx.ConnectError:
         print(f"  {_FAIL} Agentflow server: connection refused at {base_url}")
         return False
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         print(f"  {_FAIL} Agentflow server: {exc}")
         return False
 
@@ -102,7 +102,7 @@ async def _check_graphql() -> bool:
         except httpx.ConnectError:
             print(f"  {_FAIL} GraphQL API: connection refused at {gql_url}")
             return False
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             print(f"  {_FAIL} GraphQL API: {exc}")
             return False
 
@@ -126,7 +126,7 @@ async def _check_openai() -> bool:
                 return True
             print(f"  {_FAIL} OpenAI API: HTTP {resp.status_code} — key may be invalid")
             return False
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             print(f"  {_FAIL} OpenAI API: {exc}")
             return False
 
@@ -283,7 +283,7 @@ async def _fetch_artifact_summaries(
                 data = resp.json()
                 content = data.get("content", {})
                 summaries.append(_summarize_artifact_content(artifact_type, content))
-        except Exception:
+        except (httpx.HTTPError, KeyError, ValueError):
             summaries.append(f"[{artifact_type}] (fetch failed)")
 
     # Combine any non-marker prose with artifact summaries
@@ -382,7 +382,7 @@ async def _replay_turn(
 
     except httpx.TimeoutException:
         error_msg = "Request timed out (300s)"
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         error_msg = str(exc)
 
     # Resolve artifact markers into readable content

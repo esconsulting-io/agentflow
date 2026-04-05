@@ -37,9 +37,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
     try:
         resolved.relative_to(TOOL_WORKSPACE_ROOT)
     except ValueError as exc:
-        raise ValueError(
-            f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'"
-        ) from exc
+        raise ValueError(f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'") from exc
 
     if not allow_missing and not resolved.exists():
         raise FileNotFoundError(f"Path not found: {resolved}")
@@ -51,7 +49,11 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
     agent=MAIN_AGENT_NAME,
     name="read_file",
     label="Read File",
-    description="Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. Also supports SQL query result UUIDs.",
+    description=(
+        "Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, "
+        "use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. "
+        "Also supports SQL query result UUIDs."
+    ),
     tags=["file", "filesystem", "read", "uuid", "attachment"],
     group="File Operations",
     icon="aws_s3",
@@ -204,7 +206,10 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     agent=MAIN_AGENT_NAME,
     name="list_directory",
     label="List Directory",
-    description="List files and directories in a filesystem path with detailed metadata (size, date, type). For uploaded attachments, use search_attachments instead.",
+    description=(
+        "List files and directories in a filesystem path with detailed metadata "
+        "(size, date, type). For uploaded attachments, use search_attachments instead."
+    ),
     tags=["file", "filesystem", "list", "directory", "browse"],
     group="File Operations",
     icon="folder",
@@ -309,11 +314,11 @@ async def list_directory(
                             if size < 1024:
                                 size_str = f"{size}B"
                             elif size < 1024 * 1024:
-                                size_str = f"{size/1024:.1f}KB"
+                                size_str = f"{size / 1024:.1f}KB"
                             elif size < 1024 * 1024 * 1024:
-                                size_str = f"{size/(1024*1024):.1f}MB"
+                                size_str = f"{size / (1024 * 1024):.1f}MB"
                             else:
-                                size_str = f"{size/(1024*1024*1024):.1f}GB"
+                                size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
                             # Format date
                             import datetime
@@ -354,7 +359,9 @@ async def list_directory(
     group="File Operations",
     icon="document-text",
 )
-async def write_file(path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = "") -> str:
+async def write_file(
+    path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = ""
+) -> str:
     """Write or edit a file.
 
     Args:
@@ -394,7 +401,10 @@ async def write_file(path: str, operation: FileOperation, content: str = "", old
     agent=MAIN_AGENT_NAME,
     name="search_attachments",
     label="Search Attachments",
-    description="Search uploaded file attachments by name, type, or conversation. Shows rich metadata including file IDs, sizes, and summaries.",
+    description=(
+        "Search uploaded file attachments by name, type, or conversation. "
+        "Shows rich metadata including file IDs, sizes, and summaries."
+    ),
     tags=["file", "attachment", "search", "upload"],
     group="File Operations",
     icon="aws_s3",
@@ -442,7 +452,11 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
 
         if not results:
             if query or file_type or conversation_id:
-                return f"No attachments found matching your criteria. Search parameters: query='{query}', file_type='{file_type}', conversation_id='{conversation_id}'"
+                return (
+                    f"No attachments found matching your criteria. Search parameters: "
+                    f"query='{query}', file_type='{file_type}', "
+                    f"conversation_id='{conversation_id}'"
+                )
             else:
                 return "No file attachments have been uploaded yet. Upload files first to see them here."
 
@@ -455,11 +469,11 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
             if size < 1024:
                 size_str = f"{size}B"
             elif size < 1024 * 1024:
-                size_str = f"{size/1024:.1f}KB"
+                size_str = f"{size / 1024:.1f}KB"
             elif size < 1024 * 1024 * 1024:
-                size_str = f"{size/(1024*1024):.1f}MB"
+                size_str = f"{size / (1024 * 1024):.1f}MB"
             else:
-                size_str = f"{size/(1024*1024*1024):.1f}GB"
+                size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
             # Format upload date
             upload_date = file_info["uploaded_at"][:19].replace("T", " ")

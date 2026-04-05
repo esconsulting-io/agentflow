@@ -50,8 +50,11 @@ USER_PROMPT_TEMPLATE = """{content}
 
 Return valid JSON with these keys:
 - "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
-- "action_items": array of {{"owner": "name", "description": "task", "due": "date or null"}}. Only items explicitly assigned.
-- "risks": array of {{"description": "concern or blocker", "severity": "high|medium|low"}}. Concerns, blockers, or unresolved issues raised."""
+- "action_items": array of {{"owner": "name", "description": "task",
+  "due": "date or null"}}. Only items explicitly assigned.
+- "risks": array of {{"description": "concern or blocker",
+  "severity": "high|medium|low"}}. Concerns, blockers, or
+  unresolved issues raised."""
 
 
 def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
@@ -73,9 +76,7 @@ def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
                 speaker = speaker or "Unknown"
                 words = entry.get("words")
                 if isinstance(words, list):
-                    text = " ".join(
-                        w.get("text", "") for w in words if isinstance(w, dict)
-                    ).strip()
+                    text = " ".join(w.get("text", "") for w in words if isinstance(w, dict)).strip()
                 else:
                     text = str(entry.get("text", "")).strip()
                 if text:
@@ -165,8 +166,12 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             },
             tool_name="get_transcript_summary",
         )
-    except Exception:
-        logger.warning("Failed to write transcript summary back to API for meeting %s", meeting_id, exc_info=True)
+    except (RuntimeError, ValueError, KeyError):
+        logger.warning(
+            "Failed to write transcript summary back to API for meeting %s",
+            meeting_id,
+            exc_info=True,
+        )
 
     return {
         "meeting_id": meeting_id,

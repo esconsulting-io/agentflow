@@ -2,6 +2,12 @@ import json
 
 import pytest
 
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
+from framework.models.executable import Event, EventType, ExecutionContext
+from framework.utils.kwargs_utils import build_call_id
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
@@ -11,18 +17,12 @@ pytestmark = [
     pytest.mark.sub_agents,
 ]
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
-
 
 class TextStreamingSubAgent(SubAgent):
     def __init__(self, name: str = "TextStreamer"):
         super().__init__(name=name, description="Streams text and ends")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         # Inner sub-agent emits its own deltas and END; wrapper should suppress these
         yield Event.delta(
             call_id=context.call_id,
@@ -92,7 +92,8 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
     leaked = [e for e in events if isinstance(e.call_id, str) and e.call_id.startswith("sub_agent_")]
     assert len(leaked) == 0, f"Found leaked inner sub-agent events: {[(e.type, e.call_id) for e in leaked]}"
 
-    # Nested tool events would appear if present; here we only streamed text so expect at least one DELTA under wrapper or none
+    # Nested tool events would appear if present; here we only streamed text so expect at least one DELTA under wrapper
+    # or none
     # The wrapper itself does not inject deltas; only inner deltas were suppressed, so DELTA count may be 0.
 
 

@@ -1,21 +1,19 @@
-#!/usr/bin/env python3
-"""
-PGVector filter tests
-
-Validates JSON DSL filtering and filters_sql pushdown for the PGVector backend.
-Skips when DATABASE_URL is not configured.
-"""
-
 import os
 import uuid
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core, pytest.mark.slow]
-
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
+
+#!/usr/bin/env python3
+"""
+PGVector filter tests
+Validates JSON DSL filtering and filters_sql pushdown for the PGVector backend.
+Skips when DATABASE_URL is not configured.
+"""
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 
 def _pg_available() -> bool:
@@ -29,7 +27,7 @@ def _pg_available() -> bool:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_json_dsl_and_filters_sql(tmp_path):
+async def test_pgvector_json_dsl_and_filters_sql(_tmp_path):
     # Create a KB configured for pgvector
     kb = KnowledgeBase(
         name=f"test_pg_kb_{uuid.uuid4().hex[:8]}",

@@ -14,9 +14,6 @@ import asyncio
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
-
 from framework.knowledge.chunking import (
     ChunkingConfig,
     MarkdownChunker,
@@ -25,6 +22,9 @@ from framework.knowledge.chunking import (
 
 # Framework imports
 from framework.knowledge.metadata_extractor import metadata_extractor
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
 
 
 class TestData:
@@ -328,7 +328,7 @@ class TestEdgeCasesAndRobustness(IntegrationTestBase):
                     self.assert_basic_chunk_metadata(chunk)
 
     @pytest.mark.asyncio
-    async def test_malformed_content_robustness(self, test_data, tmp_path):
+    async def test_malformed_content_robustness(self, _test_data, tmp_path):
         """Test pipeline robustness with malformed content."""
         malformed_cases = {
             "incomplete_markdown": "# Header\n\n## Unfinished header",

@@ -141,9 +141,7 @@ async def main():
         )
         events = r.get("events", [])
         content = "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
         print(f"\nKB-backed chat response (preview): {content[:300]}...")
 
@@ -202,4 +200,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

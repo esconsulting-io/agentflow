@@ -334,7 +334,7 @@ class TestCrmEntityResolverIntegration:
         assert "Technology" in entity["content"]
 
     async def test_resolve_mixed_entity_types(self):
-        async def mock_gql(op_name, query, variables=None, tool_name=""):
+        async def mock_gql(_op_name, query, _variables=None, _tool_name=""):
             if "synclyAccount" in query:
                 return {
                     "synclyAccount": {

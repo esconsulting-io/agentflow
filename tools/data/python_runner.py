@@ -50,7 +50,7 @@ def _collect_artifacts(base_dir: str) -> dict[str, Any]:
             rel = path.relative_to(base)
             try:
                 size = path.stat().st_size
-            except Exception:
+            except OSError:
                 size = 0
             artifacts.append({"path": str(rel), "size": size})
     return {"count": len(artifacts), "files": artifacts}
@@ -165,7 +165,7 @@ def python_runner(
 
         return result
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         logger.error(f"python_runner failed: {e}")
         return {
             "status": "error",

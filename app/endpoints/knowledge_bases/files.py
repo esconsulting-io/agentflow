@@ -42,7 +42,7 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                             s3_metadata = await s3_service.get_file_metadata(doc["s3_key"])
                             size_bytes = s3_metadata.get("size", 0)
                             size_mb = round(size_bytes / (1024 * 1024), 2)
-                        except Exception as e:
+                        except OSError as e:
                             logger.debug(f"Could not get S3 metadata for {doc['s3_key']}: {e}")
 
                     # Ensure last_modified is never null - use created_at as fallback, then empty string
@@ -88,7 +88,7 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                         if await s3_service.file_exists(potential_s3_key):
                             s3_status = "uploaded"
                             s3_key = potential_s3_key
-                    except Exception:
+                    except OSError:
                         s3_status = "unknown"
 
                     files_data.append(
@@ -105,7 +105,7 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                             "s3_key": s3_key,
                         }
                     )
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Could not get file info for '{file_path}': {e}")
 
         logger.info(f"Returning {len(files_data)} files for knowledge base '{id}'")

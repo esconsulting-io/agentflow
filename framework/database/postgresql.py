@@ -98,7 +98,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Database health check failed: {e}")
             return False
 
@@ -244,7 +244,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                     WHERE conversation_id = :conversation_id
                       AND (
                         :expected_updated_at IS NULL
-                        OR COALESCE(extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', '') = :expected_updated_at
+                        OR COALESCE(
+                            extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
+                        ) = :expected_updated_at
                       )
                     RETURNING conversation_id
                     """
@@ -445,9 +447,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
-    async def get_conversation_parts_stats(
-        self, conversation_id: str
-    ) -> dict[str, Any]:
+    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
         """Get aggregate stats for a conversation's parts in a single SQL query."""
         try:
             async with self.async_session_factory() as session:
@@ -980,9 +980,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         async with self.async_session_factory() as session:
             result = await session.execute(
-                select(Artifact)
-                .where(Artifact.artifact_id == artifact_id)
-                .with_for_update()
+                select(Artifact).where(Artifact.artifact_id == artifact_id).with_for_update()
             )
             db_artifact = result.scalar_one_or_none()
             if not db_artifact:
@@ -999,7 +997,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             return self._artifact_to_data(db_artifact), previous_state
 
     async def update_artifact_content(
-        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
         expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
@@ -2090,9 +2091,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
             raise
 
-    async def list_memory_blocks(
-        self, owner_user_id: str, subject_type: str | None = None
-    ) -> list[MemoryBlockData]:
+    async def list_memory_blocks(self, owner_user_id: str, subject_type: str | None = None) -> list[MemoryBlockData]:
         """List all memory blocks for a user, optionally filtered by subject_type."""
         try:
             async with self.async_session_factory() as session:

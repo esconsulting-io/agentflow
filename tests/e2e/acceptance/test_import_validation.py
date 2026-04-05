@@ -10,6 +10,8 @@ import importlib
 import sys
 from typing import Any
 
+import pytest
+
 # Mark all tests in this module
 pytestmark = [pytest.mark.critical, pytest.mark.slow]
 
@@ -58,7 +60,7 @@ class ImportValidator:
         except ModuleNotFoundError as e:
             result["error"] = str(e)
             result["error_type"] = "ModuleNotFoundError"
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             result["error"] = str(e)
             result["error_type"] = type(e).__name__
 
@@ -153,7 +155,7 @@ class TestImportValidation:
             # Should get at least one result (even if empty)
             assert len(results) >= 0  # Allow empty results, just verify no import error
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             # If there's an error, it should NOT be an import error
             assert "ModuleNotFoundError" not in str(e), f"Import error during execution: {e}"
             assert "ImportError" not in str(e), f"Import error during execution: {e}"

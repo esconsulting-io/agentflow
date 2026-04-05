@@ -33,18 +33,11 @@ import sys
 import time
 from dataclasses import dataclass
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import httpx
-
-# Load environment variables from .env file
+import pytest
 from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add parent directory to path for imports
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 # Core imports
 from core.startup import initialize_application
@@ -53,6 +46,8 @@ from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
 from framework.services import ServiceRegistry
+
+load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
@@ -147,7 +142,7 @@ class RealEndToEndTester:
         print("   ✅ Cleared existing services")
 
         # 3. Initialize REAL services using the production startup code
-        app = await initialize_application()
+        await initialize_application()
         print("   ✅ Initialized real production services")
 
         # 4. Basic server connectivity check (non-fatal)
@@ -156,7 +151,7 @@ class RealEndToEndTester:
                 response = await client.get(f"{self.base_url}/")
                 if response.status_code == 200:
                     print(f"   ✅ Server connectivity verified: {response.status_code}")
-        except:
+        except (ConnectionError, TimeoutError):
             print("   ⚠️  Server not immediately available - HTTP tests may fail")
 
         # 5. Validate no mocks are present
@@ -203,7 +198,7 @@ class RealEndToEndTester:
                 details=f"Response: {content}",
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Direct OpenAI API",
@@ -294,7 +289,7 @@ class RealEndToEndTester:
                 details=f"Events: {len(events)}, Response: {final_content[:50]}...",
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real Agent Conversation",
@@ -378,10 +373,9 @@ class RealEndToEndTester:
                             tool_called = True
                             break
 
-                if not tool_called:
+                if not tool_called and any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
                     # More lenient check - if we got a meaningful mathematical response, tool likely worked
-                    if any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
-                        tool_called = True
+                    tool_called = True
 
                 if not tool_called:
                     raise RuntimeError("Tool was not called - function calling failed")
@@ -428,7 +422,7 @@ class RealEndToEndTester:
                 details="Tool: real_calculator, Result: 42",
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real Tool Execution",
@@ -527,7 +521,7 @@ class RealEndToEndTester:
                 details=f"Agents: {len(agents)}, Chat successful",
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real HTTP Endpoints",
@@ -547,7 +541,7 @@ class RealEndToEndTester:
             print("\n🎯 Testing complete real workflow...")
 
             # Initialize full application
-            app = await initialize_application()
+            await initialize_application()
 
             # Validate real services
             self.ensure_no_mocks_present()
@@ -642,7 +636,7 @@ class RealEndToEndTester:
                 details=f"Events: {len(events)}, Tools: {'detected' if tool_usage_detected else 'unclear'}",
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Complete Real Workflow",
@@ -660,7 +654,7 @@ class RealEndToEndTester:
         # Setup real environment
         try:
             await self.setup_real_environment()
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Failed to setup real environment: {e}")
             return []
 

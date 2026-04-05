@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.slow, pytest.mark.streaming]
 logger = get_logger()
 
 
-async def mock_retrieval_tool_success(query: str, **kwargs) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_success(query: str, **_kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that succeeds and yields proper result."""
 
     # Simulate some processing time
@@ -44,7 +44,7 @@ async def mock_retrieval_tool_success(query: str, **kwargs) -> AsyncGenerator[di
     yield result
 
 
-async def mock_retrieval_tool_failure(query: str, **kwargs) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_failure(query: str, **_kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that fails but still yields error result."""
 
     # Simulate processing then failure
@@ -54,7 +54,7 @@ async def mock_retrieval_tool_failure(query: str, **kwargs) -> AsyncGenerator[di
     raise RuntimeError(f"Mock search failure for query: {query}")
 
 
-async def mock_retrieval_tool_timeout(query: str, **kwargs) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_timeout(_query: str, **_kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that hangs/times out."""
     # Simulate hanging indefinitely (but our timeout should catch this)
     await asyncio.sleep(120)  # Much longer than our timeout
@@ -134,7 +134,7 @@ class TestSSEStreamingCompleteness:
                 # This will raise an exception
                 async for result in mock_retrieval_tool_failure("failing query"):
                     yield Event(type=EventType.DELTA, call_id="test_call_456", content=result)
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 # Yield error event instead of hanging
                 yield Event(
                     type=EventType.ERROR,

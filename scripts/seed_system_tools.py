@@ -11,19 +11,18 @@ Usage:
 This should be run during deployment, after database migrations and agent seeding.
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import argparse
 import asyncio
 import importlib
 import json
 import os
 import pkgutil
-import sys
-from pathlib import Path
 from typing import Any
-
-# Add project root to path for imports
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -80,7 +79,7 @@ def discover_tool_modules() -> list[str]:
                 try:
                     subpkg = importlib.import_module(full_name)
                     scan_package(subpkg, full_name)
-                except Exception as e:
+                except (ImportError, AttributeError) as e:
                     logger.warning(f"Failed to import package {full_name}: {e}")
             else:
                 discovered.append(full_name)
@@ -100,7 +99,7 @@ def import_tool_modules(modules: list[str]) -> dict[str, Any]:
             module = importlib.import_module(module_path)
             results[module_path] = {"status": "success", "module": module}
             logger.debug(f"Imported {module_path}")
-        except Exception as e:
+        except (ImportError, AttributeError) as e:
             results[module_path] = {"status": "error", "error": str(e)}
             logger.warning(f"Failed to import {module_path}: {e}")
 
@@ -148,15 +147,17 @@ def get_registered_tools() -> list[dict[str, Any]]:
 
         config = _ensure_jsonable(config)
 
-        tool_data.append({
-            "name": tool.name,
-            "description": tool.description or f"Tool: {tool.name}",
-            # Resolve agent_id per-tenant at seed time. Keep names here.
-            "target_agent_names": target_agent_names,
-            "configuration": config,
-            "is_system_tool": True,
-            "tool_type": _infer_tool_type(tool),
-        })
+        tool_data.append(
+            {
+                "name": tool.name,
+                "description": tool.description or f"Tool: {tool.name}",
+                # Resolve agent_id per-tenant at seed time. Keep names here.
+                "target_agent_names": target_agent_names,
+                "configuration": config,
+                "is_system_tool": True,
+                "tool_type": _infer_tool_type(tool),
+            }
+        )
 
     return tool_data
 
@@ -275,8 +276,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
 
     if prune_missing and failed_imports > 0:
         raise RuntimeError(
-            "Refusing to prune tools because one or more tool modules failed to import. "
-            "Fix import errors and rerun."
+            "Refusing to prune tools because one or more tool modules failed to import. Fix import errors and rerun."
         )
 
     # Get all registered tools
@@ -318,13 +318,12 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             existing = await db.get_tool_by_name(tool_data["name"])
             if existing and not existing.get("is_system_tool", False):
                 logger.warning(
-                    f"Skipping system tool '{tool_data['name']}': "
-                    f"existing tool with same name is not a system tool."
+                    f"Skipping system tool '{tool_data['name']}': existing tool with same name is not a system tool."
                 )
                 continue
 
             # Upsert tool to database (no agent_id needed)
-            result = await db.upsert_tool(tool_data)
+            await db.upsert_tool(tool_data)
 
             if existing:
                 results["tools_updated"] += 1
@@ -341,7 +340,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
                 else:
                     logger.warning(f"Agent '{agent_name}' not found for tool '{tool_data['name']}'")
 
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             error_msg = f"Failed to seed {tool_data['name']}: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
@@ -377,6 +376,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
 async def main():
     """Entry point for the script."""
     from dotenv import load_dotenv
+
     load_dotenv()
 
     parser = argparse.ArgumentParser(description="Seed system tools from code.")
@@ -399,7 +399,7 @@ async def main():
         if results["errors"]:
             sys.exit(1)
 
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         logger.error(f"Tool seeding failed: {e}")
         sys.exit(1)
 

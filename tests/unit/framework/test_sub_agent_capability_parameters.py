@@ -10,15 +10,15 @@ the expected parameters without executing actual LLM calls.
 
 import pytest
 
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
+from framework.decorators.sub_agent import sub_agent
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.unit,
     pytest.mark.smoke,
 ]
-
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.decorators.sub_agent import sub_agent
 
 
 @sub_agent(
@@ -77,5 +77,3 @@ class TestSubAgentCapabilityParameters:
         assert len(matching_tools) == 1
         assert matching_tools[0].approval_config is not None
         assert matching_tools[0].approval_config.enabled is True
-
-

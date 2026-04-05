@@ -1621,9 +1621,12 @@ async def search_records(
 
     Args:
         query: Fuzzy name search string (e.g. "Acme", "John").
-        objects: Object types to search. Use ["accounts"] for account lookups, or multiple types when the category is unknown.
-        rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
-        limit: Max records to return across all requested object types. Must be between 1 and 50.
+        objects: Object types to search. Use ["accounts"] for account
+            lookups, or multiple types when the category is unknown.
+        rep_ids: Scope to records owned by these reps.
+            Pass ["self"] for the current user.
+        limit: Max records to return across all requested object types.
+            Must be between 1 and 50.
     """
     return await _search_records_impl(
         query=query,
@@ -1639,7 +1642,12 @@ async def search_records(
     agent=RECORDS_AGENT_NAME,
     name="list_records",
     label="List Records",
-    description="Search or filter warehouse-backed account, opportunity, or contact records. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities. Returns {records: [{id, name, fields...}], total: int, hasMore: bool}.",
+    description=(
+        "Search or filter warehouse-backed account, opportunity, or contact records. "
+        "`object_type` accepts account/accounts, contact/contacts, "
+        "opportunity/opportunities. Returns "
+        "{records: [{id, name, fields...}], total: int, hasMore: bool}."
+    ),
     tags=["records", "list", "graphql"],
     group="Records",
     icon="table_cells",
@@ -1664,9 +1672,14 @@ async def list_records(
         object_type: Record type to query.
         query: Fuzzy name search string to filter records by display name.
         rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
-        field_filters: Filter objects. Operators: eq, neq, gt, gte, lt, lte, contains, not_contains, in, not_in. Set field_kind to "custom" or "metric" for non-builtin fields. Examples: {"field": "renewalDate", "operator": "gte", "value": "2026-01-01"}, {"field": "health_score", "field_kind": "custom", "operator": "eq", "value": "green"}, {"field": "meetings_last_30d", "field_kind": "metric", "operator": "gt", "value": 0}.
-        sort_field: Field name to sort by. Call get_record_fields first to discover available field names.
-        sort_field_kind: Set to "custom" or "metric" when sorting on a non-builtin field. Defaults to builtin if omitted.
+        field_filters: Filter objects. Operators: eq, neq, gt, gte,
+            lt, lte, contains, not_contains, in, not_in. Set
+            field_kind to "custom" or "metric" for non-builtin
+            fields.
+        sort_field: Field name to sort by. Call get_record_fields
+            first to discover available field names.
+        sort_field_kind: Set to "custom" or "metric" when sorting on
+            a non-builtin field. Defaults to builtin if omitted.
         sort_order: Sort direction.
         limit: Max records to return. Must be between 1 and 100.
         offset: Pagination offset. Must be >= 0.
@@ -1691,7 +1704,12 @@ async def list_records(
     agent=RECORDS_AGENT_NAME,
     name="get_record_fields",
     label="Get Record Fields",
-    description="Load built-in fields, mapped custom columns, and metric fields for a record object type. Use before filtering or sorting to discover available field names and IDs. Returns {object_type, built_in_fields: [...], fields: [...], metric_fields: [...], counts}.",
+    description=(
+        "Load built-in fields, mapped custom columns, and metric fields for a record "
+        "object type. Use before filtering or sorting to discover available field names "
+        "and IDs. Returns {object_type, built_in_fields: [...], fields: [...], "
+        "metric_fields: [...], counts}."
+    ),
     tags=["records", "fields", "metadata", "graphql"],
     group="Records",
     icon="list_bullet",
@@ -1743,7 +1761,10 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     agent=RECORDS_AGENT_NAME,
     name="get_record",
     label="Get Record",
-    description="Load a warehouse-backed account, opportunity, or contact detail record by ID. Returns {object_type, record: {id, name, custom_fields, metrics, external_ids, ...}}.",
+    description=(
+        "Load a warehouse-backed account, opportunity, or contact detail record by ID. "
+        "Returns {object_type, record: {id, name, custom_fields, metrics, external_ids, ...}}."
+    ),
     tags=["records", "detail", "graphql"],
     group="Records",
     icon="eye",
@@ -1771,7 +1792,12 @@ async def get_record(
     agent=[RECORDS_AGENT_NAME, "MainAgent"],
     name="list_views",
     label="List Views",
-    description="List saved records table views for accounts, opportunities, and contacts. Optionally filter by object_type. Returns {views: [{uuid, name, object_type, access_type, ...}], count: int}. access_type is 'public' or 'private'.",
+    description=(
+        "List saved records table views for accounts, opportunities, and contacts. "
+        "Optionally filter by object_type. Returns "
+        "{views: [{uuid, name, object_type, access_type, ...}], count: int}. "
+        "access_type is 'public' or 'private'."
+    ),
     tags=["records", "views", "graphql"],
     group="Records",
     icon="queue_list",
@@ -1828,7 +1854,11 @@ async def list_views(
     agent=RECORDS_AGENT_NAME,
     name="get_view",
     label="Get View",
-    description="Load one saved records table view by UUID. Returns {view: {uuid, name, columns, filters, sorting, list_records_input}} — the list_records_input can be passed directly to list_records.",
+    description=(
+        "Load one saved records table view by UUID. Returns "
+        "{view: {uuid, name, columns, filters, sorting, list_records_input}} "
+        "-- the list_records_input can be passed directly to list_records."
+    ),
     tags=["records", "views", "graphql"],
     group="Records",
     icon="eye",
@@ -1898,7 +1928,10 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     agent=RECORDS_AGENT_NAME,
     name="record_metric_drilldown",
     label="Metric Drilldown",
-    description="Expand a warehouse metric field into its underlying meetings or email threads. Returns {field: {id, name, label}, meetings: [...], email_threads: [...], total: int}.",
+    description=(
+        "Expand a warehouse metric field into its underlying meetings or email threads. "
+        "Returns {field: {id, name, label}, meetings: [...], email_threads: [...], total: int}."
+    ),
     tags=["records", "metrics", "graphql"],
     group="Records",
     icon="magnifying_glass",
@@ -2006,7 +2039,10 @@ async def record_metric_drilldown(
     agent=RECORDS_AGENT_NAME,
     name="update_record_field",
     label="Update Record Field",
-    description="Update a supported account, opportunity, or contact field. Returns {success, field: {id, name, label}, value}. Readonly fields cannot be updated.",
+    description=(
+        "Update a supported account, opportunity, or contact field. "
+        "Returns {success, field: {id, name, label}, value}. Readonly fields cannot be updated."
+    ),
     tags=["records", "write", "graphql"],
     group="Records",
     icon="pencil_square",

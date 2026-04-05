@@ -1,6 +1,7 @@
 import uuid
 from typing import Any
 
+import pytest
 from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
 
@@ -12,7 +13,7 @@ client = TestClient(app)
 
 def validate_search_result_accuracy(
     results: list[dict],
-    query: str,
+    _query: str,
     relevant_keywords: list[str],
     irrelevant_keywords: list[str] = None,
 ) -> dict[str, Any]:

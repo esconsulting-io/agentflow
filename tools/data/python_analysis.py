@@ -48,7 +48,10 @@ ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 #     agent=MAIN_AGENT_NAME,
 #     name="python_analysis",
 #     label="Python Analysis",
-#     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
+#     description=(
+#         "Execute Python code for data analysis in a secure sandbox. "
+#         "Access loaded DuckDB tables as pandas DataFrames."
+#     ),
 #     tags=["data", "python", "analysis", "sandbox"],
 #     group="data_analysis",
 #     icon="python_brand",
@@ -157,7 +160,11 @@ def python_analysis(
             if re.search(pattern, code_clean):
                 return {
                     "status": "error",
-                    "message": "Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
+                    "message": (
+                        "Potentially unsafe code detected. Only safe data analysis "
+                        "libraries (pandas, numpy, matplotlib, seaborn, plotly, "
+                        "sklearn, scipy) are allowed."
+                    ),
                     "output": "",
                     "result": None,
                 }
@@ -233,7 +240,7 @@ def python_analysis(
             }
 
         # Build success payload
-        stdout_text = ("\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else "")
+        stdout_text = "\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""
         truncated = False
         if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
             stdout_text = stdout_text[:max_output_chars]
@@ -253,15 +260,18 @@ def python_analysis(
         }
 
         # If user code printed explicit success markers, include them in output for tests
-        if "Analysis completed successfully!" not in payload["output"]:
-            if isinstance(final_result, dict) and final_result:
-                # Append a confirmation line to output to satisfy existing tests
-                extra = "Analysis completed successfully!"
-                payload["output"] = (payload["output"] + "\n" + extra).strip()
+        if (
+            "Analysis completed successfully!" not in payload["output"]
+            and isinstance(final_result, dict)
+            and final_result
+        ):
+            # Append a confirmation line to output to satisfy existing tests
+            extra = "Analysis completed successfully!"
+            payload["output"] = (payload["output"] + "\n" + extra).strip()
 
         return payload
 
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         logger.error(f"Error in python_analysis: {e}")
         return {
             "status": "error",
@@ -284,7 +294,7 @@ def _is_allowed_import(module_name: str) -> bool:
     return module_name.split(".")[0] in ALLOWED_IMPORT_ROOTS
 
 
-def _prepare_python_execution_code(code: str, table_name: str | None, output_file: str | None) -> str:
+def _prepare_python_execution_code(code: str, table_name: str | None, _output_file: str | None) -> str:
     """
     Prepare Python code for secure execution with proper setup.
     """
@@ -484,6 +494,6 @@ else:
             if isinstance(inner, dict) and "result" in inner:
                 # Unwrap nested result for compatibility with tests expecting top-level stats
                 resp = {**resp, "result": inner.get("result")}
-    except Exception:
+    except (KeyError, TypeError, ValueError):
         pass
     return resp

@@ -310,7 +310,7 @@ async def list_tools(
                 tool_obj = agent.tool_manager.get_tool(td.get("name"))
                 if tool_obj and hasattr(tool_obj, "requires_approval"):
                     td["requires_approval"] = bool(tool_obj.requires_approval())
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.debug("Could not determine requires_approval for tool '%s': %s", td.get("name"), e)
             # Ensure agent context is present for frontend grouping
             td["agent_id"] = td.get("agent_id") or agent_id
@@ -495,7 +495,7 @@ async def register_tool(
                         and target_agent.tool_manager.get_tool(tool.name) is None
                     ):
                         target_agent.register_tool(tool)
-                except Exception as e:
+                except (RuntimeError, OSError) as e:
                     logger.warning(
                         "Failed to register tool '%s' with target agent '%s': %s",
                         request.name,
@@ -572,7 +572,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
             try:
                 if arg.annotation is not None:
                     ann = ast.unparse(arg.annotation)  # type: ignore
-            except Exception:
+            except (ValueError, TypeError):
                 ann = ""
             json_type = map_type(ann) if ann else "string"
             properties[arg.arg] = {"type": json_type}
@@ -582,7 +582,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
         if required:
             schema["required"] = required
         return schema
-    except Exception:
+    except (SyntaxError, ValueError, TypeError):
         return {}
 
 
@@ -644,7 +644,7 @@ async def generate_tool_code(
                 if choices:
                     msg = choices[0].get("message") or {}
                     content = msg.get("content")
-        except Exception:
+        except (AttributeError, IndexError, KeyError, TypeError):
             content = None
         if content is None and isinstance(response, str):
             content = response
@@ -758,7 +758,8 @@ async def persist_tool(
         decorator_lines = [
             "from framework.decorators import tool",
             "",
-            f'@tool(name="{request.name}", description="{request.description}", icon="{request.icon or ""}", icon_color="{request.icon_color or ""}")',
+            f'@tool(name="{request.name}", description="{request.description}",'
+            f' icon="{request.icon or ""}", icon_color="{request.icon_color or ""}")',
         ]
         code = request.function_code.strip()
         contents = "\n".join(decorator_lines) + "\n" + code + "\n"
@@ -790,9 +791,7 @@ async def unregister_tool(
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
             global_tool_registry.invalidate_tenant_state()
-            return MessageResponse(
-                message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"
-            )
+            return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'")
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:

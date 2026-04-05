@@ -5,9 +5,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
-# Mark all tests in this module as API tests
-pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
-
 from app.asgi import app
 from app.endpoints import capabilities as capabilities_endpoints
 from app.endpoints import execution as execution_endpoints
@@ -17,6 +14,9 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+
+# Mark all tests in this module as API tests
+pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
 
 class InMemoryAgentRegistry:
@@ -30,7 +30,7 @@ class InMemoryAgentRegistry:
         self._agents[agent_id] = agent
         return agent_id
 
-    async def get_agent_by_id(self, agent_id: str, use_cache: bool = True) -> Agent | None:
+    async def get_agent_by_id(self, agent_id: str, _use_cache: bool = True) -> Agent | None:
         return self._agents.get(agent_id)
 
 
@@ -49,16 +49,16 @@ def test_registry(monkeypatch):
     app.dependency_overrides[get_current_user] = _mock_user
 
     class _MockSettingsService:
-        async def get_settings(self, user_id: str):
+        async def get_settings(self, _user_id: str):
             return {}
 
     async def _mock_get_settings_service():
         return _MockSettingsService()
 
-    async def _mock_get_max_seq(conversation_id: str):
+    async def _mock_get_max_seq(_conversation_id: str):
         return 0
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 0
 
     monkeypatch.setattr(execution_endpoints, "get_settings_service", _mock_get_settings_service)
@@ -75,7 +75,7 @@ class MinimalSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="Mini", description="Minimal")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -91,7 +91,7 @@ class SeqCapturingSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="SeqMini", description="Capture initial seq")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         SeqCapturingSubAgent.seen_initial_seq = context.initial_seq
         yield Event.delta(
             call_id=context.call_id,
@@ -108,7 +108,7 @@ class OverrideCapturingSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="OverrideMini", description="Capture forwarded overrides")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         OverrideCapturingSubAgent.captured_kwargs = kwargs
         yield Event.delta(
             call_id=context.call_id,
@@ -125,7 +125,7 @@ class NameOnlySalesforceSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="RecordsAgent", description="Name-only Salesforce-like sub-agent")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         request_context = kwargs.get("request_context")
         if isinstance(request_context, dict):
             NameOnlySalesforceSubAgent.captured_request_context = request_context
@@ -157,13 +157,13 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
 
     user_parts: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(_conversation_id: str):
         return None
 
-    async def _mock_create_conversation(*args, **kwargs):
+    async def _mock_create_conversation(*_args, **kwargs):
         return {"conversation_id": kwargs.get("conversation_id")}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -226,7 +226,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
     user_parts: list[dict[str, object]] = []
     access_checks: list[tuple[str, str]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(_conversation_id: str):
         return None
 
     async def _mock_create_conversation(**kwargs):
@@ -241,7 +241,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 17
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -318,7 +318,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 88
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -388,7 +388,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
             return None
         return {"conversation_id": conversation_id}
 
-    async def _mock_create_conversation(**kwargs):
+    async def _mock_create_conversation(**_kwargs):
         create_calls["count"] += 1
         raise SQLAlchemyIntegrityError(
             "insert into conversations",
@@ -404,7 +404,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 42
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -461,13 +461,13 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_add_user_message_part(**kwargs):
+    async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 11
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -521,13 +521,13 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_add_user_message_part(**kwargs):
+    async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 0
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -608,7 +608,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             return None
         return {"conversation_id": conversation_id}
 
-    async def _mock_create_conversation(**kwargs):
+    async def _mock_create_conversation(**_kwargs):
         create_calls["count"] += 1
         raise SQLAlchemyIntegrityError(
             "insert into conversations",
@@ -620,7 +620,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         access_checks.append((conversation_id, user_id))
         return None
 
-    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -714,13 +714,13 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
         return None
 
-    async def _noop_add_user_message_part(*args, **kwargs):
+    async def _noop_add_user_message_part(*_args, **_kwargs):
         return None
 
     async def deterministic_run(self, input: str, **kwargs):
@@ -835,13 +835,13 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
         return None
 
-    async def _noop_add_user_message_part(*args, **kwargs):
+    async def _noop_add_user_message_part(*_args, **_kwargs):
         return None
 
     async def deterministic_run(self, input: str, **kwargs):
@@ -930,13 +930,13 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
         return None
 
-    async def _noop_add_user_message_part(*args, **kwargs):
+    async def _noop_add_user_message_part(*_args, **_kwargs):
         return None
 
     async def deterministic_run(self, input: str, **kwargs):
@@ -1182,22 +1182,22 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
         return None
 
-    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
         return None
 
-    async def _noop_add_user_message_part(*args, **kwargs):
+    async def _noop_add_user_message_part(*_args, **_kwargs):
         return None
 
-    async def _noop_exec_service(*args, **kwargs):
+    async def _noop_exec_service(*_args, **_kwargs):
         return None
 
-    async def _mock_get_sub_agent_history(*args, **kwargs):
+    async def _mock_get_sub_agent_history(*_args, **_kwargs):
         return []
 
-    async def _mock_get_status(*args, **kwargs):
+    async def _mock_get_status(*_args, **_kwargs):
         return {"status": "running"}
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)

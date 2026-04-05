@@ -70,7 +70,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         return db
 
     @pytest.mark.asyncio
-    async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):
+    async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):  # noqa: ARG002
         """Agents cached for tenant A must not be visible from tenant B's context."""
 
         agent_a = _make_mock_agent("AgentA", "id-a")
@@ -89,7 +89,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 db.list_agents = AsyncMock(return_value=agents_b)
             return db
 
-        async def fake_create_from_db(agent_id, llm_service=None):
+        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
             if agent_id == "id-a":
                 return agent_a
             return agent_b

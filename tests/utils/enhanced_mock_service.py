@@ -70,7 +70,6 @@ class EnhancedMockLLMService:
             "hello": "Hello! I'm here to help you with your request. What would you like me to do?",
             "help": "I'd be happy to help! Let me analyze your request and see what tools I can use.",
             "plan": "Let me create a comprehensive plan for this task. I'll break it down into steps.",
-            "analyze": "I'll analyze this data for you. Let me use the appropriate tools to get insights.",
         }
 
     def _create_imperfect_calculator_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:
@@ -250,7 +249,8 @@ class EnhancedMockLLMService:
                 # Return realistic responses after tool calls
                 if "calculator" in tool_name.lower():
                     return (
-                        f"Based on the calculation result: {tool_content}. Is there anything else you'd like me to calculate?",
+                        f"Based on the calculation result: {tool_content}. "
+                        "Is there anything else you'd like me to calculate?",
                         None,
                     )
                 elif "analyzer" in tool_name.lower():
@@ -260,7 +260,8 @@ class EnhancedMockLLMService:
                     )
                 else:
                     return (
-                        f"I've processed that using {tool_name}. The result is: {tool_content}. What would you like to do next?",
+                        f"I've processed that using {tool_name}. The result is: "
+                        f"{tool_content}. What would you like to do next?",
                         None,
                     )
 
@@ -311,8 +312,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
         context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a mock completion response with realistic behavior."""
         # Record the call
@@ -330,9 +331,8 @@ class EnhancedMockLLMService:
         )
 
         # Simulate network errors
-        if self.behavior_config.simulate_network_errors:
-            if random.random() < self.behavior_config.network_error_rate:
-                raise ConnectionError("Simulated network error")
+        if self.behavior_config.simulate_network_errors and random.random() < self.behavior_config.network_error_rate:
+            raise ConnectionError("Simulated network error")
 
         # Simulate rate limiting
         if self.behavior_config.simulate_rate_limits and random.random() < self.behavior_config.rate_limit_rate:
@@ -390,8 +390,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
         context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a mock streaming response with realistic behavior."""
         # Record the call

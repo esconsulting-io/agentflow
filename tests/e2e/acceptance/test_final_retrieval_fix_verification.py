@@ -9,6 +9,8 @@ ERR_INCOMPLETE_CHUNKED_ENCODING.
 import asyncio
 import time
 
+import pytest
+
 from framework.logging.enhanced_logger import get_logger
 
 # Mark all tests in this module
@@ -110,7 +112,7 @@ async def test_retrieval_through_agent_framework():
             "streaming_completed": streaming_completed,
         }
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         logger.error(f"💥 VERIFICATION FAILED: {e}")
         return {
             "success": False,

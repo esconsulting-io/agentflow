@@ -26,7 +26,10 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
     tags=["planning", "update"],
     group="Plan Management",
     icon="pencil_square",
-    description="Modify existing plans using the exact plan_uuid from planning (not artifact_id); add/remove/edit steps and update status over time",
+    description=(
+        "Modify existing plans using the exact plan_uuid from planning (not artifact_id); "
+        "add/remove/edit steps and update status over time"
+    ),
 )
 async def update_plan(
     plan_uuid: str,

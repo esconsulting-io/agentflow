@@ -74,7 +74,7 @@ class SkillRegistry:
             for skill_dir in skill_dirs_in_root:
                 try:
                     skill = self._load_skill(skill_dir)
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError) as e:
                     logger.warning(f"Skipping invalid skill at '{skill_dir}': {e}")
                     continue
 

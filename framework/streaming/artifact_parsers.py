@@ -33,6 +33,7 @@ def get_artifact_types() -> set[str]:
     global _artifact_types_cache
     if _artifact_types_cache is None:
         from framework.artifacts.artifact import ARTIFACTS
+
         _artifact_types_cache = set(ARTIFACTS.keys())
     return _artifact_types_cache
 
@@ -42,6 +43,7 @@ def get_streaming_artifact_types() -> set[str]:
     global _streaming_artifact_types_cache
     if _streaming_artifact_types_cache is None:
         from framework.artifacts.artifact import ARTIFACTS
+
         _streaming_artifact_types_cache = {k for k, v in ARTIFACTS.items() if v.supports_streaming}
     return _streaming_artifact_types_cache
 
@@ -52,6 +54,7 @@ def invalidate_artifact_type_caches() -> None:
     _artifact_types_cache = None
     _streaming_artifact_types_cache = None
     from framework.streaming import artifact_middleware
+
     artifact_middleware._buffered_tags_cache = None
     artifact_middleware._tag_open_pattern_cache = None
 
@@ -59,6 +62,7 @@ def invalidate_artifact_type_caches() -> None:
 # Backward-compatible module-level names used by middleware and elsewhere.
 # These are lazy properties — read via the functions above at runtime, but
 # at import time we bind them to objects that support ``in`` / iteration.
+
 
 class _LazySet:
     """Set-like wrapper that resolves from a callable on first access."""
@@ -252,9 +256,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
 
         return {"value": data}
 
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.error(f"Failed to parse {artifact_type} artifact: {e}")
         # Return raw content on parse error
         return {"raw_xml": xml_content, "parse_error": str(e)}
-
-

@@ -381,7 +381,8 @@ class TestMissingAdvancedFeatures:
 This document tests multi-vector embeddings with separate title and summary fields for enhanced search capabilities.
 
 ## Technical Details
-Multi-vector embeddings enable field-specific search by creating separate vector representations for titles, summaries, and descriptions.
+Multi-vector embeddings enable field-specific search by creating separate vector representations for titles, summaries,
+and descriptions.
 
 ## Implementation
 The system supports title_alpha weighting and field_alphas configuration for fine-tuned multi-field search.
@@ -439,7 +440,7 @@ The system supports title_alpha weighting and field_alphas configuration for fin
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Multi-vector test failed: {e}")
 
     @pytest.mark.asyncio
@@ -512,7 +513,7 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Contextual retrieval test failed: {e}")
 
     @pytest.mark.asyncio
@@ -591,7 +592,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
                         "status": "success",
                     }
 
-                except Exception as e:
+                except (RuntimeError, OSError, ValueError) as e:
                     chunking_results[f"{strategy}_{backend}"] = {
                         "status": "failed",
                         "error": str(e),
@@ -612,7 +613,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Chunking strategies test failed: {e}")
 
     @pytest.mark.asyncio

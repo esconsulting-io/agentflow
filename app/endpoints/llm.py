@@ -297,7 +297,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                             seq=ctx.next_seq(),
                         )
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
                 yield Event.error(
                     call_id=call_id,
                     error_message=str(e),
@@ -408,7 +408,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             if choices:
                 msg = choices[0].get("message") or {}
                 content = msg.get("content") or choices[0].get("text")
-    except Exception:
+    except (AttributeError, KeyError, TypeError, IndexError):
         content = None
 
     if not content:
@@ -429,13 +429,13 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         elif isinstance(idx, str) and idx.isdigit():
             parsed_index = int(idx)
         parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
-    except Exception:
+    except (json.JSONDecodeError, KeyError):
         # Fallback: try to extract a leading integer
         try:
             m = re.search(r"\b(\d+)\b", content)
             if m:
                 parsed_index = int(m.group(1))
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
@@ -732,7 +732,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
             timeout=10,  # Short timeout for testing
         )
         return {"valid": True, "error": None}
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
         logger.debug(f"API key test failed for {request.provider}: {e}")
         return {"valid": False, "error": str(e)}
 

@@ -102,7 +102,8 @@ class EnrichmentProcessor:
                 )
 
         logger.debug(
-            f"Enrichment batch completed: {len(items)} items, {sum(1 for r in formatted_results if r['success'])} successful"
+            f"Enrichment batch completed: {len(items)} items, "
+            f"{sum(1 for r in formatted_results if r['success'])} successful"
         )
         return formatted_results
 

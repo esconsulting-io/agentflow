@@ -1,10 +1,10 @@
 import pytest
-
-# Mark all tests in this module
-pytestmark = [pytest.mark.api, pytest.mark.slow]
 from fastapi.testclient import TestClient
 
 from main import app
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 
 
 @pytest.mark.asyncio

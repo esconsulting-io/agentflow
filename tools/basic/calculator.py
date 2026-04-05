@@ -67,6 +67,6 @@ async def calculator(number1: float, number2: float, operator: Literal["+", "-",
             result = int(result)
 
         return f"Result: {result}"
-    except Exception as e:
+    except (ArithmeticError, ValueError, TypeError) as e:
         logger.error(f"Calculator: Unexpected error during calculation: {e}")
         return f"Error: {str(e)}"

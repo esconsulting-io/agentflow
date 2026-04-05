@@ -251,7 +251,7 @@ class TenantProvisioner:
                 try:
                     await self.run_migrations(tenant)
                     result["migrations_run"] = True
-                except Exception as e:
+                except (ConnectionError, RuntimeError, OSError) as e:
                     result["errors"].append(f"Migration error: {e}")
 
             # Step 3: Seed default data
@@ -259,13 +259,13 @@ class TenantProvisioner:
                 try:
                     await self.seed_default_data(tenant)
                     result["data_seeded"] = True
-                except Exception as e:
+                except (ConnectionError, RuntimeError, OSError) as e:
                     result["errors"].append(f"Seeding error: {e}")
 
             logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
             return result
 
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             result["errors"].append(f"Provisioning error: {e}")
             logger.error(f"Tenant provisioning failed for '{tenant}': {e}")
             return result

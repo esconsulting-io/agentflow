@@ -49,7 +49,8 @@ class TestMetadataEnhancement:
 This section tests automatic metadata extraction including headers, keywords, and document structure.
 
 ## Section 2: Chunk Enhancement
-Each chunk should receive rich metadata including document title, word counts, creation dates, and structural information.
+Each chunk should receive rich metadata including document title, word counts, creation dates, and structural
+information.
 
 ## Section 3: Search Integration
 The enhanced metadata should be searchable and filterable through the search interface.
@@ -152,7 +153,7 @@ Created: 2025-09-24
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Metadata enhancement test failed: {e}")
             import traceback
 
@@ -250,7 +251,7 @@ This section explains system architecture and implementation approaches.
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Contextual processor test failed: {e}")
             import traceback
 
@@ -365,7 +366,7 @@ The ML processing should extract these elements and add appropriate metadata.
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ ML processing test failed: {e}")
             import traceback
 
@@ -452,7 +453,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                             print(f"   Result {i + 1}: Headers extracted: {len(parsed_headers)} headers")
                             if parsed_headers:
                                 print(f"              First header: {parsed_headers[0]}")
-                        except:
+                        except (json.JSONDecodeError, ValueError):
                             print(f"   Result {i + 1}: Headers present but unparseable: {headers}")
 
                     # Check for keyword extraction
@@ -462,7 +463,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                         try:
                             parsed_keywords = json.loads(keywords) if isinstance(keywords, str) else keywords
                             print(f"   Result {i + 1}: Keywords extracted: {parsed_keywords}")
-                        except:
+                        except (json.JSONDecodeError, ValueError):
                             print(f"   Result {i + 1}: Keywords present but unparseable: {keywords}")
 
                     # Check for document structure metadata
@@ -485,7 +486,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Header/keyword test failed: {e}")
             import traceback
 
@@ -618,7 +619,7 @@ The system should merge global defaults with per-file customizations.
             for test_file in test_files:
                 os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Custom metadata test failed: {e}")
             import traceback
 
@@ -727,7 +728,7 @@ Content about microservices, APIs, and integration patterns.
             # Cleanup
             os.unlink(test_file)
 
-        except Exception as e:
+        except OSError as e:
             print(f"   ❌ Metadata searchability test failed: {e}")
             import traceback
 

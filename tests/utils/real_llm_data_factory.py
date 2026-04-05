@@ -45,12 +45,20 @@ class RealLLMTestDataFactory:
         # Real business scenarios that require actual reasoning
         real_scenarios = {
             "reasoning": {
-                "prompt": "Solve this step-by-step: If I start with 15 inventory items, sell 4 items in the morning, receive a shipment of 7 more items in the afternoon, then sell 3 more items, how many items do I have at the end of the day? Show your work.",
+                "prompt": (
+                    "Solve this step-by-step: If I start with 15 inventory items, "
+                    "sell 4 items in the morning, receive a shipment of 7 more items "
+                    "in the afternoon, then sell 3 more items, how many items do I "
+                    "have at the end of the day? Show your work."
+                ),
                 "expected_answer": "15",
                 "validation_keywords": ["step", "15", "4", "7", "3", "15 - 4 + 7 - 3"],
             },
             "tool_calling": {
-                "prompt": "Use the calculator tool to compute 23 * 17, then tell me if that result is greater than 400. Explain your reasoning.",
+                "prompt": (
+                    "Use the calculator tool to compute 23 * 17, then tell me if "
+                    "that result is greater than 400. Explain your reasoning."
+                ),
                 "expected_answer": "391",
                 "validation_keywords": [
                     "calculator",
@@ -61,7 +69,11 @@ class RealLLMTestDataFactory:
                 ],
             },
             "code_generation": {
-                "prompt": "Write a Python function called 'find_max' that takes a list of numbers and returns the maximum value. Include error handling for empty lists.",
+                "prompt": (
+                    "Write a Python function called 'find_max' that takes a list "
+                    "of numbers and returns the maximum value. Include error "
+                    "handling for empty lists."
+                ),
                 "expected_answer": "def find_max",
                 "validation_keywords": [
                     "def find_max",
@@ -72,7 +84,12 @@ class RealLLMTestDataFactory:
                 ],
             },
             "analysis": {
-                "prompt": "Analyze this customer feedback and classify the sentiment: 'The delivery was incredibly fast and the product quality exceeded my expectations. However, the packaging was a bit damaged.' Provide your reasoning.",
+                "prompt": (
+                    "Analyze this customer feedback and classify the sentiment: "
+                    "'The delivery was incredibly fast and the product quality "
+                    "exceeded my expectations. However, the packaging was a bit "
+                    "damaged.' Provide your reasoning."
+                ),
                 "expected_answer": "mixed",
                 "validation_keywords": [
                     "sentiment",
@@ -85,7 +102,11 @@ class RealLLMTestDataFactory:
                 ],
             },
             "mathematical": {
-                "prompt": "If a company's revenue grows by 15% each year, and they start with $100,000 in year 1, what will their revenue be in year 4? Show the calculation for each year.",
+                "prompt": (
+                    "If a company's revenue grows by 15% each year, and they "
+                    "start with $100,000 in year 1, what will their revenue be "
+                    "in year 4? Show the calculation for each year."
+                ),
                 "expected_answer": "152087.5",
                 "validation_keywords": [
                     "15%",
@@ -98,7 +119,11 @@ class RealLLMTestDataFactory:
                 ],
             },
             "logical": {
-                "prompt": "All cats are animals. Some animals are pets. Mittens is a cat. Is Mittens definitely a pet? Explain your logical reasoning.",
+                "prompt": (
+                    "All cats are animals. Some animals are pets. Mittens is a "
+                    "cat. Is Mittens definitely a pet? Explain your logical "
+                    "reasoning."
+                ),
                 "expected_answer": "not necessarily",
                 "validation_keywords": [
                     "not necessarily",
@@ -144,7 +169,11 @@ class RealLLMTestDataFactory:
 
         streaming_scenarios = {
             "progressive_counting": {
-                "prompt": "Count from 1 to 10, putting each number on a separate line with the word 'Number:' before it. Go slowly and explain why you chose each number.",
+                "prompt": (
+                    "Count from 1 to 10, putting each number on a separate line "
+                    "with the word 'Number:' before it. Go slowly and explain "
+                    "why you chose each number."
+                ),
                 "expected_progression": [
                     "1",
                     "2",
@@ -159,7 +188,9 @@ class RealLLMTestDataFactory:
                 ],
             },
             "step_by_step": {
-                "prompt": "Explain how to make a peanut butter sandwich step by step. Number each step clearly from 1 to 6.",
+                "prompt": (
+                    "Explain how to make a peanut butter sandwich step by step. Number each step clearly from 1 to 6."
+                ),
                 "expected_progression": [
                     "Step 1",
                     "Step 2",
@@ -170,7 +201,11 @@ class RealLLMTestDataFactory:
                 ],
             },
             "story_building": {
-                "prompt": "Tell a short story about a robot learning to paint. Divide it into exactly 4 paragraphs, starting each paragraph with 'Chapter 1:', 'Chapter 2:', etc.",
+                "prompt": (
+                    "Tell a short story about a robot learning to paint. "
+                    "Divide it into exactly 4 paragraphs, starting each "
+                    "paragraph with 'Chapter 1:', 'Chapter 2:', etc."
+                ),
                 "expected_progression": [
                     "Chapter 1:",
                     "Chapter 2:",
@@ -215,7 +250,12 @@ class RealLLMTestDataFactory:
 
         # Medium prompt - moderate cost
         medium_request = await RealLLMTestDataFactory.create_real_llm_request(
-            prompt="Analyze the business implications of a 15% price increase on a product that currently sells 1000 units per month at $50 per unit. Consider customer retention, competitor response, and revenue impact.",
+            prompt=(
+                "Analyze the business implications of a 15% price increase on "
+                "a product that currently sells 1000 units per month at $50 per "
+                "unit. Consider customer retention, competitor response, and "
+                "revenue impact."
+            ),
             conversation_type="analysis",
         )
         medium_request["_test_metadata"]["cost_category"] = "moderate"
@@ -244,7 +284,10 @@ class RealLLMTestDataFactory:
         scenarios = []
 
         # Test different models with the same reasoning task
-        base_prompt = "If I invest $1000 at 5% annual interest compounded annually, how much will I have after 3 years? Show the calculation."
+        base_prompt = (
+            "If I invest $1000 at 5% annual interest compounded annually, "
+            "how much will I have after 3 years? Show the calculation."
+        )
 
         models_to_test = [
             "gpt-4o-mini",

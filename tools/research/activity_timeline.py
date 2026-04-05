@@ -57,14 +57,18 @@ async def _fetch_timeline(
     try:
         if contact_id:
             contact_email, resolved_account_id = await _resolve_contact(
-                client=client, contact_id=contact_id, bearer_token=bearer_token,
+                client=client,
+                contact_id=contact_id,
+                bearer_token=bearer_token,
             )
             account_id = resolved_account_id
             scope = "contact"
             scope_id = contact_id
         elif account_id:
             account_id = await _resolve_account_id(
-                client=client, account_id=account_id, bearer_token=bearer_token,
+                client=client,
+                account_id=account_id,
+                bearer_token=bearer_token,
             )
             scope = "account"
             scope_id = account_id
@@ -85,25 +89,38 @@ async def _fetch_timeline(
     if include_emails:
         fetch_coros["email"] = (
             _fetch_emails_for_contact(
-                client=client, contact_email=contact_email,
-                days=days, limit=limit, bearer_token=bearer_token,
+                client=client,
+                contact_email=contact_email,
+                days=days,
+                limit=limit,
+                bearer_token=bearer_token,
             )
             if contact_email
             else _fetch_emails_for_account(
-                client=client, account_id=account_id,
-                days=days, limit=limit, bearer_token=bearer_token,
+                client=client,
+                account_id=account_id,
+                days=days,
+                limit=limit,
+                bearer_token=bearer_token,
             )
         )
     if include_meetings and account_id:
         fetch_coros["meeting"] = (
             _fetch_meetings_for_contact(
-                client=client, account_id=account_id, contact_email=contact_email,
-                days=days, limit=limit, bearer_token=bearer_token,
+                client=client,
+                account_id=account_id,
+                contact_email=contact_email,
+                days=days,
+                limit=limit,
+                bearer_token=bearer_token,
             )
             if contact_email
             else _fetch_meetings_for_account(
-                client=client, account_id=account_id,
-                days=days, limit=limit, bearer_token=bearer_token,
+                client=client,
+                account_id=account_id,
+                days=days,
+                limit=limit,
+                bearer_token=bearer_token,
             )
         )
 
@@ -173,7 +190,10 @@ async def get_account_activity_timeline(
         limit: Maximum items to return (default: 20).
     """
     return await _fetch_timeline(
-        account_id=account_id, types=types, days=days, limit=limit,
+        account_id=account_id,
+        types=types,
+        days=days,
+        limit=limit,
     )
 
 
@@ -206,5 +226,8 @@ async def get_contact_activity_timeline(
         limit: Maximum items to return (default: 20).
     """
     return await _fetch_timeline(
-        contact_id=contact_id, types=types, days=days, limit=limit,
+        contact_id=contact_id,
+        types=types,
+        days=days,
+        limit=limit,
     )

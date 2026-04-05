@@ -181,18 +181,25 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """
             )
 
-            await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
             await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx ON {self.table_name}(kb_id, document_id, chunk_index);"
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb "
+                f"ON {self.table_name}(kb_id);"
             )
             await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx ON {self.table_name}(kb_id, source_file, chunk_index);"
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
+                f"ON {self.table_name}(kb_id, document_id, chunk_index);"
             )
             await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta ON {self.table_name} USING GIN (chunk_metadata);"
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
+                f"ON {self.table_name}(kb_id, source_file, chunk_index);"
             )
             await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts ON {self.table_name} USING GIN (content_tsvector);"
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
+                f"ON {self.table_name} USING GIN (chunk_metadata);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
+                f"ON {self.table_name} USING GIN (content_tsvector);"
             )
 
             # Create vector index for ANN search
@@ -345,10 +352,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             md = self._parse_row_metadata(r)
             # Parse chunk_index from canonical id suffix if not in metadata
             if "chunk_index" not in md:
-                try:
+                with contextlib.suppress(ValueError, IndexError):
                     md["chunk_index"] = int(r["id"].rsplit(":" if ":" in r["id"] else "_", 1)[1])
-                except (ValueError, IndexError):
-                    pass
             docs.append(Document(id=r["id"], content=r["content"], metadata=md))
         return docs
 
@@ -565,7 +570,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             await conn.executemany(
                 f"""
                 INSERT INTO {self.table_name}
-                (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key, file_hash, embedding)
+                (id, kb_id, document_id, chunk_index, content, chunk_metadata,
+                 source_file, s3_key, file_hash, embedding)
                 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector)
                 ON CONFLICT (id) DO UPDATE SET
                     content = EXCLUDED.content,
@@ -889,13 +895,20 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
             key_vec = f"emb_{field}"
             key_w = f"w_{field}"
-            select_parts.append(f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector)), 0) * $${{{key_w}}}$$")
+            select_parts.append(
+                f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector)), 0) "
+                f"* $${{{key_w}}}$$"
+            )
             qv = (query_field_embeddings or {}).get(field) or query_embedding
             bind_vectors.append((key_vec, qv))
             bind_weights.append((key_w, float(alpha)))
 
         blended_expr = " + ".join(select_parts)
-        sql = f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, ({blended_expr}) AS similarity FROM {self.table_name} "
+        sql = (
+            f"SELECT id, content, chunk_metadata, document_id, chunk_index, "
+            f"source_file, ({blended_expr}) AS similarity "
+            f"FROM {self.table_name} "
+        )
         if where_clause:
             sql += f"WHERE {where_clause} "
         # Order by descending blended similarity with deterministic tie-breaker
@@ -990,7 +1003,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # Flag 32 enables length normalization so scores are comparable across chunks.
         sql = f"""
             SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
-                   ts_rank_cd(content_tsvector, replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery, 32) as rank
+                   ts_rank_cd(
+                       content_tsvector,
+                       replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery,
+                       32
+                   ) as rank
             FROM {self.table_name}
             WHERE {where_clause}
             ORDER BY rank DESC, id ASC
@@ -1133,13 +1150,17 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             try:
                 if self.kb_id:
                     row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, document_id, chunk_index FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
+                        f"SELECT id, content, chunk_metadata, source_file, "
+                        f"document_id, chunk_index "
+                        f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
                         doc_id,
                         self.kb_id,
                     )
                 else:
                     row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, document_id, chunk_index FROM {self.table_name} WHERE id = $1",
+                        f"SELECT id, content, chunk_metadata, source_file, "
+                        f"document_id, chunk_index "
+                        f"FROM {self.table_name} WHERE id = $1",
                         doc_id,
                     )
                 if not row:

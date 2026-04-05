@@ -32,11 +32,11 @@ def upgrade() -> None:
     # -------------------------------------------------------------------------
     # Extensions required by the schema
     # -------------------------------------------------------------------------
-    op.execute('CREATE EXTENSION IF NOT EXISTS vector')
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
-    op.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm')
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
     # gen_random_uuid() used by some UUID server defaults
-    op.execute('CREATE EXTENSION IF NOT EXISTS pgcrypto')
+    op.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
 
     # -------------------------------------------------------------------------
     # Core tables
@@ -433,8 +433,6 @@ def upgrade() -> None:
     op.create_index("ix_llm_configs_deleted", "llm_configurations", ["deleted_at"])
 
 
-
 def downgrade() -> None:
     # Squashed baseline: no downgrade supported.
     raise NotImplementedError("Downgrade is not supported for the squashed baseline migration.")
-

@@ -258,4 +258,3 @@ class TestToolFilteringInterfaces:
         assert request.message == "Test message"
         assert request.stream is True
         assert request.selected_tools is None  # Default value
-

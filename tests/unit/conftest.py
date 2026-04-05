@@ -27,7 +27,7 @@ def _reset_agent_registry():
         from app.endpoints import shared
 
         shared._agent_registry = None
-    except Exception:
+    except ImportError:
         pass
 
 

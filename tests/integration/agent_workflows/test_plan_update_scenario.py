@@ -24,7 +24,11 @@ def test_plan_update_scenario():
 
     url = f"{BASE_URL}/agent/{TEST_AGENT_ID}/chat"
     payload = {
-        "message": "Create a detailed, structured plan using the planning tool for organizing my entire home office including workspace setup, filing system, technology organization, and maintenance schedule",
+        "message": (
+            "Create a detailed, structured plan using the planning tool for "
+            "organizing my entire home office including workspace setup, "
+            "filing system, technology organization, and maintenance schedule"
+        ),
         "conversation_id": "update_test_conv",
         "message_id": "update_test_msg_1",
         "stream": False,
@@ -62,7 +66,7 @@ def test_plan_update_scenario():
                     print(f"✅ Extracted plan UUID: {plan_uuid}")
                     print(f"✅ Plan has {len(parsed.get('plan_steps', []))} steps")
                     break
-                except Exception as e:
+                except (json.JSONDecodeError, ValueError) as e:
                     print(f"❌ JSON parsing failed: {e}")
                     print(f"Raw result: {str(result_content)[:200]}...")
             elif isinstance(result_content, dict):

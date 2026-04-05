@@ -647,7 +647,7 @@ class KnowledgeBase:
 
                 job_keys = list(embed_jobs.keys())
                 job_results = await asyncio.gather(*embed_jobs.values())
-                embed_result_map = dict(zip(job_keys, job_results))
+                embed_result_map = dict(zip(job_keys, job_results, strict=False))
 
                 embeddings = embed_result_map.pop("content")
                 title_embeddings = embed_result_map.pop("title", None)
@@ -1403,7 +1403,7 @@ class KnowledgeBase:
                         "results_count": str(len(final_documents)),
                     },
                 )
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
             _kb_llmobs_handle.close()
 

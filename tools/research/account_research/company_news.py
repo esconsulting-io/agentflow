@@ -186,13 +186,15 @@ async def company_news(
     summary_text, sources = _parse_synthesis_response(content)
 
     try:
-        payload = json.dumps({
-            "summary": summary_text,
-            "sources": sources,
-            "sec_filings": sec_filings,
-            "search_query": search_query,
-            "provider": "perplexity",
-        })
+        payload = json.dumps(
+            {
+                "summary": summary_text,
+                "sources": sources,
+                "sec_filings": sec_filings,
+                "search_query": search_query,
+                "provider": "perplexity",
+            }
+        )
         await write_account_field(account_id, "company_news", payload, tool_name="company_news")
         await write_account_field(
             account_id,
@@ -200,7 +202,7 @@ async def company_news(
             datetime.now(timezone.utc).isoformat(),
             tool_name="company_news",
         )
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning("Failed to persist company news fields: %s", e)
 
     return {

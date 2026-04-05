@@ -55,9 +55,6 @@ def _compute_tool_f1(reference: list[str], actual: list[str]) -> float:
     return 2 * (precision * recall) / (precision + recall)
 
 
-
-
-
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     lookup: dict[str, dict] = {}
     for ds in datasets:
@@ -179,7 +176,7 @@ async def main():
                 reference_tool_calls=reference_tools,
                 actual_tool_calls=actual_tools,
             )
-        except Exception as e:
+        except (ValueError, RuntimeError, KeyError) as e:
             print(f"FAIL: {e}", file=sys.stderr)
             scores = DimensionScores(reasoning=f"Judge error: {e}")
 

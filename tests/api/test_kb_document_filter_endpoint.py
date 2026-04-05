@@ -4,6 +4,7 @@ API Test for KB Document Filtering Endpoint
 Tests the HTTP endpoint as a real client would use it.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -57,7 +58,7 @@ def setup_services():
         from framework.knowledge import KnowledgeBase
 
         KnowledgeBase.clear()
-    except:
+    except ImportError:
         pass
 
 
@@ -162,7 +163,8 @@ class TestKBDocumentFilterEndpoint:
             doc_metadata = data["documents"][0]["metadata"]
             print(f"   Metadata type: {type(doc_metadata)}")
             print(
-                f"   Metadata keys: {list(doc_metadata.keys())[:10] if isinstance(doc_metadata, dict) else 'Not a dict'}"
+                "   Metadata keys: "
+                f"{list(doc_metadata.keys())[:10] if isinstance(doc_metadata, dict) else 'Not a dict'}"
             )
 
             # Check if category is in metadata or custom
@@ -210,14 +212,10 @@ class TestKBDocumentFilterEndpoint:
             print("   All filter types work via HTTP API")
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     def test_filter_endpoint_error_handling(self, client):
         """Test error handling for invalid KB ID."""

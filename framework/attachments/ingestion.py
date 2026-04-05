@@ -157,7 +157,7 @@ async def ingest_file(
             logger.error("DB metadata insert failed for %s; deleting orphaned S3 object %s", file_id, s3_key)
             try:
                 await s3_service.delete_file(s3_key)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 logger.warning("Failed to clean up S3 object %s after DB failure", s3_key, exc_info=True)
             raise
 

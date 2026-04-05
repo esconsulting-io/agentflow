@@ -38,7 +38,7 @@ async def delete_knowledge_base(
             await session.commit()
 
         logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
-    except Exception as e:
+    except (RuntimeError, OSError) as e:
         logger.warning(f"Could not delete KB from database: {e}")
 
     # Cleanup local files

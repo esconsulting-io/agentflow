@@ -76,7 +76,8 @@ class ToolManager:
 
         # Only log at debug level - batch summary logged elsewhere
         self.logger.debug(
-            f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
+            f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) "
+            f"for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
             agent=self.agent_name,
             tool=tool_name,
         )
@@ -132,7 +133,7 @@ class ToolManager:
                     and agent is not None
                     and getattr(agent, "name", None) != self.agent_name
                 ]
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e, exc_info=True)
                 sub_agents = []
 

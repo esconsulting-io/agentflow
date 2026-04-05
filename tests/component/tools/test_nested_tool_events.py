@@ -8,15 +8,15 @@ are properly streamed to the client for full observability.
 
 import pytest
 
-# Mark all tests in this module as core tests
-pytestmark = [pytest.mark.core, pytest.mark.streaming]
-
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.mock_services import MockLLMService
+
+# Mark all tests in this module as core tests
+pytestmark = [pytest.mark.core, pytest.mark.streaming]
 
 
 class TestNestedToolEventStreaming:
@@ -207,7 +207,8 @@ class TestNestedToolEventStreaming:
 
         print("✅ Nested tool event streaming AND result passthrough test passed!")
         print(
-            f"✅ Key metrics: {len(events)} total events, {len(start_events)} START events, {len(delta_events)} DELTA events"
+            f"✅ Key metrics: {len(events)} total events, "
+            f"{len(start_events)} START events, {len(delta_events)} DELTA events"
         )
 
         # Summary of what this test validates:

@@ -27,7 +27,9 @@ Recent conversation:
 {conversation}
 </conversation>
 
-If you identify important facts, preferences, corrections, or context about the user that should be remembered across future conversations, return the complete updated memory block.
+If you identify important facts, preferences, corrections, or context about \
+the user that should be remembered across future conversations, return the \
+complete updated memory block.
 
 If nothing meaningful should be added or changed, respond with exactly: UNCHANGED
 
@@ -91,7 +93,7 @@ def schedule_memory_reflection(
             if content and content != "UNCHANGED":
                 await update_user_memory(user_id, content)
                 logger.info("Sleep-time reflection updated memory for user '%s'", user_id)
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning("Sleep-time memory reflection failed for conversation '%s': %s", conversation_id, e)
 
     task = asyncio.create_task(_reflect())
@@ -102,7 +104,13 @@ def schedule_memory_reflection(
 def _format_parts(parts: list[Any]) -> str:
     lines: list[str] = []
     for part in parts:
-        if part.part_type in ("tool_request", "tool_response", "sub_agent_request", "sub_agent_response", "system_context"):
+        if part.part_type in (
+            "tool_request",
+            "tool_response",
+            "sub_agent_request",
+            "sub_agent_response",
+            "system_context",
+        ):
             continue
         if not part.content:
             continue

@@ -100,7 +100,7 @@ def _render_block(block_id: str, context: dict[str, Any], override: dict[str, An
             if len(sig.parameters) > 0:
                 return generator(context)
             return generator()
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to render dynamic block '{block_id}': {e}")
             return ""
 
@@ -113,7 +113,7 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
     """Estimate token count for text. Returns None if estimation fails."""
     try:
         return litellm.token_counter(model=model or DEFAULT_AGENT_LLM_MODEL, text=text)
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Token estimation failed: {e}")
         return None
 
@@ -252,7 +252,7 @@ def get_block_details(block_id: str, _agent_name: str = "default") -> dict[str, 
         try:
             sig = inspect.signature(gen_fn)
             content = gen_fn({}) if len(sig.parameters) > 0 else gen_fn()
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             content = ""
         is_dynamic = True
         generator = gen_fn.__name__
@@ -419,7 +419,7 @@ class PromptBuilder:
                 dt_content = DYNAMIC_BLOCKS["datetime"]()
                 prompt.add_block("datetime", dt_content)
                 blocks_used.append("datetime")
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
 
         if examples:

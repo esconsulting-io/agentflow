@@ -82,17 +82,19 @@ async def search_company_opencorporates(
         companies = []
         for item in data.get("results", {}).get("companies", []):
             company = item.get("company", {})
-            companies.append({
-                "name": company.get("name"),
-                "company_number": company.get("company_number"),
-                "jurisdiction": company.get("jurisdiction_code"),
-                "incorporation_date": company.get("incorporation_date"),
-                "company_type": company.get("company_type"),
-                "status": company.get("current_status"),
-                "registered_address": company.get("registered_address_in_full"),
-                "opencorporates_url": company.get("opencorporates_url"),
-                "registry_url": company.get("registry_url"),
-            })
+            companies.append(
+                {
+                    "name": company.get("name"),
+                    "company_number": company.get("company_number"),
+                    "jurisdiction": company.get("jurisdiction_code"),
+                    "incorporation_date": company.get("incorporation_date"),
+                    "company_type": company.get("company_type"),
+                    "status": company.get("current_status"),
+                    "registered_address": company.get("registered_address_in_full"),
+                    "opencorporates_url": company.get("opencorporates_url"),
+                    "registry_url": company.get("registry_url"),
+                }
+            )
 
         # Get rate limit info from headers
         rate_limit_remaining = None

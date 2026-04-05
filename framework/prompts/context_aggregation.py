@@ -38,7 +38,7 @@ TURN_INPUT_KIND_PARTS = "parts"
 def _safe_str(value: Any) -> str:
     try:
         return "" if value is None else str(value)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return ""
 
 
@@ -129,7 +129,7 @@ def _format_document_tag(
     metadata = file_info.get("metadata", {}) or {}
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
-    file_type = _safe_str(metadata.get("file_type") or "unknown")
+    _safe_str(metadata.get("file_type") or "unknown")
 
     text, page_count = _get_attachment_text(file_info)
     text = _middle_truncate(
@@ -376,5 +376,3 @@ __all__ = [
     "add_prompt_context",
     "extract_turn_input_content",
 ]
-
-

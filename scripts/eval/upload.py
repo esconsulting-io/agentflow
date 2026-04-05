@@ -30,7 +30,6 @@ load_dotenv(override=True)
 DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
 
 
-
 def build_run_payload(
     scored_tsv: str,
     run_log: str | None,
@@ -69,11 +68,13 @@ def build_run_payload(
                 "tool_f1": float(row.get("tool_f1", 0)),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
-                "actual_tool_calls": json.dumps([
-                    t.strip()
-                    for t in log_entry.get("tools_called", "none").split(",")
-                    if t.strip() and t.strip() != "none"
-                ]),
+                "actual_tool_calls": json.dumps(
+                    [
+                        t.strip()
+                        for t in log_entry.get("tools_called", "none").split(",")
+                        if t.strip() and t.strip() != "none"
+                    ]
+                ),
                 "actual_response": log_entry.get("response", "")[:5000],
                 "reasoning": row.get("reasoning", "")[:2000],
             }

@@ -16,7 +16,7 @@ class _NeverRunTool:
     def __init__(self) -> None:
         self.called = False
 
-    async def run(self, **kwargs):  # type: ignore[override]
+    async def run(self, **_kwargs):  # type: ignore[override]
         self.called = True
         yield None
 

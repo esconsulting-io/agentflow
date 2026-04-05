@@ -425,7 +425,7 @@ async def bulk_respond_to_approvals(
                     }
                 )
 
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 results.append({"approval_id": approval_id, "success": False, "error": str(e)})
 
         successful = len([r for r in results if r.get("success", False)])

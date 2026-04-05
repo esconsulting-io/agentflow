@@ -7,12 +7,12 @@ backend properly handles enhanced AI parameters and ML processing settings.
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.api, pytest.mark.slow]
-
 # Test framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 
 
 class TestAIKBCreationAPI:
@@ -114,7 +114,7 @@ class TestAIKBCreationAPI:
             print("✅ KnowledgeBase stores all AI configuration correctly")
             return True
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ KB creation with AI settings failed: {e}")
             return False
 
@@ -268,14 +268,12 @@ class TestAIKBCreationAPI:
 
         # Check against actual supported types
         for supported_type in SUPPORTED_FILE_TYPES:
-            if supported_type.startswith(".") and supported_type not in [
-                ".jpg",
-                ".jpeg",
-                ".png",
-                ".webp",
-            ]:  # Skip image files
-                if supported_type not in all_categorized:
-                    print(f"⚠️ File type {supported_type} not categorized for AI processing")
+            if (
+                supported_type.startswith(".")
+                and supported_type not in [".jpg", ".jpeg", ".png", ".webp"]
+                and supported_type not in all_categorized
+            ):
+                print(f"⚠️ File type {supported_type} not categorized for AI processing")
 
         print("✅ File type AI categorization validated")
 

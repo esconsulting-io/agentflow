@@ -4,9 +4,9 @@ Unit tests for artifact XML parsing.
 
 import pytest
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
-
 from framework.streaming.artifact_parsers import parse_artifact_xml
+
+pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
 
 def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:

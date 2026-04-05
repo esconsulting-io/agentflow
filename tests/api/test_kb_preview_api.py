@@ -1,6 +1,7 @@
 import io
 import zipfile
 
+import pytest
 from agentflow.main import app  # FastAPI app
 from fastapi.testclient import TestClient  # type: ignore
 

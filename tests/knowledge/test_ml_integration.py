@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
-
 from framework.knowledge.ml.layout_recognizer import MLLayoutDetector
 from framework.knowledge.ml.model_manager import ModelManager
 from framework.knowledge.ml.table_recognizer import MLTableExtractor
 
 # Test imports
 from framework.knowledge.processors.universal_ml_processor import UniversalMLProcessor
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
 
 
 class TestMLIntegration:
@@ -161,7 +161,7 @@ class TestMLIntegration:
                         f"{len(result['tables'])} tables"
                     )
 
-                except Exception as e:
+                except (RuntimeError, OSError, ValueError) as e:
                     # Log but don't fail test for processing errors (libraries might not be installed)
                     print(f"⚠️ ML processing failed for {test_file.name}: {e}")
 

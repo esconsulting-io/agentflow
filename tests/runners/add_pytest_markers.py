@@ -130,7 +130,7 @@ class TestMarkerAnalyzer:
         # Read file content
         try:
             content = file_path.read_text(encoding="utf-8")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"Warning: Could not read {file_path}: {e}")
             return [], speed
 
@@ -284,7 +284,7 @@ class TestMarkerAnalyzer:
 
             return True
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"Error processing {file_path}: {e}")
             return False
 

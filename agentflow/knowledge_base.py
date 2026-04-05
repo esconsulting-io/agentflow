@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import httpx
+
 from agentflow.client import Client
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
@@ -186,7 +188,7 @@ class KnowledgeBase:
         cls,
         name: str,
         description: str = "",
-        files: list[str] | None = None,
+        files: list[str] | None = None,  # noqa: ARG003
         url: str | None = None,
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -338,7 +340,7 @@ class KnowledgeBase:
             response = await client.get(f"/knowledge-bases/{kb_id_or_name}")
             config = KBConfig.from_api_response(response)
             return cls(config, client)
-        except Exception:
+        except (KeyError, ValueError, TypeError, httpx.HTTPStatusError):
             pass
 
         # Try to find by name in KB list
@@ -497,7 +499,7 @@ class KnowledgeBase:
             logger.warning("No fields provided for update")
             return self
 
-        response = await self._client.put(f"/knowledge-bases/{self.id}", payload)
+        await self._client.put(f"/knowledge-bases/{self.id}", payload)
 
         # Update local config
         if description is not None:
@@ -612,4 +614,3 @@ class KnowledgeBase:
 
 # Alias for shorter name
 KB = KnowledgeBase
-

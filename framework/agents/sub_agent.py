@@ -83,7 +83,10 @@ class SubAgent(Agent):
                 bool,
                 Field(
                     default=True,
-                    description="Whether to wait for the sub-agent result in the current turn. Set false to run in background.",
+                    description=(
+                        "Whether to wait for the sub-agent result in the current turn. "
+                        "Set false to run in background."
+                    ),
                 ),
             ),
         }

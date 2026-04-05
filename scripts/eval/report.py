@@ -97,7 +97,6 @@ class RunStats:
         return sum(1 for q in self.quality_scores if q >= gate) / len(self.quality_scores)
 
 
-
 def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
     groups: dict[str, RunStats] = {}
     for row in rows:

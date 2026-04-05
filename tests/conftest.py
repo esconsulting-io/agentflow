@@ -5,17 +5,26 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
-# Load .env so DATABASE_URL and other config is available to all tests.
-# Individual test files should NOT need their own load_dotenv() calls.
+import contextlib
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import time
+import types
+import types as _types_mod
+import warnings
+from pathlib import Path
+
+import pytest
 from dotenv import load_dotenv
 
+# Load .env so DATABASE_URL and other config is available to all tests.
+# Individual test files should NOT need their own load_dotenv() calls.
 load_dotenv()
 
 # Fix __spec__ issue for packages that have problems with Python 3.13
 try:
-    import importlib.machinery
-    import importlib.util
-
     # List of packages that might have __spec__ issues
     problematic_packages = ["bs4", "faiss", "faiss-cpu"]
 
@@ -29,35 +38,22 @@ try:
         except ImportError:
             # Package not installed, skip
             continue
-        except Exception:
+        except (AttributeError, RuntimeError):
             # Any other error, skip
             continue
-except Exception:
+except (ImportError, AttributeError, RuntimeError):
     pass
-
-import importlib.machinery
-import os
-import sys
-import time
-import types
-
-# Pre-stub heavy optional modules so core tests can run without extra deps
-# Provide a proper module with an 'open' attribute so patch('fitz.open') works
-import types as _types_mod
-import warnings
-
-import pytest
 
 
 class _Doc:
     def __init__(self, pages=1):
         self.page_count = pages
 
-    def load_page(self, idx):
+    def load_page(self, _idx):
         class _Page:
-            def get_pixmap(self, matrix=None):
+            def get_pixmap(self, _matrix=None):
                 class _PM:
-                    def tobytes(self, fmt="png"):
+                    def tobytes(self, _fmt="png"):
                         return b"img"
 
                 return _PM()
@@ -72,13 +68,13 @@ class _Doc:
 
 
 _fitz_mod = _types_mod.ModuleType("fitz")
-_fitz_mod.open = lambda *args, **kwargs: _Doc(1)
-_fitz_mod.Matrix = lambda *args, **kwargs: None
+_fitz_mod.open = lambda *_args, **_kwargs: _Doc(1)
+_fitz_mod.Matrix = lambda *_args, **_kwargs: None
 sys.modules["fitz"] = _fitz_mod  # PyMuPDF stub
 # Only stub aiohttp when import fails, and ensure a proper module-like object
 try:
     import aiohttp  # noqa: F401
-except Exception:
+except ImportError:
     import types as _types
 
     _aiohttp_stub = _types.ModuleType("aiohttp")
@@ -131,9 +127,6 @@ parent_dir = os.path.dirname(current_dir)
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
-# Import unified test utilities
-from pathlib import Path
-
 
 # Lazy import to avoid loading framework during pytest collection
 def _get_service_registry():
@@ -162,7 +155,7 @@ def _get_test_utils():
 try:
     ServiceRegistry = _get_service_registry()
     TestAssertions, TestDataBuilders, TestServiceFactory = _get_test_utils()
-except Exception:
+except (ImportError, RuntimeError, ValueError):
     # If imports fail, create dummy objects
     ServiceRegistry = None
     TestAssertions = None
@@ -429,7 +422,7 @@ def pytest_runtest_setup(item):
         print(f"\n🧪 Starting test: {item.name}")
 
 
-def pytest_runtest_teardown(item, nextitem):
+def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
     """Teardown for each test run."""
     # Ensure complete cleanup between tests
     if TestServiceFactory is not None:
@@ -437,13 +430,13 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 # Test session management
-def pytest_sessionstart(session):
+def pytest_sessionstart(session):  # noqa: ARG001
     """Called after the Session object has been created."""
     print("\n🚀 Starting AgentFlow Test Suite")
     print("=" * 60)
 
 
-def pytest_sessionfinish(session, exitstatus):
+def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
     print("\n" + "=" * 60)
     if exitstatus == 0:
@@ -472,21 +465,23 @@ async def multi_kb_fixture():
     with open(tech_file, "w") as f:
         f.write(
             """
-Python is a powerful programming language that was created by Guido van Rossum in 1991.
-It is known for its simple syntax and readability, making it an excellent choice for beginners and experienced developers alike.
-Python supports multiple programming paradigms including procedural, object-oriented, and functional programming.
+Python is a powerful programming language created by Guido van Rossum in 1991.
+It is known for its simple syntax and readability, making it excellent for beginners.
+Python supports procedural, object-oriented, and functional programming paradigms.
 
-Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data without being explicitly programmed for every task.
-It uses algorithms and statistical models to identify patterns in data and make predictions or classifications.
-Popular machine learning algorithms include neural networks, decision trees, support vector machines, and random forests.
+Machine learning is a subset of artificial intelligence that enables computers
+to learn and make decisions from data without explicit programming.
+It uses algorithms and statistical models to identify patterns in data.
+Popular algorithms include neural networks, decision trees, and random forests.
 
-API stands for Application Programming Interface. It is a set of protocols, routines, and tools for building software applications.
-APIs specify how software components should interact and are used when programming graphical user interface components.
-RESTful APIs are commonly used in web development to enable communication between different services.
+API stands for Application Programming Interface. It is a set of protocols,
+routines, and tools for building software applications.
+APIs specify how software components should interact.
+RESTful APIs are commonly used in web development for service communication.
 
-Deep learning is a machine learning technique that teaches computers to do what comes naturally to humans: learn by example.
-It is inspired by the structure and function of the brain, specifically the interconnected neurons.
-Neural networks are computing systems that are inspired by biological neural networks and are made up of nodes or neurons that are connected together.
+Deep learning is a machine learning technique that teaches computers to learn.
+It is inspired by the structure and function of the brain's neurons.
+Neural networks are computing systems inspired by biological neural networks.
         """.strip()
         )
 
@@ -495,17 +490,21 @@ Neural networks are computing systems that are inspired by biological neural net
     with open(business_file, "w") as f:
         f.write(
             """
-Sales revenue is important for growth and business sustainability. Companies must focus on generating consistent revenue streams through effective sales strategies.
-Customer satisfaction drives retention and repeat business. Satisfied customers are more likely to become brand ambassadors and refer new customers.
-Marketing campaigns increase brand awareness and help companies reach their target audiences effectively.
+Sales revenue is important for growth and business sustainability.
+Companies must focus on generating consistent revenue streams.
+Customer satisfaction drives retention and repeat business.
+Satisfied customers are more likely to become brand ambassadors.
+Marketing campaigns increase brand awareness effectively.
 
-Customer success is a business methodology that ensures customers achieve their desired outcomes while using your product or service.
-It involves proactive engagement, regular check-ins, and continuous value delivery to maintain long-term relationships.
-Customer onboarding is a crucial part of the customer success process, helping new users understand and effectively use your product.
+Customer success ensures customers achieve their desired outcomes
+while using your product or service.
+It involves proactive engagement, regular check-ins, and value delivery.
+Customer onboarding helps new users understand your product.
 
-Business development focuses on identifying new opportunities, building strategic partnerships, and expanding market reach.
-Effective business development requires understanding market trends, competitor analysis, and customer needs assessment.
-Strategic planning and execution are essential components of successful business development initiatives.
+Business development focuses on identifying new opportunities and
+building strategic partnerships to expand market reach.
+Effective business development requires understanding market trends.
+Strategic planning and execution are essential components.
         """.strip()
         )
 
@@ -514,17 +513,19 @@ Strategic planning and execution are essential components of successful business
     with open(product_file, "w") as f:
         f.write(
             """
-Product features enhance user experience and provide value to customers. Well-designed features solve real user problems and improve overall satisfaction.
-Quality assurance ensures reliability and maintains high standards throughout the product development lifecycle.
-Product roadmap guides development priorities and helps teams focus on the most important features and improvements.
+Product features enhance user experience and provide value to customers.
+Well-designed features solve real user problems and improve satisfaction.
+Quality assurance ensures reliability throughout the development lifecycle.
+Product roadmap guides development priorities for the team.
 
-Product strategy involves defining the vision, goals, and direction for a product. It requires understanding market needs, user requirements, and business objectives.
-Product management encompasses planning, development, marketing, and continuous improvement of products throughout their lifecycle.
-User research and feedback collection are critical components of effective product strategy and help inform decision-making.
+Product strategy involves defining the vision, goals, and direction.
+It requires understanding market needs, user requirements, and objectives.
+Product management encompasses planning, development, and marketing.
+User research and feedback collection inform decision-making.
 
-Product analytics provide insights into user behavior, feature usage, and overall product performance.
-Data-driven product decisions lead to better outcomes and more successful products.
-A/B testing and experimentation help validate hypotheses and optimize product features for maximum impact.
+Product analytics provide insights into user behavior and feature usage.
+Data-driven product decisions lead to better outcomes.
+A/B testing and experimentation help validate hypotheses.
         """.strip()
         )
 
@@ -560,17 +561,15 @@ A/B testing and experimentation help validate hypotheses and optimize product fe
     yield kbs
 
     # Cleanup - remove from global registry
-    try:
+    with contextlib.suppress(BaseException):
         KnowledgeBase.clear()  # Clear all registered KBs
-    except:
-        pass
 
     # Remove temp files
     try:
         import shutil
 
         shutil.rmtree(temp_dir)
-    except:
+    except OSError:
         pass
 
 
@@ -663,7 +662,7 @@ async def test_kbs():
         import shutil
 
         shutil.rmtree(temp_dir)
-    except:
+    except OSError:
         pass
 
 
@@ -781,9 +780,9 @@ async def kb_search(sample_files):
     Returns a KnowledgeBase instance configured for testing.
     """
     # Import here to avoid circular imports
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
     import uuid as _uuid
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
 
     kb = KnowledgeBase(
         name=f"test_search_{_uuid.uuid4().hex[:8]}",
@@ -797,14 +796,12 @@ async def kb_search(sample_files):
     yield kb
 
     # Cleanup after test
-    try:
+    with contextlib.suppress(Exception):
         KnowledgeBase.clear()
-    except Exception:
-        pass  # Ignore cleanup errors
 
 
 # Custom test collection
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_modifyitems(config, items):  # noqa: ARG001
     """Modify test collection to add markers automatically."""
     for item in items:
         # Auto-mark integration tests
@@ -819,13 +816,13 @@ def pytest_collection_modifyitems(config, items):
 # Avoid overriding real aiohttp if installed; only stub when missing
 try:
     import aiohttp as _aiohttp_real  # noqa: F401
-except Exception:
+except ImportError:
 
     class _StubClientSession:
         def __init__(self, *args, **kwargs):
             pass
 
-        async def request(self, *args, **kwargs):
+        async def request(self, *_args, **_kwargs):
             raise RuntimeError("aiohttp is not installed in test environment")
 
     aiohttp_stub = sys.modules.setdefault("aiohttp", _types_mod.ModuleType("aiohttp"))

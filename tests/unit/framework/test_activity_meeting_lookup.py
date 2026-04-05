@@ -47,7 +47,7 @@ async def test_fetch_meeting_attendees_with_fallback_uses_batch_when_available(m
 async def test_fetch_meeting_attendees_with_fallback_degrades_per_meeting(monkeypatch):
     batch_mock = AsyncMock(side_effect=RuntimeError("batch failed"))
 
-    async def fake_single(*, client, meeting_uuid, bearer_token):
+    async def fake_single(*, client, meeting_uuid, bearer_token):  # noqa: ARG001
         if meeting_uuid == "m2":
             raise RuntimeError("detail failed")
         return {"m1@example.com"} if meeting_uuid == "m1" else set()
@@ -290,7 +290,7 @@ async def test_query_activity_timeline_fetches_meetings_for_single_account(monke
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_raises_when_requested_domain_fails_without_results(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
         assert profile == "default"
         assert bearer_token_override == "test-token"
 
@@ -388,7 +388,7 @@ async def test_query_activity_timeline_resolves_salesforce_account_id(monkeypatc
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_rejects_unknown_salesforce_account_id(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
         assert name == "ResolveSynclyAccountId"
         return {"searchSynclyAccounts": {"data": []}}
 
@@ -408,7 +408,7 @@ async def test_query_activity_timeline_rejects_unknown_salesforce_account_id(mon
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_raises_when_account_scope_resolution_fails(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
         assert name == "ResolveSynclyAccountId"
         raise RuntimeError("graphql unavailable")
 
@@ -430,7 +430,7 @@ async def test_query_activity_timeline_raises_when_account_scope_resolution_fail
 async def test_query_activity_timeline_contact_scope_resolves_email(monkeypatch):
     execute_calls: list[tuple[str, dict]] = []
 
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
         execute_calls.append((name, variables))
 
         if name == "GetSynclyContact":
@@ -498,7 +498,7 @@ async def test_query_activity_timeline_contact_scope_resolves_email(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_contact_scope_filters_meetings_by_attendee(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
         if name == "GetSynclyContact":
             return {"synclyContact": {"email": "jane@acme.com", "accountId": "acc_1"}}
 

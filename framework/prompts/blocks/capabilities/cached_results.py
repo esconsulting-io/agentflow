@@ -12,7 +12,7 @@ CACHED_RESULTS = (
     "**Displaying cached data:** any UI/artifact tag can carry a `ref` "
     "attribute pointing to the `cache_id`. The system resolves the ref "
     "and delivers the full cached data to the frontend automatically:\n"
-    "  `<component_tag ref=\"CACHE_ID\" />`\n\n"
+    '  `<component_tag ref="CACHE_ID" />`\n\n'
     "Choose the tag that matches the data type. Examples:\n"
     '  - `<table ref="CACHE_ID" />` — tabular data (emails, tasks, search results)\n'
     '  - `<meetings ref="CACHE_ID" />` — meeting lists\n'
@@ -36,9 +36,9 @@ CACHED_RESULTS = (
     "- Use the summary for reasoning — it has enough detail for most "
     "follow-up questions.\n"
     "- For cache-ref artifact tags like activity timelines, emit the "
-    "self-closing `ref=\"CACHE_ID\"` form and let the system resolve the "
+    'self-closing `ref="CACHE_ID"` form and let the system resolve the '
     "payload. Do not hand-write inline JSON for cached artifact data.\n"
-    "- Emit `<records_table>` instead of `<table ref=\"...\"/>` when "
+    '- Emit `<records_table>` instead of `<table ref="..."/>` when '
     "the user asks to see a view of their accounts, opportunities, or "
     "contacts.\n"
     "- Cache refs expire after a period of time. Only reference "

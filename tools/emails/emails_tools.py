@@ -168,9 +168,6 @@ mutation RestoreEmail($input: RestoreEmailInput!) {
 # ---------------------------------------------------------------------------
 
 
-
-
-
 def _recipient_emails(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -300,7 +297,10 @@ async def _fetch_email_detail(
     agent=EMAILS_AGENT_NAME,
     name="get_email",
     label="Get Email",
-    description="Get a specific email by email_id. Returns {email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}.",
+    description=(
+        "Get a specific email by email_id. Returns "
+        "{email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}."
+    ),
     tags=["emails", "read", "graphql"],
     group="Emails",
     icon="emails",
@@ -406,7 +406,11 @@ async def emails(
     agent=EMAILS_AGENT_NAME,
     name="email_threads",
     label="List Email Threads",
-    description="Get email threads for a record or account. Pass record_id for CRM record threads or account_id for account-level threads with pagination. Returns {threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}.",
+    description=(
+        "Get email threads for a record or account. Pass record_id for CRM record threads "
+        "or account_id for account-level threads with pagination. Returns "
+        "{threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}."
+    ),
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
     icon="emails",
@@ -488,7 +492,10 @@ async def email_threads(
     agent=EMAILS_AGENT_NAME,
     name="manage_email",
     label="Manage Email",
-    description="Perform common inbox actions in one call: mark read/unread, star/unstar, trash, or restore. Returns {success, action, message_id}.",
+    description=(
+        "Perform common inbox actions in one call: mark read/unread, star/unstar, "
+        "trash, or restore. Returns {success, action, message_id}."
+    ),
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
     icon="emails",
@@ -604,7 +611,8 @@ async def draft_email(
     """
     Create an email draft that appears in your connected email provider's drafts.
     For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
-    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
+    For forwards, pass forwarded_message_id — original body and
+    attachments are included automatically.
 
     Args:
         to: Recipient email address.
@@ -616,7 +624,8 @@ async def draft_email(
         in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
         references: Space-separated Message-IDs for threading (from the email headers).
         thread_id: Provider thread ID (from thread data). Ensures draft appears in the thread.
-        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
+        forwarded_message_id: Provider message ID of the email to forward.
+            Original body and attachments are carried over.
     """
     is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
 
@@ -701,7 +710,8 @@ async def send_email(
     """
     Send an email using the connected email integration.
     For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
-    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
+    For forwards, pass forwarded_message_id — original body and
+    attachments are included automatically.
 
     Args:
         to: Recipient email address.
@@ -713,7 +723,8 @@ async def send_email(
         in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
         references: Space-separated Message-IDs for threading.
         thread_id: Provider thread ID. Ensures email appears in the thread.
-        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
+        forwarded_message_id: Provider message ID of the email to forward.
+            Original body and attachments are carried over.
     """
     is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
 
@@ -866,7 +877,7 @@ async def _resolve_thread_participants(
                         "title": c.get("title"),
                         "account_id": c.get("accountId"),
                     }
-        except Exception:
+        except (KeyError, ValueError, RuntimeError):
             logger.debug("Batch contact lookup failed", exc_info=True)
 
     enriched = [

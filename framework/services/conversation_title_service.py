@@ -134,7 +134,7 @@ class ConversationTitleService:
             # Persist fallback title to database
             try:
                 await self._persist_title_to_database(conversation_id, fallback_title)
-            except Exception as persist_error:
+            except (ValueError, TypeError, RuntimeError) as persist_error:
                 logger.error(f"Failed to persist fallback title to database: {persist_error}")
 
             logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
@@ -162,7 +162,7 @@ class ConversationTitleService:
 
             await ConversationService.update_conversation(conversation_id, title=title)
             logger.debug(f"Persisted title to database for conversation {conversation_id}: {title}")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Could not persist title to database for conversation {conversation_id}: {e}")
 
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
@@ -190,7 +190,7 @@ class ConversationTitleService:
                 logger.debug(f"Retrieved title '{conversation.title}' from database for conversation {conversation_id}")
                 return conversation.title
 
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.debug(f"Could not retrieve title from database for conversation {conversation_id}: {e}")
 
         return None

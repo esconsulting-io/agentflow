@@ -487,15 +487,17 @@ def _build_timeline_from_parts(
         for p in turn_parts:
             if p.part_type == "system_context":
                 sc_extra = getattr(p, "extra_metadata", None) or {}
-                sc_events.append({
-                    "type": "event",
-                    "id": p.part_id,
-                    "role": "event",
-                    "content": str(sc_extra.get("trigger_display", "System update")),
-                    "timestamp": _to_timestamp_ms(p.started_at, p.completed_at),
-                    "seq": p.seq,
-                    "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_context"))},
-                })
+                sc_events.append(
+                    {
+                        "type": "event",
+                        "id": p.part_id,
+                        "role": "event",
+                        "content": str(sc_extra.get("trigger_display", "System update")),
+                        "timestamp": _to_timestamp_ms(p.started_at, p.completed_at),
+                        "seq": p.seq,
+                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_context"))},
+                    }
+                )
             else:
                 non_sc_parts.append(p)
         if not non_sc_parts:

@@ -113,7 +113,7 @@ async def update_kb_files(
                         names = [str(n) for n in parsed]
                     elif isinstance(parsed, str):
                         names = [parsed]
-                except Exception:
+                except (json.JSONDecodeError, KeyError):
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
             # Map basenames (with and without random prefix) to full paths in current kb

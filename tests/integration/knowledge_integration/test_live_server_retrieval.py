@@ -1,20 +1,19 @@
+import asyncio
+import json
+from typing import Any
+
+import pytest
+import requests
+
 #!/usr/bin/env python3
 """
 Live Server Integration Tests for Retrieval
-
 Tests against the already-running server on port 8000 to verify:
 1. KBs are properly loaded
 2. Retrieval tool works via HTTP chat
 3. No chunked encoding errors
 4. Citation data is present
 """
-
-import asyncio
-import json
-from typing import Any
-
-import pytest
-
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.flaky,
@@ -22,7 +21,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
-import requests
 
 
 class TestLiveServerRetrieval:
@@ -33,7 +31,7 @@ class TestLiveServerRetrieval:
     def validate_live_retrieval_accuracy(
         self,
         retrieval_result: dict,
-        query: str,
+        _query: str,
         relevant_keywords: list[str],
         irrelevant_keywords: list[str] = None,
     ) -> dict[str, Any]:
@@ -147,7 +145,7 @@ class TestLiveServerRetrieval:
                 if agent.get("name") == "MainAgent":
                     return agent.get("id")
             return None
-        except Exception:
+        except (ConnectionError, TimeoutError):
             return None
 
     async def test_live_server_kb_loading(self):
@@ -171,7 +169,11 @@ class TestLiveServerRetrieval:
         assert agent_id, "Should find MainAgent"
 
         payload = {
-            "message": "I need you to call the retrieval function with query='Mariana Tek payment processing' to search the knowledge bases. Please use the retrieval tool now.",
+            "message": (
+                "I need you to call the retrieval function with "
+                "query='Mariana Tek payment processing' to search the "
+                "knowledge bases. Please use the retrieval tool now."
+            ),
             "conversation_id": "live-test",
             "message_id": "live-msg-1",
             "stream": False,
@@ -371,7 +373,7 @@ if __name__ == "__main__":
             print("\n✅ All live server tests passed!")
             return True
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ Live server test failed: {e}")
             import traceback
 

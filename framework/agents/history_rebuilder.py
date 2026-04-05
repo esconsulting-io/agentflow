@@ -276,8 +276,7 @@ class _HistoryRebuilder:
                 tc_id = tc.get("id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
                     logger.warning(
-                        "Stripping assistant message with tool call missing id "
-                        "(conversation_id=%s, parent_call_id=%s)",
+                        "Stripping assistant message with tool call missing id (conversation_id=%s, parent_call_id=%s)",
                         conv,
                         parent,
                     )

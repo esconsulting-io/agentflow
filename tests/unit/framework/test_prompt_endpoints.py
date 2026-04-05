@@ -8,14 +8,6 @@ a running server, focusing on request/response validation and error handling.
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-
-pytestmark = [
-    pytest.mark.mock_only,
-    pytest.mark.slow,
-    pytest.mark.smoke,
-    pytest.mark.sub_agents,
-    pytest.mark.unit,
-]
 from fastapi import HTTPException
 
 from app.endpoints.prompts import (
@@ -35,6 +27,14 @@ from app.endpoints.shared import (
     PromptConfigurationRequest,
     PromptConfigurationResponse,
 )
+
+pytestmark = [
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
 
 
 class TestPromptConfigurationEndpoints:
@@ -383,7 +383,7 @@ class TestPromptConfigurationEndpoints:
             assert "Sub-agent 'nonexistent' not found" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
-    async def test_endpoint_error_handling(self, sample_configuration_request):
+    async def test_endpoint_error_handling(self, sample_configuration_request):  # noqa: ARG002
         with patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent:
             mock_get_agent.side_effect = Exception("Test error")
 

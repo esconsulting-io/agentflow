@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os as _os
 import tempfile
 from pathlib import Path
@@ -71,7 +72,7 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
                         "original_name": getattr(f, "filename", Path(tmp).name),
                     }
                 )
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}")
     return paths
 
@@ -132,8 +133,6 @@ async def preview_knowledge_base(
         default_metadata: dict[str, Any] | None = None
         try:
             if kb_metadata:
-                import json
-
                 default_metadata = json.loads(kb_metadata)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}") from e
@@ -248,7 +247,7 @@ async def preview_knowledge_base(
                                     "",
                                 ):
                                     field_candidates.add(k)
-                    except Exception:
+                    except (AttributeError, TypeError):
                         pass
 
                     qm = (doc.metadata or {}).get("chunk_quality") or {}
@@ -261,7 +260,7 @@ async def preview_knowledge_base(
                     if per_file_estimated_total_chunks is None:
                         try:
                             per_file_estimated_total_chunks = int((doc.metadata or {}).get("total_chunks"))
-                        except Exception:
+                        except (ValueError, TypeError):
                             per_file_estimated_total_chunks = None
 
                     chunks.append(
@@ -280,7 +279,7 @@ async def preview_knowledge_base(
                     count += 1
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
-            except Exception as e:
+            except (RuntimeError, OSError) as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
 
             return {
@@ -342,7 +341,7 @@ async def preview_knowledge_base(
                         }
                     }
                     yield f"event: done\ndata: {_json.dumps(done)}\n\n"
-                except Exception as e:
+                except (RuntimeError, OSError) as e:
                     err = {"error": str(e)}
                     yield f"event: error\ndata: {_json.dumps(err)}\n\n"
 
@@ -392,9 +391,11 @@ async def preview_knowledge_base(
                 "You are helping configure a retrieval knowledge base. "
                 "Given sample chunk previews and discovered metadata keys, suggest: "
                 "(1) the top 3 metadata fields to standardize for filtering, "
-                "(2) up to 4 multi-vector fields (title, section_title, summary, description, or any robust field present), "
+                "(2) up to 4 multi-vector fields "
+                "(title, section_title, summary, description, or any robust field present), "
                 "(3) whether LLM enrichment is likely helpful. "
-                "Respond as JSON with keys: recommended_metadata_fields (array), multi_vector_fields (array), enrichment_helpful (boolean).\n\n"
+                "Respond as JSON with keys: recommended_metadata_fields (array), "
+                "multi_vector_fields (array), enrichment_helpful (boolean).\n\n"
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
@@ -410,11 +411,9 @@ async def preview_knowledge_base(
             try:
                 if completion and hasattr(completion, "choices") and completion.choices:
                     content = completion.choices[0].message.content
-            except Exception:
+            except (AttributeError, IndexError, TypeError):
                 content = None
             if content:
-                import json
-
                 parsed = json.loads(content)
                 if isinstance(parsed, dict):
                     if isinstance(parsed.get("recommended_metadata_fields"), list):
@@ -448,7 +447,7 @@ async def preview_knowledge_base(
                                     }
                                 )
                         suggestions["metadata_suggestions"] = safe[:10]
-        except Exception:
+        except (json.JSONDecodeError, KeyError, ConnectionError, TimeoutError, ValueError):
             pass
 
         if flatten:

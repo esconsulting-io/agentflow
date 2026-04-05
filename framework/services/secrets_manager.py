@@ -93,7 +93,7 @@ class SecretsManagerService:
                 logger.error(f"AWS error fetching secret {secret_name}: {error_code} - {e}")
                 return None
 
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             # Catch-all for unexpected errors
             logger.error(f"Unexpected error fetching secret for {provider}: {type(e).__name__}: {e}")
             return None

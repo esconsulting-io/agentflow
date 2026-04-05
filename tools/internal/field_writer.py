@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from framework.exceptions import ToolError
 from framework.context.tool_context import get_tenant_id
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
 
@@ -87,7 +87,7 @@ async def read_account_field(
         if not result:
             return None
         return result.get("value")
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning("Failed to read field %s for account %s: %s", field_name, account_id, e)
         return None
 

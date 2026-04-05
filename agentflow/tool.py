@@ -358,8 +358,7 @@ class Tool:
             Updated Tool instance (self)
         """
         await self._client.put(
-            f"/agent/{self.agent_id}/tools/{self.name}/approval",
-            {"enabled": enabled, "timeout": timeout}
+            f"/agent/{self.agent_id}/tools/{self.name}/approval", {"enabled": enabled, "timeout": timeout}
         )
 
         self.config.require_approval = enabled
@@ -384,7 +383,7 @@ class Tool:
             {
                 "function_code": self.function_code,
                 "arguments": arguments or {},
-            }
+            },
         )
 
         return response
@@ -405,4 +404,3 @@ class Tool:
 
     def __str__(self) -> str:
         return f"Tool: {self.name} ({self.agent_id})"
-

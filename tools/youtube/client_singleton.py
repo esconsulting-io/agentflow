@@ -116,7 +116,7 @@ class YouTubeClientSingleton(BaseClientSingleton[YouTubeClient]):
         try:
             self._instance = YouTubeClient()
             self._is_initialized = True
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.error(f"Failed to initialize YouTube client: {e}")
             self._instance = None
 

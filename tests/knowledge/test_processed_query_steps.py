@@ -1,11 +1,11 @@
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
-
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import create_search_request
 from framework.knowledge.search_orchestrator import QueryProcessor
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
 
 
 @pytest.mark.asyncio

@@ -73,10 +73,7 @@ async def main():
     }
 
     payload = {
-        "message": (
-            "Generate 200 numbered lines describing observability best practices. "
-            "Use one sentence per line."
-        ),
+        "message": ("Generate 200 numbered lines describing observability best practices. Use one sentence per line."),
         "conversation_id": conversation_id,
         "message_id": str(uuid.uuid4()),
         "stream": True,
@@ -128,4 +125,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

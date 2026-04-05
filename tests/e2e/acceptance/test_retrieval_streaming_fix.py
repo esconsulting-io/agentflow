@@ -10,12 +10,12 @@ import time
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.slow, pytest.mark.streaming]
-
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.slow, pytest.mark.streaming]
 
 logger = get_logger()
 
@@ -97,7 +97,7 @@ class TestRetrievalStreamingFix:
                     error_events.append(event)
                     logger.info(f"Error event: {event.content}")
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             logger.error(f"Unexpected exception during error test: {e}")
             pytest.fail(f"Error handling failed with exception: {e}")
 
@@ -145,7 +145,7 @@ class TestRetrievalStreamingFix:
                     timeout_detected = True
                     logger.info("Timeout error properly handled")
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             logger.error(f"Exception during timeout test: {e}")
             # This is acceptable - timeout might manifest as exception
 
@@ -174,19 +174,19 @@ if __name__ == "__main__":
         try:
             await test_instance.test_retrieval_tool_streams_properly_direct_call()
             print("✅ Direct streaming test passed")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Direct streaming test failed: {e}")
 
         try:
             await test_instance.test_retrieval_tool_error_handling()
             print("✅ Error handling test passed")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Error handling test failed: {e}")
 
         try:
             await test_instance.test_retrieval_tool_timeout_protection()
             print("✅ Timeout test passed")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Timeout test failed: {e}")
 
     asyncio.run(run_tests())

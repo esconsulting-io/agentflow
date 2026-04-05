@@ -11,6 +11,7 @@ Test Strategy:
 - Contract verification at each boundary
 """
 
+import contextlib
 import shutil
 import uuid
 from pathlib import Path
@@ -48,30 +49,25 @@ class TestKBCreateAndSearch:
             # Phase 1: Create KB
             async with httpx.AsyncClient(timeout=60.0) as client:
                 files_data = []
-                file_handles = []
 
-                for file_path in test_files:
-                    fh = open(file_path, "rb")
-                    file_handles.append(fh)
-                    files_data.append(("files", (file_path.name, fh, "text/plain")))
+                with contextlib.ExitStack() as stack:
+                    for file_path in test_files:
+                        fh = stack.enter_context(open(file_path, "rb"))
+                        files_data.append(("files", (file_path.name, fh, "text/plain")))
 
-                form_data = {
-                    "name": kb_name,
-                    "description": "E2E test KB for validation",
-                    "chunk_size": "512",
-                    "overlap_percentage": "0.15",
-                    "vector_db_type": "pgvector",
-                }
+                    form_data = {
+                        "name": kb_name,
+                        "description": "E2E test KB for validation",
+                        "chunk_size": "512",
+                        "overlap_percentage": "0.15",
+                        "vector_db_type": "pgvector",
+                    }
 
-                response = await client.post(
-                    "http://localhost:8000/api/knowledge-bases/create-from-files",
-                    files=files_data,
-                    data=form_data,
-                )
-
-                # Close file handles
-                for fh in file_handles:
-                    fh.close()
+                    response = await client.post(
+                        "http://localhost:8000/api/knowledge-bases/create-from-files",
+                        files=files_data,
+                        data=form_data,
+                    )
 
                 # Contract verification: HTTP 201
                 assert response.status_code == 201, f"Expected 201, got {response.status_code}: {response.text}"
@@ -152,7 +148,7 @@ class TestKBCreateAndSearch:
                     files = await s3_service.list_kb_files(kb_id)
                     for file_meta in files:
                         await s3_service.delete_file(file_meta["key"])
-                except Exception:
+                except (RuntimeError, OSError, ValueError):
                     pass  # S3 cleanup is best-effort
 
             # Clear from in-memory registry
@@ -167,7 +163,7 @@ class TestKBCreateAndSearch:
 
             print(f"✅ Cleanup completed for KB {kb_id}")
 
-        except Exception as e:
+        except OSError as e:
             print(f"⚠️  Cleanup warning: {e}")
 
     async def test_search_hybrid_finds_content(self, kb_id):
@@ -336,7 +332,7 @@ class TestKBCreateAndSearch:
 
                 print("✅ KB appears in list")
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 # List endpoint may require auth - not critical for this E2E
                 pytest.skip(f"List endpoint not accessible: {e}")
 
@@ -421,30 +417,26 @@ async def test_kb_end_to_end_workflow():
         # ========================================
         async with httpx.AsyncClient(timeout=60.0) as client:
             files_data = []
-            file_handles = []
 
-            for file_path in test_files:
-                fh = open(file_path, "rb")
-                file_handles.append(fh)
-                files_data.append(("files", (file_path.name, fh, "text/plain")))
+            with contextlib.ExitStack() as stack:
+                for file_path in test_files:
+                    fh = stack.enter_context(open(file_path, "rb"))
+                    files_data.append(("files", (file_path.name, fh, "text/plain")))
 
-            form_data = {
-                "name": kb_name,
-                "description": "E2E test KB for validation",
-                "chunk_size": "512",
-                "overlap_percentage": "0.15",
-                "vector_db_type": "pgvector",
-            }
+                form_data = {
+                    "name": kb_name,
+                    "description": "E2E test KB for validation",
+                    "chunk_size": "512",
+                    "overlap_percentage": "0.15",
+                    "vector_db_type": "pgvector",
+                }
 
-            print("📤 Creating KB from files...")
-            response = await client.post(
-                "http://localhost:8000/api/knowledge-bases/create-from-files",
-                files=files_data,
-                data=form_data,
-            )
-
-            for fh in file_handles:
-                fh.close()
+                print("📤 Creating KB from files...")
+                response = await client.post(
+                    "http://localhost:8000/api/knowledge-bases/create-from-files",
+                    files=files_data,
+                    data=form_data,
+                )
 
             # ✓ Contract: HTTP 201
             assert response.status_code == 201, f"Create failed with {response.status_code}: {response.text}"
@@ -637,7 +629,7 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
                 files = await s3_service.list_kb_files(kb_id)
                 for file_meta in files:
                     await s3_service.delete_file(file_meta["key"])
-            except Exception:
+            except (RuntimeError, OSError, ValueError):
                 pass
 
         # Clear registry
@@ -652,5 +644,5 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
 
         print("✅ Cleanup completed")
 
-    except Exception as e:
+    except OSError as e:
         print(f"⚠️  Cleanup warning: {e}")

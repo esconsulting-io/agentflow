@@ -99,19 +99,21 @@ async def fetch_company_news_newsapi(
             if not article.get("title") and not article.get("description"):
                 continue
 
-            articles.append({
-                "title": article.get("title"),
-                "description": article.get("description"),
-                "content": article.get("content"),
-                "url": article.get("url"),
-                "image_url": article.get("urlToImage"),
-                "published_at": article.get("publishedAt"),
-                "source": {
-                    "id": article.get("source", {}).get("id"),
-                    "name": article.get("source", {}).get("name"),
-                },
-                "author": article.get("author"),
-            })
+            articles.append(
+                {
+                    "title": article.get("title"),
+                    "description": article.get("description"),
+                    "content": article.get("content"),
+                    "url": article.get("url"),
+                    "image_url": article.get("urlToImage"),
+                    "published_at": article.get("publishedAt"),
+                    "source": {
+                        "id": article.get("source", {}).get("id"),
+                        "name": article.get("source", {}).get("name"),
+                    },
+                    "author": article.get("author"),
+                }
+            )
 
         return {
             "success": True,

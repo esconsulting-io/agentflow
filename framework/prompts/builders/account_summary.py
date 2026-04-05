@@ -267,7 +267,8 @@ Each recommendation must include:
 - "customType": (only required if type is "other") A descriptive name for the custom action
 - "proposedAction": (optional) A specific next step to take (e.g., "Send calendar invite for next Tuesday")
 
-Choose the most appropriate recommendation type from the list. Use "other" only when none of the predefined types fit."""
+Choose the most appropriate recommendation type from the list. Use "other" \
+only when none of the predefined types fit."""
 
 
 def build_user_prompt(data: AccountSummaryData) -> str:

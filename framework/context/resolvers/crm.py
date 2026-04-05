@@ -131,7 +131,13 @@ def _format_opportunity_context(data: dict[str, Any]) -> str:
 
 _QUERY_MAP = {
     "account": ("GetSynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
-    "opportunity": ("GetSynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
+    "opportunity": (
+        "GetSynclyOpportunity",
+        _SYNCLY_OPPORTUNITY_QUERY,
+        "opportunityId",
+        "synclyOpportunity",
+        _format_opportunity_context,
+    ),
     "contact": ("GetSynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
 }
 
@@ -163,7 +169,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             "name": ref.get("name", "") or record.get("name", ""),
             "content": content,
         }
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning("Failed to resolve CRM entity %s %s: %s", record_type, record_id, e)
         return None
 

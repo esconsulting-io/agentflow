@@ -12,14 +12,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.mock_only,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
-
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import ConversationPartData
@@ -28,6 +20,14 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
 
 
 class FakeWordAgent(SubAgent):
@@ -40,9 +40,9 @@ class FakeWordAgent(SubAgent):
         self,
         messages,
         context: ExecutionContext,
-        model_override=None,
-        temperature_override=None,
-        **kwargs,
+        _model_override=None,
+        _temperature_override=None,
+        **_kwargs,
     ):
         ask_count = 0
         for m in messages:

@@ -27,7 +27,10 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.UniqueConstraint(
-            "subject_type", "subject_id", "block_type", "owner_user_id",
+            "subject_type",
+            "subject_id",
+            "block_type",
+            "owner_user_id",
             name="uq_memory_blocks_subject_block_owner",
         ),
     )

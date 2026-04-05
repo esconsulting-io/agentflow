@@ -1,9 +1,9 @@
 import pytest
 
+from framework.knowledge.knowledge_base import KnowledgeBase
+
 # Mark all tests in this module
 pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
-
-from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 @pytest.mark.asyncio

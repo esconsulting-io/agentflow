@@ -11,7 +11,7 @@ try:
     import httpx as _httpx
 
     httpx = _httpx
-except Exception:
+except ImportError:
     pass
 
 
@@ -55,5 +55,5 @@ async def test_calculator_tool_requires_approval_via_api():
             assert any(e.get("type") == "approval_required" for e in events), (
                 "API should return approval_required event for calculator"
             )
-    except Exception as e:
+    except (json.JSONDecodeError, ValueError) as e:
         pytest.skip(f"Skipping approval API test due to environment/server availability: {e}")

@@ -17,6 +17,7 @@ from framework.knowledge.base.document import ContentType, DocumentMetadata, Lay
 
 # Re-export the enhanced document model and related types
 from framework.knowledge.base.document import Document as Document
+from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
 
 # Re-export processing interfaces
 from framework.knowledge.base.processor import (
@@ -39,10 +40,6 @@ class ChunkingResult(BaseModel):  # minimal fallback for type stability
     processing_time_ms: float
     warnings: list[str] = []  # type: ignore
     errors: list[str] = []  # type: ignore
-
-
-# Re-export content extractor interfaces
-from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
 
 
 class BaseKnowledgeSource(ABC):

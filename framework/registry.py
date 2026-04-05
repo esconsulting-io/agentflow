@@ -75,7 +75,7 @@ class TenantToolState:
                 self._tool_target_agents[tool_name].add(agent_name)
 
             logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.error(f"Failed to load tool assignments: {e}")
 
         # Load user-created tools from tools table
@@ -112,12 +112,12 @@ class TenantToolState:
                         )
 
                         self._user_tools[tool.name] = tool
-                    except Exception as e:
+                    except (ValueError, TypeError, RuntimeError) as e:
                         logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
                         continue
 
                 logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Error loading user tools: {e}")
 
         await self._sync_decorator_targets_to_db(db)
@@ -157,15 +157,17 @@ class TenantToolState:
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
                     target_agents = sorted(all_targets.get(tool_name, set()))
-                    config = json.dumps({
-                        "tags": getattr(tool, "tags", []),
-                        "group": getattr(tool, "group", None),
-                        "icon": getattr(tool, "icon", None),
-                        "icon_type": getattr(tool, "icon_type", None),
-                        "icon_color": getattr(tool, "icon_color", None),
-                        "icon_variant": getattr(tool, "icon_variant", None),
-                        "target_agents": target_agents,
-                    })
+                    config = json.dumps(
+                        {
+                            "tags": getattr(tool, "tags", []),
+                            "group": getattr(tool, "group", None),
+                            "icon": getattr(tool, "icon", None),
+                            "icon_type": getattr(tool, "icon_type", None),
+                            "icon_color": getattr(tool, "icon_color", None),
+                            "icon_variant": getattr(tool, "icon_variant", None),
+                            "target_agents": target_agents,
+                        }
+                    )
                     result = await session.execute(
                         text("""
                             INSERT INTO tools (tool_id, name, description, configuration, is_system_tool, is_active)
@@ -186,9 +188,7 @@ class TenantToolState:
                     tools_synced += result.rowcount or 0
 
                 # --- Upsert agent_tools assignments ---
-                result = await session.execute(
-                    text("SELECT agent_id, name FROM agents WHERE is_active = true")
-                )
+                result = await session.execute(text("SELECT agent_id, name FROM agents WHERE is_active = true"))
                 agent_name_to_id = {row.name: str(row.agent_id) for row in result.fetchall()}
 
                 assignments_synced = 0
@@ -259,7 +259,7 @@ class TenantToolState:
                     parts.append(f"{assignments_pruned} stale assignments deactivated")
                 if parts:
                     logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to sync decorator tools to DB: {e}")
 
     def get_tools_for_agent(

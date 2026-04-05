@@ -27,7 +27,7 @@ def _enable_llmobs() -> None:
         ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
         LLMObs.enable(ml_app=ml_app)
         logger.info("Datadog LLM Observability enabled (ml_app=%s)", ml_app)
-    except Exception:
+    except (ImportError, RuntimeError, OSError):
         logger.warning("Failed to enable Datadog LLM Observability", exc_info=True)
 
 

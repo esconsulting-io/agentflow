@@ -17,9 +17,6 @@ from typing import Any
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core]
-
 from framework.attachments.ingestion import estimate_tokens
 from framework.attachments.parsers import (
     CSVParser,
@@ -28,6 +25,10 @@ from framework.attachments.parsers import (
     TextParser,
     get_parser,
 )
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.core]
+
 
 def validate_text_parsing_accuracy(result: dict, original_content: str) -> dict[str, Any]:
     """
@@ -197,7 +198,8 @@ def validate_csv_parsing_accuracy(result: dict, expected_data: list[dict]) -> di
 
                 else:
                     issues.append(
-                        f"Row count mismatch: expected {len(expected_data)}, got {len(parsed_data) if isinstance(parsed_data, list) else 'non-list'}"
+                        f"Row count mismatch: expected {len(expected_data)}, "
+                        f"got {len(parsed_data) if isinstance(parsed_data, list) else 'non-list'}"
                     )
             else:
                 issues.append("Parsed data should be a list of dictionaries")
@@ -547,8 +549,6 @@ def test_unsupported_file_type():
         get_parser("unsupported")
 
     print("✅ Unsupported file type tests passed")
-
-
 
 
 if __name__ == "__main__":

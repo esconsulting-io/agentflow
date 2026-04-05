@@ -1,6 +1,12 @@
+import contextlib
 import json
 
 import pytest
+
+from framework.decorators import tool
+from framework.models.executable import EventType, ExecutionContext
+from framework.services.approval_manager import get_approval_manager
+from framework.tools.tool import Tool
 
 # Mark all tests in this module
 pytestmark = [
@@ -9,11 +15,6 @@ pytestmark = [
     pytest.mark.streaming,
     pytest.mark.unit,
 ]
-
-from framework.decorators import tool
-from framework.models.executable import EventType, ExecutionContext
-from framework.services.approval_manager import get_approval_manager
-from framework.tools.tool import Tool
 
 
 @tool(require_approval=True)
@@ -58,14 +59,12 @@ async def test_tool_emits_approval_required_and_waits():
         await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future
-        try:
+        with contextlib.suppress(Exception):
             await mgr.respond_to_approval(
                 req_id,
                 __import__("framework.models.approval_models").framework.models.approval_models.ApprovalStatus.APPROVED,
                 "tester",
             )  # type: ignore
-        except Exception:
-            pass
 
     # Drain remaining events; final should be delta with result 5
     events = [first]

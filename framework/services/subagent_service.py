@@ -161,7 +161,7 @@ class SubAgentService:
                     {"parent_id": parent_agent_id},
                 )
                 child_ids = [str(row[0]) for row in result.fetchall()]
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Could not load agent subagents: {e}")
             child_ids = []
 
@@ -184,7 +184,9 @@ class SubAgentService:
 
             await session.execute(
                 text(
-                    "INSERT INTO agent_subagents (parent_id, child_id) VALUES (:parent_id, :child_id) ON CONFLICT (parent_id, child_id) DO NOTHING"
+                    "INSERT INTO agent_subagents (parent_id, child_id) "
+                    "VALUES (:parent_id, :child_id) "
+                    "ON CONFLICT (parent_id, child_id) DO NOTHING"
                 ),
                 {"parent_id": parent_id, "child_id": child_id},
             )

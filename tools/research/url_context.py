@@ -63,7 +63,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
     except httpx.RequestError as e:
         error_message = f"Failed to retrieve content from {url}: {str(e)}"
         return f"Error: {error_message}"
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         error_message = f"An unexpected error occurred while processing {url}: {str(e)}"
         return f"Error: {error_message}"
 
@@ -77,7 +77,9 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
 )
 async def get_url_context(urls: list[str]) -> dict[str, str]:
     """
-    Asynchronously fetches and extracts the main content from a list of URLs. This tool is useful for gathering context from online articles, documentation, or other web resources.
+    Asynchronously fetches and extracts the main content from a list of URLs.
+    This tool is useful for gathering context from online articles, documentation,
+    or other web resources.
 
     Args:
         urls: One or more full URLs to retrieve text from. Must not be empty.

@@ -10,12 +10,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
+from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -205,16 +205,15 @@ async def execute_journey_agentflow_chat(
             has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
             assistant_parts = sorted(
                 [
-                    p for p in existing_parts
+                    p
+                    for p in existing_parts
                     if p.part_type == "agent"
                     and (getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning"
                 ],
                 key=lambda p: p.seq,
             )
             conv_id = existing_parts[0].conversation_id
-            assistant_message = "\n\n".join(
-                (p.content or "").strip() for p in assistant_parts if p.content
-            ).strip()
+            assistant_message = "\n\n".join((p.content or "").strip() for p in assistant_parts if p.content).strip()
             assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
             result_payload: dict[str, Any] = {
                 "conversation_id": conv_id,

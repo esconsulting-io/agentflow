@@ -113,7 +113,7 @@ class TestAIChunkingOptimization:
                 issues.append("Recommended parameters produce incoherent chunks")
                 base_accuracy -= 0.2
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             issues.append(f"Chunking simulation failed: {e}")
             base_accuracy -= 0.3
 
@@ -223,7 +223,7 @@ class TestAIChunkingOptimization:
             "layout_detection_enabled": enable_layout_detection,
         }
 
-    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, strategy: str) -> list[str]:
+    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, _strategy: str) -> list[str]:
         """Simulate chunking with given parameters."""
         # Simple simulation - in real implementation this would use actual chunking logic
         words = content.split()
@@ -276,7 +276,8 @@ class TestAIChunkingOptimization:
 # Complex System Architecture
 
 ## Overview
-This system integrates multiple microservices with advanced caching, real-time processing, and distributed computing capabilities.
+This system integrates multiple microservices with advanced caching, real-time processing, and distributed computing
+capabilities.
 
 ## Component Details
 
@@ -301,7 +302,8 @@ This system integrates multiple microservices with advanced caching, real-time p
 - Elasticsearch for full-text search
 - MongoDB for document storage
 
-Each service is containerized with Docker and orchestrated using Kubernetes with auto-scaling, health checks, and rolling deployments.
+Each service is containerized with Docker and orchestrated using Kubernetes with auto-scaling, health checks, and
+rolling deployments.
             """
             )
         samples["dense"] = dense_doc
@@ -313,17 +315,30 @@ Each service is containerized with Docker and orchestrated using Kubernetes with
                 """
 The Journey to Digital Transformation
 
-Our company's digital transformation journey began three years ago when we recognized the need to modernize our existing systems and embrace cloud-native technologies. The decision wasn't taken lightly, as it meant overhauling decades of established processes and migrating critical business operations.
+Our company's digital transformation journey began three years ago when we recognized the need to modernize our
+existing systems and embrace cloud-native technologies. The decision wasn't taken lightly,
+as it meant overhauling decades of established processes and migrating critical business operations.
 
-The first phase focused on infrastructure modernization. We migrated our on-premises servers to Amazon Web Services, implementing a scalable architecture that could handle our growing customer base. This migration alone reduced our operational costs by 30% while improving system reliability and performance.
+The first phase focused on infrastructure modernization. We migrated our on-premises servers to Amazon Web Services,
+implementing a scalable architecture that could handle our growing customer base. This migration
+alone reduced our operational costs by 30% while improving system reliability and performance.
 
-The second phase involved application modernization. Our development teams worked tirelessly to refactor monolithic applications into microservices, enabling better scalability and maintainability. We adopted containerization with Docker and orchestration with Kubernetes, creating a robust platform for deploying and managing our applications.
+The second phase involved application modernization. Our development teams worked tirelessly to refactor monolithic
+applications into microservices, enabling better scalability and maintainability. We adopted
+containerization with Docker and orchestration with Kubernetes, creating a robust platform
+for deploying and managing our applications.
 
-The third phase centered on data modernization. We implemented a data lake architecture using AWS S3 and Amazon Redshift, enabling advanced analytics and machine learning capabilities. Our data scientists can now process terabytes of customer data to derive actionable insights that drive business decisions.
+The third phase centered on data modernization. We implemented a data lake architecture using AWS S3 and Amazon
+Redshift, enabling advanced analytics and machine learning capabilities. Our data scientists
+can now process terabytes of customer data to derive actionable insights that drive decisions.
 
-Throughout this journey, change management was crucial. We invested heavily in training our employees, ensuring they had the skills needed to work with new technologies. We also established clear communication channels to keep everyone informed about progress and address concerns promptly.
+Throughout this journey, change management was crucial. We invested heavily in training our employees, ensuring they
+had the skills needed to work with new technologies. We also established clear communication
+channels to keep everyone informed about progress and address concerns promptly.
 
-The results have been remarkable. Customer satisfaction increased by 25%, operational efficiency improved by 40%, and we've reduced time-to-market for new features by 50%. Most importantly, we've created a foundation that will support our growth for years to come.
+The results have been remarkable. Customer satisfaction increased by 25%, operational efficiency improved by 40%, and
+we've reduced time-to-market for new features by 50%. Most importantly, we've created a
+foundation that will support our growth for years to come.
             """
             )
         samples["narrative"] = narrative_doc
@@ -776,7 +791,8 @@ def format_currency(amount):
             )
             print("  🔧 Chunking recommendations:")
             print(
-                f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}, Overlap: {chunking_rec['chunk_overlap']}"
+                f"     Strategy: {chunking_rec['strategy']}, "
+                f"Size: {chunking_rec['chunk_size']}, Overlap: {chunking_rec['chunk_overlap']}"
             )
             print("  🤖 Chunking Accuracy:")
             print(f"     Strategy Appropriateness: {chunking_accuracy['strategy_appropriateness']:.3f}")
@@ -784,7 +800,8 @@ def format_currency(amount):
             print(f"     Overall Quality: {chunking_accuracy['overall_quality'].upper()}")
             print("  🧠 ML Processing Recommendations:")
             print(
-                f"     ML Enabled: {ml_rec['enable_ml_processing']}, Tables: {ml_rec['enable_table_extraction']}, Layout: {ml_rec['enable_layout_detection']}"
+                f"     ML Enabled: {ml_rec['enable_ml_processing']}, "
+                f"Tables: {ml_rec['enable_table_extraction']}, Layout: {ml_rec['enable_layout_detection']}"
             )
             print("  🤖 ML Accuracy:")
             print(f"     Recommendation Accuracy: {ml_accuracy['recommendation_accuracy']:.3f}")
@@ -817,7 +834,8 @@ def format_currency(amount):
             print(f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}")
             print("  🤖 ML recommendations:")
             print(
-                f"     Processing: {ml_rec['enable_ml_processing']}, Layout: {ml_rec['enable_layout_detection']}, Tables: {ml_rec['enable_table_extraction']}"
+                f"     Processing: {ml_rec['enable_ml_processing']}, "
+                f"Layout: {ml_rec['enable_layout_detection']}, Tables: {ml_rec['enable_table_extraction']}"
             )
 
             if chunking_rec["reasoning"]:

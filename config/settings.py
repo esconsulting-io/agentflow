@@ -246,7 +246,7 @@ class Settings(BaseSettings):
 try:
     settings = Settings()  # type: ignore
     logger.info("Settings loaded successfully")
-except Exception as e:
+except (ValueError, TypeError, OSError) as e:
     logger.critical(f"Failed to load settings: {e}")
     settings = Settings.model_construct()  # type: ignore
 

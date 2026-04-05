@@ -71,7 +71,7 @@ async def get_document(
             s3_metadata = await s3_service.get_file_metadata(s3_key)
             size = s3_metadata.get("size", len(content_bytes))
             last_modified = s3_metadata.get("last_modified")
-        except Exception:
+        except OSError:
             size = len(content_bytes)
             last_modified = None
 

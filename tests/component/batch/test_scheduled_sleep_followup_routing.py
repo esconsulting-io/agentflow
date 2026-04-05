@@ -94,7 +94,7 @@ async def test_trigger_scheduled_sleep_followup_routes_sub_agent_origin():
 
 
 class _FakeSubAgent:
-    async def run(self, **kwargs):  # type: ignore[override]
+    async def run(self, **_kwargs):  # type: ignore[override]
         if False:
             yield None
 

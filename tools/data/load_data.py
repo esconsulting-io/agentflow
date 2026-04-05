@@ -32,6 +32,7 @@ def _sanitize_identifier(name: str) -> str:
         sanitized = "_" + sanitized
     return sanitized or "table"
 
+
 # Global DuckDB connection (in-memory) with thread safety
 _duckdb_connection = None
 _connection_lock = threading.Lock()
@@ -133,7 +134,7 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                 raise ValueError(f"Attachment metadata missing file_path: {file_id}")
 
             # Generate table name with sanitized prefix
-            table_name = f"{safe_prefix}_{i+1}"
+            table_name = f"{safe_prefix}_{i + 1}"
 
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
 
@@ -258,7 +259,7 @@ def list_tables() -> dict[str, Any]:
             "message": f"Found {len(table_names)} table(s) with {total_rows:,} total rows",
         }
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         logger.error(f"Error in list_tables: {e}")
         return {
             "status": "error",

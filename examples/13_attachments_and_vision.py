@@ -9,6 +9,7 @@ Demonstrates:
 """
 
 import asyncio
+import contextlib
 import os
 import tempfile
 import uuid
@@ -43,9 +44,7 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
 
     agents = await api_get("/agents")
@@ -70,15 +69,13 @@ async def main():
 
     file_ids: list[str] = []
 
-    temp_text = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
-    temp_text.write(
-        "Project Summary\n"
-        "- Goal: Improve onboarding completion.\n"
-        "- KPI: Increase activation by 12 percent.\n"
-        "- Risks: unclear setup instructions.\n"
-    )
-    temp_text.flush()
-    temp_text.close()
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as temp_text:
+        temp_text.write(
+            "Project Summary\n"
+            "- Goal: Improve onboarding completion.\n"
+            "- KPI: Increase activation by 12 percent.\n"
+            "- Risks: unclear setup instructions.\n"
+        )
     text_path = Path(temp_text.name)
 
     try:
@@ -133,10 +130,8 @@ async def main():
         print(f"Attachment flow unavailable in this environment: {exc.response.text}")
     finally:
         for file_id in file_ids:
-            try:
+            with contextlib.suppress(Exception):
                 await api_delete(f"/agents/{agent_id}/attachments/{file_id}")
-            except Exception:
-                pass
         try:
             await api_delete(f"/agent/{agent_id}")
         finally:
@@ -149,4 +144,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

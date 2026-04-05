@@ -415,7 +415,10 @@ class MemoryBlock(Base):
     __table_args__ = (
         Index("idx_memory_blocks_owner_subject", "owner_user_id", "subject_type"),
         sa.UniqueConstraint(
-            "subject_type", "subject_id", "block_type", "owner_user_id",
+            "subject_type",
+            "subject_id",
+            "block_type",
+            "owner_user_id",
             name="uq_memory_blocks_subject_block_owner",
         ),
     )

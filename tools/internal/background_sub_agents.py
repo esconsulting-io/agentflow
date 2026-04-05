@@ -17,16 +17,14 @@ def _public_background_status(value: Any) -> str:
         return "running"
     return status
 
+
 @tool(
     agent="MainAgent",
     label="Background Task Status",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="clock",
-    description=(
-        "Check status for a non-blocking background task and optionally return "
-        "its terminal output."
-    ),
+    description=("Check status for a non-blocking background task and optionally return its terminal output."),
 )
 async def get_background_sub_agent_result(
     task_id: str,
@@ -82,5 +80,3 @@ async def get_background_sub_agent_result(
                 response["error"] = rows[0].get("error")
 
     return response
-
-

@@ -28,7 +28,10 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
         variables["query"]["dueAtOperator"] = "before"
 
     data = await execute_graphql(
-        "TasksQuery", _TASKS_COUNT_QUERY, variables=variables, tool_name="tasks_overview",
+        "TasksQuery",
+        _TASKS_COUNT_QUERY,
+        variables=variables,
+        tool_name="tasks_overview",
     )
     return (data or {}).get("tasks", {}).get("pagination", {}).get("total", 0)
 

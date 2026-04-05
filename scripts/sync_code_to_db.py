@@ -10,24 +10,23 @@ Typical usage:
   TENANT=agentflow DATABASE_URL=postgresql://... python scripts/sync_code_to_db.py
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import argparse
 import asyncio
 import os
-
-# Add project root to path for imports (match other scripts).
-import sys
-from pathlib import Path
 from urllib.parse import urlparse
-
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
 
 from dotenv import load_dotenv
 
-load_dotenv(dotenv_path=project_root / ".env")
-
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
+
+_project_root = Path(__file__).parent.parent
+load_dotenv(dotenv_path=_project_root / ".env")
 
 logger = get_logger()
 
@@ -111,4 +110,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-

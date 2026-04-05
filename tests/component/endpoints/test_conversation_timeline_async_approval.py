@@ -1,13 +1,9 @@
 import os
-import sys
 import time
 import types
 from datetime import datetime, timezone
 
 import pytest
-
-# Optional dependency used by artifact parsing; not needed for timeline unit tests.
-sys.modules.setdefault("xmltodict", types.SimpleNamespace())
 
 from app.endpoints.conversations import _build_timeline_from_parts
 from framework.database.base import ConversationPartData

@@ -73,6 +73,7 @@ class UserContext(PromptContext):
     use_case: str | None = Field(None, description="Primary use case")
     preferences: dict[str, Any] | None = Field(None, description="User preferences")
 
+
 __all__ = [
     "PromptResult",
     "PromptBlock",

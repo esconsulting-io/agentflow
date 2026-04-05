@@ -53,7 +53,7 @@ def _final_to_text(final: Any | None) -> str:
         return final
     try:
         return json.dumps(safe_json_serialize(final), ensure_ascii=False)
-    except Exception:
+    except (json.JSONDecodeError, KeyError, TypeError):
         return str(final)
 
 

@@ -102,19 +102,21 @@ async def search_company_reddit(
         for child in data.get("data", {}).get("children", []):
             post_data = child.get("data", {})
 
-            posts.append({
-                "title": post_data.get("title"),
-                "selftext": post_data.get("selftext"),
-                "subreddit": post_data.get("subreddit"),
-                "author": post_data.get("author"),
-                "score": post_data.get("score"),
-                "upvote_ratio": post_data.get("upvote_ratio"),
-                "num_comments": post_data.get("num_comments"),
-                "created_utc": datetime.fromtimestamp(post_data.get("created_utc", 0)).isoformat(),
-                "permalink": f"https://reddit.com{post_data.get('permalink')}",
-                "url": post_data.get("url"),
-                "is_self": post_data.get("is_self"),
-            })
+            posts.append(
+                {
+                    "title": post_data.get("title"),
+                    "selftext": post_data.get("selftext"),
+                    "subreddit": post_data.get("subreddit"),
+                    "author": post_data.get("author"),
+                    "score": post_data.get("score"),
+                    "upvote_ratio": post_data.get("upvote_ratio"),
+                    "num_comments": post_data.get("num_comments"),
+                    "created_utc": datetime.fromtimestamp(post_data.get("created_utc", 0)).isoformat(),
+                    "permalink": f"https://reddit.com{post_data.get('permalink')}",
+                    "url": post_data.get("url"),
+                    "is_self": post_data.get("is_self"),
+                }
+            )
 
         # Calculate sentiment indicators
         total_score = sum(p["score"] for p in posts)
@@ -193,7 +195,6 @@ async def _get_reddit_access_token(timeout: float) -> str | None:
 
         return token_data.get("access_token")
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError) as e:
         logger.error(f"Failed to get Reddit access token: {str(e)}")
         return None
-

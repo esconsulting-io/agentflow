@@ -347,7 +347,7 @@ Size: {len(f"Test file content {i}")} characters
                 try:
                     if os.path.exists(file_path):
                         os.remove(file_path)
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Failed to clean up test file {file_path}: {e}")
 
         # Clean up temporary directories
@@ -358,7 +358,7 @@ Size: {len(f"Test file content {i}")} characters
                         import shutil
 
                         shutil.rmtree(temp_dir)
-                except Exception as e:
+                except ImportError as e:
                     logger.warning(f"Failed to clean up temp directory {temp_dir}: {e}")
 
         # Clean up knowledge base resources
@@ -368,7 +368,7 @@ Size: {len(f"Test file content {i}")} characters
                 # Clean up KB resources if it has cleanup method
                 if hasattr(kb, "cleanup"):
                     await kb.cleanup()
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Failed to clean up knowledge base: {e}")
 
         logger.info("Cleaned up test environment resources")

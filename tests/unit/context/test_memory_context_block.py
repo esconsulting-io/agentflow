@@ -18,9 +18,14 @@ def _clean_context():
 
 def _make_block(content: str) -> MemoryBlockData:
     return MemoryBlockData(
-        id="b1", subject_type="user", subject_id="u1", block_type="core",
-        content=content, owner_user_id="u1",
-        created_at="2026-01-01T00:00:00", updated_at="2026-01-01T00:00:00",
+        id="b1",
+        subject_type="user",
+        subject_id="u1",
+        block_type="core",
+        content=content,
+        owner_user_id="u1",
+        created_at="2026-01-01T00:00:00",
+        updated_at="2026-01-01T00:00:00",
     )
 
 

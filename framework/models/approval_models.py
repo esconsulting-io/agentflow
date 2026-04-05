@@ -194,7 +194,7 @@ class BypassContext(BaseModel):
             if "ipykernel" in os.environ.get("JUPYTER_RUNTIME_DIR", ""):
                 context.environment = EnvironmentType.NOTEBOOK
                 context.interactive_session = True
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             pass
 
         # Detect pytest
