@@ -8,6 +8,7 @@ shared GraphQL client just like meetings and emails.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Literal
 
 from framework.base_client import depends_on_client
@@ -30,6 +31,8 @@ RecordObjectTypeInput = Literal[
 FieldKind = Literal["builtin", "custom", "metric"]
 SortOrder = Literal["asc", "desc"]
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+
+logger = logging.getLogger(__name__)
 
 SEARCH_SYNCLY_ACCOUNTS_QUERY = """
 query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
@@ -400,9 +403,6 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
     "contacts": "contactId",
     "opportunities": "opportunityId",
 }
-
-
-
 
 
 def _require_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -1084,6 +1084,32 @@ def _find_builtin_field_or_none(
     return _find_in_list_by_name(object_definition, field_name)
 
 
+def _reverse_lookup_camel_case(field_name: str) -> str | None:
+    """Check if *field_name* matches the camelCase API name in any known field tuple.
+
+    ``_SEARCH_FIELDS``, ``_COMMON_TAIL``, ``_DETAIL_FIELDS``, and
+    ``_COMMON_DETAIL_TAIL`` all store ``(snake_case, camelCase)`` pairs.
+    When the LLM passes the camelCase form directly we can resolve it to the
+    correct API field name without hitting the metadata endpoint.
+    """
+    lowered = field_name.lower()
+    for tuples in _SEARCH_FIELDS.values():
+        for _snake, camel in tuples:
+            if camel is not None and camel.lower() == lowered:
+                return camel
+    for _snake, camel in _COMMON_TAIL:
+        if camel.lower() == lowered:
+            return camel
+    for tuples in _DETAIL_FIELDS.values():
+        for _snake, camel in tuples:
+            if camel.lower() == lowered:
+                return camel
+    for _snake, camel in _COMMON_DETAIL_TAIL:
+        if camel.lower() == lowered:
+            return camel
+    return None
+
+
 def _resolve_search_field(
     field_name: str,
     field_kind: str | None,
@@ -1127,6 +1153,17 @@ def _resolve_search_field(
     if mapping:
         inferred_kind: FieldKind = "metric" if mapping.get("readonly") and mapping.get("systemLocked") else "custom"
         return str(mapping.get("name") or normalized_field_name), inferred_kind, mapping
+
+    # Reverse lookup: the LLM often passes camelCase API field names (e.g. "accountId")
+    # instead of snake_case names (e.g. "account_id"). Check known field tuples.
+    reverse_hit = _reverse_lookup_camel_case(normalized_field_name)
+    if reverse_hit is not None:
+        logger.debug(
+            "Reverse camelCase lookup matched '%s' -> API field '%s'",
+            normalized_field_name,
+            reverse_hit,
+        )
+        return reverse_hit, "builtin", None
 
     raise ToolError(
         f"No API field metadata found for `{normalized_field_name}`. "
