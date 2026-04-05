@@ -8,6 +8,7 @@ shared GraphQL client just like meetings and emails.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Literal
 
 from framework.base_client import depends_on_client
@@ -30,6 +31,8 @@ RecordObjectTypeInput = Literal[
 FieldKind = Literal["builtin", "custom", "metric"]
 SortOrder = Literal["asc", "desc"]
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+
+logger = logging.getLogger(__name__)
 
 SEARCH_SYNCLY_ACCOUNTS_QUERY = """
 query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
@@ -400,9 +403,6 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
     "contacts": "contactId",
     "opportunities": "opportunityId",
 }
-
-
-
 
 
 def _require_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -957,6 +957,12 @@ async def _load_record_metadata(
         )
     metadata: RecordMetadata = (field_mappings, object_definition)
     cache[object_type] = metadata
+    logger.debug(
+        "Loaded record metadata for %s: %d field_mappings, %d object_definition entries",
+        object_type,
+        len(field_mappings),
+        len(object_definition),
+    )
     return metadata
 
 
@@ -1127,6 +1133,24 @@ def _resolve_search_field(
     if mapping:
         inferred_kind: FieldKind = "metric" if mapping.get("readonly") and mapping.get("systemLocked") else "custom"
         return str(mapping.get("name") or normalized_field_name), inferred_kind, mapping
+
+    # Log diagnostic context so we can trace *why* resolution failed in Datadog.
+    # The standard path (builtin via getSynclyObjectDefinition, mapping via
+    # getFieldMappings) should cover all valid field names including camelCase.
+    # If we reach here, the metadata was likely empty/stale or the field name
+    # is genuinely invalid.
+    builtin_names = [d.get("name") for d in object_definition if isinstance(d, dict)]
+    mapping_names = [d.get("name") for d in field_mappings if isinstance(d, dict)]
+    logger.warning(
+        "Field resolution failed for '%s' (tool=%s). "
+        "field_mappings=%d entries (names=%s), object_definition=%d entries (names=%s)",
+        normalized_field_name,
+        tool_name,
+        len(field_mappings),
+        mapping_names[:10],
+        len(object_definition),
+        builtin_names[:10],
+    )
 
     raise ToolError(
         f"No API field metadata found for `{normalized_field_name}`. "

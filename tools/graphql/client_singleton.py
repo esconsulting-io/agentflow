@@ -155,9 +155,7 @@ class GraphQLClient:
             context_bearer = None
 
         context_bearer_token = (
-            context_bearer.strip()
-            if isinstance(context_bearer, str) and context_bearer.strip()
-            else None
+            context_bearer.strip() if isinstance(context_bearer, str) and context_bearer.strip() else None
         )
         internal_api_token = get_internal_api_token()
         has_internal_context = (
@@ -224,15 +222,8 @@ class GraphQLClient:
             "Accept": "application/json",
         }
 
-        if (
-            has_internal_context
-            and (
-                use_internal_proxy
-                or (
-                    bool(internal_api_token)
-                    and token.strip() == internal_api_token
-                )
-            )
+        if has_internal_context and (
+            use_internal_proxy or (bool(internal_api_token) and token.strip() == internal_api_token)
         ):
             headers["snc-tenant"] = tenant_id.strip()  # type: ignore[union-attr]
             headers["snc-userid"] = user_id.strip()  # type: ignore[union-attr]
@@ -256,14 +247,10 @@ class GraphQLClient:
         if extra_headers:
             headers.update(extra_headers)
 
-        logger.info(
-            f"GraphQL request: {operation_name} (profile={profile or 'default'}, url={prof.base_url})"
-        )
+        logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'}, url={prof.base_url})")
 
         try:
-            response = await self._http_client.post(
-                prof.base_url, json=payload, headers=headers, timeout=timeout
-            )
+            response = await self._http_client.post(prof.base_url, json=payload, headers=headers, timeout=timeout)
         except httpx.HTTPError as e:
             logger.error(f"HTTP error during GraphQL request: {e}")
             raise ToolError(
@@ -286,6 +273,14 @@ class GraphQLClient:
 
             # Check for authentication errors and provide clearer messaging
             error_message = f"GraphQL request failed: {response.status_code}"
+
+            # Surface the actual GraphQL error message so the LLM agent can self-correct.
+            if isinstance(error_body, dict):
+                gql_errors = error_body.get("errors")
+                if isinstance(gql_errors, list) and gql_errors:
+                    first_msg = gql_errors[0].get("message", "") if isinstance(gql_errors[0], dict) else ""
+                    if first_msg:
+                        error_message = f"GraphQL error ({response.status_code}): {first_msg}"
 
             if response.status_code == 401:
                 error_message += " - UNAUTHORIZED: Check your GraphQL credentials (token may be expired)"
@@ -318,7 +313,9 @@ class GraphQLClient:
                     ):
                         logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
                         logger.error("   Error details:", error_body)
-                        logger.error("   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env")
+                        logger.error(
+                            "   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env"
+                        )
                         error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
 
             logger.error(f"{error_message} - {error_body}")
@@ -395,7 +392,7 @@ class GraphQLClient:
                 logger.error(f"GraphQL responded with errors: {errors}")
                 # Log full error details for debugging
                 for i, error in enumerate(errors):
-                    logger.error(f"  Error {i+1}: {json.dumps(error, indent=2)}")
+                    logger.error(f"  Error {i + 1}: {json.dumps(error, indent=2)}")
 
             raise ToolError(
                 message=f"GraphQL responded with errors: {errors[0].get('message', 'Unknown error') if errors else 'Unknown'}",

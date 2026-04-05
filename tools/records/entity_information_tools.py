@@ -294,28 +294,38 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
         return_exceptions=True,
     )
 
-    # Account is the primary entity — re-raise if it failed.
+    # Account query is fatal — re-raise if it failed
     if isinstance(account_resp, BaseException):
         raise account_resp
 
-    # Gracefully degrade on secondary query failures.
-    warnings: list[str] = []
-    if isinstance(contacts_resp, BaseException):
-        logger.warning("get_account_information: contacts query failed: %s", contacts_resp)
-        contacts_resp = None
-        warnings.append("contacts data unavailable")
-    if isinstance(opps_resp, BaseException):
-        logger.warning("get_account_information: opportunities query failed: %s", opps_resp)
-        opps_resp = None
-        warnings.append("opportunities data unavailable")
-    if isinstance(engagement, BaseException):
-        logger.warning("get_account_information: engagement query failed: %s", engagement)
-        engagement = None
-        warnings.append("engagement data unavailable")
 
     account = extract_graphql_payload(account_resp, "synclyAccount", tool_name=tool_name)
     if account is None:
         raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)
+
+    # Gracefully degrade non-critical sub-queries.
+    # Use Exception (not BaseException) so CancelledError / KeyboardInterrupt
+    # propagate correctly during shutdown or timeout cancellation.
+    warnings: list[str] = []
+
+    for _label, val in [("contacts", contacts_resp), ("opportunities", opps_resp), ("engagement", engagement)]:
+        if isinstance(val, BaseException) and not isinstance(val, Exception):
+            raise val  # CancelledError, KeyboardInterrupt — must propagate
+
+    if isinstance(contacts_resp, Exception):
+        logger.warning("get_account_information: contacts sub-query failed for %s: %s", normalized, contacts_resp)
+        warnings.append(f"contacts query failed: {contacts_resp}")
+        contacts_resp = None
+
+    if isinstance(opps_resp, Exception):
+        logger.warning("get_account_information: opportunities sub-query failed for %s: %s", normalized, opps_resp)
+        warnings.append(f"opportunities query failed: {opps_resp}")
+        opps_resp = None
+
+    if isinstance(engagement, Exception):
+        logger.warning("get_account_information: engagement sub-query failed for %s: %s", normalized, engagement)
+        warnings.append(f"engagement query failed: {engagement}")
+        engagement = None
 
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
     opps_payload = (opps_resp.get("searchSynclyOpportunities") or {}) if isinstance(opps_resp, dict) else {}
