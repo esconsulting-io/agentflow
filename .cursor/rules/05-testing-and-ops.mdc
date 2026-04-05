@@ -211,6 +211,32 @@ from framework.agents.agent_factory import AgentFactory
 # Agents are registered in agents/__init__.py via AgentFactory.register_implementation()
 ```
 
+## Eval Pipeline & Meta-Loop
+
+### Eval Components
+| Script | Purpose |
+|--------|---------|
+| `scripts/eval/run.py` | Replay eval datasets via agent HTTP API, measure latency/cost |
+| `scripts/eval/judge.py` | LLM-as-judge scoring (correctness, completeness, tool_selection, formatting, safety) |
+| `scripts/eval/report.py` | Compare baseline vs experiment, keep/discard verdict, history logging |
+| `scripts/eval/experiment.py` | Single-command pipeline: run → judge → upload → report |
+| `scripts/eval/trajectory.py` | Failure pattern diagnosis from scored results |
+| `scripts/eval/upload.py` | Upload scored results to hosted evals dashboard |
+| `scripts/eval/tool_map.py` | Dump current tool-agent mapping (AST-based introspection) |
+| `scripts/meta_loop.py` | Autonomous improvement loop (diagnose → propose → edit → eval → keep/discard) |
+
+### Meta-Loop Directive
+`meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
+
+**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, `enable_planning`, LLM config), tool decorator metadata (`description=`, `agent=`).
+
+**Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
+
+### Benchmark Dataset
+`eval_datasets/meta_benchmark.json` — 14 scenarios across all agent types. Reference responses describe expected behavior (not specific data). Tool calls validated against actual `@tool()` registrations.
+
+Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
+
 ## Eval Dashboard (REQUIRED)
 
 All eval runs MUST be uploaded to the hosted evals dashboard at

@@ -20,12 +20,14 @@ Agent names here must match the `name` column in the `agents` database table.
 |---|---|---|
 | `agents/main_agent.py` | MainAgent | Central orchestrator |
 | `agents/salesforce_agent.py` | SalesforceAgent | CRM integration |
-| `agents/meetings_agent.py` | MeetingsAgent | Scheduling |
-| `agents/emails_agent.py` | EmailsAgent | Email workflows |
+| `agents/meetings_agent.py` | MeetingsAgent | Scheduling (`enable_reflection=True`) |
+| `agents/emails_agent.py` | EmailsAgent | Email workflows (`enable_reflection=True`) |
 | `agents/records_agent.py` | RecordsAgent | Record management |
-| `agents/tasks_agent.py` | TasksAgent | Task management |
+| `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
 | `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
+| `agents/general_sub_agent.py` | SubAgent | General-purpose sub-agent (fallback) |
+| `agents/verification_agent.py` | VerificationAgent | Quality-checking sub-agent (evaluates response quality) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
