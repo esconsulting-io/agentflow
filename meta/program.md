@@ -46,7 +46,6 @@ touching something outside this list, stop and request human approval.
 | `agents/meetings_agent.py` | MeetingsAgent | Sub-agent |
 | `agents/records_agent.py` | RecordsAgent | Sub-agent |
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
-| `agents/salesforce_agent.py` | SalesforceAgent | Sub-agent |
 | `agents/tasks_agent.py` | TasksAgent | Sub-agent |
 | `agents/secret_agent.py` | SecretAgent | Sub-agent |
 | `agents/general_sub_agent.py` | GeneralSubAgent | Sub-agent (fallback) |
@@ -524,7 +523,6 @@ agents/                          # Agent implementations (EDITABLE)
   meetings_agent.py              #   Calendar and meetings
   records_agent.py               #   CRM records
   research_agent.py              #   Web and account research
-  salesforce_agent.py            #   Salesforce CRM
   tasks_agent.py                 #   Task management
   secret_agent.py                #   Internal/admin
   general_sub_agent.py           #   Fallback sub-agent

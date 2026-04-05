@@ -23,50 +23,12 @@ import uuid
 import httpx
 from dotenv import load_dotenv
 
+from scripts.eval.utils import parse_run_log, parse_scored_tsv
+
 load_dotenv(override=True)
 
 DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
 
-
-def _parse_scored_tsv(path: str) -> list[dict]:
-    """Parse a scored TSV into a list of row dicts."""
-    rows = []
-    with open(path) as f:
-        header = f.readline().strip().split("\t")
-        for line in f:
-            values = line.strip().split("\t")
-            if len(values) >= len(header):
-                rows.append(dict(zip(header, values, strict=False)))
-    return rows
-
-
-def _parse_run_log(log_path: str) -> dict[str, dict]:
-    """Parse run.log to extract actual_response and actual_tool_calls per turn."""
-    import re
-
-    entries: dict[str, dict] = {}
-    if not os.path.exists(log_path):
-        return entries
-
-    with open(log_path) as f:
-        content = f.read()
-
-    blocks = re.split(r"^--- (\S+) ---$", content, flags=re.MULTILINE)
-    i = 1
-    while i < len(blocks) - 1:
-        entry_id = blocks[i].strip()
-        body = blocks[i + 1].strip()
-        entry: dict[str, str] = {}
-        for line in body.split("\n"):
-            if line.startswith("---"):
-                break
-            if ": " in line:
-                k, v = line.split(": ", 1)
-                entry[k.strip()] = v.strip()
-        entries[entry_id] = entry
-        i += 2
-
-    return entries
 
 
 def build_run_payload(
@@ -77,8 +39,8 @@ def build_run_payload(
     commit_sha: str,
 ) -> dict:
     """Build the JSON payload for POST /api/runs."""
-    rows = _parse_scored_tsv(scored_tsv)
-    log_entries = _parse_run_log(run_log) if run_log else {}
+    rows = parse_scored_tsv(scored_tsv)
+    log_entries = parse_run_log(run_log) if run_log else {}
 
     scores = []
     for row in rows:
@@ -107,7 +69,11 @@ def build_run_payload(
                 "tool_f1": float(row.get("tool_f1", 0)),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
-                "actual_tool_calls": json.dumps(log_entry.get("tools_called", "none").split(", ")),
+                "actual_tool_calls": json.dumps([
+                    t.strip()
+                    for t in log_entry.get("tools_called", "none").split(",")
+                    if t.strip() and t.strip() != "none"
+                ]),
                 "actual_response": log_entry.get("response", "")[:5000],
                 "reasoning": row.get("reasoning", "")[:2000],
             }

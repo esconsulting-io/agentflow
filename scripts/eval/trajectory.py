@@ -22,11 +22,11 @@ Usage:
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 
 from scripts.eval.models import EvalDataset
+from scripts.eval.utils import parse_run_log, parse_scored_tsv
 
 # ---------------------------------------------------------------------------
 # Failure taxonomy
@@ -46,43 +46,8 @@ FAILURE_PATTERNS = {
 }
 
 
-def _parse_run_log(log_path: str) -> dict[str, dict]:
-    """Parse run.log into a dict keyed by eval_id_tN with full entry data."""
-    entries: dict[str, dict] = {}
-    if not os.path.exists(log_path):
-        return entries
 
-    with open(log_path) as f:
-        content = f.read()
-
-    blocks = re.split(r"^--- (\S+) ---$", content, flags=re.MULTILINE)
-    i = 1
-    while i < len(blocks) - 1:
-        entry_id = blocks[i].strip()
-        body = blocks[i + 1].strip()
-        entry: dict[str, str] = {}
-        for line in body.split("\n"):
-            if line.startswith("---"):
-                break
-            if ": " in line:
-                k, v = line.split(": ", 1)
-                entry[k.strip()] = v.strip()
-        entries[entry_id] = entry
-        i += 2
-
-    return entries
-
-
-def _parse_scored_tsv(path: str) -> list[dict]:
-    """Parse scored_results.tsv into a list of row dicts."""
-    rows = []
-    with open(path) as f:
-        header = f.readline().strip().split("\t")
-        for line in f:
-            parts = line.strip().split("\t")
-            if len(parts) >= len(header):
-                rows.append(dict(zip(header, parts, strict=False)))
-    return rows
+# _parse_run_log and _parse_scored_tsv moved to scripts.eval.utils
 
 
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
@@ -227,13 +192,13 @@ def analyze_trajectory(
     Returns a dict with metadata and a list of failure entries, suitable
     for JSON serialization.
     """
-    scored_rows = _parse_scored_tsv(scored_tsv_path)
-    log_entries = _parse_run_log(run_log_path)
+    scored_rows = parse_scored_tsv(scored_tsv_path)
+    log_entries = parse_run_log(run_log_path)
 
     # Optionally load dataset for reference data
     turn_lookup: dict[str, dict] = {}
     if dataset_path and os.path.exists(dataset_path):
-        with open(dataset_path) as f:
+        with open(dataset_path, encoding="utf-8") as f:
             raw = json.load(f)
         datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
         turn_lookup = _build_turn_lookup(datasets)
@@ -350,7 +315,7 @@ def main() -> None:
     )
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)) or ".", exist_ok=True)
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)
 
     summary = report["summary"]

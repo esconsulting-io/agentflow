@@ -203,11 +203,11 @@ def main() -> int:
     merged_tsv = scored_tsv
     if args.baseline_scored and os.path.exists(args.baseline_scored):
         merged_tsv = scored_tsv.replace(".tsv", "_merged.tsv")
-        with open(args.baseline_scored) as bf:
+        with open(args.baseline_scored, encoding="utf-8") as bf:
             baseline_lines = bf.readlines()
-        with open(scored_tsv) as ef:
+        with open(scored_tsv, encoding="utf-8") as ef:
             experiment_lines = ef.readlines()
-        with open(merged_tsv, "w") as mf:
+        with open(merged_tsv, "w", encoding="utf-8") as mf:
             # Write header from experiment file
             mf.write(experiment_lines[0])
             # Write baseline data rows

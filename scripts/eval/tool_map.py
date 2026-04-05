@@ -21,7 +21,7 @@ from collections import defaultdict
 
 def _extract_tools_from_file(filepath: str) -> list[dict]:
     """Parse a Python file's AST to extract @tool() decorator metadata."""
-    with open(filepath) as f:
+    with open(filepath, encoding="utf-8") as f:
         source = f.read()
 
     try:
@@ -148,7 +148,7 @@ def main():
     if args.format == "json":
         output = json.dumps({"tools": tools, "agent_map": agent_map}, indent=2)
         if args.output:
-            with open(args.output, "w") as f:
+            with open(args.output, "w", encoding="utf-8") as f:
                 f.write(output)
             print(f"Written to {args.output}")
         else:
@@ -165,7 +165,7 @@ def main():
             builtins.print = lambda *a, **kw: _orig_print(*a, **kw, file=buf)
             print_table(agent_map, args.agent)
             builtins.print = _orig_print
-            with open(args.output, "w") as f:
+            with open(args.output, "w", encoding="utf-8") as f:
                 f.write(buf.getvalue())
             _orig_print(f"Written to {args.output}")
         else:

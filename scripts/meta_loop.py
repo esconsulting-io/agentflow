@@ -107,7 +107,7 @@ def _git_short_hash() -> str:
 def _load_state() -> dict:
     """Load iteration state from meta/state.json, or return defaults."""
     if os.path.exists(STATE_FILE):
-        with open(STATE_FILE) as f:
+        with open(STATE_FILE, encoding="utf-8") as f:
             return json.load(f)
     return {
         "current_iteration": 0,
@@ -120,7 +120,7 @@ def _load_state() -> dict:
 def _save_state(state: dict) -> None:
     """Persist iteration state to meta/state.json."""
     os.makedirs(META_DIR, exist_ok=True)
-    with open(STATE_FILE, "w") as f:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, default=str)
     print(f"  State saved to {STATE_FILE}")
 
@@ -130,7 +130,7 @@ def _load_program_md() -> str:
     if not os.path.exists(PROGRAM_MD):
         print(f"WARNING: {PROGRAM_MD} not found. Proposals will lack directive context.", file=sys.stderr)
         return ""
-    with open(PROGRAM_MD) as f:
+    with open(PROGRAM_MD, encoding="utf-8") as f:
         return f.read()
 
 
@@ -292,7 +292,7 @@ def diagnose_failures(
             "failures": [],
         }
 
-    with open(report_path) as f:
+    with open(report_path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -444,7 +444,7 @@ def generate_proposal(
     7. After making changes, the eval pipeline will run automatically.
     """)
 
-    with open(proposal_path, "w") as f:
+    with open(proposal_path, "w", encoding="utf-8") as f:
         f.write(proposal)
 
     print(f"  Proposal written to {proposal_path}")
@@ -636,15 +636,24 @@ def apply_verdict(keep: bool, experiment_tag: str, iteration_num: int, descripti
     if keep:
         commit_msg = f"{experiment_tag} (iteration {iteration_num}): {description} -- KEEP"
         print(f"  Committing changes: {commit_msg}")
-        subprocess.run(["git", "add", "-A"], cwd=PROJECT_ROOT)
-        subprocess.run(
+        result = subprocess.run(["git", "add", "-A"], cwd=PROJECT_ROOT)
+        if result.returncode != 0:
+            print(f"  ERROR: git add failed (exit {result.returncode})", file=sys.stderr)
+            return
+        result = subprocess.run(
             ["git", "commit", "-m", commit_msg],
             cwd=PROJECT_ROOT,
         )
+        if result.returncode != 0:
+            print(f"  ERROR: git commit failed (exit {result.returncode})", file=sys.stderr)
+            return
         print("  Changes committed.")
     else:
         print("  Reverting working tree changes...")
-        subprocess.run(["git", "checkout", "--", "."], cwd=PROJECT_ROOT)
+        result = subprocess.run(["git", "checkout", "--", "."], cwd=PROJECT_ROOT)
+        if result.returncode != 0:
+            print(f"  ERROR: git checkout failed (exit {result.returncode})", file=sys.stderr)
+            return
         print("  Changes reverted.")
 
 
@@ -652,7 +661,7 @@ def _invoke_autonomous_agent(proposal_path: str) -> None:
     """Invoke the Claude Code CLI with the proposal as a structured prompt."""
     _banner("INVOKING META-AGENT (autonomous mode)")
 
-    with open(proposal_path) as f:
+    with open(proposal_path, encoding="utf-8") as f:
         proposal_content = f.read()
 
     prompt = textwrap.dedent(f"""\

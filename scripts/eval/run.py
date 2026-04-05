@@ -166,12 +166,12 @@ async def run_preflight(client: httpx.AsyncClient, base_url: str) -> bool:
 def _write_tsv_header(path: str) -> None:
     if os.path.exists(path):
         return
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write("eval_id\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\n")
 
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
-    with open(path, "a") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
             f"0.000\t"
@@ -183,7 +183,7 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
 
 
 def _append_run_log(path: str, result: EvalRunResult) -> None:
-    with open(path, "a") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write(f"--- {result.eval_id}_t{result.turn_index} ---\n")
         f.write(f"model: {result.model}\n")
         f.write(f"tag: {result.tag}\n")
@@ -439,7 +439,7 @@ async def main():
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     args = parser.parse_args()
 
-    with open(args.dataset) as f:
+    with open(args.dataset, encoding="utf-8") as f:
         raw = json.load(f)
     datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
 
