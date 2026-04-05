@@ -13,11 +13,18 @@ from framework.models.core_models import RetryConfig, RetryStrategy
 
 class WeatherInput(BaseModel):
     location: str = Field(
-        description="Location to get weather for. IMPORTANT: Use FULL state names for US cities, not abbreviations. Examples: 'Wolfeboro, New Hampshire', 'Boston, Massachusetts', 'London, UK', 'Paris, France'"
+        description=(
+            "Location to get weather for. IMPORTANT: Use FULL state names for US cities, "
+            "not abbreviations. Examples: 'Wolfeboro, New Hampshire', "
+            "'Boston, Massachusetts', 'London, UK', 'Paris, France'"
+        )
     )
     units: str | None = Field(
         default="metric",
-        description="Temperature units: 'metric' (Celsius), 'imperial' (Fahrenheit), or 'kelvin'. Use 'imperial' for US cities to get Fahrenheit.",
+        description=(
+            "Temperature units: 'metric' (Celsius), 'imperial' (Fahrenheit), or 'kelvin'. "
+            "Use 'imperial' for US cities to get Fahrenheit."
+        ),
     )
 
 
@@ -41,7 +48,8 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
     Get current weather conditions for a location using OpenWeatherMap API.
 
     Args:
-        location: The location to get current weather for (city, state, country). Use FULL names for U.S. cities and states, not abbreviations.
+        location: The location to get current weather for (city, state, country).
+            Use FULL names for U.S. cities and states, not abbreviations.
         units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 
     Returns:
@@ -71,7 +79,10 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
     ):
         if response.status == 404:
             return {
-                "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+                "error": (
+                    f"Location '{location}' not found. Try using full state names for "
+                    "US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+                )
             }
         elif response.status == 401:
             return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
@@ -125,7 +136,8 @@ async def get_weather_forecast(location: str, units: Literal["metric", "imperial
     Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
 
     Args:
-        location: The location to get forecast for (city, state, country). Use FULL names for U.S. cities and states, not abbreviations.
+        location: The location to get forecast for (city, state, country).
+            Use FULL names for U.S. cities and states, not abbreviations.
         units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 
     Returns:
@@ -155,7 +167,10 @@ async def get_weather_forecast(location: str, units: Literal["metric", "imperial
     ):
         if response.status == 404:
             return {
-                "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+                "error": (
+                    f"Location '{location}' not found. Try using full state names for "
+                    "US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+                )
             }
         elif response.status == 401:
             return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}

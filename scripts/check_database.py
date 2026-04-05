@@ -47,7 +47,7 @@ async def main():
         else:
             print("❌ Database health check failed")
             return 1
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"❌ Database connection failed: {e}")
         return 1
 
@@ -88,7 +88,7 @@ async def main():
             else:
                 print("    ❌ Conversation retrieval failed")
                 return 1
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError) as e:
             print(f"    ❌ Conversation operations failed: {e}")
             return 1
 
@@ -119,14 +119,14 @@ async def main():
             else:
                 print("    ❌ Agent retrieval failed")
                 return 1
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError) as e:
             print(f"    ❌ Agent operations failed: {e}")
             return 1
 
         print()
         print("✅ All database schema checks passed")
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"❌ Schema validation failed: {e}")
         import traceback
 
@@ -148,7 +148,7 @@ async def main():
         else:
             print("  ⚠️  No agents found - run migrations to seed default agents")
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"  ❌ Agent loading failed: {e}")
         import traceback
 
@@ -176,7 +176,7 @@ async def main():
         await ConversationService.delete_conversation(test_conv.conversation_id)
         print("  ✅ Cleaned up test conversation")
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"  ❌ Conversation service failed: {e}")
         import traceback
 
@@ -203,7 +203,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\n\nInterrupted.")
         sys.exit(130)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"\n❌ Fatal error: {e}", file=sys.stderr)
         import traceback
 

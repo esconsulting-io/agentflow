@@ -259,7 +259,7 @@ def list_tables() -> dict[str, Any]:
             "message": f"Found {len(table_names)} table(s) with {total_rows:,} total rows",
         }
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         logger.error(f"Error in list_tables: {e}")
         return {
             "status": "error",

@@ -256,7 +256,7 @@ async def main():
                 else SentimentAnalysis.parse_raw(parsed)
             )
             print(f"\nSentiment: {sentiment.sentiment} (confidence={sentiment.confidence})")
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             print("\nModel did not return valid JSON for typed parsing; skipping strict validation.")
     except ImportError:
         print("Pydantic not installed. Skipping typed response examples.")

@@ -12,18 +12,17 @@ Usage:
 This should be run during deployment, after database migrations.
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import argparse
 import asyncio
 import importlib
 import os
 import pkgutil
-import sys
-from pathlib import Path
 from typing import Any
-
-# Add project root to path for imports
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
 
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
@@ -164,7 +163,7 @@ def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
                     discovered.append((module_name, obj, config))
                     logger.info(f"Discovered agent: {name} from {module_name}")
 
-        except Exception as e:
+        except (ImportError, AttributeError, TypeError) as e:
             logger.warning(f"Failed to import agents.{module_name}: {e}")
 
     return discovered
@@ -458,8 +457,13 @@ async def _seed_system_knowledge_bases(
             else:
                 await session.execute(
                     text("""
-                        INSERT INTO knowledge_bases (id, name, description, is_public, config, is_active, created_at, updated_at)
-                        VALUES (CAST(:id AS uuid), :name, :description, :is_public, CAST(:config AS jsonb), true, NOW(), NOW())
+                        INSERT INTO knowledge_bases
+                            (id, name, description, is_public,
+                             config, is_active, created_at, updated_at)
+                        VALUES
+                            (CAST(:id AS uuid), :name, :description,
+                             :is_public, CAST(:config AS jsonb),
+                             true, NOW(), NOW())
                     """),
                     {
                         "id": kb_id,
@@ -589,7 +593,7 @@ async def seed_agents(
                 results["seeded"] += 1
                 logger.info(f"✓ Created agent: {agent_name}")
 
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             error_msg = f"Failed to seed {cls.__name__}: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
@@ -623,7 +627,7 @@ async def seed_agents(
                     dry_run=dry_run,
                     rebuild=rebuild_relationships,
                 )
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             error_msg = f"Failed to sync agent relationships: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
@@ -633,7 +637,7 @@ async def seed_agents(
         try:
             kb_stats = await _seed_system_knowledge_bases(db=db, dry_run=dry_run)
             results.update(kb_stats)
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             error_msg = f"Failed to seed knowledge bases: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
@@ -642,7 +646,7 @@ async def seed_agents(
     try:
         count_stats = await _sync_agent_counts(db=db, dry_run=dry_run)
         results.update(count_stats)
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         error_msg = f"Failed to sync agent counts: {e}"
         results["errors"].append(error_msg)
         logger.error(f"✗ {error_msg}")
@@ -707,7 +711,7 @@ async def main():
         if results["errors"]:
             sys.exit(1)
 
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         logger.error(f"Seeding failed: {e}")
         sys.exit(1)
 

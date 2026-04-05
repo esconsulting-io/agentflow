@@ -4,14 +4,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-# Type alias for due date operator enum - generates proper OpenAI schema enum
-DueAtOperator = Literal["before", "after", "on", "between"]
-
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
+
+# Type alias for due date operator enum - generates proper OpenAI schema enum
+DueAtOperator = Literal["before", "after", "on", "between"]
 
 logger = get_logger()
 
@@ -238,7 +238,10 @@ query TasksQuery($query: QueryPayload) {
     agent="TasksAgent",
     name="create_task",
     label="Create Task",
-    description="Create a new task in Syncly with optional details like description, due date, and assignees. Returns the created task object with id, name, status, and other fields.",
+    description=(
+        "Create a new task in Syncly with optional details like description, due date, "
+        "and assignees. Returns the created task object with id, name, status, and other fields."
+    ),
     tags=["tasks", "create", "graphql"],
     group="Tasks",
     icon="plus",
@@ -303,7 +306,10 @@ async def create_task(
     agent="TasksAgent",
     name="get_task",
     label="Get Task",
-    description="Get detailed information about a specific task by its UUID. Returns the task with id, name, status, dueAt, assignees, linked records, and meeting.",
+    description=(
+        "Get detailed information about a specific task by its UUID. Returns the task "
+        "with id, name, status, dueAt, assignees, linked records, and meeting."
+    ),
     tags=["tasks", "read", "graphql"],
     group="Tasks",
     icon="document_text",
@@ -328,7 +334,10 @@ async def get_task(uuid: str) -> dict[str, Any]:
     agent="TasksAgent",
     name="update_task",
     label="Update Task",
-    description="Update task details such as name, description, due date, or assignees. Only provided fields are changed. Returns the updated task fields.",
+    description=(
+        "Update task details such as name, description, due date, or assignees. "
+        "Only provided fields are changed. Returns the updated task fields."
+    ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="wrench_screwdriver",

@@ -68,7 +68,8 @@ Each recommendation must include:
 - "customType": (only required if type is "other") A descriptive name for the custom action
 - "proposedAction": (optional) A specific next step to take (e.g., "Send calendar invite for next Tuesday")
 
-Choose the most appropriate recommendation type from the list. Use "other" only when none of the predefined types fit."""
+Choose the most appropriate recommendation type from the list. Use \
+"other" only when none of the predefined types fit."""
 
 
 def _summarize_account_summary(result: dict, _tool_name: str) -> dict:
@@ -219,7 +220,7 @@ async def account_summary(
             datetime.now(timezone.utc).isoformat(),
             tool_name="account_summary",
         )
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning("Failed to persist account summary fields: %s", e)
 
     return {

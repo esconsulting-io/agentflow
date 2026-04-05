@@ -87,7 +87,7 @@ async def read_account_field(
         if not result:
             return None
         return result.get("value")
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning("Failed to read field %s for account %s: %s", field_name, account_id, e)
         return None
 

@@ -34,7 +34,7 @@ def get_internal_api_token() -> str:
 
     try:
         api_env = dotenv_values(api_env_path)
-    except Exception:
+    except (OSError, ValueError):
         return ""
 
     token_value = api_env.get("INTERNAL_API_TOKEN")
@@ -149,7 +149,7 @@ class GraphQLClient:
             tenant_id = get_tenant_id()
             user_id = get_user_id()
             context_bearer = get_bearer_token()
-        except Exception:
+        except (ImportError, RuntimeError, LookupError):
             tenant_id = None
             user_id = None
             context_bearer = None
@@ -241,7 +241,7 @@ class GraphQLClient:
                 if isinstance(env_headers, dict):
                     # Normalize keys to strings
                     headers.update({str(k): str(v) for k, v in env_headers.items()})
-            except Exception:
+            except (ValueError, TypeError):
                 # Silently ignore malformed env to avoid breaking requests
                 pass
         if extra_headers:
@@ -268,7 +268,7 @@ class GraphQLClient:
         if response.status_code != 200:
             try:
                 error_body: Any = response.json()
-            except Exception:
+            except (ValueError, KeyError):
                 error_body = response.text
 
             # Check for authentication errors and provide clearer messaging
@@ -395,7 +395,10 @@ class GraphQLClient:
                     logger.error(f"  Error {i + 1}: {json.dumps(error, indent=2)}")
 
             raise ToolError(
-                message=f"GraphQL responded with errors: {errors[0].get('message', 'Unknown error') if errors else 'Unknown'}",
+                message=(
+                    "GraphQL responded with errors: "
+                    f"{errors[0].get('message', 'Unknown error') if errors else 'Unknown'}"
+                ),
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
@@ -422,7 +425,7 @@ class GraphQLClientSingleton(BaseClientSingleton[GraphQLClient]):
         try:
             self._instance = GraphQLClient()
             self._is_initialized = True
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.error(f"Failed to initialize GraphQL client: {e}")
             self._instance = None
 

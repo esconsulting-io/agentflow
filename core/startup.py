@@ -152,7 +152,7 @@ class Application:
                 assignment_count = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
                 user_tool_count = len(tenant_state.list_user_tools())
                 logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
-            except Exception as e:
+            except (ImportError, RuntimeError, ValueError) as e:
                 logger.warning(f"Error pre-warming tenant tool state: {e}")
 
             # Load main agent
@@ -166,7 +166,7 @@ class Application:
             else:
                 logger.warning("Main agent 'MainAgent' not found during pre-warming — will load lazily")
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError, OSError) as e:
             logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e} — continuing with lazy loading")
 
     async def _create_litellm_service(self) -> None:
@@ -230,7 +230,7 @@ class Application:
                     f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
                 )
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Error loading code-based tools: {e}")
 
     async def _discover_skills(self) -> None:
@@ -240,7 +240,7 @@ class Application:
 
             skill_dirs = [Path(__file__).resolve().parent.parent / "skills"]
             global_skill_registry.discover(skill_dirs)
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Error discovering skills: {e}")
 
     async def _sync_system_agents(self) -> None:
@@ -342,7 +342,7 @@ class Application:
             await _sync_agent_counts(db=db, dry_run=False)
 
             logger.info(f"Auto-synced {agents_synced} system agents to DB from decorators")
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Failed to auto-sync system agents: {e}")
 
     def _log_startup_summary(self) -> None:

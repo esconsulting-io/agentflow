@@ -8,16 +8,14 @@ It deletes conversation history so we can validate reconstruction behavior from 
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sys
 
-from sqlalchemy import text
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-# Allow running as a script: ensure repo root is on sys.path
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
+import asyncio
+
+from sqlalchemy import text
 
 from framework.database.connection import get_database
 

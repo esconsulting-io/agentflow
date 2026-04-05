@@ -12,7 +12,7 @@ if __name__ == "__main__":
         try:
             cmd = f"lsof -ti tcp:{port} | xargs kill -9"
             subprocess.run(cmd, shell=True, check=False)
-        except Exception as kill_err:
+        except OSError as kill_err:
             logger.warning(
                 f"Could not kill process on port {port}: {kill_err}",
                 event=LogEventType.SYSTEM_WARNING,

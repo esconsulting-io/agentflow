@@ -38,7 +38,10 @@ async def convert_text_to_structured_data(
         dict: Structured data extracted from the text in JSON format
 
     Example:
-        # convert_text_to_structured_data("The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
+        # convert_text_to_structured_data(
+        #     "The weather was rainy with a high of 75",
+        #     "Include a numeric temperature and one word description of the weather"
+        # )
         # Expected Output: {"temperature": 75, "weather": "rainy"}
     """
     llm_service = ServiceRegistry.get("llm_service", LLMService)

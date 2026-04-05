@@ -8,15 +8,24 @@ from framework.prompts.registry import get_agent_blocks
 
 _build_tasks_available_skills_block = partial(build_available_skills_runtime_block, "TasksAgent")
 
-TASKS_ROLE = """You are an expert task manager. Your goal is to quickly manage and track tasks by creating, updating, and organizing task data.
-Prefer answering directly; only ask a clarifying question when a required parameter is missing.
-
-<tasks_routing>
-- Use `list_tasks` without parameters to get all tasks, or with `completed=false` for outstanding tasks only
-- Present results concisely with task name, status, due date, and assignees
-- When creating tasks, `name` is required; other fields are optional
-- When referencing specific tasks in your response, always include task uuid in parentheses, e.g. Follow up with client (uuid: task-abc-123)
-</tasks_routing>"""
+TASKS_ROLE = (
+    "You are an expert task manager. Your goal is to quickly manage "
+    "and track tasks by creating, updating, and organizing task "
+    "data.\n"
+    "Prefer answering directly; only ask a clarifying question when "
+    "a required parameter is missing.\n\n"
+    "<tasks_routing>\n"
+    "- Use `list_tasks` without parameters to get all tasks, or "
+    "with `completed=false` for outstanding tasks only\n"
+    "- Present results concisely with task name, status, due date, "
+    "and assignees\n"
+    "- When creating tasks, `name` is required; other fields are "
+    "optional\n"
+    "- When referencing specific tasks in your response, always "
+    "include task uuid in parentheses, e.g. Follow up with client "
+    "(uuid: task-abc-123)\n"
+    "</tasks_routing>"
+)
 
 _tasks_base_blocks = [b for b in get_agent_blocks("TasksAgent") if b != "available_skills"]
 _prompt_result = build_prompt(

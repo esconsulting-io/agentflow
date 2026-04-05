@@ -122,7 +122,7 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                     )
                     if response.status_code == 200:
                         return response.json()
-                except Exception:
+                except httpx.HTTPError:
                     pass
                 # Webhook data is authoritative — build result from it
                 return _call_state_to_vapi_data(local_state)
@@ -132,7 +132,7 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                     f"{VAPI_BASE_URL}/call/{call_id}",
                     headers=_vapi_headers(),
                 )
-            except Exception as exc:
+            except httpx.HTTPError as exc:
                 logger.warning("Vapi poll request failed for call %s: %s", call_id, exc)
                 continue
             if response.status_code != 200:
@@ -141,7 +141,7 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
 
             try:
                 data = response.json()
-            except Exception as exc:
+            except (ValueError, KeyError) as exc:
                 logger.warning("Vapi poll JSON decode failed for call %s: %s", call_id, exc)
                 continue
 

@@ -195,6 +195,6 @@ async def _get_reddit_access_token(timeout: float) -> str | None:
 
         return token_data.get("access_token")
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError) as e:
         logger.error(f"Failed to get Reddit access token: {str(e)}")
         return None

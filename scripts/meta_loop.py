@@ -100,7 +100,7 @@ def _git_short_hash() -> str:
             timeout=5,
         )
         return result.stdout.strip() if result.returncode == 0 else "unknown"
-    except Exception:
+    except OSError:
         return "unknown"
 
 

@@ -9,16 +9,15 @@ Note: Default agent IDs are defined in migration 002_seed_default_agents.py
 This script creates additional test data (conversations, messages).
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import asyncio
 import os
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
-
-# Add project root to path
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
 
 from scripts.seed_system_agents import AGENT_IDS
 
@@ -94,7 +93,7 @@ async def seed_database():
                     await db.create_conversation(conv_data)
                     sample_conversations.append(conv_data)
                     print(f"  ✓ Created conversation: {conv_data.title} ({conv_data.conversation_id})")
-                except Exception as e:
+                except (ValueError, RuntimeError, OSError) as e:
                     print(f"  ⚠ Conversation may already exist: {e}")
 
         print()
@@ -148,7 +147,7 @@ async def seed_database():
                 try:
                     await db.create_conversation_part(p)
                     print(f"  ✓ Created part (seq={p.seq}, type={p.part_type}) in {conv.title}")
-                except Exception as e:
+                except (ValueError, RuntimeError, OSError) as e:
                     print(f"  ⚠ Part may already exist: {e}")
 
         print()
@@ -169,7 +168,7 @@ async def seed_database():
 
         return 0
 
-    except Exception as e:
+    except (ValueError, RuntimeError, OSError) as e:
         print(f"❌ Error seeding database: {e}")
         import traceback
 

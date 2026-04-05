@@ -111,7 +111,7 @@ async def _fetch_meeting_detail(uuid: str) -> dict[str, Any] | None:
             tool_name="search_meetings",
         )
         return data.get("meeting") if isinstance(data, dict) else None
-    except Exception:
+    except (RuntimeError, ValueError, KeyError):
         logger.debug("Failed to fetch meeting detail uuid=%s", uuid)
         return None
 
@@ -132,7 +132,7 @@ async def _fetch_meetings_by_uuid(
             tool_name="search_meetings",
         )
         meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
-    except Exception:
+    except (RuntimeError, ValueError, KeyError):
         logger.debug("Batch meeting fetch failed, falling back to individual queries")
         results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
         meetings = [m for m in results if isinstance(m, dict)]
@@ -1087,7 +1087,10 @@ async def manage_recording_bot(
     agent="MeetingsAgent",
     name="meeting_purposes",
     label="List Meeting Purposes",
-    description="List all meeting purpose options from the meeting_purpose custom field. Returns {count, purposes: [{uuid, name, color}]}.",
+    description=(
+        "List all meeting purpose options from the meeting_purpose custom field. "
+        "Returns {count, purposes: [{uuid, name, color}]}."
+    ),
     tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
     icon="meetings",

@@ -66,7 +66,9 @@ async def main():
         print("=== Root parts ===")
         for p in root_parts:
             print(
-                f"  seq={p.seq} type={p.part_type} call_id=...{(p.call_id or '')[-12:]} content={repr((p.content or '')[:60])}"
+                f"  seq={p.seq} type={p.part_type} "
+                f"call_id=...{(p.call_id or '')[-12:]} "
+                f"content={repr((p.content or '')[:60])}"
             )
 
         print("\n=== Children groups ===")
@@ -74,7 +76,10 @@ async def main():
             print(f"  parent=...{parent_id[-12:]}: {len(children)} children")
             for c in children:
                 print(
-                    f"    seq={c.seq} type={c.part_type} call_id=...{(c.call_id or '')[-12:]} tool={c.tool_name or ''} content={repr((c.content or '')[:50])}"
+                    f"    seq={c.seq} type={c.part_type} "
+                    f"call_id=...{(c.call_id or '')[-12:]} "
+                    f"tool={c.tool_name or ''} "
+                    f"content={repr((c.content or '')[:50])}"
                 )
 
         # Build turns
@@ -210,7 +215,10 @@ async def main():
             extra += f" output_len={ev.get('output_data_len', '')}" if "output_data_len" in ev else ""
             ts = str(ev.get("timestamp", ""))[-15:] if ev.get("timestamp") else "NULL"
             print(
-                f"  {i:>2}. seq={ev['seq']:>4} {ev['type']:<6} call_type={ev.get('call_type', ''):<10} call_id={cid:<15} parent={pcid:<15} ts={ts}{extra}"
+                f"  {i:>2}. seq={ev['seq']:>4} {ev['type']:<6} "
+                f"call_type={ev.get('call_type', ''):<10} "
+                f"call_id={cid:<15} parent={pcid:<15} "
+                f"ts={ts}{extra}"
             )
 
         # ===== SIMULATE FRONTEND processTimelineEvents =====
@@ -248,7 +256,9 @@ async def main():
             chunk_types = [ch["type"] for ch in c["chunks"]]
             child_names = [ch.get("call_name", "?") for ch in c["children"]]
             print(
-                f"    {short} parent={parent_short} type={c['call_type']:<10} chunks={chunk_types} children={child_names}"
+                f"    {short} parent={parent_short} "
+                f"type={c['call_type']:<10} "
+                f"chunks={chunk_types} children={child_names}"
             )
 
         # Check sub-agent container
@@ -259,7 +269,9 @@ async def main():
             print(f"    Delta events: {len(delta_events)}")
             for d in delta_events:
                 print(
-                    f"      seq={d['seq']} ts={str(d.get('timestamp', ''))[-15:]} content_len={d.get('content_len', '?')}"
+                    f"      seq={d['seq']} "
+                    f"ts={str(d.get('timestamp', ''))[-15:]} "
+                    f"content_len={d.get('content_len', '?')}"
                 )
 
             child_tools = sa["children"]

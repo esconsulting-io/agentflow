@@ -190,7 +190,10 @@ async def deep_research(
     """
     Performs comprehensive iterative web research with AI-driven cognitive phases.
 
-    Call this tool when you need to perform a deep research on a complex topic. This tool is good for providing a comprehensive survey and deep analysis of a topic or niche answers that are hard to find with single search. You can also use this tool to gain large amount of context information.
+    Call this tool when you need to perform a deep research on a complex topic.
+    This tool is good for providing a comprehensive survey and deep analysis of a
+    topic or niche answers that are hard to find with single search. You can also
+    use this tool to gain large amount of context information.
 
     This tool implements a sophisticated 5-phase research process:
 
@@ -206,8 +209,10 @@ async def deep_research(
         quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0). Defaults to 0.8.
         sources_per_iteration (int, optional): Number of sources to gather per iteration. Defaults to 3.
 
-        use_planning (bool, optional): Enable AI-driven strategic research planning. Defaults to True.
-        use_reflection (bool, optional): Enable AI-driven quality assessment and completion evaluation. Defaults to True.
+        use_planning (bool, optional): Enable AI-driven strategic research
+            planning. Defaults to True.
+        use_reflection (bool, optional): Enable AI-driven quality assessment
+            and completion evaluation. Defaults to True.
 
         include_citations (bool, optional): Generate formatted citations for all sources. Defaults to True.
 
@@ -269,7 +274,7 @@ async def deep_research(
                 state.research_plan = await _planning_phase(llm_service, query)
                 strategies_count = len(state.research_plan.get("search_strategies", []))
                 logger.info(f"Research strategy developed with {strategies_count} search approaches")
-            except Exception as e:
+            except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Planning phase failed: {e}. Using fallback strategy.")
                 state.research_plan = None
 
@@ -422,7 +427,9 @@ async def deep_research(
 
             # Report overall iteration completion
             logger.info(
-                f"Parallel search iteration {state.iterations_completed} completed: {iteration_results_count} total unique results from {len(limited_queries)} queries"
+                f"Parallel search iteration {state.iterations_completed} completed: "
+                f"{iteration_results_count} total unique results from "
+                f"{len(limited_queries)} queries"
             )
 
             # Create rich completion message with overall iteration details
@@ -447,7 +454,7 @@ async def deep_research(
                 state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
                 state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
                 logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
-            except Exception as e:
+            except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Gap analysis failed: {e}")
                 # Fallback quality calculation - more conservative
                 # Base score on unique findings, iteration progress, and reasonable thresholds
@@ -469,10 +476,9 @@ async def deep_research(
                     is_complete = completion_assessment.get(
                         "is_complete", state.current_quality_score >= quality_threshold
                     )
-                    logger.info(
-                        f"Quality assessment: {state.current_quality_score:.1%} quality, {'complete' if is_complete else 'continuing'}"
-                    )
-                except Exception as e:
+                    completion_label = "complete" if is_complete else "continuing"
+                    logger.info(f"Quality assessment: {state.current_quality_score:.1%} quality, {completion_label}")
+                except (RuntimeError, ValueError, KeyError) as e:
                     logger.warning(f"Quality assessment failed: {e}")
                     # Fallback completion check
                     is_complete = state.current_quality_score >= quality_threshold
@@ -496,14 +502,25 @@ async def deep_research(
             # Create AI-enhanced research outcome
             summary = await _synthesize_final_response(llm_service, state, query, include_citations)
             logger.info(f"Synthesis completed: {len(summary.split())} words generated")
-        except Exception as e:
+        except (RuntimeError, ValueError, KeyError) as e:
             logger.warning(f"Synthesis failed: {e}")
             # Fallback synthesis
-            summary = f"Research on '{query}' completed with {len(state.all_findings)} findings across {state.iterations_completed} iterations. Quality score: {state.current_quality_score:.1%}. Manual analysis required due to synthesis error."
+            summary = (
+                f"Research on '{query}' completed with "
+                f"{len(state.all_findings)} findings across "
+                f"{state.iterations_completed} iterations. Quality score: "
+                f"{state.current_quality_score:.1%}. Manual analysis "
+                "required due to synthesis error."
+            )
 
         # Ensure we have a summary
         if not summary or summary.strip() == "":
-            summary = f"Research completed for query: '{query}'. Found {len(state.all_findings)} sources across {state.iterations_completed} iterations with {state.current_quality_score:.1%} confidence."
+            summary = (
+                f"Research completed for query: '{query}'. Found "
+                f"{len(state.all_findings)} sources across "
+                f"{state.iterations_completed} iterations with "
+                f"{state.current_quality_score:.1%} confidence."
+            )
 
         research_outcome = DeepResearchOutcome(
             summary=summary,
@@ -524,7 +541,9 @@ async def deep_research(
                 []
                 if not include_citations
                 else [
-                    f"Source {i + 1}: Search for '{f.get('search_query', 'query')}' (Rank: {f.get('result_rank', 0) + 1})"
+                    f"Source {i + 1}: Search for "
+                    f"'{f.get('search_query', 'query')}' "
+                    f"(Rank: {f.get('result_rank', 0) + 1})"
                     for i, f in enumerate(state.all_findings)
                 ]
             ),
@@ -575,7 +594,8 @@ deep_research.timeout = 1800.0
 
 async def _planning_phase(llm_service: Any, query: str) -> dict[str, Any]:
     """Execute strategic research planning phase."""
-    planning_prompt = f"""You are a strategic research planner. Analyze this research question and create a comprehensive search strategy.
+    planning_prompt = f"""You are a strategic research planner. Analyze this research \
+question and create a comprehensive search strategy.
 
 Research Question: {query}
 
@@ -656,7 +676,7 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
         # Use planning config for gap-targeted queries
         result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
         return result.get("queries", [f"{original_query} additional information"])
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning(f"Gap-targeted query generation failed: {e}")
         return [
             f"{original_query} missing details",
@@ -693,7 +713,7 @@ Return JSON:
         result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
         logger.debug(f"Gap analysis result: {result}")
         return result
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning(f"Gap analysis failed: {e}")
         return {
             "knowledge_gaps": ["Additional research needed"],
@@ -749,7 +769,7 @@ Return JSON:
         result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
         logger.debug(f"Quality assessment result: {result}")
         return result
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning(f"Quality assessment failed: {e}")
         # More conservative fallback scoring
         fallback_score = min(state.current_quality_score, 0.6)  # Cap at 60% if assessment fails
@@ -816,10 +836,21 @@ Write in a professional, analytical tone suitable for business/research use."""
 
         if not result or result.strip() == "":
             logger.warning("Empty synthesis result, using fallback")
-            return f"Research on '{query}' completed with {len(state.all_findings)} unique findings across {state.iterations_completed} iterations. Quality score: {state.current_quality_score:.1%}."
+            return (
+                f"Research on '{query}' completed with "
+                f"{len(state.all_findings)} unique findings across "
+                f"{state.iterations_completed} iterations. Quality score: "
+                f"{state.current_quality_score:.1%}."
+            )
 
         return result
 
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.error(f"Final synthesis failed: {e}", exc_info=True)
-        return f"Research on '{query}' completed with {len(state.all_findings)} unique findings across {state.iterations_completed} iterations. Quality score: {state.current_quality_score:.1%}. Synthesis unavailable due to technical issue."
+        return (
+            f"Research on '{query}' completed with "
+            f"{len(state.all_findings)} unique findings across "
+            f"{state.iterations_completed} iterations. Quality score: "
+            f"{state.current_quality_score:.1%}. Synthesis unavailable "
+            "due to technical issue."
+        )

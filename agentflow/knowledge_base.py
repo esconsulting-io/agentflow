@@ -186,7 +186,7 @@ class KnowledgeBase:
         cls,
         name: str,
         description: str = "",
-        files: list[str] | None = None,
+        _files: list[str] | None = None,
         url: str | None = None,
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -338,7 +338,7 @@ class KnowledgeBase:
             response = await client.get(f"/knowledge-bases/{kb_id_or_name}")
             config = KBConfig.from_api_response(response)
             return cls(config, client)
-        except Exception:
+        except (KeyError, ValueError, TypeError):
             pass
 
         # Try to find by name in KB list

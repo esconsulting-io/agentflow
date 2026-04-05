@@ -145,7 +145,7 @@ async def _extract_batch(engine, user_id: str, limit: int) -> list[EvalDataset]:
             ds = await _extract_single(engine, cid)
             if ds.turns:
                 datasets.append(ds)
-        except Exception as e:
+        except (ValueError, RuntimeError, KeyError) as e:
             print(f"  Skipping {cid}: {e}", file=sys.stderr)
     return datasets
 

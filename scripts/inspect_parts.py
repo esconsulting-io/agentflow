@@ -29,7 +29,11 @@ async def inspect():
 
         conv_id = convos[0][0]
         print(f"\n=== Parts for: {conv_id} ===")
-        header = f"{'seq':>4} | {'part_type':<10} | {'call_id':<24} | {'parent_call_id':<24} | {'tool_name':<20} | {'status':<10} | content"
+        header = (
+            f"{'seq':>4} | {'part_type':<10} | {'call_id':<24} | "
+            f"{'parent_call_id':<24} | {'tool_name':<20} | "
+            f"{'status':<10} | content"
+        )
         print(header)
         print("-" * len(header))
 

@@ -209,7 +209,7 @@ class Agent:
             response = await client.get(f"/agent/{agent_id_or_name}")
             config = AgentConfig.from_api_response(response)
             return cls(config, client)
-        except Exception:
+        except (KeyError, ValueError, TypeError):
             pass
 
         # Try to find by name in agent list

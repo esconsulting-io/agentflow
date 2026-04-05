@@ -39,7 +39,7 @@ async def main():
             else:
                 print(f"Agent '{args.agent}' not found")
                 sys.exit(1)
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError) as e:
             print(f"Failed to load agent: {e}")
             sys.exit(1)
 

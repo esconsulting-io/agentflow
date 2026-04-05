@@ -145,10 +145,12 @@ async def _get_ip_location() -> dict[str, Any]:
                 "country_code": data.get("country_code"),
                 "timezone": data.get("timezone"),
                 "accuracy_meters": 10000.0,  # IP geolocation is city-level accurate
-                "formatted_address": f"{data.get('city', '')}, {data.get('region', '')}, {data.get('country_name', '')}",
+                "formatted_address": (
+                    f"{data.get('city', '')}, {data.get('region', '')}, {data.get('country_name', '')}"
+                ),
             }
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
         logger.warning(f"Primary IP geolocation failed: {e}, trying backup service")
 
         # Backup service: ip-api.com
@@ -170,7 +172,9 @@ async def _get_ip_location() -> dict[str, Any]:
                     "country_code": data.get("countryCode"),
                     "timezone": data.get("timezone"),
                     "accuracy_meters": 10000.0,
-                    "formatted_address": f"{data.get('city', '')}, {data.get('regionName', '')}, {data.get('country', '')}",
+                    "formatted_address": (
+                        f"{data.get('city', '')}, {data.get('regionName', '')}, {data.get('country', '')}"
+                    ),
                 }
 
         except Exception as backup_error:
@@ -207,7 +211,7 @@ async def _reverse_geocode(latitude: float, longitude: float) -> dict[str, Any]:
                 "formatted_address": data.get("display_name", f"{latitude}, {longitude}"),
             }
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
         logger.warning(f"Reverse geocoding failed: {e}")
         return {
             "city": None,

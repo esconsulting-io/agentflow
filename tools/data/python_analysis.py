@@ -48,7 +48,10 @@ ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 #     agent=MAIN_AGENT_NAME,
 #     name="python_analysis",
 #     label="Python Analysis",
-#     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
+#     description=(
+#         "Execute Python code for data analysis in a secure sandbox. "
+#         "Access loaded DuckDB tables as pandas DataFrames."
+#     ),
 #     tags=["data", "python", "analysis", "sandbox"],
 #     group="data_analysis",
 #     icon="python_brand",
@@ -157,7 +160,11 @@ def python_analysis(
             if re.search(pattern, code_clean):
                 return {
                     "status": "error",
-                    "message": "Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
+                    "message": (
+                        "Potentially unsafe code detected. Only safe data analysis "
+                        "libraries (pandas, numpy, matplotlib, seaborn, plotly, "
+                        "sklearn, scipy) are allowed."
+                    ),
                     "output": "",
                     "result": None,
                 }
@@ -264,7 +271,7 @@ def python_analysis(
 
         return payload
 
-    except Exception as e:
+    except (RuntimeError, ValueError, OSError) as e:
         logger.error(f"Error in python_analysis: {e}")
         return {
             "status": "error",
@@ -487,6 +494,6 @@ else:
             if isinstance(inner, dict) and "result" in inner:
                 # Unwrap nested result for compatibility with tests expecting top-level stats
                 resp = {**resp, "result": inner.get("result")}
-    except Exception:
+    except (KeyError, TypeError, ValueError):
         pass
     return resp

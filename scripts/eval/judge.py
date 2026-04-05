@@ -176,7 +176,7 @@ async def main():
                 reference_tool_calls=reference_tools,
                 actual_tool_calls=actual_tools,
             )
-        except Exception as e:
+        except (ValueError, RuntimeError, KeyError) as e:
             print(f"FAIL: {e}", file=sys.stderr)
             scores = DimensionScores(reasoning=f"Judge error: {e}")
 

@@ -45,7 +45,7 @@ async def check_relationships():
                     parent_name = agent_map.get(row[0], "Unknown")
                     child_name = agent_map.get(row[1], "Unknown")
                     print(f"  - {parent_name:15s} -> {child_name:15s}")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"  Error querying subagent relationships: {e}")
 
     # Check agent_tools table
@@ -66,7 +66,7 @@ async def check_relationships():
                     agent_name = agent_map.get(row[0], row[0][:8])
                     active = "✓" if row[2] else "✗"
                     print(f"  - {agent_name:20s} <- {row[1]:30s} [{active}]")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         print(f"  Error querying tool assignments: {e}")
 
     await db.close()

@@ -202,7 +202,7 @@ async def company_news(
             datetime.now(timezone.utc).isoformat(),
             tool_name="company_news",
         )
-    except Exception as e:
+    except (RuntimeError, ValueError, KeyError) as e:
         logger.warning("Failed to persist company news fields: %s", e)
 
     return {

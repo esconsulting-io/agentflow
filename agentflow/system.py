@@ -96,7 +96,7 @@ class System:
         try:
             response = await client.get("/")
             return response.get("status") == "ok"
-        except Exception:
+        except (OSError, KeyError, ValueError, TypeError):
             return False
 
     @classmethod

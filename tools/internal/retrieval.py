@@ -11,14 +11,14 @@ from collections.abc import AsyncGenerator
 from typing import Any, Literal
 
 from framework import tool
-
-# Type alias for search type enum - generates proper OpenAI schema enum
-SearchType = Literal["semantic", "keyword", "hybrid"]
 from framework.exceptions import ToolError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+
+# Type alias for search type enum - generates proper OpenAI schema enum
+SearchType = Literal["semantic", "keyword", "hybrid"]
 
 logger = get_logger()
 
@@ -320,7 +320,7 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
                         "tags": kb.tags,
                     }
                 )
-            except Exception as e:
+            except (AttributeError, ValueError, KeyError) as e:
                 logger.warning(f"Error getting metadata for KB '{kb.name}': {e}")
                 kb_list.append(
                     {

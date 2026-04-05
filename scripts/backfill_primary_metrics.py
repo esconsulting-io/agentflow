@@ -107,7 +107,7 @@ async def run(apply: bool) -> int:
                         "custom_metrics": fixed_cm,
                     }
                 )
-            except Exception as exc:
+            except (KeyError, ValueError, TypeError) as exc:
                 errors.append(str(exc))
 
         print(f"agent_metric_rows_total={len(rows)}")

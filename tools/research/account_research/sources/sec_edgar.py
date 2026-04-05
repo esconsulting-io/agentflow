@@ -148,7 +148,7 @@ async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
         logger.warning(f"Could not find CIK for ticker: {ticker}")
         return None
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError) as e:
         logger.error(f"Failed to search CIK by ticker: {str(e)}")
         return None
 
@@ -175,7 +175,7 @@ async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
         logger.warning(f"Could not find CIK for company: {company_name}")
         return None
 
-    except Exception as e:
+    except (httpx.HTTPError, KeyError, ValueError) as e:
         logger.error(f"Failed to search CIK by name: {str(e)}")
         return None
 

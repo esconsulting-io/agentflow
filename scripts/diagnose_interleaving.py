@@ -30,7 +30,7 @@ async def run(conversation_id: str | None = None) -> None:
             await conn.fetchval("SELECT 1")
             print(f"Connected to: {url}")
             break
-        except Exception:
+        except OSError:
             conn = None
             continue
 
@@ -76,7 +76,9 @@ async def run(conversation_id: str | None = None) -> None:
         print(f"RAW CONVERSATION PARTS ({len(parts)} total)")
         print(f"{'=' * 100}")
         print(
-            f"{'seq':>5} | {'type':<10} | {'call_id':<28} | {'parent_call_id':<28} | {'tool_name':<20} | {'status':<10} | content_preview"
+            f"{'seq':>5} | {'type':<10} | {'call_id':<28} | "
+            f"{'parent_call_id':<28} | {'tool_name':<20} | "
+            f"{'status':<10} | content_preview"
         )
         print("-" * 140)
 
@@ -87,7 +89,8 @@ async def run(conversation_id: str | None = None) -> None:
             status = (p["status"] or "")[:10]
             content = (p["content"] or "")[:60].replace("\n", " ")
             print(
-                f"{p['seq']:>5} | {p['part_type']:<10} | {cid:<28} | {pcid:<28} | {tname:<20} | {status:<10} | {content}"
+                f"{p['seq']:>5} | {p['part_type']:<10} | {cid:<28} | "
+                f"{pcid:<28} | {tname:<20} | {status:<10} | {content}"
             )
 
         # Group by parent_call_id
@@ -112,8 +115,12 @@ async def run(conversation_id: str | None = None) -> None:
             print(f"\n  parent_call_id={pid_short}:")
             for c in children:
                 content_preview = (c["content"] or "")[:50].replace("\n", " ")
+                call_id_short = c["call_id"][:20] if c["call_id"] else "NULL"
+                tool = c["tool_name"] or ""
                 print(
-                    f"    seq={c['seq']:>4} {c['part_type']:<10} call_id={c['call_id'][:20] if c['call_id'] else 'NULL':<22} tool={c['tool_name'] or '':<15} {content_preview}"
+                    f"    seq={c['seq']:>4} {c['part_type']:<10} "
+                    f"call_id={call_id_short:<22} "
+                    f"tool={tool:<15} {content_preview}"
                 )
 
         # Simulate _build_timeline_from_parts
@@ -360,7 +367,9 @@ async def run(conversation_id: str | None = None) -> None:
                 for i, seg in enumerate(segments):
                     total_len = sum(s.get("content_len", 0) for s in seg)
                     print(
-                        f"    Segment {i}: {len(seg)} events, seq range [{seg[0]['seq']}-{seg[-1]['seq']}], total_content_len={total_len}"
+                        f"    Segment {i}: {len(seg)} events, "
+                        f"seq range [{seg[0]['seq']}-{seg[-1]['seq']}], "
+                        f"total_content_len={total_len}"
                     )
 
                 # Build final items
