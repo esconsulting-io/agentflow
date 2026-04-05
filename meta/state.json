@@ -1,0 +1,55 @@
+{
+  "current_iteration": 6,
+  "baseline_tag": "iter_2",
+  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_2_20260405_121724_merged.tsv",
+  "history": [
+    {
+      "iteration": 1,
+      "experiment_tag": "iter_1",
+      "verdict": "DISCARD",
+      "timestamp": "2026-04-05T12:14:04.502231+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_1_20260405_115713_merged.tsv",
+      "consecutive_discards": 0
+    },
+    {
+      "iteration": 2,
+      "experiment_tag": "iter_2",
+      "verdict": "KEEP",
+      "timestamp": "2026-04-05T12:39:23.000772+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_2_20260405_121724_merged.tsv",
+      "consecutive_discards": 1
+    },
+    {
+      "iteration": 3,
+      "experiment_tag": "iter_3",
+      "verdict": "DISCARD",
+      "timestamp": "2026-04-05T13:03:17.888703+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_3_20260405_124647_merged.tsv",
+      "consecutive_discards": 0
+    },
+    {
+      "iteration": 4,
+      "experiment_tag": "iter_4",
+      "verdict": "DISCARD",
+      "timestamp": "2026-04-05T13:28:08.761482+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_4_20260405_130733_merged.tsv",
+      "consecutive_discards": 1
+    },
+    {
+      "iteration": 5,
+      "experiment_tag": "iter_5",
+      "verdict": "DISCARD",
+      "timestamp": "2026-04-05T13:53:37.894885+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_5_20260405_133113_merged.tsv",
+      "consecutive_discards": 2
+    },
+    {
+      "iteration": 6,
+      "experiment_tag": "iter_6",
+      "verdict": "DISCARD",
+      "timestamp": "2026-04-05T15:14:59.066990+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_6_20260405_135616_merged.tsv",
+      "consecutive_discards": 3
+    }
+  ]
+}

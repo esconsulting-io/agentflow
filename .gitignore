@@ -1,8 +1,7 @@
 # Claude Code
 .claude/worktrees/
 
-# Meta-loop runtime artifacts
-meta/state.json
+# Meta-loop runtime artifacts (proposals are ephemeral, state.json is tracked)
 meta/proposals/
 
 # Python
