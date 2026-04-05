@@ -152,6 +152,19 @@ class UserSettingsData(BaseModel):
     updated_at: datetime
 
 
+class MemoryBlockData(BaseModel):
+    """Data structure for memory block records."""
+
+    id: str
+    subject_type: str
+    subject_id: str
+    block_type: str
+    content: str
+    owner_user_id: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class ArtifactData(BaseModel):
     """Data structure for artifact records.
 

@@ -46,6 +46,7 @@ from framework.context.engine import global_context_registry
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.memory.sleep_time import schedule_memory_reflection
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -861,6 +862,7 @@ async def chat_with_agent(
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
+            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             return create_sse_response(event_generator)
@@ -871,6 +873,7 @@ async def chat_with_agent(
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
+            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             return {"events": events}
 
     except HTTPException:

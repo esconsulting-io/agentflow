@@ -23,6 +23,7 @@ from app.endpoints import (
     journey_webhook_router,
     llm_router,
     management_router,
+    memory_router,
     prompts_router,
     s3_management_router,
     settings_router,
@@ -160,6 +161,7 @@ app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(artifacts_router)
 app.include_router(settings_router)
+app.include_router(memory_router)
 app.include_router(subagents_router)
 app.include_router(tasks_router)
 app.include_router(meetings_router)

@@ -29,6 +29,7 @@ from framework.database.base import (
     DatabaseConfig,
     DatabaseInterface,
     ExecutionMetricData,
+    MemoryBlockData,
     UserSettingsData,
 )
 from framework.database.migration_models import (
@@ -38,6 +39,7 @@ from framework.database.migration_models import (
     Conversation,
     ConversationPart,
     ExecutionMetric,
+    MemoryBlock,
     ToolModel,
     UserSettings,
 )
@@ -2030,4 +2032,110 @@ class PostgreSQLDatabase(DatabaseInterface):
             settings=db_settings.settings,
             created_at=db_settings.created_at,
             updated_at=db_settings.updated_at,
+        )
+
+    # Memory block operations
+
+    async def get_memory_block(
+        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str
+    ) -> MemoryBlockData | None:
+        """Get a memory block by its composite key."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(MemoryBlock).where(
+                    MemoryBlock.owner_user_id == owner_user_id,
+                    MemoryBlock.subject_type == subject_type,
+                    MemoryBlock.subject_id == subject_id,
+                    MemoryBlock.block_type == block_type,
+                )
+                result = await session.execute(stmt)
+                row = result.scalar_one_or_none()
+                return self._memory_block_to_data(row) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            raise
+
+    async def upsert_memory_block(
+        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str, content: str
+    ) -> MemoryBlockData:
+        """Create or update a memory block."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(MemoryBlock).where(
+                    MemoryBlock.owner_user_id == owner_user_id,
+                    MemoryBlock.subject_type == subject_type,
+                    MemoryBlock.subject_id == subject_id,
+                    MemoryBlock.block_type == block_type,
+                )
+                result = await session.execute(stmt)
+                row = result.scalar_one_or_none()
+
+                if row:
+                    row.content = content
+                    row.updated_at = utc_now_naive()
+                else:
+                    row = MemoryBlock(
+                        owner_user_id=owner_user_id,
+                        subject_type=subject_type,
+                        subject_id=subject_id,
+                        block_type=block_type,
+                        content=content,
+                    )
+                    session.add(row)
+
+                await session.commit()
+                await session.refresh(row)
+                return self._memory_block_to_data(row)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            raise
+
+    async def list_memory_blocks(
+        self, owner_user_id: str, subject_type: str | None = None
+    ) -> list[MemoryBlockData]:
+        """List all memory blocks for a user, optionally filtered by subject_type."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(MemoryBlock).where(MemoryBlock.owner_user_id == owner_user_id)
+                if subject_type:
+                    stmt = stmt.where(MemoryBlock.subject_type == subject_type)
+                result = await session.execute(stmt)
+                return [self._memory_block_to_data(row) for row in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list memory blocks for {owner_user_id}: {e}")
+            raise
+
+    async def delete_memory_block(
+        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str
+    ) -> bool:
+        """Delete a memory block. Returns True if a row was deleted."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(MemoryBlock).where(
+                    MemoryBlock.owner_user_id == owner_user_id,
+                    MemoryBlock.subject_type == subject_type,
+                    MemoryBlock.subject_id == subject_id,
+                    MemoryBlock.block_type == block_type,
+                )
+                result = await session.execute(stmt)
+                row = result.scalar_one_or_none()
+                if not row:
+                    return False
+                await session.delete(row)
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            raise
+
+    def _memory_block_to_data(self, row: MemoryBlock) -> MemoryBlockData:
+        return MemoryBlockData(
+            id=str(row.id),
+            subject_type=row.subject_type,
+            subject_id=row.subject_id,
+            block_type=row.block_type,
+            content=row.content,
+            owner_user_id=row.owner_user_id,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
         )
