@@ -6,12 +6,12 @@ Lists available knowledge bases and their descriptions for agent awareness.
 
 from __future__ import annotations
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework.context.engine import context_block
 
 
 @context_block(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     name="knowledge_bases",
 )
 async def build_kb_context_block() -> str:

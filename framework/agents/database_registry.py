@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_current_tenant, get_database
@@ -228,28 +229,17 @@ class DatabaseBackedRegistry:
         """
         await self._ensure_tenant_initialized()
 
-        try:
-            db = await get_database()
-            all_agents = await db.list_agents(limit=None, active_only=True)
+        db = await get_database()
+        all_agents = await db.list_agents(limit=None, active_only=True)
 
-            if include_system_agents:
-                has_main_agent = any(getattr(agent, "name", None) == "MainAgent" for agent in all_agents)
-                if not has_main_agent:
-                    main_agent = await db.get_agent_by_name("MainAgent")
-                    if main_agent and getattr(main_agent, "is_active", False):
-                        all_agents.append(main_agent)
-                    else:
-                        raise RuntimeError(
-                            "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
-                        )
+        if include_system_agents:
+            if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
+                raise RuntimeError(
+                    f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
+                )
+            return all_agents
 
-                return all_agents
-
-            # Filter out system agents if not wanted
-            return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
-        except Exception as e:
-            logger.error(f"Error listing active agents: {e}")
-            raise
+        return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
 
     async def agent_exists(self, agent_id: str) -> bool:
         """

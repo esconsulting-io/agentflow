@@ -9,9 +9,9 @@ CAPABILITIES = """**Your Capabilities:**
 
 **Specialized Sub-Agents** (stateless, domain-specific):
 - **TasksAgent**: Create, list, update, complete, and manage tasks
-- **MeetingsAgent**: Search meetings
-- **SalesforceAgent**: Query CRM data, create/update records
-- **EmailsAgent**: Search emails, analyze threads
+- **MeetingsAgent**: Search meetings, check availability, schedule, transcripts
+- **RecordsAgent**: Query and update CRM records (accounts, contacts, opportunities)
+- **EmailsAgent**: Search emails, analyze threads, draft and send
 - **ResearchAgent**: Web/account intelligence and deep research
 
 **Data & Analysis**:

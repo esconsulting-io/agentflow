@@ -1,0 +1,375 @@
+"""
+Integration tests for the CRM context engine.
+
+Tests the @context_block and @entity_resolver systems for CRM context.
+"""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.context.engine import (
+    ContextBlockRegistration,
+    ContextBlockRegistry,
+    context_block,
+    global_context_registry,
+)
+from framework.context.entity_resolvers import (
+    resolve_entities,
+)
+
+
+@pytest.fixture
+def fresh_registry():
+    """Provide a clean registry for each test."""
+    registry = ContextBlockRegistry()
+    return registry
+
+
+class TestContextBlockRegistry:
+    """Tests for the context block registry and @context_block decorator."""
+
+    async def test_register_and_retrieve_block(self, fresh_registry):
+        reg = ContextBlockRegistration(
+            name="test_block",
+            builder=AsyncMock(return_value="<test>content</test>"),
+            agents=["MainAgent"],
+        )
+        fresh_registry.register(reg)
+
+        blocks = fresh_registry.get_blocks_for_agent("MainAgent")
+        assert len(blocks) == 1
+        assert blocks[0].name == "test_block"
+
+    async def test_agent_filtering(self, fresh_registry):
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="main_only",
+                builder=AsyncMock(return_value="a"),
+                agents=["MainAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="sfdc_only",
+                builder=AsyncMock(return_value="b"),
+                agents=["RecordsAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="shared",
+                builder=AsyncMock(return_value="c"),
+                agents=["MainAgent", "RecordsAgent"],
+            )
+        )
+
+        main_blocks = fresh_registry.get_blocks_for_agent("MainAgent")
+        sfdc_blocks = fresh_registry.get_blocks_for_agent("RecordsAgent")
+
+        assert {b.name for b in main_blocks} == {"main_only", "shared"}
+        assert {b.name for b in sfdc_blocks} == {"sfdc_only", "shared"}
+
+    async def test_build_blocks_runs_in_parallel(self, fresh_registry):
+        call_order = []
+
+        async def builder_a():
+            call_order.append("a")
+            return "<a>content</a>"
+
+        async def builder_b():
+            call_order.append("b")
+            return "<b>content</b>"
+
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="block_a",
+                builder=builder_a,
+                agents=["TestAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="block_b",
+                builder=builder_b,
+                agents=["TestAgent"],
+            )
+        )
+
+        result = await fresh_registry.build_blocks("TestAgent")
+
+        assert "block_a" in result
+        assert "block_b" in result
+        assert result["block_a"] == "<a>content</a>"
+        assert result["block_b"] == "<b>content</b>"
+
+    async def test_build_blocks_handles_failures_gracefully(self, fresh_registry):
+        async def good_builder():
+            return "<good>ok</good>"
+
+        async def bad_builder():
+            raise RuntimeError("GraphQL unavailable")
+
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="good",
+                builder=good_builder,
+                agents=["TestAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="bad",
+                builder=bad_builder,
+                agents=["TestAgent"],
+            )
+        )
+
+        result = await fresh_registry.build_blocks("TestAgent")
+
+        assert "good" in result
+        assert "bad" not in result
+
+    async def test_build_blocks_skips_empty_results(self, fresh_registry):
+        async def empty_builder():
+            return ""
+
+        async def none_builder():
+            return None
+
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="empty",
+                builder=empty_builder,
+                agents=["TestAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="none",
+                builder=none_builder,
+                agents=["TestAgent"],
+            )
+        )
+
+        result = await fresh_registry.build_blocks("TestAgent")
+        assert result == {}
+
+    async def test_build_blocks_filters_by_names(self, fresh_registry):
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="block_a",
+                builder=AsyncMock(return_value="<a>content</a>"),
+                agents=["TestAgent"],
+            )
+        )
+        fresh_registry.register(
+            ContextBlockRegistration(
+                name="block_b",
+                builder=AsyncMock(return_value="<b>content</b>"),
+                agents=["TestAgent"],
+            )
+        )
+
+        result = await fresh_registry.build_blocks("TestAgent", names=["block_b"])
+
+        assert result == {"block_b": "<b>content</b>"}
+
+    async def test_decorator_registers_globally(self):
+        @context_block(agent="TestDecoratorAgent", name="decorator_test")
+        async def my_block() -> str:
+            return "<test>decorator</test>"
+
+        blocks = global_context_registry.get_blocks_for_agent("TestDecoratorAgent")
+        found = [b for b in blocks if b.name == "decorator_test"]
+        assert len(found) == 1
+
+
+class TestEntityResolvers:
+    """Tests for the entity resolver registry."""
+
+    async def test_resolve_entities_groups_by_system(self):
+        crm_resolver = AsyncMock(
+            return_value=[
+                {"system": "crm", "type": "account", "id": "001", "name": "Acme", "content": "<account>Acme</account>"},
+            ]
+        )
+        slack_resolver = AsyncMock(
+            return_value=[
+                {"system": "slack", "type": "channel", "id": "C123", "name": "#general", "content": "Slack channel"},
+            ]
+        )
+
+        with patch.dict(
+            "framework.context.entity_resolvers._resolvers",
+            {
+                "crm": crm_resolver,
+                "slack": slack_resolver,
+            },
+        ):
+            refs = [
+                {"system": "crm", "type": "account", "id": "001"},
+                {"system": "slack", "type": "channel", "id": "C123"},
+            ]
+            result = await resolve_entities(refs)
+
+        assert len(result) == 2
+        crm_resolver.assert_called_once()
+        slack_resolver.assert_called_once()
+
+    async def test_resolve_entities_handles_unknown_system(self):
+        with patch.dict("framework.context.entity_resolvers._resolvers", {}, clear=True):
+            refs = [{"system": "unknown", "type": "thing", "id": "1"}]
+            result = await resolve_entities(refs)
+
+        assert result == []
+
+    async def test_resolve_entities_handles_resolver_failure(self):
+        failing_resolver = AsyncMock(side_effect=RuntimeError("Connection failed"))
+
+        with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": failing_resolver}):
+            refs = [{"system": "crm", "type": "account", "id": "001"}]
+            result = await resolve_entities(refs)
+
+        assert result == []
+
+    async def test_resolve_entities_empty_refs(self):
+        result = await resolve_entities([])
+        assert result == []
+
+
+class TestCrmContextBlockIntegration:
+    """Integration tests for CRM context blocks (requires mocked GraphQL)."""
+
+    async def test_crm_context_block_produces_xml(self):
+        mock_gql = AsyncMock()
+
+        async def mock_execute(operation_name, _query, variables=None, **_kwargs):
+            if operation_name == "Me":
+                return {"me": {"userId": "u1", "email": "test@syncly.com", "title": "CSM", "department": "CS"}}
+            if operation_name == "Integrations":
+                return {
+                    "integrations": [
+                        {"uuid": "i1", "type": "salesforce", "isConnected": True, "identity": {"userId": "005xx"}}
+                    ]
+                }
+            if operation_name == "GetRepHierarchy":
+                return {"getRepHierarchy": {"reps": {}, "tree": {}}}
+            if operation_name == "GetAllFiscalQuarters":
+                return {"getAllFiscalQuarters": []}
+            if operation_name == "GetOwnedAccounts":
+                assert variables == {"query": {"userId": "u1"}}
+                return {"getOwnedAccounts": [{"id": "a1", "name": "Acme"}]}
+            raise AssertionError(f"Unexpected operation: {operation_name}")
+
+        mock_gql.execute = AsyncMock(side_effect=mock_execute)
+
+        with (
+            patch("tools.graphql.client_singleton.get_graphql_client", return_value=mock_gql),
+            patch("framework.context.tool_context.get_bearer_token", return_value="test-bearer"),
+        ):
+            from framework.context.blocks.crm import build_crm_context_block
+
+            result = await build_crm_context_block()
+
+        assert "<crm_context>" in result
+        assert "crm_user_id: 005xx" in result
+        assert "accounts_owned: 1" in result
+        assert "title: CSM" in result
+        assert "</crm_context>" in result
+
+    async def test_crm_field_mappings_block(self):
+        mock_data = {
+            "mappings": [
+                {"uuid": "1", "fieldObject": "accounts", "fieldName": "revenueKey", "fieldLocator": "AnnualRevenue"},
+                {"uuid": "2", "fieldObject": "opportunities", "fieldName": "closeDateKey", "fieldLocator": "CloseDate"},
+            ]
+        }
+
+        with patch("framework.context.blocks.crm.execute_graphql", return_value=mock_data):
+            from framework.context.blocks.crm import build_crm_field_mappings_block
+
+            result = await build_crm_field_mappings_block()
+
+        assert "<crm_field_mappings>" in result
+        assert "accounts:" in result
+        assert "revenueKey: AnnualRevenue" in result
+        assert "opportunities:" in result
+        assert "closeDateKey: CloseDate" in result
+
+
+class TestCrmEntityResolverIntegration:
+    """Integration tests for the CRM entity resolver."""
+
+    async def test_resolve_account_entity(self):
+        mock_data = {
+            "synclyAccount": {
+                "id": "a1",
+                "uuid": "uuid-1",
+                "name": "Acme Corp",
+                "domain": "acme.com",
+                "sourceRecord": {"Industry": "Technology", "AnnualRevenue": 5000000},
+                "customFields": {},
+                "metrics": {},
+                "externalIds": [],
+            }
+        }
+
+        with patch("framework.context.resolvers.crm.execute_graphql", return_value=mock_data):
+            from framework.context.resolvers.crm import resolve_crm_entities
+
+            result = await resolve_crm_entities(
+                [
+                    {"system": "crm", "type": "account", "id": "a1", "name": "Acme Corp"},
+                ]
+            )
+
+        assert len(result) == 1
+        entity = result[0]
+        assert entity["system"] == "crm"
+        assert entity["type"] == "account"
+        assert entity["id"] == "a1"
+        assert "<account_context" in entity["content"]
+        assert "Acme Corp" in entity["content"]
+        assert "Technology" in entity["content"]
+
+    async def test_resolve_mixed_entity_types(self):
+        async def mock_gql(op_name, query, variables=None, tool_name=""):
+            if "synclyAccount" in query:
+                return {
+                    "synclyAccount": {
+                        "id": "a1",
+                        "name": "Acme",
+                        "sourceRecord": {},
+                        "customFields": {},
+                        "metrics": {},
+                        "externalIds": [],
+                    }
+                }
+            if "synclyContact" in query:
+                return {
+                    "synclyContact": {
+                        "id": "c1",
+                        "name": "John",
+                        "email": "john@acme.com",
+                        "sourceRecord": {},
+                        "customFields": {},
+                        "metrics": {},
+                        "externalIds": [],
+                    }
+                }
+            return {}
+
+        with patch("framework.context.resolvers.crm.execute_graphql", side_effect=mock_gql):
+            from framework.context.resolvers.crm import resolve_crm_entities
+
+            result = await resolve_crm_entities(
+                [
+                    {"system": "crm", "type": "account", "id": "a1"},
+                    {"system": "crm", "type": "contact", "id": "c1"},
+                ]
+            )
+
+        assert len(result) == 2
+        types = {r["type"] for r in result}
+        assert types == {"account", "contact"}

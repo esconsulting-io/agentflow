@@ -55,7 +55,7 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
 6. `draft_email(to=..., subject=..., body=...)` handles both new emails and replies.
    - For fresh outbound drafts: use it with just to, subject, and body.
-   - For replies in an existing thread: pass `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). This ensures the draft lands in the correct thread in Gmail.
+   - For replies in an existing thread: pass `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). This ensures the draft lands in the correct thread.
    - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `message_id` and `thread_id` fields.
 
 ## Default Evidence Windows

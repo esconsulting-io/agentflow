@@ -85,6 +85,23 @@ async def _complete_execution(exec_id: str, status: str, error: str | None = Non
         await session.commit()
 
 
+async def _advance_next_run(job_id: str, schedule: str, tz: str) -> None:
+    """Advance next_run_at without writing execution stats."""
+    from zoneinfo import ZoneInfo
+
+    local_tz = ZoneInfo(tz) if tz and tz != "UTC" else timezone.utc
+    now_local = datetime.now(local_tz)
+    cron = croniter(schedule, now_local)
+    next_run = cron.get_next(datetime).astimezone(timezone.utc)
+
+    async with get_async_session() as session:
+        await session.execute(
+            text("UPDATE scheduled_jobs SET next_run_at = :next_run, updated_at = now() WHERE id = :id"),
+            {"id": job_id, "next_run": next_run},
+        )
+        await session.commit()
+
+
 async def _update_job_after_run(
     job_id: str, schedule: str, tz: str, duration_ms: int, error: str | None = None
 ) -> None:
@@ -137,6 +154,11 @@ async def poll_tenant(tenant_id: str) -> None:
         if exec_id is None:
             logger.info("Skipping duplicate execution for job %s (key %s)", job_id, execution_key)
             continue
+
+        # Advance next_run_at BEFORE executing the handler so that a
+        # long-running handler doesn't appear "due" on the next poll cycle,
+        # which would create a second concurrent execution.
+        await _advance_next_run(job_id, schedule, tz)
 
         start_ms = time.monotonic_ns() // 1_000_000
         error_msg: str | None = None

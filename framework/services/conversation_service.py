@@ -2,6 +2,7 @@
 Conversation service for managing conversations, messages, and chat history.
 """
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -133,15 +134,7 @@ class ConversationService:
 
         # Merge metadata atomically (no pre-read required)
         if metadata is not None:
-            merge_fn = getattr(db, "merge_conversation_metadata", None)
-            if callable(merge_fn):
-                await merge_fn(conversation_id, metadata)
-            else:
-                # Fallback for non-PostgreSQL backends: read-merge-write
-                existing = await ConversationService.get_conversation(conversation_id)
-                merged = dict((existing.metadata or {}) if existing else {})
-                merged.update(metadata)
-                scalar_updates["metadata"] = merged
+            await db.merge_conversation_metadata(conversation_id, metadata)
 
         if scalar_updates:
             return await db.update_conversation(conversation_id, scalar_updates)
@@ -308,24 +301,21 @@ class ConversationService:
         if not conversation:
             return {}
 
-        # Cap at 10k parts to avoid OOM on very large conversations
-        parts = await db.get_conversation_parts(conversation_id, limit=10_000)
-        type_counts: dict[str, int] = {}
-        latest_time = None
-        for p in parts:
-            type_counts[p.part_type] = type_counts.get(p.part_type, 0) + 1
-            if p.started_at and (latest_time is None or p.started_at > latest_time):
-                latest_time = p.started_at
+        parts_stats, metrics = await asyncio.gather(
+            db.get_conversation_parts_stats(conversation_id),
+            db.get_metrics_summary(conversation_id),
+        )
+        latest_time = parts_stats["latest_time"]
 
         return {
             "conversation_id": conversation_id,
             "title": conversation.title,
             "created_at": conversation.created_at.isoformat(),
             "updated_at": conversation.updated_at.isoformat(),
-            "message_count": len(parts),
-            "role_counts": type_counts,
+            "message_count": parts_stats["total"],
+            "role_counts": parts_stats["type_counts"],
             "latest_message_time": latest_time.isoformat() if latest_time else None,
-            "metrics": await db.get_metrics_summary(conversation_id),
+            "metrics": metrics,
             "is_active": conversation.is_active,
         }
 

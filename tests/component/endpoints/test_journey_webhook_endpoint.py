@@ -35,7 +35,11 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
     app = _build_test_app()
     client = TestClient(app)
 
-    mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[SimpleNamespace(part_id="agent_part_1")]))
+    mock_db = SimpleNamespace(
+        get_parts_by_call_id=AsyncMock(
+            return_value=[SimpleNamespace(part_id="agent_part_1", status="completed", part_type="agent", extra_metadata=None)]
+        )
+    )
 
     with (
         patch.dict(

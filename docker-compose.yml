@@ -16,12 +16,14 @@ services:
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
+      - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
       - HOST=0.0.0.0
       - PORT=8000
       - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # Redis for LLM response caching (matches Syncly API REDIS_URL convention)
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow
@@ -77,11 +79,13 @@ services:
     environment:
       - LOG_LEVEL=DEBUG
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
+      - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
       - HOST=0.0.0.0
       - PORT=8000
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # Redis for LLM response caching
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow

@@ -123,7 +123,7 @@ class NameOnlySalesforceSubAgent(SubAgent):
     captured_request_context: dict[str, object] | None = None
 
     def __init__(self):
-        super().__init__(name="SalesforceAgent", description="Name-only Salesforce-like sub-agent")
+        super().__init__(name="RecordsAgent", description="Name-only Salesforce-like sub-agent")
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         request_context = kwargs.get("request_context")
@@ -545,7 +545,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/SalesforceAgent/run",
+            f"/agent/{agent_id}/subagents/RecordsAgent/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )

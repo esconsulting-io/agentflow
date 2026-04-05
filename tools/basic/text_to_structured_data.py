@@ -2,7 +2,7 @@ import json
 import logging
 from typing import Any
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG, MASTER_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.llm.llm_protocol import LLMService
 from framework.services.service_registry import ServiceRegistry
@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     icon="table",
     name="convert_text_to_structured_data",
     label="Convert Text to Structured Data",

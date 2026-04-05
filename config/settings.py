@@ -104,15 +104,15 @@ DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
-# ============ LITELLM BUDGET PROTECTION ============
-LITELLM_MAX_BUDGET = 100.0  # Max $100 per month
-LITELLM_BUDGET_DURATION = "30d"  # 30 day budget window
+# ============ PER-TENANT LLM BUDGET ============
+LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_RERANKER_MODEL = None
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
+REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ CHAT REASONING DEFAULTS ============
 DEFAULT_CHAT_REASONING_EFFORT: str | None = "minimal"
@@ -144,8 +144,8 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "The index must be the zero-based index of the best candidate."
 )
 
-# ============ MASTER AGENT ============
-MASTER_AGENT_NAME = "MainAgent"
+# ============ MAIN AGENT ============
+MAIN_AGENT_NAME = "MainAgent"
 
 
 logger = get_logger()
@@ -203,7 +203,7 @@ class Settings(BaseSettings):
 
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
-    MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
+    MAIN_AGENT_NAME: str = MAIN_AGENT_NAME
 
     @field_validator("AUTH0_ALGORITHMS", mode="before")
     @classmethod
@@ -328,7 +328,7 @@ __all__ = [
     "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Master agent and knowledge bases
-    "MASTER_AGENT_NAME",
+    "MAIN_AGENT_NAME",
     # Settings instance
     "settings",
 ]

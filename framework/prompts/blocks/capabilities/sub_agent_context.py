@@ -29,7 +29,7 @@ the completed deliverable or a clear explanation of what went wrong.
 - Lead with the result — confirmation, draft, data — then supporting details
 
 **Output Syntax:**
-Tables: ONLY for 4+ rows of structured data. For 1-3 records, use bullets or mention/cite tags instead.
+Tables: ONLY for 5+ rows of structured data. For 1-4 records, use bullets or mention/cite tags instead.
 Use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.
 Never use raw HTML `<table>...</table>` or markdown pipe tables.
 """

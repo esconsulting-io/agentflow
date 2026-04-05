@@ -61,7 +61,7 @@ async def test_trigger_scheduled_sleep_followup_routes_sub_agent_origin():
     with (
         patch(
             "framework.batch.processor._resolve_scheduled_sleep_origin",
-            new=AsyncMock(return_value="SalesforceAgent"),
+            new=AsyncMock(return_value="RecordsAgent"),
         ),
         patch(
             "framework.batch.processor._trigger_agent_background_followup",
@@ -88,7 +88,7 @@ async def test_trigger_scheduled_sleep_followup_routes_sub_agent_origin():
     assert trigger_sub_kwargs["job_id"] == "wake_456"
     assert trigger_sub_kwargs["conversation_id"] == "conv_456"
     assert trigger_sub_kwargs["tool_call_id"] == "call_456"
-    assert trigger_sub_kwargs["sub_agent_name"] == "SalesforceAgent"
+    assert trigger_sub_kwargs["sub_agent_name"] == "RecordsAgent"
     assert trigger_sub_kwargs["followup_prompt"] == "[1 minute elapsed]\nresume sub-agent"
     assert trigger_sub_kwargs["trigger_display"] == "1 minute elapsed"
 
@@ -101,7 +101,7 @@ class _FakeSubAgent:
 
 class _FakeMainAgent:
     def __init__(self) -> None:
-        self._sub_agents = {"SalesforceAgent": _FakeSubAgent()}
+        self._sub_agents = {"RecordsAgent": _FakeSubAgent()}
 
     def list_sub_agents(self) -> list[str]:
         return list(self._sub_agents.keys())
@@ -154,7 +154,7 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
                         part_id=parent_call_id,
                         conversation_id="conv_sub",
                         part_type="sub_agent_request",
-                        tool_name="SalesforceAgent",
+                        tool_name="RecordsAgent",
                     )
                 ],
             ]
@@ -166,7 +166,7 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
             tool_call_id=tool_call_id,
         )
 
-    assert sub_agent_name == "SalesforceAgent"
+    assert sub_agent_name == "RecordsAgent"
 
 
 @pytest.mark.asyncio
@@ -219,14 +219,14 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
             job_id="wake_789",
             conversation_id="conv_789",
             tool_call_id="call_789",
-            sub_agent_name="SalesforceAgent",
+            sub_agent_name="RecordsAgent",
             followup_prompt="[2 minutes elapsed]\nresume work",
             trigger_display="2 minutes elapsed",
         )
 
     start_kwargs = start_part_mock.await_args.kwargs
     assert start_kwargs["part_type"] == "sub_agent_request"
-    assert start_kwargs["tool_name"] == "SalesforceAgent"
+    assert start_kwargs["tool_name"] == "RecordsAgent"
     complete_part_mock.assert_awaited_once()
     assert complete_part_mock.await_args.kwargs["seq"] == 20
 
@@ -234,4 +234,4 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
     assert text_kwargs["content"] == "sub-agent awake response"
     assert text_kwargs["seq"] == 21
     assert text_kwargs["extra_metadata"]["background"] is True
-    assert text_kwargs["extra_metadata"]["sub_agent_name"] == "SalesforceAgent"
+    assert text_kwargs["extra_metadata"]["sub_agent_name"] == "RecordsAgent"

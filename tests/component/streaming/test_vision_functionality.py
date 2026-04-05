@@ -133,7 +133,7 @@ class TestVisionModelDetection:
     def test_get_default_vision_model(self):
         """Test getting default vision model."""
         default_model = get_default_vision_model()
-        assert default_model == "openai/gpt-5.2"
+        assert default_model == "openai/gpt-5.4"
         assert supports_vision_model(default_model)
 
     def test_is_text_only_model(self):
@@ -471,7 +471,7 @@ class TestVisionEndpointIntegration:
         # Test vision model auto-selection
         if has_images:
             default_model = get_default_vision_model()
-            assert default_model == "openai/gpt-5.2"
+            assert default_model == "openai/gpt-5.4"
             assert supports_vision_model(default_model)
 
 

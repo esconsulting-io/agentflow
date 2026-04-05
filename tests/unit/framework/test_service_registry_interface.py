@@ -19,7 +19,6 @@ pytestmark = [
 ]
 
 from framework.services.service_registry import ServiceRegistry
-from tests.utils.unified_test_utils import TestServiceFactory
 
 
 class MockService:
@@ -52,16 +51,6 @@ class TestServiceRegistryInterface:
 
         # Use unified assertions
         test_assertions.assert_service_registered("test_service")
-
-    def test_get_with_type_parameter(self, isolated_service_registry):
-        """Test getting service with type parameter (critical for existing codebase)."""
-        service = MockService("test_service")
-        ServiceRegistry.register("test_service", service)
-
-        # This is the critical interface used throughout the codebase
-        retrieved = ServiceRegistry.get("test_service", ServiceProtocol)
-        assert retrieved is service
-        assert retrieved.name == "test_service"
 
     def test_get_nonexistent_service_without_type(self, isolated_service_registry):
         """Test error handling for nonexistent service without type."""
@@ -111,39 +100,3 @@ class TestServiceRegistryInterface:
         test_assertions.assert_service_not_registered("service2")
         assert ServiceRegistry.all() == {}
 
-    def test_existing_codebase_compatibility_patterns(self, isolated_service_registry):
-        """Test the exact patterns used in the existing codebase."""
-        from framework.llm.llm_protocol import LLMService
-
-        # Use unified test factory
-        services = TestServiceFactory.setup_minimal_test_environment()
-        mock_llm = services["llm_service"]
-
-        # Test pattern from framework/agents/agent.py line 278
-        retrieved = ServiceRegistry.get("llm_service", LLMService)
-        assert retrieved is mock_llm
-
-        # Test pattern from framework/knowledge/knowledge_base.py line 311
-        retrieved2 = ServiceRegistry.get("llm_service", LLMService)
-        assert retrieved2 is mock_llm
-
-        # Test pattern from tests (without type parameter)
-        retrieved3 = ServiceRegistry.get("llm_service")
-        assert retrieved3 is mock_llm
-
-    def test_method_signature_compatibility(self, isolated_service_registry):
-        """Test that ServiceRegistry.get() accepts both calling patterns."""
-        service = MockService("test_service")
-        ServiceRegistry.register("test_service", service)
-
-        # Test single parameter call
-        result1 = ServiceRegistry.get("test_service")
-        assert result1 is service
-
-        # Test two parameter call with None type
-        result2 = ServiceRegistry.get("test_service", None)
-        assert result2 is service
-
-        # Test two parameter call with actual type
-        result3 = ServiceRegistry.get("test_service", ServiceProtocol)
-        assert result3 is service

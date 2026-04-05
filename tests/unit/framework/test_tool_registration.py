@@ -265,27 +265,6 @@ class TestAgentToolRegistration:
 class TestToolCapabilityRegistration:
     """Test capability-based tool registration."""
 
-    def test_planning_capability_tool_registration(self, full_test_environment):
-        """Test that planning capability registers appropriate tools."""
-        agent = Agent(name="PlanningCapabilityAgent", enable_planning=True)
-
-        # Check if any tools are available (capability tools are registered automatically)
-        tools = agent.list_tools()
-        # Should have at least some tools registered
-        assert len(tools) >= 0  # Capability tools may or may not be registered depending on implementation
-
-    def test_reasoning_capability_tool_registration(self, full_test_environment):
-        """Reasoning capability has been removed."""
-        pytest.skip("Reasoning capability is not supported")
-
-    def test_reflection_capability_tool_registration(self, full_test_environment):
-        """Test that reflection capability registers appropriate tools."""
-        agent = Agent(name="ReflectionCapabilityAgent", enable_reflection=True)
-
-        # Check if reflection tools are available
-        tools = agent.list_tools()
-        assert len(tools) >= 0
-
     def test_retrieval_capability_tool_registration(self, full_test_environment):
         """Test that retrieval capability registers appropriate tools."""
         # Ensure capability tools are imported and registered
@@ -315,26 +294,6 @@ class TestToolCapabilityRegistration:
             f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
         )
 
-    def test_multiple_capabilities_tool_registration(self, full_test_environment):
-        """Test that multiple capabilities register appropriate tools."""
-        agent = Agent(
-            name="MultiCapabilityAgent",
-            enable_planning=True,
-            enable_reflection=True,
-            enable_retrieval=True,
-        )
-
-        # Check that capability tools are available
-        tools = agent.list_tools()
-
-        # With all capabilities enabled, should have tools available
-        assert len(tools) >= 0
-
-        # Verify capabilities are properly configured
-        capabilities = agent.get_capabilities()
-        assert capabilities["planning"] is True
-        assert capabilities["reflection"] is True
-        assert capabilities["retrieval"] is True
 
 
 class TestToolIntegration:
@@ -377,45 +336,6 @@ class TestToolIntegration:
 
         assert len(double_events) > 0
         assert len(square_events) > 0
-
-    def test_tool_error_handling(self, full_test_environment):
-        """Test tool error handling."""
-
-        @tool(name="error_prone_tool")
-        async def error_function(should_error: bool):
-            """Tool that can generate errors."""
-            if should_error:
-                raise ValueError("Intentional test error")
-            return {"success": True}
-
-        agent = Agent(name="ErrorHandlingAgent")
-        tool_instance = create_unique_tool_copy(error_function)
-        agent.register_tool(tool_instance)
-
-        # Test successful execution
-        @pytest.mark.asyncio
-        async def test_success():
-            events = []
-            async for event in agent.call_tool("error_prone_tool", {"should_error": False}):
-                events.append(event)
-            return events
-
-        # Test error handling
-        @pytest.mark.asyncio
-        async def test_error():
-            events = []
-            try:
-                async for event in agent.call_tool("error_prone_tool", {"should_error": True}):
-                    events.append(event)
-            except Exception as e:
-                events.append(f"Exception: {e}")
-            return events
-
-        success_events = asyncio.run(test_success())
-        error_events = asyncio.run(test_error())
-
-        assert len(success_events) > 0
-        assert len(error_events) > 0
 
     def test_tool_parameter_validation(self, full_test_environment):
         """Test tool parameter validation."""

@@ -337,7 +337,8 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
     assert assistant.get("content") == "Here's the exact SOQL I'll run once Salesforce is connected."
 
     events = assistant.get("unifiedEvents") or []
-    assert not any(
+    # Root-level reasoning parts are now included in unifiedEvents as delta events.
+    assert any(
         e.get("call_id") == "a_reason" and (e.get("metadata") or {}).get("content_type") == "reasoning" for e in events
     )
 

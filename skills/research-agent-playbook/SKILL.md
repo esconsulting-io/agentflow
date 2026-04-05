@@ -39,24 +39,22 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 3. `deep_research(query=..., max_iterations=3)` runs iterative multi-source research with gap analysis.
    - Use for complex questions that require synthesis across multiple sources.
    - More expensive than `search_web` — use only when a simple search is insufficient.
-4. `get_company_news(...)` fetches recent news for a specific company.
+4. `company_news(account_id=...)` fetches recent news for a specific company.
    - Use when the question is specifically about company news or recent events.
-5. `fetch_sec_filings(...)` retrieves SEC EDGAR filings.
+5. `fetch_company_filings_sec(...)` retrieves SEC EDGAR filings.
    - Use for publicly traded US companies when the question involves financials, 10-K, 10-Q, or regulatory filings.
-6. `search_reddit_mentions(...)` searches Reddit for company or topic mentions.
+6. `search_company_reddit(...)` searches Reddit for company or topic mentions.
    - Use when the question involves community sentiment, user feedback, or discussion threads.
-7. `search_opencorporates(...)` searches corporate registry data.
+7. `search_company_opencorporates(...)` searches corporate registry data.
    - Use for incorporation details, registered agents, company status, or corporate structure.
-8. `search_company_web_results(...)` runs a targeted Google search for company-specific web results.
-   - Use when `search_web` returns too-broad results and you need company-focused pages.
 
 ## Decision Order
 
 1. Classify the research type:
-   - Company overview or news: start with `search_web` or `get_company_news`
-   - Financial or regulatory: start with `fetch_sec_filings`
-   - Community sentiment: start with `search_reddit_mentions`
-   - Corporate structure: start with `search_opencorporates`
+   - Company overview or news: start with `search_web` or `company_news`
+   - Financial or regulatory: start with `fetch_company_filings_sec`
+   - Community sentiment: start with `search_company_reddit`
+   - Corporate structure: start with `search_company_opencorporates`
    - Deep or multi-faceted question: use `deep_research`
 2. Start with the single most targeted tool.
 3. Expand only if the first result is insufficient or the caller asked for a comprehensive view.
@@ -68,8 +66,8 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 
 Preferred path:
 1. `search_web("CompanyName recent news products strategy")` for a broad overview.
-2. `get_company_news(...)` for recent press coverage.
-3. If the company is publicly traded, `fetch_sec_filings(...)` for financial context.
+2. `company_news(account_id=...)` for recent press coverage.
+3. If the company is publicly traded, `fetch_company_filings_sec(...)` for financial context.
 4. Synthesize into: what the company does, recent developments, and anything relevant to the customer relationship.
 
 ### 2) Competitive or industry intelligence
@@ -82,7 +80,7 @@ Preferred path:
 ### 3) Community sentiment and feedback
 
 Preferred path:
-1. `search_reddit_mentions(...)` for community discussion.
+1. `search_company_reddit(...)` for community discussion.
 2. `search_web("CompanyName reviews feedback")` for broader sentiment signals.
 3. Separate factual findings from sentiment interpretation.
 

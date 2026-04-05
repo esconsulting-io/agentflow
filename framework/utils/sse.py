@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -174,6 +175,28 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
 
 
 DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
+
+# Cap concurrent SSE streams per replica. When full, create_sse_response returns
+# 503 so the load balancer routes to another replica.
+_MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
+_sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
+
+
+async def try_acquire_sse_slot() -> bool:
+    """Non-blocking attempt to reserve an SSE connection slot.
+
+    Returns True if a slot was acquired (caller MUST ensure the stream
+    generator eventually releases it). Returns False when at capacity.
+    """
+    try:
+        await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.0)
+        return True
+    except asyncio.TimeoutError:
+        return False
+
+
+def release_sse_slot() -> None:
+    _sse_semaphore.release()
 
 
 def create_sse_response(
@@ -383,6 +406,7 @@ def create_sse_response(
             error_event.setdefault("seq", seq)
             yield f"data: {json.dumps(error_event)}\n\n"
         finally:
+            release_sse_slot()
             _sse_duration = time.perf_counter() - _sse_start
             _sse_metrics.histogram("sse.duration_seconds", _sse_duration)
             _sse_metrics.increment("sse.connections_closed")

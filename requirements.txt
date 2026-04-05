@@ -44,6 +44,9 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 # - Docker: Use pgvector/pgvector:pg16 image
 # - AWS RDS: Enable pgvector extension in your RDS PostgreSQL instance
 
+# Redis for LLM response caching and future session/queue use (matches Syncly API REDIS_URL convention)
+redis[hiredis]>=5.0.0
+
 # AWS SDK for S3 storage and DynamoDB caching (matches Syncly API pattern)
 boto3>=1.28.0
 

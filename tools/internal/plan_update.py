@@ -8,7 +8,7 @@ This enables the creation of living, dynamic plans that can evolve during conver
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -21,7 +21,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     label="Update Plan",
     tags=["planning", "update"],
     group="Plan Management",

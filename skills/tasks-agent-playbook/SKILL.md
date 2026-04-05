@@ -93,7 +93,7 @@ Preferred path:
 
 ## Output Requirements
 
-- Always include the task UUID in parentheses when referencing tasks, e.g. "Follow up with client (uuid: task-abc-123)."
+- Reference tasks by name. Only include the task UUID if the user explicitly asks for the ID.
 - For list results, present as a concise list with name, status, due date, and assignees.
 - For mutations, confirm exactly what changed.
 - Do not fabricate task UUIDs, assignee IDs, or record IDs.

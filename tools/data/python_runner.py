@@ -57,7 +57,7 @@ def _collect_artifacts(base_dir: str) -> dict[str, Any]:
 
 
 # @tool(
-#     agent=MASTER_AGENT_NAME,
+#     agent=MAIN_AGENT_NAME,
 #     name="python_runner",
 #     label="Run Python",
 #     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",

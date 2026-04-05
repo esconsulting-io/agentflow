@@ -36,17 +36,41 @@ from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
     SELF_CLOSING_PATTERN,
-    TAG_OPEN_PATTERN,
     ArtifactMiddleware,
+    _get_tag_open_pattern,
 )
+from framework.artifacts.artifact import ARTIFACTS, Artifact
 from framework.streaming.artifact_parsers import (
-    ALL_BUFFERED_TAGS,
-    ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
-    STREAMING_ARTIFACT_TYPES,
-    UI_COMPONENT_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
+    invalidate_artifact_type_caches,
 )
+
+
+def _noop_summarizer(content: dict, _type: str) -> dict:
+    return content
+
+
+def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) -> None:
+    """Register a transient artifact type for test purposes."""
+    if type_name not in ARTIFACTS:
+        ARTIFACTS[type_name] = Artifact(
+            type_name=type_name,
+            label=type_name,
+            inline_title=type_name,
+            icon="article",
+            summarizer=_noop_summarizer,
+            default_status="Done",
+            streaming_status="Analyzing",
+            supports_streaming=supports_streaming,
+        )
+        invalidate_artifact_type_caches()
+
+
+def _unregister_test_artifact(type_name: str) -> None:
+    """Remove a transient artifact type after tests."""
+    ARTIFACTS.pop(type_name, None)
+    invalidate_artifact_type_caches()
 
 
 def artifact_marker(
@@ -64,81 +88,11 @@ def artifact_marker(
     )
 
 
-class TestTagRegistries:
-    """Test the tag registry configurations."""
-
-    def test_artifact_types_defined(self):
-        """Test that artifact types are properly defined."""
-        assert "draft_email" in ARTIFACT_TYPES
-        assert "draft_meeting_invite" in ARTIFACT_TYPES
-        assert "draft_plan" in ARTIFACT_TYPES
-        assert "draft_scheduled_task" in ARTIFACT_TYPES
-        assert len(ARTIFACT_TYPES) >= 4
-
-    def test_ui_component_tags_defined(self):
-        """Test that UI component tags are properly defined."""
-        expected_tags = {
-            "highlight",
-            "code",
-            "json",
-            "badge",
-            "timeline",
-            "map",
-            "quiz",
-            "kpi",
-            "task_list",
-            "task",
-            "cta",
-            "word_cloud",
-            "cite",
-        }
-        for tag in expected_tags:
-            assert tag in UI_COMPONENT_TAGS, f"Missing UI component tag: {tag}"
-
-    def test_self_closing_tags_defined(self):
-        """Test that self-closing tags are properly defined."""
-        expected = {"badge", "cite"}
-        assert expected == SELF_CLOSING_TAGS
-
-    def test_all_buffered_tags_is_union(self):
-        """Test that ALL_BUFFERED_TAGS is the union of artifact and UI tags."""
-        assert ALL_BUFFERED_TAGS == ARTIFACT_TYPES | UI_COMPONENT_TAGS
-
-    def test_unbuffered_ui_component_tags_defined(self):
-        """Test tags that intentionally stream through without middleware buffering."""
-        assert {
-            "table",
-            "line_chart",
-            "bar_chart",
-            "donut_chart",
-            "sparkline",
-            "meetings",
-        } == UNBUFFERED_UI_COMPONENT_TAGS
-
-    def test_streaming_artifact_types_defined(self):
-        """Test artifact types that are visible before close."""
-        assert {
-            "draft_email",
-            "draft_meeting_invite",
-            "draft_slack_message",
-            "slack_channel_history",
-            "slack_thread_history",
-            "draft_plan",
-            "draft_task",
-            "draft_scheduled_task",
-        } == STREAMING_ARTIFACT_TYPES
-
-    def test_no_overlap_between_artifact_and_ui(self):
-        """Test that artifact types and UI components don't overlap."""
-        overlap = ARTIFACT_TYPES & UI_COMPONENT_TAGS
-        assert len(overlap) == 0, f"Unexpected overlap: {overlap}"
-
-
 class TestPatternMatching:
     """Test the regex patterns for tag detection."""
 
     def test_tag_open_pattern_matches_simple_tags(self):
-        """Test TAG_OPEN_PATTERN matches simple opening tags."""
+        """Test _get_tag_open_pattern() matches simple opening tags."""
         test_cases = [
             ("<timeline>", "timeline"),
             ("<draft_email>", "draft_email"),
@@ -146,26 +100,26 @@ class TestPatternMatching:
             ("<code>", "code"),
         ]
         for text, expected_tag in test_cases:
-            match = TAG_OPEN_PATTERN.search(text)
+            match = _get_tag_open_pattern().search(text)
             assert match is not None, f"Pattern should match: {text}"
             assert match.group(1) == expected_tag
 
     def test_tag_open_pattern_matches_tags_with_attributes(self):
-        """Test TAG_OPEN_PATTERN matches tags with attributes."""
+        """Test _get_tag_open_pattern() matches tags with attributes."""
         test_cases = [
             '<draft_email id="art_123">',
             '<code language="python">',
             "<timeline view='list'>",
         ]
         for text in test_cases:
-            match = TAG_OPEN_PATTERN.search(text)
+            match = _get_tag_open_pattern().search(text)
             assert match is not None, f"Pattern should match: {text}"
 
     def test_tag_open_pattern_excludes_unbuffered_tags(self):
         """Unbuffered tags should never enter buffered middleware flow."""
         for tag in UNBUFFERED_UI_COMPONENT_TAGS:
-            match = TAG_OPEN_PATTERN.search(f"<{tag}>")
-            assert match is None, f"Unbuffered tag should not match TAG_OPEN_PATTERN: {tag}"
+            match = _get_tag_open_pattern().search(f"<{tag}>")
+            assert match is None, f"Unbuffered tag should not match _get_tag_open_pattern(): {tag}"
 
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
@@ -497,9 +451,10 @@ class TestBufferSafeguards:
         await middleware.process_chunk("<timeline>partial content")
         assert middleware.in_tag is True
 
-        # Flush at stream end
+        # Flush at stream end — production strips the opening tag to avoid malformed XML
         result = await middleware.flush()
-        assert "<timeline>partial content" in result
+        assert "partial content" in result
+        assert "<timeline>" not in result
         assert middleware.in_tag is False
 
 
@@ -626,8 +581,6 @@ class TestStreamingArtifacts:
             ),
             ("draft_plan", "<title>Pipeline plan</title>", 1),
             ("draft_scheduled_task", "<name>Follow up</name>", 1),
-            ("account_summary", "<summary>Account snapshot</summary>", 1),
-            ("company_news", "<summary>Company momentum</summary>", 1),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(
@@ -660,7 +613,7 @@ class TestStreamingArtifacts:
                     "state": state or {},
                 }
             )
-            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
@@ -678,7 +631,7 @@ class TestStreamingArtifacts:
                     "updated_by_part_id": updated_by_part_id,
                 }
             )
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -755,7 +708,7 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_plan_stream_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             return SimpleNamespace(artifact_id=artifact_id)
@@ -766,7 +719,7 @@ class TestStreamingArtifacts:
             updated_by_part_id: str,
         ):
             updated_contents.append(content)
-            return SimpleNamespace(artifact_id=artifact_id, content=content)
+            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -843,7 +796,7 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_single_chunk_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_single_chunk_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
@@ -854,7 +807,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
         ):
-            return SimpleNamespace(artifact_id=artifact_id, content=content)
+            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -911,7 +864,7 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_incomplete_flush_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_incomplete_flush_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
@@ -943,7 +896,7 @@ class TestStreamingArtifacts:
         assert partial == ""
 
         flushed = await middleware.flush()
-        assert flushed == "<draft_email><subject>Half written"
+        assert flushed == "<subject>Half written"
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 
     @pytest.mark.asyncio
@@ -962,7 +915,7 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_overflow_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_overflow_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
@@ -1018,7 +971,7 @@ class TestStreamingArtifacts:
             created_states.append(state or {})
             if len(created_states) == 1:
                 raise RuntimeError("transient initialization failure")
-            return SimpleNamespace(artifact_id=artifact_id or "art_fallback_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_fallback_123", content=content, state=state or {})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1046,6 +999,7 @@ class TestStreamingArtifacts:
 
     @pytest.mark.asyncio
     async def test_account_summary_streaming_partial_json_updates(self, middleware, monkeypatch):
+        _register_test_artifact("account_summary", supports_streaming=True)
         updated_contents = []
 
         async def fake_create_artifact(
@@ -1056,7 +1010,7 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_account_123", content=content)
+            return SimpleNamespace(artifact_id=artifact_id or "art_account_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             return SimpleNamespace(artifact_id=artifact_id)
@@ -1067,7 +1021,7 @@ class TestStreamingArtifacts:
             updated_by_part_id: str,
         ):
             updated_contents.append(content)
-            return SimpleNamespace(artifact_id=artifact_id, content=content)
+            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1176,7 +1130,24 @@ class TestUnbufferedStreamingTags:
         assert result2 == chunk2
 
     @pytest.mark.asyncio
-    async def test_activity_timeline_buffered_as_artifact(self, middleware):
+    async def test_activity_timeline_buffered_as_artifact(self, middleware, monkeypatch):
+        _register_test_artifact("account_activity_timeline", supports_streaming=False)
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id="art_timeline_123", content=content, state=state or {})
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+
         chunk1 = 'Before <account_activity_timeline>{"account_id":"acc_1"'
         chunk2 = ',"types":["email","meeting"]}</account_activity_timeline> after'
 
@@ -1234,7 +1205,7 @@ class TestChunkBoundaryInvariants:
             ):
                 create_count["value"] += 1
                 resolved_id = artifact_id or f"art_stream_{create_count['value']}"
-                return SimpleNamespace(artifact_id=resolved_id, content=content)
+                return SimpleNamespace(artifact_id=resolved_id, content=content, state=state or {})
 
             async def fake_update_artifact_state(artifact_id: str, state: dict):
                 return SimpleNamespace(artifact_id=artifact_id)
@@ -1244,7 +1215,7 @@ class TestChunkBoundaryInvariants:
                 content: dict,
                 updated_by_part_id: str,
             ):
-                return SimpleNamespace(artifact_id=artifact_id, content=content)
+                return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
             monkeypatch.setattr(
                 "framework.streaming.artifact_middleware.ArtifactService.create_artifact",

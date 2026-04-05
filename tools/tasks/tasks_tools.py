@@ -474,8 +474,8 @@ async def list_tasks(
     account_id: str | None = None,
     opportunity_uuid: str | None = None,
     lead_uuid: str | None = None,
-    due_at_lower_bound: str | None = None,
-    due_at_upper_bound: str | None = None,
+    due_at: str | None = None,
+    due_at_end: str | None = None,
     due_at_operator: DueAtOperator | None = None,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -490,12 +490,11 @@ async def list_tasks(
         account_id: Filter to tasks linked to a specific account.
         opportunity_uuid: Filter to tasks linked to a specific opportunity.
         lead_uuid: Filter to tasks linked to a specific lead.
-        due_at_lower_bound: Tasks due at or after this ISO 8601 datetime. Required when due_at_operator is "after" or "between".
-        due_at_upper_bound: Tasks due at or before this ISO 8601 datetime. Required when due_at_operator is "before" or "between".
-        due_at_operator: How to apply the due date bounds. Use "between" with both bounds set.
+        due_at: ISO 8601 date for due date filtering. Used with due_at_operator.
+        due_at_end: End date for "between" operator. Required when due_at_operator is "between".
+        due_at_operator: How to apply the due date filter: "on", "before", "after", or "between".
         offset: Pagination offset.
     """
-    # Build query payload with explicit filters matching GraphQL schema
     query_payload: dict[str, Any] = {"offset": offset}
 
     if completed is not None:
@@ -512,10 +511,10 @@ async def list_tasks(
         query_payload["opportunityUuid"] = opportunity_uuid
     if lead_uuid is not None:
         query_payload["leadUuid"] = lead_uuid
-    if due_at_lower_bound is not None:
-        query_payload["dueAtLowerBound"] = due_at_lower_bound
-    if due_at_upper_bound is not None:
-        query_payload["dueAtUpperBound"] = due_at_upper_bound
+    if due_at is not None:
+        query_payload["dueAt"] = due_at
+    if due_at_end is not None:
+        query_payload["dueAtEnd"] = due_at_end
     if due_at_operator is not None:
         query_payload["dueAtOperator"] = due_at_operator
 
