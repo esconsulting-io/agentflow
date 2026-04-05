@@ -13,7 +13,6 @@ from typing import Any
 
 from framework import tool
 from framework.base_client import depends_on_client
-from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
 
@@ -36,7 +35,7 @@ query AccountRecommendations($accountId: ID!) {
 
 def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
     recs = result.get("recommendations", [])
-    return {
+    summary: dict[str, Any] = {
         "account_id": result.get("account_id"),
         "total": len(recs),
         "preview": [
@@ -45,6 +44,10 @@ def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
             if isinstance(r, dict)
         ],
     }
+    hint = result.get("hint")
+    if hint:
+        summary["hint"] = hint
+    return summary
 
 
 @depends_on_client("graphql")
@@ -81,12 +84,12 @@ async def get_account_recommendations(
 
     summary = (summary_data or {}).get("accountSummary")
     if not summary or not summary.get("recommendations"):
-        raise ToolError(
-            f"No recommendations found for account {account_id}. "
-            "Call account_summary to generate fresh recommendations.",
-            tool_name="get_account_recommendations",
-            error_type="NOT_FOUND",
-        )
+        return {
+            "account_id": account_id,
+            "recommendations": [],
+            "cached_at": "",
+            "hint": "No cached recommendations found. Call account_summary to generate fresh recommendations first.",
+        }
 
     return {
         "account_id": account_id,
