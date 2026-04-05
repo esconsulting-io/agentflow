@@ -28,6 +28,9 @@ from framework.knowledge.base.processor import (
 )
 
 
+from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
+
+
 class ChunkingResult(BaseModel):  # minimal fallback for type stability
     chunks: list[Document]
     original_length: int
@@ -39,10 +42,6 @@ class ChunkingResult(BaseModel):  # minimal fallback for type stability
     processing_time_ms: float
     warnings: list[str] = []  # type: ignore
     errors: list[str] = []  # type: ignore
-
-
-# Re-export content extractor interfaces
-from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
 
 
 class BaseKnowledgeSource(ABC):

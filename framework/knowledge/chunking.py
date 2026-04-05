@@ -9,9 +9,6 @@ import tiktoken
 import yaml
 from pydantic import BaseModel, Field
 
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
-
-_TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
     MarkdownHeaderTextSplitter,
@@ -19,6 +16,12 @@ from langchain_text_splitters import (
     RecursiveCharacterTextSplitter,
     RecursiveJsonSplitter,
 )
+
+from framework.knowledge.base.document import Document
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
+
+_TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
 
 # Optional imports - gracefully handle missing dependencies
 try:
@@ -34,9 +37,6 @@ try:
     OPENAI_EMBEDDINGS_AVAILABLE = True
 except ImportError:
     OPENAI_EMBEDDINGS_AVAILABLE = False
-
-from framework.knowledge.base.document import Document
-from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 logger = logging.getLogger(__name__)
 

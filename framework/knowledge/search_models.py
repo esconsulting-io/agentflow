@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Any
 
 from framework.knowledge.base import Document
+from framework.knowledge.search_config import SearchQuality, validate_search_config
 
 
 class SearchType(Enum):
@@ -52,9 +53,6 @@ class DocumentSourceType(Enum):
     CODE = "code"  # Source code files
     MARKDOWN = "markdown"  # Markdown files
     HTML = "html"  # HTML content
-
-
-from framework.knowledge.search_config import validate_search_config
 
 
 @dataclass
