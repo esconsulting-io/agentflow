@@ -219,6 +219,7 @@ async def _run_stale_calls_cleanup() -> None:
 
 async def _run_expired_cache_cleanup() -> None:
     """Periodically delete expired entries from the result cache."""
+    from framework.database.connection import set_current_tenant
     from framework.tools.result_cache import get_result_cache
 
     CLEANUP_INTERVAL = 3600  # 1 hour
@@ -227,7 +228,18 @@ async def _run_expired_cache_cleanup() -> None:
     while True:
         try:
             await asyncio.sleep(CLEANUP_INTERVAL)
-            await cache.cleanup_expired()
+            tenant_names = _get_all_tenant_names()
+            if not tenant_names:
+                logger.debug("Expired cache cleanup: no tenants to process")
+                continue
+            for tenant_name in sorted(tenant_names):
+                set_current_tenant(tenant_name)
+                try:
+                    await cache.cleanup_expired()
+                except Exception:
+                    logger.error("Expired cache cleanup error for tenant %s", tenant_name, exc_info=True)
+                finally:
+                    set_current_tenant(None)
         except asyncio.CancelledError:
             raise
         except Exception:
