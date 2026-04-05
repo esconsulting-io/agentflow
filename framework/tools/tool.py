@@ -457,8 +457,10 @@ class Tool(Executable):
         }
 
     def get_tool_definition(self) -> dict[str, Any]:
-        """Return the tool definition in OpenAI function calling format."""
-        return self._tool_definition
+        """Return a copy of the tool definition in OpenAI function calling format."""
+        import copy
+
+        return copy.deepcopy(self._tool_definition)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:

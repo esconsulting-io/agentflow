@@ -536,7 +536,7 @@ class LiteLLMService:
                     nm.pop("name", None)
                 normalized_messages.append(nm)
         else:
-            normalized_messages = working_messages
+            normalized_messages = [dict(msg) for msg in working_messages]
 
         # Convert to LiteLLM parameters
         litellm_params = {

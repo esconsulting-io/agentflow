@@ -16,7 +16,7 @@ services:
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
+      - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
       - HOST=0.0.0.0
       - PORT=8000
       - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
@@ -77,7 +77,7 @@ services:
     environment:
       - LOG_LEVEL=DEBUG
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
+      - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
       - HOST=0.0.0.0
       - PORT=8000
       # Database connection (only used when database profile is active)
