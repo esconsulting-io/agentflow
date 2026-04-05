@@ -114,22 +114,23 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
 def build_tenant_cache_key(
     tenant_id: str | None,
     model: str,
-    messages: list[dict],
+    inputs: list,
     temperature: float | None = None,
     tools: list | None = None,
     tool_choice: str | None = None,
 ) -> str | None:
     """Build a tenant-scoped cache key for LiteLLM's preset_cache_key parameter.
 
-    Includes roles, content, model, and key parameters to prevent cross-request collisions.
+    inputs can be LLM messages (list[dict]) or embedding/reranker texts (list[str]).
     Returns None when tenant_id is absent (lets LiteLLM use default key generation).
     """
     if not tenant_id:
         return None
-    key_parts: list = [
-        model,
-        [(m.get("role", ""), str(m.get("content", ""))) for m in messages],
-    ]
+    if inputs and isinstance(inputs[0], dict):
+        content_key = [(m.get("role", ""), str(m.get("content", ""))) for m in inputs]
+    else:
+        content_key = inputs
+    key_parts: list = [model, content_key]
     if temperature is not None:
         key_parts.append(temperature)
     if tools:

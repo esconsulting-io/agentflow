@@ -56,6 +56,7 @@ class PersistenceMixin:
         except Exception as e:
             logger.error(
                 f"record_text_segment ({phase}) failed: {e} | conv={context.conversation_id} call={context.call_id} seq={seq} len={len(content)}",
+                exc_info=True,
             )
 
     async def _record_reasoning_segment_safe(
