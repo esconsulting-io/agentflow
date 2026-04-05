@@ -981,7 +981,11 @@ async def run_tool_directly(
         if request.stream:
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
-            return create_sse_response(event_generator)
+            try:
+                return create_sse_response(event_generator)
+            except Exception:
+                release_sse_slot()
+                raise
 
         events = await collect_events_to_json(event_generator)
         return {"events": events}

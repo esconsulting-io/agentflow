@@ -58,11 +58,12 @@ def schedule_memory_reflection(
 
         try:
             from framework.context.tool_context import set_full_context
-            from framework.database.connection import get_database
+            from framework.database.connection import get_database, set_current_tenant
             from framework.memory.memory_service import get_user_memory, update_user_memory
             from framework.services.service_registry import ServiceRegistry
 
             set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
+            set_current_tenant(tenant_id)
 
             db = await get_database()
             parts = await db.get_conversation_parts(conversation_id)
