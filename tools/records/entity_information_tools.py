@@ -302,20 +302,26 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     if account is None:
         raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)
 
-    # Gracefully degrade non-critical sub-queries
+    # Gracefully degrade non-critical sub-queries.
+    # Use Exception (not BaseException) so CancelledError / KeyboardInterrupt
+    # propagate correctly during shutdown or timeout cancellation.
     warnings: list[str] = []
 
-    if isinstance(contacts_resp, BaseException):
+    for _label, val in [("contacts", contacts_resp), ("opportunities", opps_resp), ("engagement", engagement)]:
+        if isinstance(val, BaseException) and not isinstance(val, Exception):
+            raise val  # CancelledError, KeyboardInterrupt — must propagate
+
+    if isinstance(contacts_resp, Exception):
         logger.warning("get_account_information: contacts sub-query failed for %s: %s", normalized, contacts_resp)
         warnings.append(f"contacts query failed: {contacts_resp}")
         contacts_resp = None
 
-    if isinstance(opps_resp, BaseException):
+    if isinstance(opps_resp, Exception):
         logger.warning("get_account_information: opportunities sub-query failed for %s: %s", normalized, opps_resp)
         warnings.append(f"opportunities query failed: {opps_resp}")
         opps_resp = None
 
-    if isinstance(engagement, BaseException):
+    if isinstance(engagement, Exception):
         logger.warning("get_account_information: engagement sub-query failed for %s: %s", normalized, engagement)
         warnings.append(f"engagement query failed: {engagement}")
         engagement = None
