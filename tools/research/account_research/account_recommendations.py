@@ -35,7 +35,7 @@ query AccountRecommendations($accountId: ID!) {
 
 def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
     recs = result.get("recommendations", [])
-    return {
+    summary: dict[str, Any] = {
         "account_id": result.get("account_id"),
         "total": len(recs),
         "preview": [
@@ -44,6 +44,10 @@ def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
             if isinstance(r, dict)
         ],
     }
+    hint = result.get("hint")
+    if hint:
+        summary["hint"] = hint
+    return summary
 
 
 @depends_on_client("graphql")
