@@ -7,6 +7,7 @@ and validates metadata filtering on enriched fields.
 This is a REAL integration test - no mocks, actual files, actual LLM calls.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -389,15 +390,11 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             # Cleanup
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
 
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_complete_enrichment_workflow_with_pgvector(self):
         """
@@ -604,15 +601,11 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             # Cleanup
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
 
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_metadata_only_filtering_without_search(self):
         """
@@ -737,14 +730,10 @@ class TestKBBatchEnrichmentEndToEnd:
             print("=" * 60 + "\n")
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     async def test_batch_enrichment_performance(self):
         """Test that batch enrichment is faster than sequential enrichment."""
@@ -808,11 +797,7 @@ class TestKBBatchEnrichmentEndToEnd:
             assert batch_time < 10, f"Batch enrichment should be fast, took {batch_time:.2f}s"
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass

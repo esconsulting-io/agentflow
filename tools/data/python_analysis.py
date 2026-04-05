@@ -233,7 +233,7 @@ def python_analysis(
             }
 
         # Build success payload
-        stdout_text = ("\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else "")
+        stdout_text = "\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""
         truncated = False
         if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
             stdout_text = stdout_text[:max_output_chars]
@@ -253,11 +253,14 @@ def python_analysis(
         }
 
         # If user code printed explicit success markers, include them in output for tests
-        if "Analysis completed successfully!" not in payload["output"]:
-            if isinstance(final_result, dict) and final_result:
-                # Append a confirmation line to output to satisfy existing tests
-                extra = "Analysis completed successfully!"
-                payload["output"] = (payload["output"] + "\n" + extra).strip()
+        if (
+            "Analysis completed successfully!" not in payload["output"]
+            and isinstance(final_result, dict)
+            and final_result
+        ):
+            # Append a confirmation line to output to satisfy existing tests
+            extra = "Analysis completed successfully!"
+            payload["output"] = (payload["output"] + "\n" + extra).strip()
 
         return payload
 
@@ -284,7 +287,7 @@ def _is_allowed_import(module_name: str) -> bool:
     return module_name.split(".")[0] in ALLOWED_IMPORT_ROOTS
 
 
-def _prepare_python_execution_code(code: str, table_name: str | None, output_file: str | None) -> str:
+def _prepare_python_execution_code(code: str, table_name: str | None, _output_file: str | None) -> str:
     """
     Prepare Python code for secure execution with proper setup.
     """

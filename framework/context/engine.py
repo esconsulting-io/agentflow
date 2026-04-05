@@ -61,6 +61,7 @@ def _maybe_evict_lru_context() -> None:
 def invalidate_user_context_cache() -> None:
     """Remove all cache entries for the current user/tenant."""
     from framework.context.tool_context import get_tenant_id, get_user_id
+
     user_id = get_user_id()
     if not user_id:
         return
@@ -73,6 +74,7 @@ def invalidate_user_context_cache() -> None:
 
 def _get_cache_key(agent_name: str) -> str | None:
     from framework.context.tool_context import get_tenant_id, get_user_id
+
     user_id = get_user_id()
     if not user_id:
         return None
@@ -104,11 +106,7 @@ class ContextBlockRegistry:
         )
 
     def get_blocks_for_agent(self, agent_name: str) -> list[ContextBlockRegistration]:
-        return [
-            reg
-            for reg in self._blocks.values()
-            if not reg.agents or agent_name in reg.agents
-        ]
+        return [reg for reg in self._blocks.values() if not reg.agents or agent_name in reg.agents]
 
     def get_all_blocks(self) -> list[ContextBlockRegistration]:
         return list(self._blocks.values())
@@ -140,7 +138,9 @@ class ContextBlockRegistry:
                 age_sec = time.time() - cached_at
                 if age_sec < _CONTEXT_CACHE_TTL_SEC:
                     logger.debug(
-                        "build_blocks(%s): cache HIT (age=%.0fs)", agent_name, age_sec,
+                        "build_blocks(%s): cache HIT (age=%.0fs)",
+                        agent_name,
+                        age_sec,
                     )
                     return dict(blocks)
 

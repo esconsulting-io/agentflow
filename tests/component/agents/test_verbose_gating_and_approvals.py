@@ -26,7 +26,7 @@ class ApprovalSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="ApprovalAgent", description="Emits approval events")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         # Emit approval_required
         yield Event(
             type=EventType.APPROVAL_REQUIRED,

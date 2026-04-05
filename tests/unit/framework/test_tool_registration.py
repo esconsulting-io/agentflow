@@ -21,7 +21,7 @@ from tests.conftest import create_unique_tool_copy
 class TestToolDecorator:
     """Test the @tool decorator functionality."""
 
-    def test_basic_tool_creation(self, isolated_service_registry):
+    def test_basic_tool_creation(self, _isolated_service_registry):
         """Test basic tool creation with @tool decorator."""
 
         @tool(name="basic_test_tool")
@@ -35,7 +35,7 @@ class TestToolDecorator:
         assert tool_instance.description == "A basic test tool."
         assert hasattr(tool_instance, "run")
 
-    def test_tool_with_parameters(self, isolated_service_registry):
+    def test_tool_with_parameters(self, _isolated_service_registry):
         """Test tool creation with typed parameters."""
 
         @tool(name="parameterized_tool")
@@ -61,7 +61,7 @@ class TestToolDecorator:
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
 
-    def test_tool_execution(self, full_test_environment):
+    def test_tool_execution(self, _full_test_environment):
         """Test tool execution."""
 
         @tool(name="executable_tool")
@@ -81,7 +81,7 @@ class TestToolDecorator:
         events = asyncio.run(test_run())
         assert len(events) > 0
 
-    def test_tool_with_complex_types(self, isolated_service_registry):
+    def test_tool_with_complex_types(self, _isolated_service_registry):
         """Test tool with complex parameter types."""
 
         @tool(name="complex_tool")
@@ -107,7 +107,7 @@ class TestToolDecorator:
 class TestGlobalToolRegistry:
     """Test global tool registry functionality."""
 
-    def test_tool_auto_registration(self, isolated_service_registry):
+    def test_tool_auto_registration(self, _isolated_service_registry):
         """Test that tools are automatically registered."""
         # Fix: Use instance method instead of class method
         initial_count = len(global_tool_registry.list_all_tools())
@@ -124,7 +124,7 @@ class TestGlobalToolRegistry:
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
 
-    def test_tool_retrieval_from_registry(self, isolated_service_registry):
+    def test_tool_retrieval_from_registry(self, _isolated_service_registry):
         """Test retrieving tools from global registry."""
 
         @tool(name="retrievable_tool")
@@ -138,7 +138,7 @@ class TestGlobalToolRegistry:
         assert retrieved_tool is not None
         assert retrieved_tool.name == "retrievable_tool"
 
-    def test_tool_listing(self, isolated_service_registry):
+    def test_tool_listing(self, _isolated_service_registry):
         """Test listing all tools in registry."""
         # Create multiple tools
         tool_names = ["list_tool_1", "list_tool_2", "list_tool_3"]
@@ -156,7 +156,7 @@ class TestGlobalToolRegistry:
         for name in tool_names:
             assert name in existing_names
 
-    def test_registry_clear_functionality(self, isolated_service_registry):
+    def test_registry_clear_functionality(self, _isolated_service_registry):
         """Test registry clear functionality."""
 
         # Create a tool
@@ -177,7 +177,7 @@ class TestGlobalToolRegistry:
 class TestAgentToolRegistration:
     """Test tool registration with agents."""
 
-    def test_agent_tool_registration(self, full_test_environment, test_assertions):
+    def test_agent_tool_registration(self, _full_test_environment, test_assertions):
         """Test registering tools with an agent."""
 
         @tool(name="agent_test_tool")
@@ -195,7 +195,7 @@ class TestAgentToolRegistration:
         assert agent.tool_manager.has_tool_id(tool_instance.id)
         test_assertions.assert_service_registered("llm_service")
 
-    def test_agent_tool_listing(self, full_test_environment):
+    def test_agent_tool_listing(self, _full_test_environment):
         """Test listing tools registered with an agent."""
 
         @tool(name="listable_tool_1")
@@ -219,7 +219,7 @@ class TestAgentToolRegistration:
         assert "listable_tool_1" in agent_tools
         assert "listable_tool_2" in agent_tools
 
-    def test_agent_tool_execution(self, full_test_environment):
+    def test_agent_tool_execution(self, _full_test_environment):
         """Test executing tools through an agent."""
 
         @tool(name="executable_agent_tool")
@@ -242,7 +242,7 @@ class TestAgentToolRegistration:
         events = asyncio.run(test_agent_execution())
         assert len(events) > 0
 
-    def test_agent_tool_access_methods(self, full_test_environment):
+    def test_agent_tool_access_methods(self, _full_test_environment):
         """Test different ways to access agent tools."""
 
         @tool(name="accessible_tool")
@@ -265,7 +265,7 @@ class TestAgentToolRegistration:
 class TestToolCapabilityRegistration:
     """Test capability-based tool registration."""
 
-    def test_retrieval_capability_tool_registration(self, full_test_environment):
+    def test_retrieval_capability_tool_registration(self, _full_test_environment):
         """Test that retrieval capability registers appropriate tools."""
         # Ensure capability tools are imported and registered
         try:
@@ -295,11 +295,10 @@ class TestToolCapabilityRegistration:
         )
 
 
-
 class TestToolIntegration:
     """Test tool integration and advanced scenarios."""
 
-    def test_tool_with_agent_integration(self, full_test_environment):
+    def test_tool_with_agent_integration(self, _full_test_environment):
         """Test complete tool integration with agent."""
 
         @tool(name="integration_tool")
@@ -337,7 +336,7 @@ class TestToolIntegration:
         assert len(double_events) > 0
         assert len(square_events) > 0
 
-    def test_tool_parameter_validation(self, full_test_environment):
+    def test_tool_parameter_validation(self, _full_test_environment):
         """Test tool parameter validation."""
 
         @tool(name="validated_tool")

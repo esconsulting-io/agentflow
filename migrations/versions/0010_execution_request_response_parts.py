@@ -16,10 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute(
-        "DELETE FROM conversation_parts "
-        "WHERE part_type IN ('tool', 'sub_agent')"
-    )
+    op.execute("DELETE FROM conversation_parts WHERE part_type IN ('tool', 'sub_agent')")
 
     op.drop_constraint("check_part_type", "conversation_parts", type_="check")
     op.create_check_constraint(

@@ -15,7 +15,7 @@ import sys
 from datetime import datetime, timezone
 
 # Add parent directory to path for imports
-sys.path.insert(0, '/Users/justinswansburg/Syncly/Agents/agentflow')
+sys.path.insert(0, "/Users/justinswansburg/Syncly/Agents/agentflow")
 
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
@@ -24,12 +24,12 @@ from framework.services.conversation_service import ConversationService
 async def validate_conversation(conversation_id: str):
     """Validate a conversation's data integrity."""
 
-    print(f"\n{'='*80}")
+    print(f"\n{'=' * 80}")
     print("CONVERSATION VALIDATION REPORT")
-    print(f"{'='*80}")
+    print(f"{'=' * 80}")
     print(f"Conversation ID: {conversation_id}")
     print(f"Timestamp: {datetime.now(timezone.utc).isoformat()}")
-    print(f"{'='*80}\n")
+    print(f"{'=' * 80}\n")
 
     # Get conversation
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -47,7 +47,7 @@ async def validate_conversation(conversation_id: str):
     parts = await ConversationService.get_conversation_parts(conversation_id, limit=10000)
 
     print(f"\n🧩 CONVERSATION PARTS ({len(parts)} total)")
-    print(f"{'-'*80}")
+    print(f"{'-' * 80}")
 
     if not parts:
         print("⚠️  WARNING: No conversation parts found in conversation")
@@ -67,7 +67,9 @@ async def validate_conversation(conversation_id: str):
     call_ids = {p.call_id for p in parts if p.call_id}
     for p in parts:
         if p.parent_call_id and p.parent_call_id not in call_ids:
-            issues.append(f"Part {p.part_id}: parent_call_id {p.parent_call_id} has no matching call_id in conversation")
+            issues.append(
+                f"Part {p.part_id}: parent_call_id {p.parent_call_id} has no matching call_id in conversation"
+            )
 
     # Summarize by type
     type_counts: dict[str, int] = {}
@@ -91,7 +93,7 @@ async def validate_conversation(conversation_id: str):
     metrics = await db.get_conversation_metrics(conversation_id)
 
     print(f"\n📊 EXECUTION METRICS ({len(metrics)} records)")
-    print(f"{'-'*80}")
+    print(f"{'-' * 80}")
 
     total_tokens = 0
     total_cost = 0.0
@@ -111,9 +113,9 @@ async def validate_conversation(conversation_id: str):
         print("⚠️  WARNING: No execution metrics found")
 
     # Summary
-    print(f"\n{'='*80}")
+    print(f"\n{'=' * 80}")
     print("VALIDATION SUMMARY")
-    print(f"{'='*80}")
+    print(f"{'=' * 80}")
 
     if issues:
         print(f"\n❌ FOUND {len(issues)} ISSUE(S):")
@@ -160,4 +162,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

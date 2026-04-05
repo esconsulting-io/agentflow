@@ -21,7 +21,7 @@ class EchoSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="Echo", description="Echo message")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         yield Event.delta(
             call_id=context.call_id,
             content=f"echo:{input}",
@@ -41,8 +41,8 @@ class CapturingMemoryManager:
         *,
         conversation_id=None,
         seq_map=None,
-        persist_checkpoint=True,
-        force_refresh_summary=False,
+        _persist_checkpoint=True,
+        _force_refresh_summary=False,
     ):
         self.calls.append(
             {

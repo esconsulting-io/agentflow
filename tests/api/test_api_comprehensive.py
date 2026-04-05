@@ -255,7 +255,7 @@ class ComprehensiveAPITests:
     def validate_search_result_accuracy(
         self,
         results: list[dict],
-        query: str,
+        _query: str,
         relevant_keywords: list[str],
         irrelevant_keywords: list[str] = None,
     ) -> dict[str, Any]:

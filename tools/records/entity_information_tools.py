@@ -298,7 +298,6 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     if isinstance(account_resp, BaseException):
         raise account_resp
 
-
     account = extract_graphql_payload(account_resp, "synclyAccount", tool_name=tool_name)
     if account is None:
         raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)

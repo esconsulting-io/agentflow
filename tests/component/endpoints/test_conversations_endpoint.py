@@ -318,7 +318,9 @@ def test_timeline_includes_tool_execution_events_in_correct_order():
 
     conv = _make_conversation(conversation_id="conv_tools")
     user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Find accounts")
-    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=3, content="Here are the results", call_id="call_agent")
+    agent_part = _make_part(
+        part_id="p_agent", part_type="agent", seq=3, content="Here are the results", call_id="call_agent"
+    )
     tool_req = _make_part(
         part_id="p_tool_req",
         part_type="tool_request",

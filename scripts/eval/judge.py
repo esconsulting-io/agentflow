@@ -55,9 +55,6 @@ def _compute_tool_f1(reference: list[str], actual: list[str]) -> float:
     return 2 * (precision * recall) / (precision + recall)
 
 
-
-
-
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     lookup: dict[str, dict] = {}
     for ds in datasets:

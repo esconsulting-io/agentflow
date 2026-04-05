@@ -13,7 +13,7 @@ def test_flashrank_reranker_fallback(monkeypatch):
     created = {}
 
     class FakeRanker:
-        def __init__(self, model_name: str, max_length: int = 512, cache_dir: str = None):
+        def __init__(self, model_name: str, _max_length: int = 512, _cache_dir: str = None):
             # Simulate 404 for unsupported sentence-transformers id
             if model_name.startswith("sentence-transformers/"):
                 raise RuntimeError("404 Client Error: Not Found for url: flashrank/.../sentence-transformers.zip")

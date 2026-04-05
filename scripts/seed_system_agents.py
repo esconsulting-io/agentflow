@@ -272,22 +272,21 @@ async def _sync_agent_relationships(
         deleted = 0
         created = 0
 
-        if rebuild:
+        if rebuild and not dry_run:
             # Delete existing system sub-agent relationships for MainAgent, then reinsert desired.
-            if not dry_run:
-                result = await session.execute(
-                    text(
-                        """
-                        DELETE FROM agent_subagents asub
-                        USING agents a
-                        WHERE asub.parent_id = :parent_id
-                          AND asub.child_id = a.agent_id
-                          AND a.implementation_type = 'system'
-                        """
-                    ),
-                    {"parent_id": parent_id},
-                )
-                deleted = result.rowcount or 0
+            result = await session.execute(
+                text(
+                    """
+                    DELETE FROM agent_subagents asub
+                    USING agents a
+                    WHERE asub.parent_id = :parent_id
+                      AND asub.child_id = a.agent_id
+                      AND a.implementation_type = 'system'
+                    """
+                ),
+                {"parent_id": parent_id},
+            )
+            deleted = result.rowcount or 0
 
         for child_id in desired_child_ids:
             if dry_run:
@@ -327,8 +326,6 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
         llm_config["presence_penalty"] = config["presence_penalty"]
 
     return llm_config
-
-
 
 
 async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
@@ -371,9 +368,7 @@ async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
         sub_agent_counts = {str(row.parent_id): row.count for row in sub_agent_count_rows}
 
         # Get all system agents
-        agents_result = await session.execute(
-            text("SELECT agent_id FROM agents WHERE implementation_type = 'system'")
-        )
+        agents_result = await session.execute(text("SELECT agent_id FROM agents WHERE implementation_type = 'system'"))
         agent_ids = [str(row.agent_id) for row in agents_result]
 
         # Update each agent's counts
@@ -382,7 +377,9 @@ async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
             sub_agent_count = sub_agent_counts.get(agent_id, 0)
 
             if dry_run:
-                logger.debug(f"[dry-run] Would set counts for {agent_id}: tools={tool_count}, sub_agents={sub_agent_count}")
+                logger.debug(
+                    f"[dry-run] Would set counts for {agent_id}: tools={tool_count}, sub_agents={sub_agent_count}"
+                )
                 continue
 
             await session.execute(
@@ -391,7 +388,7 @@ async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
                     SET tool_count = :tool_count, sub_agent_count = :sub_agent_count
                     WHERE agent_id = :agent_id
                 """),
-                {"tool_count": tool_count, "sub_agent_count": sub_agent_count, "agent_id": agent_id}
+                {"tool_count": tool_count, "sub_agent_count": sub_agent_count, "agent_id": agent_id},
             )
             updated += 1
 
@@ -513,7 +510,9 @@ async def _seed_system_knowledge_bases(
 
     total = kbs_created + kbs_updated
     if total:
-        logger.info(f"✓ KBs seeded: {kbs_created} created, {kbs_updated} updated, {assignments_created} agent_kbs assignments")
+        logger.info(
+            f"✓ KBs seeded: {kbs_created} created, {kbs_updated} updated, {assignments_created} agent_kbs assignments"
+        )
 
     return {
         "kbs_created": kbs_created,
@@ -567,9 +566,7 @@ async def seed_agents(
             # Safety: never overwrite user-created agents via name collision.
             existing_by_name = await db.get_agent_by_name(agent_name)
             if existing_by_name and getattr(existing_by_name, "implementation_type", "user") != "system":
-                logger.warning(
-                    f"Skipping '{agent_name}': existing agent with same name is not a system agent."
-                )
+                logger.warning(f"Skipping '{agent_name}': existing agent with same name is not a system agent.")
                 continue
 
             # Check if agent exists (prefer ID when known, else by name)
@@ -582,9 +579,8 @@ async def seed_agents(
             # Upsert to database
             if dry_run:
                 logger.info(f"[dry-run] Would upsert agent: {agent_name}")
-                result = None
             else:
-                result = await db.upsert_agent(agent_data)
+                await db.upsert_agent(agent_data)
 
             if existing:
                 results["updated"] += 1
@@ -601,15 +597,12 @@ async def seed_agents(
     if sync_relationships:
         try:
             from framework.agents.sub_agent import SubAgent
+
             child_names = [
                 build_agent_data(cls, cfg)["name"]
                 for _, cls, cfg in discovered
                 if issubclass(cls, SubAgent)
-                and "MainAgent" in (
-                    getattr(cls, "_sub_agent_registration", {}).get(
-                        "target_master_agent_names", []
-                    )
-                )
+                and "MainAgent" in (getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", []))
             ]
             rel_stats = await _sync_agent_relationships(
                 db=db,
@@ -671,11 +664,10 @@ async def main():
     """Entry point for the script."""
     # Load environment variables
     from dotenv import load_dotenv
+
     load_dotenv()
 
-    parser = argparse.ArgumentParser(
-        description="Seed/sync system agents from code (@sub_agent configs)."
-    )
+    parser = argparse.ArgumentParser(description="Seed/sync system agents from code (@sub_agent configs).")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -722,4 +714,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

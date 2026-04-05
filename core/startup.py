@@ -226,7 +226,9 @@ class Application:
             if ctx_discovery.loaded_count:
                 logger.info(f"Loaded {ctx_discovery.loaded_count} context modules")
             if ctx_discovery.failed_count:
-                logger.warning(f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}")
+                logger.warning(
+                    f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
+                )
 
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")
@@ -313,9 +315,8 @@ class Application:
                 AGENT_NAME_ALIASES.get(config.get("name") or cls.__name__, config.get("name") or cls.__name__)
                 for _, cls, config in discovered
                 if issubclass(cls, SubAgentBase)
-                and MAIN_AGENT_NAME in (
-                    getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", [])
-                )
+                and MAIN_AGENT_NAME
+                in (getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", []))
             ]
             if child_names:
                 await _sync_agent_relationships(
@@ -348,7 +349,9 @@ class Application:
         """Log startup summary information."""
         if self.main_agent:
             tool_count = len(self.main_agent.get_tools())
-            logger.debug(f"Startup complete: {self.main_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}")
+            logger.debug(
+                f"Startup complete: {self.main_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}"
+            )
         else:
             logger.debug(f"Startup complete (no pre-warmed tenant): {type(self.llm_service).__name__}")
 

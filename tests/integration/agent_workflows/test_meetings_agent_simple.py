@@ -158,7 +158,7 @@ class TestMeetingsAgentSimple:
 
     # Test 4: Master Agent Integration
     @pytest.mark.asyncio
-    async def test_master_agent_integration(self, master_agent, meetings_agent):
+    async def test_master_agent_integration(self, master_agent, _meetings_agent):
         """Test MeetingsAgent integration with master agent."""
 
         # Verify sub-agent registration
@@ -209,7 +209,7 @@ class TestMeetingsAgentSimple:
         """Test error handling scenarios."""
 
         # Test calling non-existent tool
-        with pytest.raises(Exception):
+        with pytest.raises((ValueError, RuntimeError)):
             events = []
             async for event in meetings_agent.call_tool("non_existent_tool", {}, execution_context):
                 events.append(event)

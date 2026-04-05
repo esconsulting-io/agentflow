@@ -75,16 +75,12 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not tasks:
         return []
 
-    results = await asyncio.gather(
-        *(t[1] for t in tasks), return_exceptions=True
-    )
+    results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
 
     entities: list[dict[str, Any]] = []
-    for (system, _), result in zip(tasks, results):
+    for (system, _), result in zip(tasks, results, strict=False):
         if isinstance(result, Exception):
-            logger.warning(
-                "%s entity resolver failed (non-fatal): %s", system, result
-            )
+            logger.warning("%s entity resolver failed (non-fatal): %s", system, result)
         elif isinstance(result, list):
             entities.extend(result)
 

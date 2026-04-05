@@ -3,6 +3,7 @@ Test script for LLM endpoints.
 
 Tests all completion, batch, and file endpoints with sample data.
 """
+
 import json
 from pathlib import Path
 
@@ -14,9 +15,9 @@ from framework.utils.file_parsers import parse_upload_file
 
 def test_file_parsers():
     """Test file parsing utilities."""
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print("Testing File Parsers")
-    print("="*60)
+    print("=" * 60)
 
     # Test JSONL
     print("\n1. Testing JSONL parsing...")
@@ -54,17 +55,13 @@ def test_file_parsers():
 
 def test_request_models():
     """Test request/response models."""
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print("Testing Request/Response Models")
-    print("="*60)
+    print("=" * 60)
 
     # Test OperationJobResponse
     print("\n1. Testing OperationJobResponse...")
-    job_response = OperationJobResponse(
-        job_id="test-job-123",
-        status="queued",
-        total_items=100
-    )
+    job_response = OperationJobResponse(job_id="test-job-123", status="queued", total_items=100)
     print(f"✅ Created job response: {job_response.model_dump_json()}")
 
     # Test JobStatusResponse
@@ -78,7 +75,7 @@ def test_request_models():
         started_at="2025-11-24T20:00:01Z",
         completed_at=None,
         error=None,
-        metadata={"operation": "label"}
+        metadata={"operation": "label"},
     )
     print("✅ Created status response")
     print(f"   Status: {status_response.status}")
@@ -93,8 +90,8 @@ def test_request_models():
         limit=1000,
         results=[
             {"index": 0, "success": True, "result": {"category": "Support"}, "error": None},
-            {"index": 1, "success": True, "result": {"category": "Sales"}, "error": None}
-        ]
+            {"index": 1, "success": True, "result": {"category": "Sales"}, "error": None},
+        ],
     )
     print("✅ Created results response")
     print(f"   Results count: {len(results_response.results)}")
@@ -102,66 +99,56 @@ def test_request_models():
 
 def test_sample_requests():
     """Show sample request payloads."""
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print("Sample Request Payloads")
-    print("="*60)
+    print("=" * 60)
 
     print("\n1. Chat Request:")
     chat_request = {
         "prompt": "What is the capital of France?",
         "model": "openai/gpt-4o-mini",
         "temperature": 0.7,
-        "stream": False
+        "stream": False,
     }
     print(json.dumps(chat_request, indent=2))
 
     print("\n2. Sync Batch Request:")
     batch_request = {
-        "items": [
-            {"id": "1", "content": "Great product!"},
-            {"id": "2", "content": "Terrible service."}
-        ],
+        "items": [{"id": "1", "content": "Great product!"}, {"id": "2", "content": "Terrible service."}],
         "operation": "sentiment",
         "system_prompt": "Analyze sentiment",
         "user_prompt_template": "{content}\n\nSentiment?",
-        "response_format": {"type": "json_object"}
+        "response_format": {"type": "json_object"},
     }
     print(json.dumps(batch_request, indent=2))
 
     print("\n3. Label Request:")
-    label_request = {
-        "items": [
-            {"id": "1", "content": "I need help with my account"}
-        ],
-        "template": "email_category"
-    }
+    label_request = {"items": [{"id": "1", "content": "I need help with my account"}], "template": "email_category"}
     print(json.dumps(label_request, indent=2))
 
     print("\n4. Extract Request:")
     extract_request = {
-        "items": [
-            {"id": "1", "content": "Meeting with Acme Corp on Jan 15. Discussed $50k contract."}
-        ],
+        "items": [{"id": "1", "content": "Meeting with Acme Corp on Jan 15. Discussed $50k contract."}],
         "extraction_instructions": "Extract: company, date, amount",
-        "response_format": {"type": "json_object"}
+        "response_format": {"type": "json_object"},
     }
     print(json.dumps(extract_request, indent=2))
 
 
 def main():
     """Run all tests."""
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print("LLM API Testing Suite")
-    print("="*60)
+    print("=" * 60)
 
     try:
         test_file_parsers()
         test_request_models()
         test_sample_requests()
 
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("✅ All validation tests passed!")
-        print("="*60)
+        print("=" * 60)
         print("\nTo test live endpoints:")
         print("1. Start the server: uvicorn main:app --reload")
         print("2. Get an Auth0 token")
@@ -175,4 +162,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

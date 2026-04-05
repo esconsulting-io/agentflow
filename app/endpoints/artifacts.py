@@ -62,8 +62,12 @@ async def _write_action_context_if_transitioned(
             except Exception as e:
                 logger.warning(
                     "Failed to write action context for %s:%s action=%s: %s",
-                    artifact.artifact_type, artifact.artifact_id, action_name, e,
+                    artifact.artifact_type,
+                    artifact.artifact_id,
+                    action_name,
+                    e,
                 )
+
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
@@ -699,7 +703,8 @@ async def create_task_from_artifact(
                     "creating": False,
                 }
                 created_state, previous_state = await ArtifactService.update_artifact_state_with_previous(
-                    artifact_id, new_task_state,
+                    artifact_id,
+                    new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -1116,7 +1121,8 @@ async def schedule_meeting_from_artifact(
                 "meeting_link": meeting_link,
             }
             updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-                artifact_id, new_meeting_state,
+                artifact_id,
+                new_meeting_state,
             )
             if updated_artifact is None:
                 raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")

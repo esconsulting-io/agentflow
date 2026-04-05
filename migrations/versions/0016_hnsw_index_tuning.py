@@ -28,16 +28,19 @@ def upgrade() -> None:
     # Rebuild primary embedding index with tuned params
     op.execute(sa.text("DROP INDEX IF EXISTS idx_kb_documents_embedding_hnsw;"))
     op.execute(sa.text("DROP INDEX IF EXISTS idx_kb_documents_emb_hnsw;"))
-    op.execute(sa.text("""
+    op.execute(
+        sa.text("""
         CREATE INDEX idx_kb_documents_emb_hnsw
         ON kb_documents
         USING hnsw (embedding vector_cosine_ops)
         WITH (m = 24, ef_construction = 200);
-    """))
+    """)
+    )
 
     # Drop stale IVFFlat indexes on additional vector field columns.
     # Runtime now creates HNSW indexes (idx_*_hnsw) for these fields.
-    op.execute(sa.text("""
+    op.execute(
+        sa.text("""
         DO $$
         DECLARE idx_name text;
         BEGIN
@@ -49,14 +52,17 @@ def upgrade() -> None:
                 EXECUTE 'DROP INDEX IF EXISTS ' || idx_name;
             END LOOP;
         END $$;
-    """))
+    """)
+    )
 
 
 def downgrade() -> None:
     op.execute(sa.text("DROP INDEX IF EXISTS idx_kb_documents_emb_hnsw;"))
-    op.execute(sa.text("""
+    op.execute(
+        sa.text("""
         CREATE INDEX idx_kb_documents_emb_hnsw
         ON kb_documents
         USING hnsw (embedding vector_cosine_ops)
         WITH (m = 16, ef_construction = 64);
-    """))
+    """)
+    )

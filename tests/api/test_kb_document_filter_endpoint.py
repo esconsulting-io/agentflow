@@ -4,6 +4,7 @@ API Test for KB Document Filtering Endpoint
 Tests the HTTP endpoint as a real client would use it.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -210,14 +211,10 @@ class TestKBDocumentFilterEndpoint:
             print("   All filter types work via HTTP API")
 
         finally:
-            try:
+            with contextlib.suppress(BaseException):
                 KnowledgeBase.clear()
-            except:
-                pass
-            try:
+            with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
-            except:
-                pass
 
     def test_filter_endpoint_error_handling(self, client):
         """Test error handling for invalid KB ID."""

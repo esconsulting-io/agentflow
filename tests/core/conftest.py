@@ -9,11 +9,11 @@ class _Doc:
     def __init__(self, pages=1):
         self.page_count = pages
 
-    def load_page(self, idx):
+    def load_page(self, _idx):
         class _Page:
-            def get_pixmap(self, matrix=None):
+            def get_pixmap(self, _matrix=None):
                 class _PM:
-                    def tobytes(self, fmt="png"):
+                    def tobytes(self, _fmt="png"):
                         return b"img"
 
                 return _PM()
@@ -28,8 +28,8 @@ class _Doc:
 
 
 _fitz_mod = _types_mod.ModuleType("fitz")
-_fitz_mod.open = lambda *args, **kwargs: _Doc(1)
-_fitz_mod.Matrix = lambda *args, **kwargs: None
+_fitz_mod.open = lambda *_args, **_kwargs: _Doc(1)
+_fitz_mod.Matrix = lambda *_args, **_kwargs: None
 sys.modules["fitz"] = _fitz_mod  # PyMuPDF stub
 # Only stub aiohttp when import fails
 try:

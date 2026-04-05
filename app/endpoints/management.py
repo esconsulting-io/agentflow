@@ -790,9 +790,7 @@ async def unregister_tool(
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
             global_tool_registry.invalidate_tenant_state()
-            return MessageResponse(
-                message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"
-            )
+            return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'")
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:

@@ -345,10 +345,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             md = self._parse_row_metadata(r)
             # Parse chunk_index from canonical id suffix if not in metadata
             if "chunk_index" not in md:
-                try:
+                with contextlib.suppress(ValueError, IndexError):
                     md["chunk_index"] = int(r["id"].rsplit(":" if ":" in r["id"] else "_", 1)[1])
-                except (ValueError, IndexError):
-                    pass
             docs.append(Document(id=r["id"], content=r["content"], metadata=md))
         return docs
 

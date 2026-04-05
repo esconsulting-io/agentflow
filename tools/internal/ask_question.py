@@ -71,9 +71,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",
     icon="document_text",
-    description=(
-        "Ask the user one or more structured multiple-choice questions and wait for a response."
-    ),
+    description=("Ask the user one or more structured multiple-choice questions and wait for a response."),
     show_prompt_to_user=True,
 )
 async def ask_question(

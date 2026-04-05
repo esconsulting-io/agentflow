@@ -331,7 +331,7 @@ class CancellationAPITests:
 
                 return ExecutionType.TOOL
 
-            async def _do(self, input, context):
+            async def _do(self, _input, context):
                 # Simulate a long-running operation with many events
                 for i in range(20):  # More events to ensure we can catch it
                     yield Event.delta(call_id=context.call_id, content=f"Processing step {i}...")
@@ -397,10 +397,10 @@ class CancellationAPITests:
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
                     raise AssertionError()  # Test failed
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 print("   ❌ Task did not complete in time")
                 task.cancel()
-                raise AssertionError()  # Test failed
+                raise AssertionError() from exc  # Test failed
 
         try:
             print_test("Testing direct cancellation flow")
@@ -427,7 +427,7 @@ class CancellationAPITests:
 
         except Exception as e:
             print(f"❌ Test execution failed: {e}")
-            raise AssertionError()  # Test failed
+            raise AssertionError() from e  # Test failed
 
     @measure_time
     def test_cancel_all_functionality(self) -> bool:

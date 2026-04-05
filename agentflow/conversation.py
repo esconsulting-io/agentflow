@@ -176,10 +176,7 @@ class Conversation:
         response = await client.get(f"/conversations/{conversation_id}/full")
 
         info = ConversationInfo.from_api_response(response)
-        messages = [
-            Message.from_api_response(m)
-            for m in response.get("messages", [])
-        ]
+        messages = [Message.from_api_response(m) for m in response.get("messages", [])]
 
         return cls(info=info, messages=messages, client=client)
 
@@ -215,10 +212,7 @@ class Conversation:
         response = await self._client.get(f"/conversations/{self.id}/full")
 
         self.info = ConversationInfo.from_api_response(response)
-        self.messages = [
-            Message.from_api_response(m)
-            for m in response.get("messages", [])
-        ]
+        self.messages = [Message.from_api_response(m) for m in response.get("messages", [])]
 
         return self
 
@@ -232,10 +226,7 @@ class Conversation:
         Returns:
             Updated Conversation (self)
         """
-        await self._client.put(
-            f"/conversations/{self.id}/title",
-            {"title": title}
-        )
+        await self._client.put(f"/conversations/{self.id}/title", {"title": title})
         self.info.title = title
         return self
 
@@ -246,9 +237,7 @@ class Conversation:
         Returns:
             Generated title
         """
-        response = await self._client.post(
-            f"/agent/{self.agent_id}/conversations/{self.id}/title/generate"
-        )
+        response = await self._client.post(f"/agent/{self.agent_id}/conversations/{self.id}/title/generate")
         title = response.get("title", "")
         self.info.title = title
         return title
@@ -259,4 +248,3 @@ class Conversation:
     def __str__(self) -> str:
         title = self.title or "Untitled"
         return f"Conversation: {title} ({self.message_count} messages)"
-

@@ -206,10 +206,12 @@ async def account_summary(
         ) from e
 
     try:
-        payload = json.dumps({
-            "summary": parsed["summary"],
-            "recommendations": parsed["recommendations"],
-        })
+        payload = json.dumps(
+            {
+                "summary": parsed["summary"],
+                "recommendations": parsed["recommendations"],
+            }
+        )
         await write_account_field(account_id, "account_summary", payload, tool_name="account_summary")
         await write_account_field(
             account_id,

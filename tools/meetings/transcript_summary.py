@@ -73,9 +73,7 @@ def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
                 speaker = speaker or "Unknown"
                 words = entry.get("words")
                 if isinstance(words, list):
-                    text = " ".join(
-                        w.get("text", "") for w in words if isinstance(w, dict)
-                    ).strip()
+                    text = " ".join(w.get("text", "") for w in words if isinstance(w, dict)).strip()
                 else:
                     text = str(entry.get("text", "")).strip()
                 if text:

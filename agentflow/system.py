@@ -134,4 +134,3 @@ class System:
         client = client or Client.get_instance()
         response = await client.get("/")
         return response.get("version", "unknown")
-

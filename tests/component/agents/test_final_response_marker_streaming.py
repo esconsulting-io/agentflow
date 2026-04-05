@@ -25,7 +25,7 @@ class _MarkerOnlyAgent(Agent):
         )
         self._turn = 0
 
-    async def chat(self, messages, context, **kwargs):
+    async def chat(self, _messages, context, **_kwargs):
         self._turn += 1
         if self._turn == 1:
             yield Event.delta(
@@ -74,7 +74,7 @@ def _reset_services():
     ServiceRegistry.clear()
 
 
-async def _fake_tool_execute(self, tool_calls, context, **kwargs):
+async def _fake_tool_execute(_self, tool_calls, context, **_kwargs):
     tool_call = tool_calls[0]
     tool_call_id = tool_call["id"]
     tool_name = tool_call["function"]["name"]
@@ -169,10 +169,12 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
     persisted_contents = [call.kwargs.get("content") for call in record_text_segment.await_args_list]
     # Pre-tool text recording is fire-and-forget (asyncio.create_task), so ordering
     # relative to the final segment is not guaranteed. Verify both are persisted.
-    assert sorted(persisted_contents) == sorted([
-        "I can pull any section you want.",
-        "Here is what is in the guide at a high level.",
-    ])
+    assert sorted(persisted_contents) == sorted(
+        [
+            "I can pull any section you want.",
+            "Here is what is in the guide at a high level.",
+        ]
+    )
 
     persisted_parent_ids = [call.kwargs.get("parent_call_id") for call in record_text_segment.await_args_list]
     assert persisted_parent_ids == [None, None]

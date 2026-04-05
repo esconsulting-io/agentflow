@@ -148,15 +148,17 @@ def get_registered_tools() -> list[dict[str, Any]]:
 
         config = _ensure_jsonable(config)
 
-        tool_data.append({
-            "name": tool.name,
-            "description": tool.description or f"Tool: {tool.name}",
-            # Resolve agent_id per-tenant at seed time. Keep names here.
-            "target_agent_names": target_agent_names,
-            "configuration": config,
-            "is_system_tool": True,
-            "tool_type": _infer_tool_type(tool),
-        })
+        tool_data.append(
+            {
+                "name": tool.name,
+                "description": tool.description or f"Tool: {tool.name}",
+                # Resolve agent_id per-tenant at seed time. Keep names here.
+                "target_agent_names": target_agent_names,
+                "configuration": config,
+                "is_system_tool": True,
+                "tool_type": _infer_tool_type(tool),
+            }
+        )
 
     return tool_data
 
@@ -275,8 +277,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
 
     if prune_missing and failed_imports > 0:
         raise RuntimeError(
-            "Refusing to prune tools because one or more tool modules failed to import. "
-            "Fix import errors and rerun."
+            "Refusing to prune tools because one or more tool modules failed to import. Fix import errors and rerun."
         )
 
     # Get all registered tools
@@ -318,13 +319,12 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             existing = await db.get_tool_by_name(tool_data["name"])
             if existing and not existing.get("is_system_tool", False):
                 logger.warning(
-                    f"Skipping system tool '{tool_data['name']}': "
-                    f"existing tool with same name is not a system tool."
+                    f"Skipping system tool '{tool_data['name']}': existing tool with same name is not a system tool."
                 )
                 continue
 
             # Upsert tool to database (no agent_id needed)
-            result = await db.upsert_tool(tool_data)
+            await db.upsert_tool(tool_data)
 
             if existing:
                 results["tools_updated"] += 1
@@ -377,6 +377,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
 async def main():
     """Entry point for the script."""
     from dotenv import load_dotenv
+
     load_dotenv()
 
     parser = argparse.ArgumentParser(description="Seed system tools from code.")

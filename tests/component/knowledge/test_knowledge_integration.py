@@ -328,7 +328,7 @@ class TestEdgeCasesAndRobustness(IntegrationTestBase):
                     self.assert_basic_chunk_metadata(chunk)
 
     @pytest.mark.asyncio
-    async def test_malformed_content_robustness(self, test_data, tmp_path):
+    async def test_malformed_content_robustness(self, _test_data, tmp_path):
         """Test pipeline robustness with malformed content."""
         malformed_cases = {
             "incomplete_markdown": "# Header\n\n## Unfinished header",

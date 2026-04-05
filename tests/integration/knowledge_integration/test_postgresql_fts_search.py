@@ -250,7 +250,7 @@ class TestPostgreSQLFTSSearch:
 
         # If results exist, they should respect the filter
         for doc in results:
-            source_file = doc.metadata.get("source_file")
+            doc.metadata.get("source_file")
             # Filter may not match any documents, so we just verify structure
             assert isinstance(doc.metadata, dict), "Metadata should be a dict"
 

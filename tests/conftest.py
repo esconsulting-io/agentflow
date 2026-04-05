@@ -35,6 +35,7 @@ try:
 except Exception:
     pass
 
+import contextlib
 import importlib.machinery
 import os
 import sys
@@ -53,11 +54,11 @@ class _Doc:
     def __init__(self, pages=1):
         self.page_count = pages
 
-    def load_page(self, idx):
+    def load_page(self, _idx):
         class _Page:
-            def get_pixmap(self, matrix=None):
+            def get_pixmap(self, _matrix=None):
                 class _PM:
-                    def tobytes(self, fmt="png"):
+                    def tobytes(self, _fmt="png"):
                         return b"img"
 
                 return _PM()
@@ -72,8 +73,8 @@ class _Doc:
 
 
 _fitz_mod = _types_mod.ModuleType("fitz")
-_fitz_mod.open = lambda *args, **kwargs: _Doc(1)
-_fitz_mod.Matrix = lambda *args, **kwargs: None
+_fitz_mod.open = lambda *_args, **_kwargs: _Doc(1)
+_fitz_mod.Matrix = lambda *_args, **_kwargs: None
 sys.modules["fitz"] = _fitz_mod  # PyMuPDF stub
 # Only stub aiohttp when import fails, and ensure a proper module-like object
 try:
@@ -429,7 +430,7 @@ def pytest_runtest_setup(item):
         print(f"\n🧪 Starting test: {item.name}")
 
 
-def pytest_runtest_teardown(item, nextitem):
+def pytest_runtest_teardown(_item, _nextitem):
     """Teardown for each test run."""
     # Ensure complete cleanup between tests
     if TestServiceFactory is not None:
@@ -437,13 +438,13 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 # Test session management
-def pytest_sessionstart(session):
+def pytest_sessionstart(_session):
     """Called after the Session object has been created."""
     print("\n🚀 Starting AgentFlow Test Suite")
     print("=" * 60)
 
 
-def pytest_sessionfinish(session, exitstatus):
+def pytest_sessionfinish(_session, exitstatus):
     """Called after whole test run finished."""
     print("\n" + "=" * 60)
     if exitstatus == 0:
@@ -560,10 +561,8 @@ A/B testing and experimentation help validate hypotheses and optimize product fe
     yield kbs
 
     # Cleanup - remove from global registry
-    try:
+    with contextlib.suppress(BaseException):
         KnowledgeBase.clear()  # Clear all registered KBs
-    except:
-        pass
 
     # Remove temp files
     try:
@@ -797,14 +796,12 @@ async def kb_search(sample_files):
     yield kb
 
     # Cleanup after test
-    try:
+    with contextlib.suppress(Exception):
         KnowledgeBase.clear()
-    except Exception:
-        pass  # Ignore cleanup errors
 
 
 # Custom test collection
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_modifyitems(_config, items):
     """Modify test collection to add markers automatically."""
     for item in items:
         # Auto-mark integration tests
@@ -825,7 +822,7 @@ except Exception:
         def __init__(self, *args, **kwargs):
             pass
 
-        async def request(self, *args, **kwargs):
+        async def request(self, *_args, **_kwargs):
             raise RuntimeError("aiohttp is not installed in test environment")
 
     aiohttp_stub = sys.modules.setdefault("aiohttp", _types_mod.ModuleType("aiohttp"))

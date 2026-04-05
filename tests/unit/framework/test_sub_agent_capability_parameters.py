@@ -77,5 +77,3 @@ class TestSubAgentCapabilityParameters:
         assert len(matching_tools) == 1
         assert matching_tools[0].approval_config is not None
         assert matching_tools[0].approval_config.enabled is True
-
-

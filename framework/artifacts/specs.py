@@ -85,44 +85,68 @@ def _summarize_draft_plan(content: dict[str, Any], _type: str) -> dict[str, Any]
 # ---------------------------------------------------------------------------
 
 artifact(
-    type="draft_email", label="Email", inline_title="Email draft",
-    icon="email", summarizer=_summarize_draft_email,
-    default_status="Draft", streaming_status="Composing",
+    type="draft_email",
+    label="Email",
+    inline_title="Email draft",
+    icon="email",
+    summarizer=_summarize_draft_email,
+    default_status="Draft",
+    streaming_status="Composing",
     actions={"sent": "sent_at"},
 )
 
 artifact(
-    type="draft_meeting_invite", label="Meeting Invitation", inline_title="Meeting draft",
-    icon="calendar", summarizer=_summarize_draft_meeting_invite,
-    default_status="Draft", streaming_status="Composing",
+    type="draft_meeting_invite",
+    label="Meeting Invitation",
+    inline_title="Meeting draft",
+    icon="calendar",
+    summarizer=_summarize_draft_meeting_invite,
+    default_status="Draft",
+    streaming_status="Composing",
     actions={"scheduled": "scheduled_at"},
 )
 
 artifact(
-    type="draft_slack_message", label="Slack Message", inline_title="Slack draft",
-    icon="chat", summarizer=_summarize_draft_slack_message,
-    default_status="Draft", streaming_status="Composing",
+    type="draft_slack_message",
+    label="Slack Message",
+    inline_title="Slack draft",
+    icon="chat",
+    summarizer=_summarize_draft_slack_message,
+    default_status="Draft",
+    streaming_status="Composing",
     actions={"sent": "sent_at", "scheduled": "scheduled_at"},
 )
 
 artifact(
-    type="draft_task", label="Task", inline_title="Task draft",
-    icon="checklist", summarizer=_summarize_draft_task,
-    default_status="Draft", streaming_status="Composing",
+    type="draft_task",
+    label="Task",
+    inline_title="Task draft",
+    icon="checklist",
+    summarizer=_summarize_draft_task,
+    default_status="Draft",
+    streaming_status="Composing",
     actions={"created": "created_at"},
 )
 
 artifact(
-    type="draft_scheduled_task", label="Scheduled Task", inline_title="Scheduled task draft",
-    icon="schedule", summarizer=_summarize_draft_scheduled_task,
-    default_status="Draft", streaming_status="Composing",
+    type="draft_scheduled_task",
+    label="Scheduled Task",
+    inline_title="Scheduled task draft",
+    icon="schedule",
+    summarizer=_summarize_draft_scheduled_task,
+    default_status="Draft",
+    streaming_status="Composing",
     actions={"scheduled": None, "deleted": None},
 )
 
 artifact(
-    type="draft_plan", label="Plan", inline_title="Plan",
-    icon="checklist", summarizer=_summarize_draft_plan,
-    default_status="Draft", streaming_status="Planning",
+    type="draft_plan",
+    label="Plan",
+    inline_title="Plan",
+    icon="checklist",
+    summarizer=_summarize_draft_plan,
+    default_status="Draft",
+    streaming_status="Planning",
 )
 
 # ---------------------------------------------------------------------------
@@ -130,15 +154,23 @@ artifact(
 # ---------------------------------------------------------------------------
 
 artifact(
-    type="slack_channel_history", label="Slack Channel History", inline_title="Slack channel history",
-    icon="chat", summarizer=_summarize_slack_messages,
-    default_status="Loaded", streaming_status="Loading",
+    type="slack_channel_history",
+    label="Slack Channel History",
+    inline_title="Slack channel history",
+    icon="chat",
+    summarizer=_summarize_slack_messages,
+    default_status="Loaded",
+    streaming_status="Loading",
 )
 
 artifact(
-    type="slack_thread_history", label="Slack Thread History", inline_title="Slack thread history",
-    icon="chat", summarizer=_summarize_slack_messages,
-    default_status="Loaded", streaming_status="Loading",
+    type="slack_thread_history",
+    label="Slack Thread History",
+    inline_title="Slack thread history",
+    icon="chat",
+    summarizer=_summarize_slack_messages,
+    default_status="Loaded",
+    streaming_status="Loading",
 )
 
 # ---------------------------------------------------------------------------
@@ -147,9 +179,13 @@ artifact(
 # ---------------------------------------------------------------------------
 
 artifact(
-    type="records_table", label="Records", inline_title="Records table",
-    icon="table", summarizer=_summarize_records,
-    default_status="Loaded", streaming_status="Loading",
+    type="records_table",
+    label="Records",
+    inline_title="Records table",
+    icon="table",
+    summarizer=_summarize_records,
+    default_status="Loaded",
+    streaming_status="Loading",
     supports_streaming=False,
 )
 
@@ -169,10 +205,14 @@ def _summarize_calendar(content: dict[str, Any], _type: str) -> dict[str, Any]:
 
 
 artifact(
-    type="calendar", label="Calendar", inline_title="Calendar",
-    icon="calendar_month", summarizer=_summarize_calendar,
+    type="calendar",
+    label="Calendar",
+    inline_title="Calendar",
+    icon="calendar_month",
+    summarizer=_summarize_calendar,
     display_mode="inline",
-    default_status="Loaded", streaming_status="Loading",
+    default_status="Loaded",
+    streaming_status="Loading",
     supports_streaming=False,
 )
 

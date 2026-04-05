@@ -171,9 +171,7 @@ async def main():
     )
     events = result.get("events", [])
     content = "".join(
-        e.get("content", "")
-        for e in events
-        if e.get("type") == "content" and isinstance(e.get("content"), str)
+        e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
     )
     print(f"Response: {content}")
 

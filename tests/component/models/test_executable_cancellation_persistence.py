@@ -12,7 +12,7 @@ class _CancellableAgent(Executable):
     def role(self):
         return ExecutionType.AGENT
 
-    async def _do(self, input, context, **kwargs):  # type: ignore[override]
+    async def _do(self, _input, context, **_kwargs):  # type: ignore[override]
         yield Event.delta(call_id=context.call_id, content="partial")
 
 

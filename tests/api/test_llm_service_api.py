@@ -404,8 +404,8 @@ class TestLLMServiceAPI:
         # Make the same request twice to test caching
         print("   🔄 Making requests to test caching behavior...")
 
-        first_response = requests.post(f"{BASE_URL}/api/llm/chat", json=cache_test_request, timeout=TIMEOUT)
-        second_response = requests.post(f"{BASE_URL}/api/llm/chat", json=cache_test_request, timeout=TIMEOUT)
+        requests.post(f"{BASE_URL}/api/llm/chat", json=cache_test_request, timeout=TIMEOUT)
+        requests.post(f"{BASE_URL}/api/llm/chat", json=cache_test_request, timeout=TIMEOUT)
 
         # Get cache statistics
         cache_response = requests.get(f"{BASE_URL}/api/llm/cache/stats", timeout=TIMEOUT)
@@ -490,10 +490,12 @@ class TestLLMTestSelfValidation:
                 ]
 
                 for pattern in useless_patterns:
-                    if pattern in source and "Should NOT contain" not in source:  # Allow in comments
-                        # Allow in this self-validation test
-                        if method_name != "test_no_useless_patterns_in_llm_tests":
-                            pytest.fail(f"Found useless pattern '{pattern}' in {method_name}")
+                    if (
+                        pattern in source
+                        and "Should NOT contain" not in source
+                        and method_name != "test_no_useless_patterns_in_llm_tests"
+                    ):
+                        pytest.fail(f"Found useless pattern '{pattern}' in {method_name}")
 
     def test_real_validation_present(self):
         """Ensure tests contain real business logic validation."""

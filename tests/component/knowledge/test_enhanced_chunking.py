@@ -277,7 +277,7 @@ class TestOverlapStrategies:
     - If overlap >= 1.0: Treat as absolute character/token count
     """
 
-    def test_percentage_overlap(self, sample_text):
+    def test_percentage_overlap(self, _sample_text):
         """Test percentage-based overlap (overlap < 1.0)."""
         config = ChunkingConfig(
             overlap=0.2,  # 20% overlap
@@ -287,7 +287,7 @@ class TestOverlapStrategies:
         overlap = chunker._calculate_overlap(500)
         assert overlap == 100  # 20% of 500
 
-    def test_fixed_overlap(self, sample_text):
+    def test_fixed_overlap(self, _sample_text):
         """Test fixed/absolute overlap (overlap >= 1.0)."""
         config = ChunkingConfig(overlap=150, chunk_size=500)  # 150 chars fixed
         chunker = RecursiveChunker(config)

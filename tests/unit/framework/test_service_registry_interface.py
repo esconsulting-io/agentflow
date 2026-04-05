@@ -37,7 +37,7 @@ class ServiceProtocol(Protocol):
 class TestServiceRegistryInterface:
     """Test ServiceRegistry interface compatibility with unified utilities."""
 
-    def test_register_and_get_basic(self, isolated_service_registry, test_assertions):
+    def test_register_and_get_basic(self, _isolated_service_registry, test_assertions):
         """Test basic register and get functionality."""
         service = MockService("test_service")
 
@@ -52,7 +52,7 @@ class TestServiceRegistryInterface:
         # Use unified assertions
         test_assertions.assert_service_registered("test_service")
 
-    def test_get_nonexistent_service_without_type(self, isolated_service_registry):
+    def test_get_nonexistent_service_without_type(self, _isolated_service_registry):
         """Test error handling for nonexistent service without type."""
         with pytest.raises(ValueError) as exc_info:
             ServiceRegistry.get("nonexistent_service")
@@ -62,7 +62,7 @@ class TestServiceRegistryInterface:
         assert "Available services: []" in error_msg
         assert "Did you forget to call initialize_app()?" in error_msg
 
-    def test_get_nonexistent_service_with_type(self, isolated_service_registry):
+    def test_get_nonexistent_service_with_type(self, _isolated_service_registry):
         """Test error handling for nonexistent service with type parameter."""
         with pytest.raises(ValueError) as exc_info:
             ServiceRegistry.get("nonexistent_service", ServiceProtocol)
@@ -71,7 +71,7 @@ class TestServiceRegistryInterface:
         assert "Service 'nonexistent_service' not found" in error_msg
         assert "Available services: []" in error_msg
 
-    def test_service_lifecycle_methods(self, isolated_service_registry, test_assertions):
+    def test_service_lifecycle_methods(self, _isolated_service_registry, test_assertions):
         """Test has(), all(), and clear() methods."""
         # Test empty state
         test_assertions.assert_service_not_registered("test_service")
@@ -99,4 +99,3 @@ class TestServiceRegistryInterface:
         test_assertions.assert_service_not_registered("service1")
         test_assertions.assert_service_not_registered("service2")
         assert ServiceRegistry.all() == {}
-

@@ -45,7 +45,7 @@ class _FakeDb:
             )
         ]
 
-    async def get_conversation_parts(self, conversation_id: str, limit=None):
+    async def get_conversation_parts(self, conversation_id: str, _limit=None):
         assert conversation_id == "conv_1"
         return [
             SimpleNamespace(

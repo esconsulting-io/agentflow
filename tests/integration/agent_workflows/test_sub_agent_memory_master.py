@@ -40,9 +40,9 @@ class FakeWordAgent(SubAgent):
         self,
         messages,
         context: ExecutionContext,
-        model_override=None,
-        temperature_override=None,
-        **kwargs,
+        _model_override=None,
+        _temperature_override=None,
+        **_kwargs,
     ):
         ask_count = 0
         for m in messages:

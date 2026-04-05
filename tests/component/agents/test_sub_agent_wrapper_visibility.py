@@ -22,7 +22,7 @@ class TextStreamingSubAgent(SubAgent):
     def __init__(self, name: str = "TextStreamer"):
         super().__init__(name=name, description="Streams text and ends")
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         # Inner sub-agent emits its own deltas and END; wrapper should suppress these
         yield Event.delta(
             call_id=context.call_id,

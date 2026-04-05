@@ -39,7 +39,6 @@ from framework.streaming.plan_payload import (
 logger = get_logger()
 
 
-
 _EXPIRED_CACHE_MSG = (
     "\n\n*The cached data ({cache_id}) is no longer available. "
     "Please re-run the original query to get fresh results.*\n\n"
@@ -69,6 +68,7 @@ def _get_tag_open_pattern() -> re.Pattern:
         buffered = _get_buffered_tags()
         _tag_open_pattern_cache = re.compile(r"<(" + "|".join(sorted(buffered)) + r")(?:\s+[^>]*)?>")
     return _tag_open_pattern_cache
+
 
 # Pattern to detect potential partial opening tags at end of buffer.
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
@@ -1008,7 +1008,10 @@ class ArtifactMiddleware:
                     self._compute_artifact_render_meta(artifact_type, content)
                 )
                 await self._write_artifact_context(
-                    artifact_type, artifact.artifact_id, content, artifact.state or {},
+                    artifact_type,
+                    artifact.artifact_id,
+                    content,
+                    artifact.state or {},
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
@@ -1081,7 +1084,10 @@ class ArtifactMiddleware:
                     self._compute_artifact_render_meta(self.tag_type, content)
                 )
                 await self._write_artifact_context(
-                    self.tag_type, artifact.artifact_id, content, artifact.state or {},
+                    self.tag_type,
+                    artifact.artifact_id,
+                    content,
+                    artifact.state or {},
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
@@ -1108,7 +1114,10 @@ class ArtifactMiddleware:
             self.tag_type, content
         )
         await self._write_artifact_context(
-            self.tag_type, artifact.artifact_id, content, artifact.state or {},
+            self.tag_type,
+            artifact.artifact_id,
+            content,
+            artifact.state or {},
             cache_id=cache_id,
         )
         return self._emit_artifact_marker_if_changed(

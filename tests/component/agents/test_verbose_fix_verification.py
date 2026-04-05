@@ -5,7 +5,6 @@ Covers: verbose=True shows nested START events, verbose=False hides them,
 and sub-agents inherit the verbose setting from their parent.
 """
 
-
 import pytest
 
 pytestmark = [

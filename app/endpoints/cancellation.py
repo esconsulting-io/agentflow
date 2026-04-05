@@ -151,7 +151,9 @@ async def cancel_background_task(
             except Exception as e:
                 logger.warning(f"Failed to update execution part status for {tool_call_id}: {e}")
 
-        logger.info("Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.auth0_user_id})
+        logger.info(
+            "Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.auth0_user_id}
+        )
         return {
             "success": True,
             "task_id": task_id,

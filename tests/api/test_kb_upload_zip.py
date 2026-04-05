@@ -20,7 +20,7 @@ BASE_URL = os.environ.get("TEST_BASE_URL", "http://localhost:8000")
 
 
 @pytest.mark.integration
-def test_create_kb_with_zip_archive(tmp_path):
+def test_create_kb_with_zip_archive(_tmp_path):
     # Prepare a small zip with a couple of text files
     zbytes = io.BytesIO()
     with zipfile.ZipFile(zbytes, "w", zipfile.ZIP_DEFLATED) as zf:

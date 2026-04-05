@@ -76,7 +76,9 @@ def _resolve_display_name(directory: dict[str, dict[str, Any]], user_id: str) ->
 
 
 async def _fetch_channel_context(
-    channel_id: str, name: str, directory: dict[str, dict[str, Any]],
+    channel_id: str,
+    name: str,
+    directory: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
     """Fetch recent history for a channel/DM and format as an entity payload."""
     try:
@@ -185,10 +187,7 @@ async def get_slack_entity_contexts(
     if not context_ids:
         return []
 
-    has_channels = any(
-        isinstance(e, dict) and e.get("type") != "user"
-        for e in context_ids
-    )
+    has_channels = any(isinstance(e, dict) and e.get("type") != "user" for e in context_ids)
     directory = await _fetch_user_directory() if has_channels else {}
 
     channel_tasks = []

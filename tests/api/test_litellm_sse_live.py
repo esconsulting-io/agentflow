@@ -17,7 +17,7 @@ pytestmark = [
 import requests
 
 
-def validate_llm_response_accuracy(response_text: str, expected_prompt: str, model_name: str) -> dict[str, Any]:
+def validate_llm_response_accuracy(response_text: str, expected_prompt: str, _model_name: str) -> dict[str, Any]:
     """
     Validate LLM response accuracy and quality.
 

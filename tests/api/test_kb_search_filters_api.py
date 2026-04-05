@@ -12,7 +12,7 @@ client = TestClient(app)
 
 def validate_search_result_accuracy(
     results: list[dict],
-    query: str,
+    _query: str,
     relevant_keywords: list[str],
     irrelevant_keywords: list[str] = None,
 ) -> dict[str, Any]:

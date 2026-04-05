@@ -45,7 +45,7 @@ class ServerIntegrationTest:
     def validate_retrieval_result_accuracy(
         self,
         retrieval_result: dict,
-        query: str,
+        _query: str,
         relevant_keywords: list[str],
         irrelevant_keywords: list[str] = None,
     ) -> dict[str, Any]:

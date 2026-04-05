@@ -1,6 +1,7 @@
 """Helper functions for knowledge base endpoints."""
 
 import asyncio
+import contextlib
 
 from fastapi import HTTPException
 
@@ -80,10 +81,8 @@ async def list_kbs_from_database(
 
             uuid_ids = []
             for kid in kb_ids:
-                try:
+                with contextlib.suppress(ValueError, AttributeError):
                     uuid_ids.append(_uuid.UUID(kid))
-                except (ValueError, AttributeError):
-                    pass
             clauses = [KnowledgeBaseModel.name.in_(kb_ids)]
             if uuid_ids:
                 clauses.append(KnowledgeBaseModel.id.in_(uuid_ids))

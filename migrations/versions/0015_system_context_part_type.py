@@ -34,10 +34,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "DELETE FROM conversation_parts "
-        "WHERE part_type = 'system_context'"
-    )
+    op.execute("DELETE FROM conversation_parts WHERE part_type = 'system_context'")
     op.drop_constraint("check_part_type", "conversation_parts", type_="check")
     op.create_check_constraint(
         "check_part_type",

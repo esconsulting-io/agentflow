@@ -70,7 +70,7 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
 
         filename = metadata.get("original_name", "unknown")
         file_id = metadata.get("file_id", "unknown")
-        file_type = metadata.get("file_type", "unknown")
+        metadata.get("file_type", "unknown")
         processing = metadata.get("processing", False)
 
         text = metadata.get("summary", "Processing...") if processing else content.get("text", "")
@@ -78,9 +78,7 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
         preview = text[:max_preview] + ("..." if len(text) > max_preview else "")
 
         formatted.append(
-            f'<file_document index="{i}" id="{file_id}" file="{filename}" type="file">'
-            f"{preview}"
-            f"</file_document>"
+            f'<file_document index="{i}" id="{file_id}" file="{filename}" type="file">{preview}</file_document>'
         )
 
     return "\n".join(formatted)

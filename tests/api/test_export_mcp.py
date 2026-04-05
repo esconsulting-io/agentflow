@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
-def test_export_mcp_bundle_smoke(monkeypatch):
+def test_export_mcp_bundle_smoke(_monkeypatch):
     client = TestClient(app)
 
     # Locate MasterAgent id

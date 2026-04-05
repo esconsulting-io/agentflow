@@ -165,7 +165,7 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
             )
             return response_future
 
-        async def cancel_request(self, request_id: str) -> bool:
+        async def cancel_request(self, _request_id: str) -> bool:
             return True
 
     monkeypatch.setattr(
@@ -243,7 +243,7 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
             asyncio.create_task(_resolve())
             return response_future
 
-        async def cancel_request(self, request_id: str) -> bool:
+        async def cancel_request(self, _request_id: str) -> bool:
             return True
 
     monkeypatch.setattr(
@@ -344,7 +344,7 @@ async def test_ask_question_tool_populates_request_owner_from_request_context(
             )
             return response_future
 
-        async def cancel_request(self, request_id: str) -> bool:
+        async def cancel_request(self, _request_id: str) -> bool:
             return True
 
     monkeypatch.setattr(

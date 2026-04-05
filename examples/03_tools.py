@@ -17,6 +17,7 @@ import httpx
 
 # The SDK extracts name, description (from docstring), and code automatically!
 
+
 async def calculate(operation: str, a: float, b: float) -> float:
     """
     Performs basic arithmetic calculations.
@@ -36,7 +37,7 @@ async def calculate(operation: str, a: float, b: float) -> float:
     elif operation == "multiply":
         return a * b
     elif operation == "divide":
-        return a / b if b != 0 else float('inf')
+        return a / b if b != 0 else float("inf")
     else:
         raise ValueError(f"Unknown operation: {operation}")
 
@@ -86,9 +87,7 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
 
     agents = await api_get("/agents")
@@ -256,4 +255,3 @@ async def __TOOL_NAME__(value: float, from_unit: str, to_unit: str) -> float:
 
 if __name__ == "__main__":
     asyncio.run(main())
-

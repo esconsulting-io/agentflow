@@ -64,9 +64,7 @@ async def _parse_llm_json_response(
         model = config["model"]  # No fallback - config must provide model
         temperature = config.get("temperature", 0.3)
 
-        logger.debug(
-            f"Making LLM call with model: {model}, temperature: {temperature}"
-        )
+        logger.debug(f"Making LLM call with model: {model}, temperature: {temperature}")
         logger.debug(f"Prompt length: {len(prompt)} characters")
 
         response = await llm_service.create_chat_completion(
@@ -264,7 +262,6 @@ async def deep_research(
         raise Exception("LLM service not available")
 
     try:
-
         # Phase 1: Strategic Planning (Optional)
         if use_planning:
             logger.info("Starting planning phase...")
@@ -455,9 +452,7 @@ async def deep_research(
                 # Fallback quality calculation - more conservative
                 # Base score on unique findings, iteration progress, and reasonable thresholds
                 unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
-                iteration_progress = (
-                    state.iterations_completed / state.max_iterations * 0.4
-                )  # Max 40% from progress
+                iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
                 state.current_quality_score = unique_findings_score + iteration_progress
 
             # Phase 4: Quality Assessment - Evaluate research completeness
@@ -529,7 +524,7 @@ async def deep_research(
                 []
                 if not include_citations
                 else [
-                    f"Source {i+1}: Search for '{f.get('search_query', 'query')}' (Rank: {f.get('result_rank', 0)+1})"
+                    f"Source {i + 1}: Search for '{f.get('search_query', 'query')}' (Rank: {f.get('result_rank', 0) + 1})"
                     for i, f in enumerate(state.all_findings)
                 ]
             ),
@@ -648,9 +643,9 @@ Original Query: {original_query}
 Recent Findings:
 {findings_summary}
 
-Knowledge Gaps: {', '.join(knowledge_gaps) if knowledge_gaps else 'None identified'}
+Knowledge Gaps: {", ".join(knowledge_gaps) if knowledge_gaps else "None identified"}
 
-Queries Already Tried: {', '.join(tried_queries[-MAX_RECENT_QUERIES:]) if tried_queries else 'None'}
+Queries Already Tried: {", ".join(tried_queries[-MAX_RECENT_QUERIES:]) if tried_queries else "None"}
 
 Generate specific, targeted queries that will fill the identified gaps. Avoid repeating previous queries.
 
@@ -681,7 +676,7 @@ Original Query: {query}
 Current Findings ({len(state.all_findings)} total):
 {findings_summary}
 
-Queries Tried: {', '.join(state.search_queries_tried) if state.search_queries_tried else 'None'}
+Queries Tried: {", ".join(state.search_queries_tried) if state.search_queries_tried else "None"}
 
 Analyze what key information is missing to fully answer the query and rate current research quality.
 
@@ -713,7 +708,11 @@ async def _quality_assessment_phase(
     """AI-driven evaluation of research completeness and quality."""
     # Limit findings to avoid token limits while still providing representative sample
     max_findings_for_assessment = 15
-    sampled_findings = state.all_findings[-max_findings_for_assessment:] if len(state.all_findings) > max_findings_for_assessment else state.all_findings
+    sampled_findings = (
+        state.all_findings[-max_findings_for_assessment:]
+        if len(state.all_findings) > max_findings_for_assessment
+        else state.all_findings
+    )
     findings_summary = "\n".join([f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in sampled_findings])
 
     prompt = f"""Evaluate research quality and completeness for final assessment.
@@ -726,7 +725,7 @@ Iterations Completed: {state.iterations_completed}
 Recent Findings (sample of {len(sampled_findings)} most recent):
 {findings_summary}
 
-Knowledge Gaps: {', '.join(state.knowledge_gaps) if state.knowledge_gaps else 'None'}
+Knowledge Gaps: {", ".join(state.knowledge_gaps) if state.knowledge_gaps else "None"}
 
 Evaluate on 0.0-1.0 scale:
 1. Coverage: Does research address all aspects of the query?
@@ -769,7 +768,7 @@ async def _synthesize_final_response(
 ) -> str:
     """AI-driven synthesis of all research findings into comprehensive response."""
     findings_summary = "\n".join(
-        [f"Finding {i+1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}" for i, f in enumerate(state.all_findings)]
+        [f"Finding {i + 1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}" for i, f in enumerate(state.all_findings)]
     )
 
     prompt = f"""Synthesize comprehensive research findings into a well-structured response.
@@ -782,7 +781,7 @@ Final Quality Score: {state.current_quality_score:.2f}
 Research Findings:
 {findings_summary}
 
-Knowledge Gaps Identified: {', '.join(state.knowledge_gaps) if state.knowledge_gaps else 'None major'}
+Knowledge Gaps Identified: {", ".join(state.knowledge_gaps) if state.knowledge_gaps else "None major"}
 
 Create a comprehensive response that:
 1. Directly answers the original research question

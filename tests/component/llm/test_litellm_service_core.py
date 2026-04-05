@@ -78,7 +78,7 @@ async def test_normalization_fast_path_skips_when_already_valid(service):
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda m, **p: p),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service._finish_llmobs_span"),
         patch("framework.llm.litellm_service._llmobs_annotate"),
@@ -138,7 +138,7 @@ async def test_normalization_converts_enum_roles():
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda m, **p: p),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service._finish_llmobs_span"),
         patch("framework.llm.litellm_service._llmobs_annotate"),
@@ -149,7 +149,7 @@ async def test_normalization_converts_enum_roles():
         patch("framework.observability.metrics.MetricsClient.get"),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        result = await svc.create_chat_completion(
+        await svc.create_chat_completion(
             messages=messages,
             model="openai/gpt-5.4",
             temperature=0.7,
@@ -191,7 +191,7 @@ async def test_normalization_strips_name_from_non_user_roles():
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda m, **p: p),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service._finish_llmobs_span"),
         patch("framework.llm.litellm_service._llmobs_annotate"),
@@ -274,7 +274,7 @@ async def test_json_response_format_prepends_guardrail():
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda m, **p: p),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service._finish_llmobs_span"),
         patch("framework.llm.litellm_service._llmobs_annotate"),
@@ -325,7 +325,7 @@ async def test_temperature_normalization_applied():
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
 
-    def _normalize(model_name, **params):
+    def _normalize(_model_name, **params):
         params["temperature"] = 0.42  # Override temperature
         return params
 

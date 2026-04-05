@@ -311,8 +311,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
         context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a mock completion response with realistic behavior."""
         # Record the call
@@ -330,9 +330,8 @@ class EnhancedMockLLMService:
         )
 
         # Simulate network errors
-        if self.behavior_config.simulate_network_errors:
-            if random.random() < self.behavior_config.network_error_rate:
-                raise ConnectionError("Simulated network error")
+        if self.behavior_config.simulate_network_errors and random.random() < self.behavior_config.network_error_rate:
+            raise ConnectionError("Simulated network error")
 
         # Simulate rate limiting
         if self.behavior_config.simulate_rate_limits and random.random() < self.behavior_config.rate_limit_rate:
@@ -390,8 +389,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
         context: Any | None = None,
-        max_tokens: int | None = None,
-        **kwargs,
+        _max_tokens: int | None = None,
+        **_kwargs,
     ):
         """Create a mock streaming response with realistic behavior."""
         # Record the call

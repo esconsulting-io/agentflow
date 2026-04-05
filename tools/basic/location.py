@@ -33,7 +33,7 @@ async def get_user_location(
     method: Literal["auto", "ip", "manual"] = "auto",
     latitude: float | None = None,  # For manual location setting
     longitude: float | None = None,  # For manual location setting
-    **kwargs,  # Framework-injected context
+    **_kwargs,  # Framework-injected context
 ) -> LocationResult:
     """
     Detect user's current location using various methods.

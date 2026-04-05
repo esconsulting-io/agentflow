@@ -145,7 +145,7 @@ class MockDocumentProcessor(BaseDocumentProcessor):
         super().__init__(name="mock_processor", version="1.0")
         self.should_fail = should_fail
 
-    async def process(self, source, **kwargs) -> ProcessingResult:
+    async def process(self, source, **_kwargs) -> ProcessingResult:
         if self.should_fail:
             raise ProcessingError(message="Mock processing error", stage=ProcessingStage.TEXT_EXTRACTION)
 
@@ -238,7 +238,7 @@ class MockChunker(BaseChunker):
     def __init__(self):
         super().__init__(strategy=ChunkingStrategy.SEMANTIC, chunk_size=100, chunk_overlap=20)
 
-    async def chunk_document(self, document: Document, **kwargs) -> ChunkingResult:
+    async def chunk_document(self, document: Document, **_kwargs) -> ChunkingResult:
         # Simple chunking by splitting on sentences
         import time
 
@@ -325,7 +325,7 @@ class MockContentExtractor(BaseContentExtractor):
             min_confidence_threshold=0.7,
         )
 
-    async def extract(self, document: Document, target_types=None, **kwargs) -> ExtractionResult:
+    async def extract(self, document: Document, target_types=None, **_kwargs) -> ExtractionResult:
         import time
 
         start_time = time.perf_counter()

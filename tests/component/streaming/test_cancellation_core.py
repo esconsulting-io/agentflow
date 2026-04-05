@@ -98,7 +98,7 @@ class TestCancellationCore:
 
         results = await asyncio.gather(*[register_and_cancel(cid) for cid in call_ids])
 
-        for call_id, token, cancel_result in results:
+        for _call_id, token, cancel_result in results:
             assert isinstance(token, asyncio.Event)
             assert token.is_set()
             assert cancel_result is True

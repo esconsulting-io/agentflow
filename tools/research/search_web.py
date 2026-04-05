@@ -117,7 +117,7 @@ async def search_web(
                 if len(paragraphs) > 1 and len(paragraphs) <= num_results:
                     # Replace the full synthesis with sectioned parts
                     results = [
-                        f"**AI Research Overview - Section {i+1}**\n\n{p}"
+                        f"**AI Research Overview - Section {i + 1}**\n\n{p}"
                         for i, p in enumerate(paragraphs[:num_results])
                     ]
 

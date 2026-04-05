@@ -221,7 +221,6 @@ query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: 
 """
 
 
-
 # ---------- Tools ----------
 
 

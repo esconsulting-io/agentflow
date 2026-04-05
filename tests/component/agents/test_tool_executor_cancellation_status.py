@@ -13,7 +13,7 @@ from framework.models.executable import Event, EventType, ExecutionContext
 
 
 class _FakeMemoryManager:
-    async def manage_conversation_history(self, history, **kwargs):
+    async def manage_conversation_history(self, history, **_kwargs):
         return history
 
 
@@ -39,7 +39,6 @@ class _FakeToolManager:
         if name == "search_web":
             return _FakeTool()
         return None
-
 
 
 @pytest.mark.asyncio

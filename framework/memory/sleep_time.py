@@ -102,7 +102,13 @@ def schedule_memory_reflection(
 def _format_parts(parts: list[Any]) -> str:
     lines: list[str] = []
     for part in parts:
-        if part.part_type in ("tool_request", "tool_response", "sub_agent_request", "sub_agent_response", "system_context"):
+        if part.part_type in (
+            "tool_request",
+            "tool_response",
+            "sub_agent_request",
+            "sub_agent_response",
+            "system_context",
+        ):
             continue
         if not part.content:
             continue

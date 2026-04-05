@@ -37,9 +37,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
     try:
         resolved.relative_to(TOOL_WORKSPACE_ROOT)
     except ValueError as exc:
-        raise ValueError(
-            f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'"
-        ) from exc
+        raise ValueError(f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'") from exc
 
     if not allow_missing and not resolved.exists():
         raise FileNotFoundError(f"Path not found: {resolved}")
@@ -309,11 +307,11 @@ async def list_directory(
                             if size < 1024:
                                 size_str = f"{size}B"
                             elif size < 1024 * 1024:
-                                size_str = f"{size/1024:.1f}KB"
+                                size_str = f"{size / 1024:.1f}KB"
                             elif size < 1024 * 1024 * 1024:
-                                size_str = f"{size/(1024*1024):.1f}MB"
+                                size_str = f"{size / (1024 * 1024):.1f}MB"
                             else:
-                                size_str = f"{size/(1024*1024*1024):.1f}GB"
+                                size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
                             # Format date
                             import datetime
@@ -354,7 +352,9 @@ async def list_directory(
     group="File Operations",
     icon="document-text",
 )
-async def write_file(path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = "") -> str:
+async def write_file(
+    path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = ""
+) -> str:
     """Write or edit a file.
 
     Args:
@@ -455,11 +455,11 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
             if size < 1024:
                 size_str = f"{size}B"
             elif size < 1024 * 1024:
-                size_str = f"{size/1024:.1f}KB"
+                size_str = f"{size / 1024:.1f}KB"
             elif size < 1024 * 1024 * 1024:
-                size_str = f"{size/(1024*1024):.1f}MB"
+                size_str = f"{size / (1024 * 1024):.1f}MB"
             else:
-                size_str = f"{size/(1024*1024*1024):.1f}GB"
+                size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
             # Format upload date
             upload_date = file_info["uploaded_at"][:19].replace("T", " ")

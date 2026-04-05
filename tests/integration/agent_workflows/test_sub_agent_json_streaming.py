@@ -74,7 +74,7 @@ def mock_salesforce_sub_agent(mock_salesforce_response):
                 description="Mock Salesforce agent for testing JSON streaming",
             )
 
-        async def _do(self, input: str, context: ExecutionContext, **kwargs):
+        async def _do(self, _input: str, context: ExecutionContext, **_kwargs):
             """Mock implementation that yields structured JSON in delta events."""
             # Yield some text first (normal behavior)
             yield Event.delta(
@@ -170,7 +170,7 @@ class TestSubAgentJSONStreaming:
 
     @pytest.mark.asyncio
     async def test_soql_result_structure_validation(
-        self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response
+        self, master_agent, mock_salesforce_sub_agent, _mock_salesforce_response
     ):
         """Test that SOQL result structure is properly maintained."""
         logger.info("Testing SOQL result structure validation")
@@ -259,7 +259,7 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Mixed content streaming test passed")
 
     @pytest.mark.asyncio
-    async def test_backwards_compatibility(self, master_agent, mock_salesforce_response):
+    async def test_backwards_compatibility(self, master_agent, _mock_salesforce_response):
         """Test that text-only sub-agents still work correctly."""
         logger.info("Testing backwards compatibility")
 
@@ -267,7 +267,7 @@ class TestSubAgentJSONStreaming:
             def __init__(self):
                 super().__init__(name="TextOnlyAgent", description="Text only sub-agent")
 
-            async def _do(self, input: str, context: ExecutionContext, **kwargs):
+            async def _do(self, _input: str, context: ExecutionContext, **_kwargs):
                 yield Event.delta(
                     call_id=context.call_id,
                     content="This is text only content.",

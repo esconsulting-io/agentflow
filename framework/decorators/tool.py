@@ -574,6 +574,7 @@ def _register_cache_ref_artifact(
             display_mode="panel",
         )
         from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+
         invalidate_artifact_type_caches()
 
 

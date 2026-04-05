@@ -216,7 +216,7 @@ def validate_service_integration_accuracy(service_calls: list[dict], integration
 class TestServiceIntegrationPatterns:
     """Test service integration patterns with unified utilities."""
 
-    def test_agent_llm_service_access_pattern(self, isolated_service_registry, test_assertions):
+    def test_agent_llm_service_access_pattern(self, _isolated_service_registry, test_assertions):
         """Test the pattern used in framework/agents/agent.py."""
         from framework.llm.llm_protocol import LLMService
 
@@ -292,7 +292,7 @@ class TestServiceIntegrationPatterns:
             "excellent",
         ], f"Service integration accuracy failed: {integration_accuracy['overall_quality']}"
 
-    def test_knowledge_base_llm_service_pattern(self, isolated_service_registry):
+    def test_knowledge_base_llm_service_pattern(self, _isolated_service_registry):
         """Test the pattern used in framework/knowledge/knowledge_base.py."""
         from framework.llm.llm_protocol import LLMService
 
@@ -309,7 +309,7 @@ class TestServiceIntegrationPatterns:
         except Exception as e:
             pytest.fail(f"Knowledge base LLM service access pattern failed: {e}")
 
-    def test_vision_analyzer_service_pattern(self, isolated_service_registry):
+    def test_vision_analyzer_service_pattern(self, _isolated_service_registry):
         """Test the pattern used in VisionAnalyzer initialization."""
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()
@@ -324,7 +324,7 @@ class TestServiceIntegrationPatterns:
         except Exception as e:
             pytest.fail(f"VisionAnalyzer service access pattern failed: {e}")
 
-    def test_vision_analyzer_missing_service_pattern(self, isolated_service_registry):
+    def test_vision_analyzer_missing_service_pattern(self, _isolated_service_registry):
         """Test VisionAnalyzer graceful handling of missing service."""
         # Don't register any service - registry is clean from fixture
 
@@ -336,7 +336,7 @@ class TestServiceIntegrationPatterns:
         except Exception as e:
             pytest.fail(f"VisionAnalyzer should gracefully handle missing service: {e}")
 
-    def test_test_framework_patterns(self, isolated_service_registry):
+    def test_test_framework_patterns(self, _isolated_service_registry):
         """Test patterns used in test files."""
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()
@@ -349,7 +349,7 @@ class TestServiceIntegrationPatterns:
         except Exception as e:
             pytest.fail(f"Test framework service access pattern failed: {e}")
 
-    def test_service_registration_during_startup(self, isolated_service_registry, test_assertions):
+    def test_service_registration_during_startup(self, _isolated_service_registry, test_assertions):
         """Test service registration patterns used during app startup."""
         # Use unified test factory for full environment
         services = TestServiceFactory.setup_clean_test_environment()
@@ -361,7 +361,7 @@ class TestServiceIntegrationPatterns:
         assert ServiceRegistry.get("llm_service") is services["llm_service"]
         assert ServiceRegistry.get("call_tracker") is services["call_tracker"]
 
-    def test_service_error_messages_are_helpful(self, isolated_service_registry):
+    def test_service_error_messages_are_helpful(self, _isolated_service_registry):
         """Test that error messages provide helpful debugging information."""
         ServiceRegistry.register("existing_service", "mock_service")
 

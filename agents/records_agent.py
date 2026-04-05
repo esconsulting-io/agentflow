@@ -6,9 +6,7 @@ from framework.prompts import build_prompt
 from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
 
-_build_records_available_skills_block = partial(
-    build_available_skills_runtime_block, "RecordsAgent"
-)
+_build_records_available_skills_block = partial(build_available_skills_runtime_block, "RecordsAgent")
 
 RECORDS_ROLE = """You are a precise records assistant for Syncly accounts, opportunities, and contacts backed by the warehouse GraphQL API. Answer in one tool call when possible.
 
@@ -43,9 +41,7 @@ Call `get_record_fields` only when you need to discover custom columns, metric f
 - For writes, confirm the mutation that succeeded and the exact record or field that changed.
 </records_output>"""
 
-_records_base_blocks = [
-    block for block in get_agent_blocks("RecordsAgent") if block != "available_skills"
-]
+_records_base_blocks = [block for block in get_agent_blocks("RecordsAgent") if block != "available_skills"]
 _prompt_result = build_prompt(
     blocks=_records_base_blocks,
     agent_name="RecordsAgent",

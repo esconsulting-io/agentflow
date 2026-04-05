@@ -613,7 +613,7 @@ if __name__ == "__main__":
         return recommendations
 
     def _validate_financial_recommendations(
-        self, recommendations: dict[str, Any], analysis: dict[str, Any]
+        self, recommendations: dict[str, Any], _analysis: dict[str, Any]
     ) -> dict[str, Any]:
         """Validate AI recommendations for financial documents."""
 
@@ -671,7 +671,7 @@ if __name__ == "__main__":
         return {"valid": True, "reason": "Documentation recommendations validated"}
 
     def _validate_code_recommendations(
-        self, recommendations: dict[str, Any], analysis: dict[str, Any]
+        self, recommendations: dict[str, Any], _analysis: dict[str, Any]
     ) -> dict[str, Any]:
         """Validate AI recommendations for code repositories."""
 

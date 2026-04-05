@@ -26,12 +26,15 @@ async def main():
         try:
             if args.agent == "MeetingsAgent":
                 from agents.meetings_agent import MeetingsAgent
+
                 agent = MeetingsAgent()
             elif args.agent == "EmailsAgent":
                 from agents.emails_agent import EmailsAgent
+
                 agent = EmailsAgent()
             elif args.agent == "TasksAgent":
                 from agents.tasks_agent import TasksAgent
+
                 agent = TasksAgent()
             else:
                 print(f"Agent '{args.agent}' not found")

@@ -379,7 +379,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
     assert del_resp.status_code in (200, 404)
 
 
-def test_manifest_persistence_after_remove(monkeypatch):
+def test_manifest_persistence_after_remove(_monkeypatch):
     kb_name = _kb_name("kb_manifest")
     files = {"files": ("persist.txt", b"Persist test doc", "text/plain")}
     data = {
@@ -424,7 +424,7 @@ def test_manifest_persistence_after_remove(monkeypatch):
     assert del_resp.status_code in (200, 404)
 
 
-def test_json_append_and_replace_flow(tmp_path):
+def test_json_append_and_replace_flow(_tmp_path):
     kb_name = _kb_name("kb_json_flow")
     # Seed with one file via create
     files = {"files": ("seed.txt", b"Seed file", "text/plain")}

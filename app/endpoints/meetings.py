@@ -39,9 +39,9 @@ async def summarize_transcript(
 
     try:
         result = await run_summarize(request.meeting_id, force=request.force)
-    except Exception:
+    except Exception as exc:
         logger.exception("Transcript summarization failed for meeting %s", request.meeting_id)
-        raise HTTPException(status_code=502, detail="Transcript summarization failed.")
+        raise HTTPException(status_code=502, detail="Transcript summarization failed.") from exc
 
     if not result:
         raise HTTPException(status_code=404, detail="No transcript found for this meeting.")

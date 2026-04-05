@@ -22,26 +22,26 @@ depends_on = None
 def upgrade() -> None:
     op.execute(sa.text("DELETE FROM kb_documents;"))
     op.execute(sa.text("DROP INDEX IF EXISTS idx_kb_documents_embedding_hnsw;"))
-    op.execute(sa.text(
-        "ALTER TABLE kb_documents ALTER COLUMN embedding TYPE vector(1536);"
-    ))
-    op.execute(sa.text("""
+    op.execute(sa.text("ALTER TABLE kb_documents ALTER COLUMN embedding TYPE vector(1536);"))
+    op.execute(
+        sa.text("""
         CREATE INDEX idx_kb_documents_embedding_hnsw
         ON kb_documents
         USING hnsw (embedding vector_cosine_ops)
         WITH (m = 16, ef_construction = 64);
-    """))
+    """)
+    )
 
 
 def downgrade() -> None:
     op.execute(sa.text("DELETE FROM kb_documents;"))
     op.execute(sa.text("DROP INDEX IF EXISTS idx_kb_documents_embedding_hnsw;"))
-    op.execute(sa.text(
-        "ALTER TABLE kb_documents ALTER COLUMN embedding TYPE vector(384);"
-    ))
-    op.execute(sa.text("""
+    op.execute(sa.text("ALTER TABLE kb_documents ALTER COLUMN embedding TYPE vector(384);"))
+    op.execute(
+        sa.text("""
         CREATE INDEX idx_kb_documents_embedding_hnsw
         ON kb_documents
         USING hnsw (embedding vector_cosine_ops)
         WITH (m = 16, ef_construction = 64);
-    """))
+    """)
+    )

@@ -25,4 +25,3 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index("uq_agents_name_ci", table_name="agents")
-

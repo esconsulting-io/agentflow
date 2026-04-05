@@ -497,7 +497,7 @@ class KnowledgeBase:
             logger.warning("No fields provided for update")
             return self
 
-        response = await self._client.put(f"/knowledge-bases/{self.id}", payload)
+        await self._client.put(f"/knowledge-bases/{self.id}", payload)
 
         # Update local config
         if description is not None:
@@ -612,4 +612,3 @@ class KnowledgeBase:
 
 # Alias for shorter name
 KB = KnowledgeBase
-

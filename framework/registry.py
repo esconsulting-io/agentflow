@@ -157,15 +157,17 @@ class TenantToolState:
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
                     target_agents = sorted(all_targets.get(tool_name, set()))
-                    config = json.dumps({
-                        "tags": getattr(tool, "tags", []),
-                        "group": getattr(tool, "group", None),
-                        "icon": getattr(tool, "icon", None),
-                        "icon_type": getattr(tool, "icon_type", None),
-                        "icon_color": getattr(tool, "icon_color", None),
-                        "icon_variant": getattr(tool, "icon_variant", None),
-                        "target_agents": target_agents,
-                    })
+                    config = json.dumps(
+                        {
+                            "tags": getattr(tool, "tags", []),
+                            "group": getattr(tool, "group", None),
+                            "icon": getattr(tool, "icon", None),
+                            "icon_type": getattr(tool, "icon_type", None),
+                            "icon_color": getattr(tool, "icon_color", None),
+                            "icon_variant": getattr(tool, "icon_variant", None),
+                            "target_agents": target_agents,
+                        }
+                    )
                     result = await session.execute(
                         text("""
                             INSERT INTO tools (tool_id, name, description, configuration, is_system_tool, is_active)
@@ -186,9 +188,7 @@ class TenantToolState:
                     tools_synced += result.rowcount or 0
 
                 # --- Upsert agent_tools assignments ---
-                result = await session.execute(
-                    text("SELECT agent_id, name FROM agents WHERE is_active = true")
-                )
+                result = await session.execute(text("SELECT agent_id, name FROM agents WHERE is_active = true"))
                 agent_name_to_id = {row.name: str(row.agent_id) for row in result.fetchall()}
 
                 assignments_synced = 0

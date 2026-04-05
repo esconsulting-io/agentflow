@@ -38,7 +38,12 @@ def upgrade() -> None:
     op.create_table(
         "scheduled_job_executions",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
-        sa.Column("job_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("scheduled_jobs.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "job_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("scheduled_jobs.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("tenant_id", sa.String(255), nullable=False),
         sa.Column("execution_key", sa.String(500), nullable=False, unique=True),
         sa.Column("status", sa.String(50), nullable=False, server_default=sa.text("'queued'")),

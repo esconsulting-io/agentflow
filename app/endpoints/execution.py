@@ -676,7 +676,8 @@ async def chat_with_agent(
                 from framework.agents.agent import Agent
 
                 checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
-                    agent, conversation,
+                    agent,
+                    conversation,
                 )
 
                 try:

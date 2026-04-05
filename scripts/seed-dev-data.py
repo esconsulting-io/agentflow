@@ -63,7 +63,7 @@ async def seed_database():
 
         # Load existing agents from database (created by migration)
         existing_agents = await db.list_agents()
-        agent_map = {agent.name: agent for agent in existing_agents}
+        {agent.name: agent for agent in existing_agents}
 
         print(f"  Found {len(existing_agents)} agents in database:")
         for agent in existing_agents:
@@ -84,7 +84,7 @@ async def seed_database():
             for j in range(2):  # 2 conversations per agent
                 conv_data = ConversationData(
                     conversation_id=str(uuid4()),
-                    title=f"Sample Conversation {i+1}-{j+1}",
+                    title=f"Sample Conversation {i + 1}-{j + 1}",
                     agent_id=agent.agent_id,
                     created_at=now - timedelta(days=i + j),
                     updated_at=now - timedelta(hours=i + j),

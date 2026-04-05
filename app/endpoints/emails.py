@@ -828,13 +828,19 @@ async def _gather_recipient_context(
                 result = await client.execute(
                     "SearchSynclyOpportunities",
                     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
-                    variables={"input": {
-                        "filters": {"bool": {"must": [
-                            {"term": {"accountId": account_id}},
-                            {"term": {"isClosed": False}},
-                        ]}},
-                        "limit": 5,
-                    }},
+                    variables={
+                        "input": {
+                            "filters": {
+                                "bool": {
+                                    "must": [
+                                        {"term": {"accountId": account_id}},
+                                        {"term": {"isClosed": False}},
+                                    ]
+                                }
+                            },
+                            "limit": 5,
+                        }
+                    },
                     profile="default",
                     bearer_token_override=bearer,
                 )
@@ -850,10 +856,12 @@ async def _gather_recipient_context(
                 result = await client.execute(
                     "SearchSynclyContacts",
                     SEARCH_SYNCLY_CONTACTS_QUERY,
-                    variables={"input": {
-                        "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
-                        "limit": 10,
-                    }},
+                    variables={
+                        "input": {
+                            "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
+                            "limit": 10,
+                        }
+                    },
                     profile="default",
                     bearer_token_override=bearer,
                 )
@@ -910,6 +918,7 @@ def _format_recipient_context(
         sr = account.get("sourceRecord") or {}
         if isinstance(sr, str):
             import json as _json
+
             try:
                 sr = _json.loads(sr)
             except (ValueError, TypeError):

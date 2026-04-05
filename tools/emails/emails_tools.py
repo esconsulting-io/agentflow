@@ -168,9 +168,6 @@ mutation RestoreEmail($input: RestoreEmailInput!) {
 # ---------------------------------------------------------------------------
 
 
-
-
-
 def _recipient_emails(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []

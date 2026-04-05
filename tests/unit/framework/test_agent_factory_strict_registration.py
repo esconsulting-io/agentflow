@@ -25,9 +25,9 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
                 new=AsyncMock(return_value=mock_db),
             ),
             patch.object(AgentFactory, "ensure_implementations_registered", return_value=None),
+            pytest.raises(ValueError, match="Invariant violation: missing implementation"),
         ):
-            with pytest.raises(ValueError, match="Invariant violation: missing implementation"):
-                await AgentFactory.create_from_db("agent_123")
+            await AgentFactory.create_from_db("agent_123")
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():

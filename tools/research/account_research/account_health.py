@@ -98,9 +98,7 @@ async def get_account_health(
             if isinstance(s, dict)
         ],
         "risk_factors": [
-            {"label": rf.get("label"), "severity": rf.get("severity")}
-            for rf in risk_factors
-            if isinstance(rf, dict)
+            {"label": rf.get("label"), "severity": rf.get("severity")} for rf in risk_factors if isinstance(rf, dict)
         ],
         "cached_at": health.get("cachedAt", ""),
     }

@@ -160,9 +160,7 @@ def _call_state_to_vapi_data(state: Any) -> dict[str, Any]:
         "id": state.vapi_call_id,
         "status": state.status,
         "endedReason": state.ended_reason,
-        "transcript": "\n".join(
-            f"{m['role']}: {m['content']}" for m in (state.transcript_messages or [])
-        ),
+        "transcript": "\n".join(f"{m['role']}: {m['content']}" for m in (state.transcript_messages or [])),
         "summary": state.summary,
         "recordingUrl": state.recording_url,
         "cost": state.cost,

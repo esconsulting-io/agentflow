@@ -90,4 +90,3 @@ def downgrade() -> None:
             """
         )
     )
-

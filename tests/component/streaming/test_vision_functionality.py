@@ -454,7 +454,7 @@ class TestVisionEndpointIntegration:
     """Test vision functionality through API endpoints."""
 
     @pytest.mark.asyncio
-    async def test_chat_endpoint_image_detection(self, sample_chat_request):
+    async def test_chat_endpoint_image_detection(self, _sample_chat_request):
         """Test that chat endpoint properly detects images and uses vision models."""
         # This would require setting up the full FastAPI test client
         # For now, we test the core logic components

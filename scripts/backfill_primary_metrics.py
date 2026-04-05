@@ -57,9 +57,7 @@ def _build_backfilled_metrics(row: dict[str, Any]) -> dict[str, Any]:
     if context_window_size is None:
         context_window_size = get_model_context_window(model)
     if context_window_size is None:
-        raise ValueError(
-            f"Context window not found for model '{model}' metric_id={row.get('metric_id')}"
-        )
+        raise ValueError(f"Context window not found for model '{model}' metric_id={row.get('metric_id')}")
     context_window_size = int(context_window_size)
 
     context_usage_percentage = cm.get("primary_context_usage_percentage")
@@ -77,17 +75,21 @@ async def run(apply: bool) -> int:
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = (
-            await session.execute(
-                text(
-                    """
+            (
+                await session.execute(
+                    text(
+                        """
                     SELECT metric_id, call_id, conversation_id, models_used, total_tokens, custom_metrics
                     FROM execution_metrics
                     WHERE execution_type = 'agent'
                     ORDER BY timestamp DESC
                     """
+                    )
                 )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
 
         to_fix: list[dict[str, Any]] = []
         errors: list[str] = []

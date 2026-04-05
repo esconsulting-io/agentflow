@@ -550,7 +550,5 @@ def test_unsupported_file_type():
     print("✅ Unsupported file type tests passed")
 
 
-
-
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])

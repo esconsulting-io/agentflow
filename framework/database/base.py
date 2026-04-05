@@ -52,7 +52,9 @@ class ConversationPartData(BaseModel):
 
     part_id: str
     conversation_id: str
-    part_type: str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
+    part_type: (
+        str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
+    )
     seq: int = 0
 
     content: str | None = None
@@ -334,7 +336,9 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def update_attachment_part(self, attachment_id: str, part_id: str, conversation_id: str | None = None) -> bool:
+    async def update_attachment_part(
+        self, attachment_id: str, part_id: str, conversation_id: str | None = None
+    ) -> bool:
         """Link an attachment to a conversation part after the part is created."""
         pass
 
@@ -476,7 +480,10 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def update_artifact_content(
-        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
         expected_version: int | None = None,
     ) -> Optional["ArtifactData"]:
         """Update an artifact's content (agent updating an existing artifact).

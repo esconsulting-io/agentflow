@@ -36,7 +36,6 @@ class SettingsUpdateRequest(BaseModel):
     settings: dict[str, Any]
 
 
-
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
     current_user: Auth0User = Depends(get_current_user),

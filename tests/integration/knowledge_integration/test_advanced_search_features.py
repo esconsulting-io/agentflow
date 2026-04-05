@@ -1079,7 +1079,7 @@ class TestAdvancedSearchFeatures:
         """Get filename for sorting."""
         return result.get("metadata", {}).get("filename", "zzz_unknown")
 
-    def _calculate_search_quality(self, results: list[dict], query: str) -> float:
+    def _calculate_search_quality(self, results: list[dict], _query: str) -> float:
         """Calculate search quality score."""
         if not results:
             return 0.0

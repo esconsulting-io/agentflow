@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 async def convert_text_to_structured_data(
     input_text: str,
     description_of_fields_and_attributes: str,
-    **kwargs  # Hidden parameters for framework use (model, temperature, etc.)
+    **kwargs,  # Hidden parameters for framework use (model, temperature, etc.)
 ) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the

@@ -147,7 +147,7 @@ class RealEndToEndTester:
         print("   ✅ Cleared existing services")
 
         # 3. Initialize REAL services using the production startup code
-        app = await initialize_application()
+        await initialize_application()
         print("   ✅ Initialized real production services")
 
         # 4. Basic server connectivity check (non-fatal)
@@ -378,10 +378,9 @@ class RealEndToEndTester:
                             tool_called = True
                             break
 
-                if not tool_called:
+                if not tool_called and any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
                     # More lenient check - if we got a meaningful mathematical response, tool likely worked
-                    if any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
-                        tool_called = True
+                    tool_called = True
 
                 if not tool_called:
                     raise RuntimeError("Tool was not called - function calling failed")
@@ -547,7 +546,7 @@ class RealEndToEndTester:
             print("\n🎯 Testing complete real workflow...")
 
             # Initialize full application
-            app = await initialize_application()
+            await initialize_application()
 
             # Validate real services
             self.ensure_no_mocks_present()

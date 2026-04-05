@@ -915,7 +915,9 @@ async def _execute_background_job(
                     "job_id": job_id,
                     "tool_call_id": tool_call_id,
                     "tool_name": tool_name,
-                    "error_message": background_result.get("error_message") if isinstance(background_result, dict) else str(background_result),
+                    "error_message": background_result.get("error_message")
+                    if isinstance(background_result, dict)
+                    else str(background_result),
                     "error_type": background_result.get("error_type") if isinstance(background_result, dict) else None,
                 },
             )

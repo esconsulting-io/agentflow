@@ -223,7 +223,7 @@ class TestAIChunkingOptimization:
             "layout_detection_enabled": enable_layout_detection,
         }
 
-    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, strategy: str) -> list[str]:
+    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, _strategy: str) -> list[str]:
         """Simulate chunking with given parameters."""
         # Simple simulation - in real implementation this would use actual chunking logic
         words = content.split()

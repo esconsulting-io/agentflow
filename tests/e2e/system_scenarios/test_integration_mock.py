@@ -29,6 +29,7 @@ Architecture:
 """
 
 import asyncio
+import contextlib
 import os
 import re
 import sys
@@ -288,29 +289,35 @@ class ErrorDetector:
                     content_str = str(event.content)
 
                     # Check for mathematical operations
-                    if "10 + 5" in content_str or "10+5" in content_str:
-                        if "15" not in content_str and "fifteen" not in content_str.lower():
-                            errors.append(
-                                DetectedError(
-                                    severity=ErrorSeverity.ERROR,
-                                    category="business_logic",
-                                    message="Mathematical calculation incorrect: 10+5 should equal 15",
-                                    location=test_name,
-                                    details={"content": content_str},
-                                )
+                    if (
+                        ("10 + 5" in content_str or "10+5" in content_str)
+                        and "15" not in content_str
+                        and "fifteen" not in content_str.lower()
+                    ):
+                        errors.append(
+                            DetectedError(
+                                severity=ErrorSeverity.ERROR,
+                                category="business_logic",
+                                message="Mathematical calculation incorrect: 10+5 should equal 15",
+                                location=test_name,
+                                details={"content": content_str},
                             )
+                        )
 
-                    if "5 + 3" in content_str or "5+3" in content_str:
-                        if "8" not in content_str and "eight" not in content_str.lower():
-                            errors.append(
-                                DetectedError(
-                                    severity=ErrorSeverity.ERROR,
-                                    category="business_logic",
-                                    message="Mathematical calculation incorrect: 5+3 should equal 8",
-                                    location=test_name,
-                                    details={"content": content_str},
-                                )
+                    if (
+                        ("5 + 3" in content_str or "5+3" in content_str)
+                        and "8" not in content_str
+                        and "eight" not in content_str.lower()
+                    ):
+                        errors.append(
+                            DetectedError(
+                                severity=ErrorSeverity.ERROR,
+                                category="business_logic",
+                                message="Mathematical calculation incorrect: 5+3 should equal 8",
+                                location=test_name,
+                                details={"content": content_str},
                             )
+                        )
 
         return errors
 
@@ -486,7 +493,7 @@ async def collect_events(async_iterator) -> list[Event]:
     return events
 
 
-def validate_event_sequence(events: list[Event], stream: bool, verbose: bool) -> bool:
+def validate_event_sequence(events: list[Event], stream: bool, _verbose: bool) -> bool:
     """Validate event sequence based on stream and verbose settings."""
     if not events:
         return False
@@ -515,11 +522,11 @@ def validate_event_sequence(events: list[Event], stream: bool, verbose: bool) ->
 
 @pytest.mark.unit
 async def test_basic_tool_functionality(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
+    _event_collector,
 ):
     """Test tool creation and execution with comprehensive validation."""
 
@@ -598,11 +605,11 @@ async def test_basic_tool_functionality(
 
 @pytest.mark.unit
 async def test_basic_agent_functionality(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
+    _event_collector,
 ):
     """Test agent creation and execution with comprehensive validation."""
 
@@ -650,10 +657,10 @@ async def test_basic_agent_functionality(
 
 @pytest.mark.unit
 async def test_sub_agent_functionality(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
 ):
     """Test sub-agent creation and execution."""
 
@@ -681,11 +688,11 @@ async def test_sub_agent_functionality(
 
 @pytest.mark.integration
 async def test_tool_agent_integration(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
+    _event_collector,
 ):
     """Test tool and agent integration."""
 
@@ -722,11 +729,11 @@ async def test_tool_agent_integration(
 
 @pytest.mark.integration
 async def test_sub_agent_integration(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
+    _event_collector,
 ):
     """Test sub-agent and agent integration."""
 
@@ -760,11 +767,11 @@ async def test_sub_agent_integration(
 
 @pytest.mark.integration
 async def test_hierarchical_agent_tool_delegation_regression(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    test_assertions,
-    performance_monitor,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _test_assertions,
+    _performance_monitor,
+    _event_collector,
 ):
     """
     REGRESSION TEST: Master Agent → Sub-Agent → Tool execution
@@ -907,9 +914,9 @@ async def test_hierarchical_agent_tool_delegation_regression(
 async def test_streaming_modes_comprehensive(
     stream: bool,
     verbose: bool,
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _event_collector,
     performance_monitor,
 ):
     """Test all streaming and verbose combinations."""
@@ -946,7 +953,7 @@ async def test_streaming_modes_comprehensive(
 
 
 @pytest.mark.unit
-async def test_error_handling_comprehensive(isolated_service_registry, enhanced_mock_llm_service, error_tracker):
+async def test_error_handling_comprehensive(_isolated_service_registry, _enhanced_mock_llm_service, _error_tracker):
     """Test comprehensive error handling."""
 
     # Test 1: Agent handles tool execution failures gracefully
@@ -1014,9 +1021,9 @@ class EdgeCaseTestScenarios:
 async def test_boundary_value_handling(
     a: float,
     b: float,
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _event_collector,
 ):
     """Test handling of boundary values in calculations."""
     calculator_tool = edge_case_calculator._tool
@@ -1048,10 +1055,10 @@ async def test_boundary_value_handling(
 @pytest.mark.unit
 async def test_invalid_input_handling(
     invalid_input: str,
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    event_collector,
-    error_tracker,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _event_collector,
+    _error_tracker,
 ):
     """Test handling of invalid inputs with proper error detection."""
     calculator_tool = edge_case_calculator._tool
@@ -1097,9 +1104,9 @@ async def test_operation_edge_cases(
     a: float,
     b: float,
     should_fail: bool,
-    isolated_service_registry,
-    enhanced_mock_llm_service,
-    event_collector,
+    _isolated_service_registry,
+    _enhanced_mock_llm_service,
+    _event_collector,
 ):
     """Test various operations with edge cases."""
     calculator_tool = edge_case_calculator._tool
@@ -1142,7 +1149,7 @@ async def test_operation_edge_cases(
 
 
 @pytest.mark.performance
-async def test_performance_benchmarks(performance_monitor, enhanced_mock_llm_service):
+async def test_performance_benchmarks(performance_monitor, _enhanced_mock_llm_service):
     """Test performance benchmarks."""
 
     # Test 1: Performance with all capabilities
@@ -1170,7 +1177,7 @@ async def test_performance_benchmarks(performance_monitor, enhanced_mock_llm_ser
         from framework.tools import tool_manager  # noqa: F401
 
         # Attempt import of capability modules to trigger decorator registration
-        try:
+        with contextlib.suppress(Exception):
             from tools.internal import (  # noqa: F401
                 plan_update,
                 planning,
@@ -1178,8 +1185,6 @@ async def test_performance_benchmarks(performance_monitor, enhanced_mock_llm_ser
                 reflection,
                 retrieval,
             )
-        except Exception:
-            pass
     except Exception:
         pass
     events = await collect_events(

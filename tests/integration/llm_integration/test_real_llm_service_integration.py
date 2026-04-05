@@ -445,7 +445,7 @@ class TestRealLLMServiceIntegration:
 
         print("   ✅ End-to-end LLM workflow validation PASSED")
 
-    async def test_llm_error_resilience_and_recovery(self, real_llm_environment):
+    async def test_llm_error_resilience_and_recovery(self, _real_llm_environment):
         """
         Test LLM service error handling and recovery mechanisms.
 
@@ -484,7 +484,7 @@ class TestRealLLMServiceIntegration:
             print(f"   🧪 Testing {scenario['name']}...")
 
             try:
-                response = await llm_service.create_chat_completion(**scenario["request"])
+                await llm_service.create_chat_completion(**scenario["request"])
 
                 # If it succeeds unexpectedly, that's actually good resilience
                 print(f"      ✅ Service handled {scenario['name']} gracefully")

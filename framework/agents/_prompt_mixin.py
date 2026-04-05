@@ -110,11 +110,7 @@ class PromptMixin:
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
-        base_prompt = (
-            (request_context or {}).get("system_prompt_override")
-            or configured_prompt
-            or self.system_prompt
-        )
+        base_prompt = (request_context or {}).get("system_prompt_override") or configured_prompt or self.system_prompt
         messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
         extra_blocks: list[str] = []
@@ -230,7 +226,9 @@ class PromptMixin:
                 if isinstance(result, Exception):
                     logger.warning(
                         "Runtime prompt block '%s' failed for agent '%s': %s",
-                        key, self.name, result,
+                        key,
+                        self.name,
+                        result,
                     )
                     continue
                 if isinstance(result, str) and result.strip():
@@ -241,8 +239,7 @@ class PromptMixin:
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
-            "_prepare_request_context(%s): %.0fms total "
-            "[engine=%.0fms %s, runtime_builders=%.0fms keys=%s]",
+            "_prepare_request_context(%s): %.0fms total [engine=%.0fms %s, runtime_builders=%.0fms keys=%s]",
             self.name,
             total_ms,
             phase1_ms,

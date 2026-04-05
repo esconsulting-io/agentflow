@@ -238,7 +238,7 @@ def validate_metadata_enrichment_effectiveness(
             # Check for missing common fields
             common_fields = set(first_custom.keys()) & set(current_custom.keys())
             for field in common_fields:
-                if type(first_custom[field]) != type(current_custom[field]):
+                if type(first_custom[field]) is not type(current_custom[field]):
                     consistency_violations += 1
                     issues.append(
                         f"Inconsistent field types for '{field}': {type(first_custom[field])} vs {type(current_custom[field])}"

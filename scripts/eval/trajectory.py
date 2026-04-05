@@ -46,9 +46,6 @@ FAILURE_PATTERNS = {
 }
 
 
-
-
-
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     """Build a lookup from eval_id_tN to reference data."""
     lookup: dict[str, dict] = {}

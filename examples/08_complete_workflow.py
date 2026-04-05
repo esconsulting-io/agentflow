@@ -38,9 +38,7 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "")
-            for e in events
-            if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
 
     agents = await api_get("/agents")
@@ -110,7 +108,7 @@ async def __DIAG_NAME__(device_id: str, check_type: str = "full") -> dict:
             "group": "Support",
         },
     )
-    diag_id = diag["tool_id"]
+    diag["tool_id"]
 
     lookup = await api_post(
         f"/agent/{billing_id}/tools",
@@ -126,7 +124,7 @@ async def __LOOKUP_NAME__(customer_id: str) -> dict:
             "require_approval": True,
         },
     )
-    lookup_id = lookup["tool_id"]
+    lookup["tool_id"]
     print("  ✓ Registered tools")
 
     # STEP 4: Simulate interactions (real route: POST /agent/{id}/chat)

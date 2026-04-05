@@ -22,13 +22,13 @@ class FakeCompletion:
 
 
 class FakeLLMService:
-    async def create_chat_completion(self, messages, model, temperature, max_tokens=None, stream=False, **_):
+    async def create_chat_completion(self, _messages, _model, _temperature, _max_tokens=None, _stream=False, **_):
         # Return three newline-separated variants
         return FakeCompletion("Alt one\nAlt two\nAlt three")
 
 
 @pytest.mark.asyncio
-async def test_multi_query_processor_generates_queries(monkeypatch):
+async def test_multi_query_processor_generates_queries(_monkeypatch):
     from framework.knowledge.query_processors.base import QueryProcessorConfig
     from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
 

@@ -292,7 +292,7 @@ Gadget A,Electronics,$299.99,25,4.9
                 print(f"⚠️ Cleanup warning: {e}")
 
     @pytest.mark.asyncio
-    async def test_file_type_routing(self, sample_documents):
+    async def test_file_type_routing(self, _sample_documents):
         """Test that different file types route to correct processors."""
         from framework.utils.file_utils import determine_source_type
 

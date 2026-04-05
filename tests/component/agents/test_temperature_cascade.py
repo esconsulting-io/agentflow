@@ -103,7 +103,7 @@ class TestTemperatureCascade:
         # Patch the sub-agent's run method to capture temperature_override
         original_run = self.test_sub_agent.run
 
-        async def capture_temperature_run(*args, **kwargs):
+        async def capture_temperature_run(*_args, **kwargs):
             nonlocal temperature_received
             temperature_received = kwargs.get("temperature_override")
             # Return a simple event
@@ -125,7 +125,6 @@ class TestTemperatureCascade:
         )
 
         print(f"✅ Temperature {test_temperature} correctly passed to sub-agent")
-
 
 
 if __name__ == "__main__":

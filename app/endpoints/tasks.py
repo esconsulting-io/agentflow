@@ -347,32 +347,40 @@ async def update_task(
         mutations: list[tuple[str, str, dict]] = []
 
         if updates.name is not None:
-            mutations.append((
-                "ChangeTaskName",
-                CHANGE_TASK_NAME_MUTATION,
-                {"input": {"uuid": task_uuid, "name": updates.name}},
-            ))
+            mutations.append(
+                (
+                    "ChangeTaskName",
+                    CHANGE_TASK_NAME_MUTATION,
+                    {"input": {"uuid": task_uuid, "name": updates.name}},
+                )
+            )
 
         if updates.description is not None:
-            mutations.append((
-                "ChangeTaskDescription",
-                CHANGE_TASK_DESCRIPTION_MUTATION,
-                {"input": {"uuid": task_uuid, "description": updates.description}},
-            ))
+            mutations.append(
+                (
+                    "ChangeTaskDescription",
+                    CHANGE_TASK_DESCRIPTION_MUTATION,
+                    {"input": {"uuid": task_uuid, "description": updates.description}},
+                )
+            )
 
         if updates.dueAt is not None:
-            mutations.append((
-                "SetDueDateTask",
-                SET_DUE_DATE_TASK_MUTATION,
-                {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
-            ))
+            mutations.append(
+                (
+                    "SetDueDateTask",
+                    SET_DUE_DATE_TASK_MUTATION,
+                    {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
+                )
+            )
 
         if updates.assignee_user_ids is not None:
-            mutations.append((
-                "ChangeAssignees",
-                CHANGE_ASSIGNEES_MUTATION,
-                {"input": {"uuid": task_uuid, "assignees": updates.assignee_user_ids}},
-            ))
+            mutations.append(
+                (
+                    "ChangeAssignees",
+                    CHANGE_ASSIGNEES_MUTATION,
+                    {"input": {"uuid": task_uuid, "assignees": updates.assignee_user_ids}},
+                )
+            )
 
         if not mutations:
             raise HTTPException(

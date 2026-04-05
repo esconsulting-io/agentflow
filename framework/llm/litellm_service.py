@@ -137,9 +137,7 @@ def build_tenant_cache_key(
         key_parts.append(len(tools))
     if tool_choice:
         key_parts.append(tool_choice)
-    digest = hashlib.sha256(
-        json.dumps(key_parts, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()[:24]
+    digest = hashlib.sha256(json.dumps(key_parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
     return f"{tenant_id}:{digest}"
 
 
@@ -164,8 +162,7 @@ def check_tenant_budget(tenant_id: str | None) -> None:
     current = _tenant_spend.get(_budget_key(tenant_id), 0.0)
     if current >= LLM_BUDGET_PER_TENANT:
         raise RuntimeError(
-            f"Tenant '{tenant_id}' LLM budget exceeded: "
-            f"${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
+            f"Tenant '{tenant_id}' LLM budget exceeded: ${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
         )
 
 

@@ -684,7 +684,7 @@ class UnifiedTestRunner:
                 error_details=str(e),
             )
 
-    def _parse_test_failures(self, output: str, test_file: TestFile) -> list[dict[str, Any]]:
+    def _parse_test_failures(self, output: str, _test_file: TestFile) -> list[dict[str, Any]]:
         """Parse test output to extract specific failure information."""
         failures = []
 

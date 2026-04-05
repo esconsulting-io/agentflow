@@ -52,9 +52,7 @@ def _extract_tools_from_file(filepath: str) -> list[dict]:
                 if kw.arg and isinstance(kw.value, ast.Constant):
                     kwargs[kw.arg] = kw.value.value
                 elif kw.arg and isinstance(kw.value, ast.List):
-                    kwargs[kw.arg] = [
-                        elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant)
-                    ]
+                    kwargs[kw.arg] = [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant)]
 
             tool_name = kwargs.get("name", node.name)
             description = kwargs.get("description", "")
@@ -77,15 +75,17 @@ def _extract_tools_from_file(filepath: str) -> list[dict]:
                     if isinstance(doc, str):
                         description = doc.strip().split("\n")[0][:200]
 
-            tools.append({
-                "name": tool_name,
-                "agents": agents,
-                "description": description[:200] if description else "",
-                "label": label,
-                "file": filepath,
-                "function": node.name,
-                "line": node.lineno,
-            })
+            tools.append(
+                {
+                    "name": tool_name,
+                    "agents": agents,
+                    "description": description[:200] if description else "",
+                    "label": label,
+                    "file": filepath,
+                    "function": node.name,
+                    "line": node.lineno,
+                }
+            )
 
     return tools
 
@@ -121,7 +121,7 @@ def print_table(agent_map: dict, filter_agent: str | None = None) -> None:
             continue
         print(f"\n## {agent} ({len(tools)} tools)\n")
         print(f"{'Tool':<30} {'Description':<70} {'File'}")
-        print(f"{'-'*30} {'-'*70} {'-'*40}")
+        print(f"{'-' * 30} {'-' * 70} {'-' * 40}")
         for t in sorted(tools, key=lambda x: x["name"]):
             desc = t["description"][:67] + "..." if len(t["description"]) > 70 else t["description"]
             relpath = os.path.relpath(t["file"])

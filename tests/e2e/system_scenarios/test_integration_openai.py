@@ -593,7 +593,7 @@ async def test_fast_parameter_validation():
 
 
 @measure_time
-async def test_fast_integration(ensure_tools_loaded):
+async def test_fast_integration(_ensure_tools_loaded):
     """Test 7: Complex integration."""
     print_test("Complex integration")
 

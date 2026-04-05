@@ -36,10 +36,8 @@ async def write_artifact_context(
     if not summary_dict:
         return
 
-    summary = (
-        f"[artifact_id={artifact_id}"
-        f" — call get_cached_result(cache_id=...) for full content]\n"
-        + json.dumps(summary_dict, ensure_ascii=False, default=str)
+    summary = f"[artifact_id={artifact_id} — call get_cached_result(cache_id=...) for full content]\n" + json.dumps(
+        summary_dict, ensure_ascii=False, default=str
     )
 
     status = derive_status(spec, state)
