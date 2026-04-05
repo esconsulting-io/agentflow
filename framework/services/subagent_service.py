@@ -100,7 +100,7 @@ class SubAgentService:
         agent = await db.get_agent(agent_id)
         if not agent:
             return None
-        if getattr(agent, "implementation_type", "system") == "system":
+        if getattr(agent, "implementation_type", "user") == "system":
             raise PermissionError("Cannot edit system agents")
 
         if "tool_assignments" in updates:
@@ -140,7 +140,7 @@ class SubAgentService:
         agent = await db.get_agent(agent_id)
         if not agent:
             return False
-        if getattr(agent, "implementation_type", "system") == "system":
+        if getattr(agent, "implementation_type", "user") == "system":
             raise PermissionError("Cannot delete system agents")
 
         success = await db.delete_agent(agent_id)
