@@ -676,7 +676,8 @@ async def chat_with_agent(
                 from framework.agents.agent import Agent
 
                 checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
-                    agent, conversation,
+                    agent,
+                    conversation,
                 )
 
                 try:
@@ -859,13 +860,13 @@ async def chat_with_agent(
         if request.stream:
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
-            _execution_handed_off = True
-            if is_new_conversation:
-                _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
-                _background_tasks.add(_title_task)
-                _title_task.add_done_callback(_background_tasks.discard)
-            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             try:
+                _execution_handed_off = True
+                if is_new_conversation:
+                    _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
+                    _background_tasks.add(_title_task)
+                    _title_task.add_done_callback(_background_tasks.discard)
+                schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
                 return create_sse_response(event_generator)
             except Exception:
                 release_sse_slot()
@@ -1084,8 +1085,8 @@ async def run_sub_agent_directly(
         if request.stream:
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
-            _execution_handed_off = True
             try:
+                _execution_handed_off = True
                 return create_sse_response(event_generator)
             except Exception:
                 release_sse_slot()

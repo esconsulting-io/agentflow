@@ -253,6 +253,17 @@ def create_sse_response(
         seq = 0  # fallback sequencing for non-Event payloads only
         last_root_call_id: str | None = None  # track for error event attribution
 
+        # Guard against slot leaks: CancelledError/GeneratorExit re-raises can
+        # prevent the finally block from executing in async generators.  Release
+        # exactly once regardless of which exit path fires.
+        _slot_released = False
+
+        def _release_slot_once() -> None:
+            nonlocal _slot_released
+            if not _slot_released:
+                _slot_released = True
+                release_sse_slot()
+
         async def _cancel_agent_on_disconnect() -> None:
             """Best-effort cancellation of the agent execution when the client disconnects."""
             if last_root_call_id:
@@ -385,11 +396,16 @@ def create_sse_response(
             # Client disconnected — cancel the agent so it stops consuming LLM tokens
             logger.debug("SSE stream cancelled (client disconnect, root_call_id=%s)", last_root_call_id)
             _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
+            # Release BEFORE re-raise: CancelledError propagation during task
+            # teardown can prevent the finally block from executing.
+            _release_slot_once()
             await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
             logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
             _sse_metrics.increment("sse.disconnects", tags=["reason:generator_exit"])
+            # Release BEFORE re-raise: GeneratorExit during GC can skip finally.
+            _release_slot_once()
             if last_root_call_id:
                 with contextlib.suppress(RuntimeError):
                     asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())
@@ -406,7 +422,7 @@ def create_sse_response(
             error_event.setdefault("seq", seq)
             yield f"data: {json.dumps(error_event)}\n\n"
         finally:
-            release_sse_slot()
+            _release_slot_once()
             _sse_duration = time.perf_counter() - _sse_start
             _sse_metrics.histogram("sse.duration_seconds", _sse_duration)
             _sse_metrics.increment("sse.connections_closed")
