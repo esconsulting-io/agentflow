@@ -12,6 +12,8 @@ from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
+import httpx
+
 from agentflow.client import Client
 from framework.logging.enhanced_logger import get_logger
 
@@ -209,7 +211,7 @@ class Agent:
             response = await client.get(f"/agent/{agent_id_or_name}")
             config = AgentConfig.from_api_response(response)
             return cls(config, client)
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, httpx.HTTPStatusError):
             pass
 
         # Try to find by name in agent list

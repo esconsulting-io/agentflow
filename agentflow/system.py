@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from agentflow.client import Client
 from framework.logging.enhanced_logger import get_logger
 
@@ -96,7 +98,7 @@ class System:
         try:
             response = await client.get("/")
             return response.get("status") == "ok"
-        except (OSError, KeyError, ValueError, TypeError):
+        except (OSError, KeyError, ValueError, TypeError, httpx.HTTPStatusError):
             return False
 
     @classmethod

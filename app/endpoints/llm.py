@@ -297,7 +297,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                             seq=ctx.next_seq(),
                         )
 
-            except (ConnectionError, TimeoutError, ValueError) as e:
+            except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
                 yield Event.error(
                     call_id=call_id,
                     error_message=str(e),
@@ -408,7 +408,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             if choices:
                 msg = choices[0].get("message") or {}
                 content = msg.get("content") or choices[0].get("text")
-    except (ConnectionError, TimeoutError, ValueError):
+    except (AttributeError, KeyError, TypeError, IndexError):
         content = None
 
     if not content:
@@ -732,7 +732,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
             timeout=10,  # Short timeout for testing
         )
         return {"valid": True, "error": None}
-    except (ConnectionError, TimeoutError, ValueError) as e:
+    except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
         logger.debug(f"API key test failed for {request.provider}: {e}")
         return {"valid": False, "error": str(e)}
 
