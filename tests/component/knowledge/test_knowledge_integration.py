@@ -14,9 +14,6 @@ import asyncio
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
-
 from framework.knowledge.chunking import (
     ChunkingConfig,
     MarkdownChunker,
@@ -25,6 +22,9 @@ from framework.knowledge.chunking import (
 
 # Framework imports
 from framework.knowledge.metadata_extractor import metadata_extractor
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
 
 
 class TestData:

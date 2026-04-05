@@ -8,8 +8,6 @@ validation, and required field enforcement.
 import pytest
 from pydantic import ValidationError
 
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 from app.endpoints.shared import (
     BaseAgentRequest,
     CapabilityRequest,
@@ -17,6 +15,8 @@ from app.endpoints.shared import (
     ToolCallRequest,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 class TestRemovedFieldsRejected:

@@ -1,10 +1,9 @@
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
-
 from framework.knowledge.knowledge_base import KnowledgeBase
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
 
 @pytest.mark.asyncio
 async def test_hybrid_search_faiss_and_pgvector_with_filters(tmp_path):

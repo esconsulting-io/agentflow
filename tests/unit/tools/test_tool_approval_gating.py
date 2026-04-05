@@ -3,6 +3,11 @@ import json
 
 import pytest
 
+from framework.decorators import tool
+from framework.models.executable import EventType, ExecutionContext
+from framework.services.approval_manager import get_approval_manager
+from framework.tools.tool import Tool
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.slow,
@@ -10,12 +15,6 @@ pytestmark = [
     pytest.mark.streaming,
     pytest.mark.unit,
 ]
-
-from framework.decorators import tool
-from framework.models.executable import EventType, ExecutionContext
-from framework.services.approval_manager import get_approval_manager
-from framework.tools.tool import Tool
-
 
 @tool(require_approval=True)
 async def _approval_calc(a: int, b: int) -> int:

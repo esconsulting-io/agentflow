@@ -138,7 +138,10 @@ class TestSubAgentJSONStreaming:
             context=context,
             request_context={
                 "runtime_prompt_blocks": {
-                    "salesforce_defaults": "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"
+                    "salesforce_defaults": (
+                        "<salesforce_defaults>\naccounts.revenueKey: "
+                        "AnnualRevenue\n</salesforce_defaults>"
+                    )
                 }
             },
         ):

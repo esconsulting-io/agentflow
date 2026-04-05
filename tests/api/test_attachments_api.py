@@ -1,25 +1,21 @@
+import io
+
+import pytest
+import requests
+
 #!/usr/bin/env python3
 """
 File Attachments API Test Suite
-
 Simple tests for file attachment API endpoints focusing on:
 1. Endpoint availability
 2. Basic file upload functionality
 3. File listing and retrieval
 4. Error handling
-
 This is a minimal test suite to validate the API endpoints work correctly.
 """
-
-import io
-
-import pytest
-
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
-import requests
 
-# Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
 
@@ -140,7 +136,7 @@ def test_file_attachment_api_suite():
                 passed += 1
             else:
                 failed += 1
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ {test_func.__name__} FAILED: {str(e)}")
             failed += 1
             import traceback

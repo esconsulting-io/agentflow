@@ -10,20 +10,10 @@ improvements work consistently regardless of which LLM provider is being used.
 """
 
 import os
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
-
-# Mark all tests in this module as integration tests
-pytestmark = [pytest.mark.integration, pytest.mark.slow, pytest.mark.real_api]
-
-# Add parent directory to path
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(os.path.dirname(current_dir))
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 from framework.llm.model_registry import is_supported_model
 from tools.basic.file_operations import (
@@ -32,6 +22,9 @@ from tools.basic.file_operations import (
     search_attachments,
     write_file,
 )
+
+# Mark all tests in this module as integration tests
+pytestmark = [pytest.mark.integration, pytest.mark.slow, pytest.mark.real_api]
 
 
 @pytest.mark.integration
@@ -107,7 +100,10 @@ class TestToolCallSequencesWithFiles:
             assert len(read_result) > 0, "Should read README content"
 
             # Step 3: Write analysis to new file
-            analysis_content = f"Analysis of README.md:\nLength: {len(read_result)} characters\nContains AgentFlow info: {'AgentFlow' in read_result}"
+            analysis_content = (
+                f"Analysis of README.md:\nLength: {len(read_result)} characters\n"
+                f"Contains AgentFlow info: {'AgentFlow' in read_result}"
+            )
 
             write_result = await write_file("readme_analysis.txt", "write", content=analysis_content)
             assert "Successfully wrote" in write_result, "Should write analysis file"

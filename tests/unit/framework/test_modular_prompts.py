@@ -4,8 +4,6 @@ Tests for the modular prompt system.
 
 import pytest
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
-
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.builder import (
     Prompt,
@@ -14,6 +12,8 @@ from framework.prompts.builder import (
     validate_prompt_configuration,
 )
 from framework.prompts.models import PromptResult, UserContext
+
+pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 
 class TestBuildPrompt:

@@ -1,12 +1,7 @@
 import asyncio
-import sys
-import types
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
-# Optional dependency used by artifact parsing; not needed for this unit test.
-sys.modules.setdefault("xmltodict", types.SimpleNamespace())
 
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import Event, EventType, ExecutionContext

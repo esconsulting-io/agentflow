@@ -14,26 +14,16 @@ Tests cover:
 - Score normalization and ranking
 """
 
-import sys
-from pathlib import Path
-
 import pytest
-
-# Mark all tests in this module
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge]
-
-# Load environment variables
 from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add agentflow root to path
-current_dir = Path(__file__).parent
-agentflow_root = current_dir.parent.parent
-sys.path.append(str(agentflow_root))
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
+
+load_dotenv()
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.knowledge]
 
 
 @pytest.mark.asyncio
@@ -54,7 +44,7 @@ class TestPostgreSQLFTSSearch:
         # Skip if database not available
         try:
             await kb.initialize()
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             pytest.skip(f"Database not available: {e}")
 
         # Test keyword search with a simple query
@@ -83,7 +73,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         # Search with different cases should return same results
@@ -108,7 +98,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         # Multi-word query: both words should be present (AND logic)
@@ -135,7 +125,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         # Hybrid search should combine both semantic and keyword
@@ -167,7 +157,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         with pytest.raises(ValueError):
@@ -184,7 +174,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         results = await kb.search(query="test query", params=SearchParams(search_type="keyword", limit=10))
@@ -209,7 +199,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         # Keyword-only search
@@ -233,7 +223,7 @@ class TestPostgreSQLFTSSearch:
 
         try:
             await kb.initialize()
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             pytest.skip("Database not available")
 
         # Search with metadata filters

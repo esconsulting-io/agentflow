@@ -9,8 +9,6 @@ import asyncio
 
 import pytest
 
-pytestmark = [pytest.mark.core, pytest.mark.slow]
-
 from framework.cancellation import (
     ACTIVE_CALLS,
     OperationCancelled,
@@ -21,6 +19,8 @@ from framework.cancellation import (
     is_call_cancelled,
     register_call,
 )
+
+pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 
 class TestCancellationCore:

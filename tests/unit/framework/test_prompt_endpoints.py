@@ -8,14 +8,6 @@ a running server, focusing on request/response validation and error handling.
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-
-pytestmark = [
-    pytest.mark.mock_only,
-    pytest.mark.slow,
-    pytest.mark.smoke,
-    pytest.mark.sub_agents,
-    pytest.mark.unit,
-]
 from fastapi import HTTPException
 
 from app.endpoints.prompts import (
@@ -35,6 +27,14 @@ from app.endpoints.shared import (
     PromptConfigurationRequest,
     PromptConfigurationResponse,
 )
+
+pytestmark = [
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
 
 
 class TestPromptConfigurationEndpoints:

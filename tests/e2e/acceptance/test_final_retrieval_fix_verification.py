@@ -112,7 +112,7 @@ async def test_retrieval_through_agent_framework():
             "streaming_completed": streaming_completed,
         }
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         logger.error(f"💥 VERIFICATION FAILED: {e}")
         return {
             "success": False,

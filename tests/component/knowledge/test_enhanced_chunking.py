@@ -7,14 +7,6 @@ import tempfile
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-    pytest.mark.slow,
-]
-
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
@@ -26,6 +18,14 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.sources.file import FileKnowledgeSource
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+]
+
 
 @pytest.fixture
 def sample_text():
@@ -33,7 +33,8 @@ def sample_text():
     return """
 # Introduction to Machine Learning
 
-Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data without being explicitly programmed for every task.
+Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data
+without being explicitly programmed for every task.
 
 ## Types of Machine Learning
 
@@ -208,7 +209,8 @@ class TestQualityMetrics:
 
         # Create a valid chunk that meets the token and size requirements
         valid_chunk = (
-            "This is a valid chunk with sufficient content and enough tokens to meet the minimum requirements for chunk validation. "
+            "This is a valid chunk with sufficient content and enough tokens "
+            "to meet the minimum requirements for chunk validation. "
             * 3
         )
         assert chunker._validate_chunk_quality(valid_chunk)

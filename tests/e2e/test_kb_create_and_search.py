@@ -148,7 +148,7 @@ class TestKBCreateAndSearch:
                     files = await s3_service.list_kb_files(kb_id)
                     for file_meta in files:
                         await s3_service.delete_file(file_meta["key"])
-                except Exception:
+                except (RuntimeError, OSError, ValueError):
                     pass  # S3 cleanup is best-effort
 
             # Clear from in-memory registry
@@ -163,7 +163,7 @@ class TestKBCreateAndSearch:
 
             print(f"✅ Cleanup completed for KB {kb_id}")
 
-        except Exception as e:
+        except OSError as e:
             print(f"⚠️  Cleanup warning: {e}")
 
     async def test_search_hybrid_finds_content(self, kb_id):
@@ -332,7 +332,7 @@ class TestKBCreateAndSearch:
 
                 print("✅ KB appears in list")
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 # List endpoint may require auth - not critical for this E2E
                 pytest.skip(f"List endpoint not accessible: {e}")
 
@@ -629,7 +629,7 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
                 files = await s3_service.list_kb_files(kb_id)
                 for file_meta in files:
                     await s3_service.delete_file(file_meta["key"])
-            except Exception:
+            except (RuntimeError, OSError, ValueError):
                 pass
 
         # Clear registry
@@ -644,5 +644,5 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
 
         print("✅ Cleanup completed")
 
-    except Exception as e:
+    except OSError as e:
         print(f"⚠️  Cleanup warning: {e}")

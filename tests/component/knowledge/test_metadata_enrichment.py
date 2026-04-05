@@ -241,7 +241,8 @@ def validate_metadata_enrichment_effectiveness(
                 if type(first_custom[field]) is not type(current_custom[field]):
                     consistency_violations += 1
                     issues.append(
-                        f"Inconsistent field types for '{field}': {type(first_custom[field])} vs {type(current_custom[field])}"
+                        f"Inconsistent field types for '{field}': "
+                        f"{type(first_custom[field])} vs {type(current_custom[field])}"
                     )
 
     consistency_score = 1.0 - (consistency_violations / max(1, len(enriched_docs) * 2))

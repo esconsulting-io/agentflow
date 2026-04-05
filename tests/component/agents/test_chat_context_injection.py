@@ -2,6 +2,8 @@ import contextlib
 
 import pytest
 
+from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
@@ -11,9 +13,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
-
-from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
-
 
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
@@ -320,7 +319,8 @@ Widgets enable dashboards, widgets support status indicators, widgets provide fi
 When integrating widgets, developers consider accessibility, performance, and modularity across the stack.
 A widget library might include charts, tables, forms, buttons, inputs, cards, lists, and panels.
 Widgets can be themed and localized; widgets can be extended and composed; widgets power dynamic layouts.
-This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets and more widgets.
+This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets
+and more widgets.
 """
             ).strip()
         )
@@ -414,7 +414,8 @@ async def test_combined_files_and_kb_injected(monkeypatch):
 KB content here for combined context test. This knowledge base contains details about product docs and references.
 Product documentation often includes setup guides, API references, troubleshooting tips, and examples.
 The knowledge base should return at least one matching chunk for queries that mention KB content here or product docs.
-By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and indexing.
+By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and
+indexing.
 This ensures combined context formatting includes a knowledge_base_context block with formatted_kb_documents content.
 """
             ).strip()
@@ -600,8 +601,10 @@ async def test_llm_receives_combined_context(monkeypatch):
                 """
 Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details.
 This text ensures the vector database has content sufficient for chunking and retrieval for the test query.
-When users ask about Tech info or API details, the knowledge base should provide background context with relevant content.
-Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return results.
+When users ask about Tech info or API details, the knowledge base should provide background context with relevant
+content.
+Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return
+results.
 """
             ).strip()
         )

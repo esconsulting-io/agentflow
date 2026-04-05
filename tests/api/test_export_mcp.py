@@ -3,6 +3,8 @@ import json
 import zipfile
 
 import pytest
+from agentflow.main import app  # import FastAPI app
+from fastapi.testclient import TestClient
 
 # Mark all tests in this module
 pytestmark = [
@@ -11,9 +13,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.sub_agents,
 ]
-from agentflow.main import app  # import FastAPI app
-from fastapi.testclient import TestClient
-
 
 @pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
 def test_export_mcp_bundle_smoke(_monkeypatch):

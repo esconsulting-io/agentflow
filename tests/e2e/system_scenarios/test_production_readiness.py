@@ -27,23 +27,17 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pytest
-
-# Load environment variables from .env file
 from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add parent directory to path for imports
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 # Framework imports
 from framework.agents.agent import Agent
 from framework.decorators.tool import tool
 from framework.models.executable import EventType
+
+load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
@@ -125,7 +119,7 @@ class ProductionReadinessValidator:
 
             self.logger.info("Cleaned up test environment - cleared agent registry and services")
 
-        except Exception as e:
+        except ImportError as e:
             self.logger.warning(f"Error during cleanup: {e}")
 
     async def run_all_checks(self) -> ReadinessReport:
@@ -188,7 +182,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Framework Health",
@@ -263,7 +257,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Core Functionality",
@@ -340,7 +334,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Business Logic",
@@ -440,7 +434,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Error Handling",
@@ -484,7 +478,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Performance",
@@ -547,7 +541,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Integration",
@@ -620,7 +614,7 @@ class ProductionReadinessValidator:
                 )
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self.checks.append(
                 ReadinessCheck(
                     name="Production Scenarios",

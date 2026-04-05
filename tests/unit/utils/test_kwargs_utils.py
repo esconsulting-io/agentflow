@@ -8,11 +8,10 @@ especially focusing on LLM override functionality that was fixed.
 import pytest
 from pydantic import BaseModel
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides, extract_client_ids
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 class MockRequest(BaseModel):
     """Mock request model for testing."""
@@ -168,43 +167,43 @@ def run_tests():
     try:
         test_class.test_no_overrides()
         print("✅ test_no_overrides passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_no_overrides failed: {e}")
 
     try:
         test_class.test_model_override_only()
         print("✅ test_model_override_only passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_model_override_only failed: {e}")
 
     try:
         test_class.test_temperature_override_only()
         print("✅ test_temperature_override_only passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_temperature_override_only failed: {e}")
 
     try:
         test_class.test_both_overrides()
         print("✅ test_both_overrides passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_both_overrides failed: {e}")
 
     try:
         test_class.test_temperature_zero_override()
         print("✅ test_temperature_zero_override passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_temperature_zero_override failed: {e}")
 
     try:
         test_class.test_parameter_names_preserved()
         print("✅ test_parameter_names_preserved passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_parameter_names_preserved failed: {e}")
 
     try:
         test_class.test_missing_attributes()
         print("✅ test_missing_attributes passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_missing_attributes failed: {e}")
 
     # Test BuildExecutionKwargs
@@ -214,19 +213,19 @@ def run_tests():
     try:
         exec_test_class.test_llm_overrides_included_by_default()
         print("✅ test_llm_overrides_included_by_default passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_llm_overrides_included_by_default failed: {e}")
 
     try:
         exec_test_class.test_llm_overrides_excluded_when_disabled()
         print("✅ test_llm_overrides_excluded_when_disabled passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_llm_overrides_excluded_when_disabled failed: {e}")
 
     try:
         exec_test_class.test_integration_with_other_fields()
         print("✅ test_integration_with_other_fields passed")
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"❌ test_integration_with_other_fields failed: {e}")
 
     print("\n🎉 All tests completed!")

@@ -14,7 +14,26 @@ CRITICAL: This test MUST fail if:
 Success here means the framework is ACTUALLY working with real LLM services.
 """
 
+import asyncio
+import os
+import sys
+import time
+from dataclasses import dataclass
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pytest
+from dotenv import load_dotenv
+
+# Core imports
+from framework.agents.agent import Agent
+from framework.decorators.tool import tool
+from framework.llm.litellm_service import LiteLLMService
+from framework.models.executable import EventType
+from framework.services import ServiceRegistry
+from tests.utils.mock_services import MockLLMService
+
+load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
@@ -24,31 +43,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
-
-import asyncio
-import os
-import sys
-import time
-from dataclasses import dataclass
-
-# Load environment variables from .env file
-from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add parent directory to path for imports
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
-
-# Core imports
-from framework.agents.agent import Agent
-from framework.decorators.tool import tool
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.executable import EventType
-from framework.services import ServiceRegistry
-from tests.utils.mock_services import MockLLMService
 
 print("🚀 REAL LLM Integration Tests - NO MOCKS ALLOWED!")
 print("=" * 80)
@@ -165,7 +159,7 @@ class RealLLMIntegrationTester:
                 tokens_used=tokens_used,
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real API Connectivity",
@@ -199,7 +193,7 @@ class RealLLMIntegrationTester:
 
             return RealTestResult(name="Real Agent Creation", passed=True, duration=duration)
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real Agent Creation",
@@ -294,7 +288,7 @@ class RealLLMIntegrationTester:
                 api_calls_made=api_calls_made,
             )
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             duration = time.time() - start_time
             return RealTestResult(
                 name="Real Agent Conversation",
@@ -343,7 +337,11 @@ class RealLLMIntegrationTester:
             # Test tool calling
             events = []
             async for event in agent.run(
-                input='Use the secret_database_lookup tool with query_id="test_id_12345" to look up the secret information. Do not ask for clarification, just call the tool now.',
+                input=(
+                    'Use the secret_database_lookup tool with query_id="test_id_12345" '
+                    "to look up the secret information. Do not ask for clarification, "
+                    "just call the tool now."
+                ),
                 conversation_id="real-tool-test",
                 message_id="real-tool-msg",
                 verbose=True,  # Enable verbose to see tool START events
@@ -408,7 +406,7 @@ class RealLLMIntegrationTester:
                 api_calls_made=api_calls_made,
             )
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             duration = time.time() - start_time
             return RealTestResult(name="Real Tool Calling", passed=False, duration=duration, error=str(e))
 
@@ -418,7 +416,7 @@ class RealLLMIntegrationTester:
         # Setup real services
         try:
             self.setup_real_services()
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Failed to setup real services: {e}")
             return []
 

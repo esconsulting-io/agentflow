@@ -27,6 +27,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tools.data.load_data import load_data
+from tools.data.python_analysis import python_analysis, python_stats
+from tools.data.python_runner import python_runner
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.critical,
@@ -35,10 +39,6 @@ pytestmark = [
     pytest.mark.mock_only,
     pytest.mark.slow,
 ]
-from tools.data.load_data import load_data
-from tools.data.python_analysis import python_analysis, python_stats
-from tools.data.python_runner import python_runner
-
 
 def validate_python_execution_accuracy(
     result: dict,
@@ -104,7 +104,7 @@ def validate_python_execution_accuracy(
                         pass  # Good
                     else:
                         issues.append("Mathematical calculation may be incorrect")
-                except Exception:
+                except (RuntimeError, OSError, ValueError):
                     pass
 
     # Validate file creation

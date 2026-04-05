@@ -1,22 +1,6 @@
-#!/usr/bin/env python3
-"""
-Server Integration Tests for Retrieval
-
-These tests start a real server process and test the complete flow:
-1. Server startup with proper venv
-2. KB loading from PostgreSQL database (migration 017)
-3. HTTP chat endpoint with retrieval tool calls
-4. Proper SSE event sequence (START→DELTA→END)
-5. No hangs or chunked encoding errors
-
-This catches issues that unit tests miss:
-- Server environment dependencies
-- Startup KB configuration loading
-- Cross-process venv issues
-- Real HTTP/SSE streaming behavior
-"""
-
 import asyncio
+import builtins
+import contextlib
 import json
 import os
 import subprocess
@@ -25,7 +9,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 
+#!/usr/bin/env python3
+"""
+Server Integration Tests for Retrieval
+These tests start a real server process and test the complete flow:
+1. Server startup with proper venv
+2. KB loading from PostgreSQL database (migration 017)
+3. HTTP chat endpoint with retrieval tool calls
+4. Proper SSE event sequence (START→DELTA→END)
+5. No hangs or chunked encoding errors
+This catches issues that unit tests miss:
+- Server environment dependencies
+- Startup KB configuration loading
+- Cross-process venv issues
+- Real HTTP/SSE streaming behavior
+"""
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.flaky,
@@ -33,11 +33,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
-import builtins
-import contextlib
-
-import requests
-
 
 class ServerIntegrationTest:
     """Test class for server integration testing."""
@@ -189,14 +184,14 @@ class ServerIntegrationTest:
                             print(
                                 f"   Server up but KBs not loaded yet (count: {main_agent.get('knowledge_base_count', 0) if main_agent else 'no agent'})"
                             )
-                except Exception as e:
+                except (ConnectionError, TimeoutError) as e:
                     print(f"   Waiting for server... ({e})")
                 await asyncio.sleep(2)  # Longer wait for KB loading
 
             print(f"❌ Server failed to start within {timeout}s")
             return False
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ Failed to start server: {e}")
             return False
 
@@ -206,11 +201,11 @@ class ServerIntegrationTest:
             try:
                 self.server_process.terminate()
                 self.server_process.wait(timeout=10)
-            except Exception:
+            except (ConnectionError, TimeoutError):
                 try:
                     self.server_process.kill()
                     self.server_process.wait(timeout=5)
-                except Exception:
+                except (ConnectionError, TimeoutError):
                     pass
             self.server_process = None
 
@@ -226,7 +221,7 @@ class ServerIntegrationTest:
                 if agent.get("name") == "MainAgent":
                     return agent.get("id")
             return None
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ Failed to get MainAgent ID: {e}")
             return None
 
@@ -247,7 +242,7 @@ class ServerIntegrationTest:
                 if response.status_code != 200:
                     print(f"❌ Server not responsive: {response.status_code}")
                     return False
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 print(f"❌ Server connection lost: {e}")
                 return False
 
@@ -266,7 +261,7 @@ class ServerIntegrationTest:
             print(f"✅ Knowledge bases loaded: {kb_count}")
             return True
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ KB loading test failed: {e}")
             return False
 
@@ -385,7 +380,7 @@ class ServerIntegrationTest:
 
             return True
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ Retrieval tool call test failed: {e}")
             import traceback
 
@@ -460,7 +455,7 @@ class ServerIntegrationTest:
         except requests.exceptions.ChunkedEncodingError as e:
             print(f"❌ Chunked encoding error (the original bug!): {e}")
             return False
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"❌ Streaming test failed: {e}")
             return False
 
@@ -615,7 +610,7 @@ if __name__ == "__main__":
             print("\n✅ All integration tests passed!")
             return True
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ Integration test failed: {e}")
             import traceback
 

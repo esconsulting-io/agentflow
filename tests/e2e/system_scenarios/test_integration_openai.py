@@ -18,32 +18,24 @@ Requirements:
 """
 
 import asyncio
+import contextlib
 import os
 import sys
 import time
 from typing import Literal
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pytest
-
-# Load environment variables from .env file
 from dotenv import load_dotenv
-
-load_dotenv()
-
-# Add parent directory to path for imports
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
-
-# Core imports after environment setup
-import contextlib
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.decorators.tool import tool
 from framework.models.executable import Event, EventType
+
+load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
@@ -736,7 +728,7 @@ async def main():
             await test_func()
             passed_tests.append(test_name)
             print(f"✅ {test_name} - PASSED")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             failed_tests.append((test_name, str(e)))
             print(f"❌ {test_name} - FAILED: {e}")
 
@@ -790,7 +782,7 @@ def cleanup_test_environment():
 
         print("🧹 Test environment cleaned up successfully")
 
-    except Exception as e:
+    except ImportError as e:
         print(f"⚠️  Warning during cleanup: {e}")
 
 

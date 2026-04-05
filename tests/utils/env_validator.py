@@ -77,7 +77,7 @@ def validate_server_available(retries: int = 3, retry_delay: float = 2.0) -> boo
                     async with httpx.AsyncClient(timeout=5.0) as client:
                         response = await client.get("http://localhost:8000/health")
                         return response.status_code == 200
-                except Exception as e:
+                except (ConnectionError, TimeoutError) as e:
                     if attempt < retries - 1:
                         print(f"⏳ Server check attempt {attempt + 1} failed, retrying in {retry_delay}s...")
                         await asyncio.sleep(retry_delay)

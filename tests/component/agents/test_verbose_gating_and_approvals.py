@@ -2,14 +2,6 @@ import json
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
-
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
@@ -20,6 +12,14 @@ from framework.models.executable import (
     ExecutionContext,
 )
 from framework.utils.kwargs_utils import build_call_id
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
 
 
 class ApprovalSubAgent(SubAgent):

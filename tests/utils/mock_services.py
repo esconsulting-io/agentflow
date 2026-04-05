@@ -124,7 +124,7 @@ class MockLLMService:
                             arguments[param_name] = {}
                         else:
                             arguments[param_name] = f"test_{param_name}"
-            except Exception:
+            except (ConnectionError, TimeoutError):
                 # Fallback to original arguments if schema parsing fails
                 pass
 

@@ -1,7 +1,12 @@
+import io
+import uuid
+
+import pytest
+import requests
+
 #!/usr/bin/env python3
 """
 Universal Attachments API Test Suite
-
 Tests for universal attachment endpoints that don't require agent-specific validation:
 1. Universal file upload functionality
 2. Universal file listing and retrieval
@@ -9,20 +14,11 @@ Tests for universal attachment endpoints that don't require agent-specific valid
 4. Error handling and validation
 5. Compatibility with existing chat integration
 6. Performance and concurrent operations
-
 This validates the new universal attachment system works correctly.
 """
-
-import io
-import uuid
-
-import pytest
-
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow, pytest.mark.streaming]
-import requests
 
-# Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
 
@@ -75,7 +71,7 @@ def test_universal_file_upload():
             print(f"   Error: {response.text}")
             return None
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"❌ Error testing universal file upload: {e}")
         return None
 
@@ -200,7 +196,7 @@ def test_universal_error_handling():
             errors_caught += 1
         else:
             print(f"⚠️  Invalid file ID returned: {response.status_code}")
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"❌ Error testing invalid file ID: {e}")
 
     # Test 2: Missing conversation_id in upload
@@ -212,7 +208,7 @@ def test_universal_error_handling():
             errors_caught += 1
         else:
             print(f"⚠️  Missing conversation_id returned: {response.status_code}")
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"❌ Error testing missing conversation_id: {e}")
 
     # Test 3: Unsupported file type
@@ -225,7 +221,7 @@ def test_universal_error_handling():
             errors_caught += 1
         else:
             print(f"⚠️  Unsupported file type returned: {response.status_code}")
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"❌ Error testing unsupported file type: {e}")
 
     return errors_caught >= 2
@@ -347,7 +343,7 @@ def test_universal_attachments_api_suite():
                     passed += 1
                 else:
                     failed += 1
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             print(f"❌ {test_name} FAILED: {str(e)}")
             failed += 1
             import traceback
@@ -370,7 +366,7 @@ def test_universal_attachments_api_suite():
                     passed += 1
                 else:
                     failed += 1
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 print(f"❌ {test_name} FAILED: {str(e)}")
                 failed += 1
                 import traceback

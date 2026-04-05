@@ -1,10 +1,14 @@
 import io
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient  # type: ignore
+
+from main import app
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.mock_only, pytest.mark.slow]
@@ -12,14 +16,9 @@ pytestmark = [pytest.mark.api, pytest.mark.mock_only, pytest.mark.slow]
 # Ensure agentflow root is on path
 CURRENT_DIR = Path(__file__).parent
 AGENTFLOW_ROOT = CURRENT_DIR.parent.parent
-import sys
 
 if str(AGENTFLOW_ROOT) not in sys.path:
     sys.path.append(str(AGENTFLOW_ROOT))
-
-from fastapi.testclient import TestClient  # type: ignore
-
-from main import app
 
 client = TestClient(app)
 

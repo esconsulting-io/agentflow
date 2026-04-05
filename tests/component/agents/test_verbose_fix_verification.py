@@ -7,18 +7,17 @@ and sub-agents inherit the verbose setting from their parent.
 
 import pytest
 
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
+from framework.models.executable import Event
+from framework.tools.tool import Tool
+
 pytestmark = [
     pytest.mark.core,
     pytest.mark.slow,
     pytest.mark.streaming,
     pytest.mark.sub_agents,
 ]
-
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.models.executable import Event
-from framework.tools.tool import Tool
-
 
 class TestVerboseFlagBehavior:
     """Test that verbose flag controls START event visibility."""

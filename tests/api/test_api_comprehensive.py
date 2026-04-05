@@ -1,32 +1,8 @@
-#!/usr/bin/env python3
-"""
-Comprehensive API Endpoints Test Suite
-
-This test suite validates all API endpoints in the AgentFlow framework, providing
-comprehensive coverage similar to the agent_walkthrough tests but focused on
-REST API functionality.
-
-Key Features Tested:
-1. Management endpoints (agents, tools, sub-agents)
-2. Execution endpoints (run, chat, call operations)
-3. Capability endpoints (retrieve, plan, reason, reflect)
-4. Knowledge base endpoints (list, search)
-5. Request/response validation
-6. Error handling and edge cases
-7. Authentication and authorization
-8. Performance and reliability
-9. Streaming responses
-10. Concurrent operations
-
-Architecture:
-- Tests actual HTTP endpoints with real server
-- Validates request/response schemas
-- Tests error scenarios and edge cases
-- Comprehensive coverage of all endpoint categories
-- Performance and reliability testing
-"""
-
 import json
+
+# Add path for imports
+import os
+import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -38,13 +14,32 @@ import requests
 # Load environment variables from .env file
 from dotenv import load_dotenv
 
+#!/usr/bin/env python3
+"""
+Comprehensive API Endpoints Test Suite
+This test suite validates all API endpoints in the AgentFlow framework, providing
+comprehensive coverage similar to the agent_walkthrough tests but focused on
+REST API functionality.
+Key Features Tested:
+1. Management endpoints (agents, tools, sub-agents)
+2. Execution endpoints (run, chat, call operations)
+3. Capability endpoints (retrieve, plan, reason, reflect)
+4. Knowledge base endpoints (list, search)
+5. Request/response validation
+6. Error handling and edge cases
+7. Authentication and authorization
+8. Performance and reliability
+9. Streaming responses
+10. Concurrent operations
+Architecture:
+- Tests actual HTTP endpoints with real server
+- Validates request/response schemas
+- Tests error scenarios and edge cases
+- Comprehensive coverage of all endpoint categories
+- Performance and reliability testing
+"""
 load_dotenv()
 
-# Add path for imports
-import os
-import sys
-
-# Mark all tests in this module
 pytestmark = [
     pytest.mark.api,
     pytest.mark.critical,
@@ -1505,7 +1500,7 @@ class ComprehensiveAPITests:
                     print(f"✅ {category_name} - PASSED")
                 else:
                     print(f"❌ {category_name} - FAILED")
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 print(f"💥 {category_name} - ERROR: {e}")
                 category_results.append((category_name, False))
 

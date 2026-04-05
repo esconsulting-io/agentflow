@@ -6,6 +6,10 @@ and error messages are helpful.
 """
 
 import pytest
+from pydantic import ValidationError
+
+from app.endpoints.shared import BaseAgentRequest
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 
 pytestmark = [
     pytest.mark.core,
@@ -13,11 +17,6 @@ pytestmark = [
     pytest.mark.real_api,
     pytest.mark.slow,
 ]
-from pydantic import ValidationError
-
-from app.endpoints.shared import BaseAgentRequest
-from framework.llm.model_registry import get_supported_model_ids, is_supported_model
-
 
 class TestModelValidation:
     """Test model validation end-to-end."""

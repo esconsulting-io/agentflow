@@ -58,7 +58,7 @@ def setup_services():
         from framework.knowledge import KnowledgeBase
 
         KnowledgeBase.clear()
-    except Exception:
+    except ImportError:
         pass
 
 
@@ -163,7 +163,8 @@ class TestKBDocumentFilterEndpoint:
             doc_metadata = data["documents"][0]["metadata"]
             print(f"   Metadata type: {type(doc_metadata)}")
             print(
-                f"   Metadata keys: {list(doc_metadata.keys())[:10] if isinstance(doc_metadata, dict) else 'Not a dict'}"
+                "   Metadata keys: "
+                f"{list(doc_metadata.keys())[:10] if isinstance(doc_metadata, dict) else 'Not a dict'}"
             )
 
             # Check if category is in metadata or custom

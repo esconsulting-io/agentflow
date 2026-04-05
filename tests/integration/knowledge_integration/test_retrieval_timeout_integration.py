@@ -10,6 +10,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
+from framework.models.agent_models import RetrievalResult
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.flaky,
@@ -18,10 +21,6 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
-
-from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
-from framework.models.agent_models import RetrievalResult
-
 
 class TestRetrievalTimeoutIntegration:
     """Integration tests for retrieval timeout handling."""

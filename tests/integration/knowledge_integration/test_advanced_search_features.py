@@ -264,7 +264,7 @@ class TestAdvancedSearchFeatures:
                 try:
                     # Assume ISO format, compare lexicographically for simplicity
                     dates.append(date_str)
-                except Exception:
+                except (RuntimeError, OSError, ValueError):
                     dates.append("")
 
             # Check if dates are in descending order
@@ -615,16 +615,20 @@ class TestAdvancedSearchFeatures:
 
         print("📊 Faceted Filtering Accuracy:")
         print(
-            f"   PDF Filter - Accuracy: {pdf_accuracy['filtering_accuracy']:.3f}, Relevance: {pdf_accuracy['relevance_improvement']:.3f}"
+            f"   PDF Filter - Accuracy: {pdf_accuracy['filtering_accuracy']:.3f}, "
+            f"Relevance: {pdf_accuracy['relevance_improvement']:.3f}"
         )
         print(
-            f"   AI Filter - Accuracy: {ai_accuracy['filtering_accuracy']:.3f}, Relevance: {ai_accuracy['relevance_improvement']:.3f}"
+            f"   AI Filter - Accuracy: {ai_accuracy['filtering_accuracy']:.3f}, "
+            f"Relevance: {ai_accuracy['relevance_improvement']:.3f}"
         )
         print(
-            f"   Score Filter - Accuracy: {score_accuracy['filtering_accuracy']:.3f}, Relevance: {score_accuracy['relevance_improvement']:.3f}"
+            f"   Score Filter - Accuracy: {score_accuracy['filtering_accuracy']:.3f}, "
+            f"Relevance: {score_accuracy['relevance_improvement']:.3f}"
         )
         print(
-            f"   Combined Filter - Accuracy: {combined_accuracy['filtering_accuracy']:.3f}, Relevance: {combined_accuracy['relevance_improvement']:.3f}"
+            f"   Combined Filter - Accuracy: {combined_accuracy['filtering_accuracy']:.3f}, "
+            f"Relevance: {combined_accuracy['relevance_improvement']:.3f}"
         )
 
         # STRICT ACCURACY REQUIREMENTS

@@ -1,23 +1,21 @@
-#!/usr/bin/env python3
-"""
-End-to-End ML Document Processing Integration Tests
-
-Tests the complete flow from document upload through ML processing to searchable knowledge base.
-Validates that ML-extracted tables, headers, and layout elements improve search results.
-"""
-
 import asyncio
 import tempfile
 from pathlib import Path
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
-
 # Framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources.file import FileKnowledgeSource
+
+#!/usr/bin/env python3
+"""
+End-to-End ML Document Processing Integration Tests
+Tests the complete flow from document upload through ML processing to searchable knowledge base.
+Validates that ML-extracted tables, headers, and layout elements improve search results.
+"""
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 try:
     from framework.knowledge.processors.universal_ml_processor import UniversalMLProcessor
@@ -288,7 +286,7 @@ Gadget A,Electronics,$299.99,25,4.9
                     KnowledgeBase._knowledge_bases.pop(kb_name, None)
                     KnowledgeBase._name_to_id.pop(kb_name, None)
                 print(f"🧹 Cleaned up test KB: {kb_name}")
-            except Exception as e:
+            except OSError as e:
                 print(f"⚠️ Cleanup warning: {e}")
 
     @pytest.mark.asyncio
@@ -336,7 +334,7 @@ Gadget A,Electronics,$299.99,25,4.9
 
             print("✅ Graceful failure handling works correctly")
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             # Should not reach here - processor should handle errors gracefully
             pytest.fail(f"ML processor should handle errors gracefully, but got: {e}")
 

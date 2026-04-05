@@ -9,6 +9,8 @@ from typing import Protocol
 
 import pytest
 
+from framework.services.service_registry import ServiceRegistry
+
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.critical,
@@ -17,9 +19,6 @@ pytestmark = [
     pytest.mark.smoke,
     pytest.mark.unit,
 ]
-
-from framework.services.service_registry import ServiceRegistry
-
 
 class MockService:
     """Mock service for testing."""

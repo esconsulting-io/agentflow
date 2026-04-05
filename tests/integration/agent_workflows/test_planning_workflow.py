@@ -9,15 +9,14 @@ Tests the full planning system end-to-end using the actual server:
 """
 
 import json
+from typing import Any
 
 import pytest
 import requests
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.integration, pytest.mark.slow, pytest.mark.streaming]
-from typing import Any
 
-# Test configuration
 BASE_URL = "http://localhost:8000"
 TEST_AGENT_ID = "314c9222-262c-4110-822f-f81e34b7859f"  # Update if needed
 

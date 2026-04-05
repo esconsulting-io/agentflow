@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 import pytest
+import requests
 
 # Mark all tests in this module
 pytestmark = [
@@ -14,8 +15,6 @@ pytestmark = [
     pytest.mark.streaming,
     pytest.mark.sub_agents,
 ]
-import requests
-
 
 def validate_llm_response_accuracy(response_text: str, expected_prompt: str, _model_name: str) -> dict[str, Any]:
     """
@@ -133,7 +132,7 @@ def test_live_sse_grok4_streaming():
     # Skip if server not running
     try:
         resp = requests.get(f"{base_url}/agents", timeout=3)
-    except Exception:
+    except (ConnectionError, TimeoutError):
         pytest.skip("AgentFlow server not running on localhost:8000")
 
     if resp.status_code != 200:
@@ -224,5 +223,5 @@ def test_live_sse_grok4_streaming():
     try:
         first = json.loads(data_lines[0])
         assert isinstance(first, (dict, list))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         assert len(data_lines[0].strip()) > 0

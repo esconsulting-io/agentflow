@@ -1,20 +1,18 @@
-#!/usr/bin/env python3
-"""
-API test: create knowledge base by uploading a zip archive and verify ingestion.
-
-Requires server to be running locally on port 8000.
-"""
-
 import io
 import os
 import uuid
 import zipfile
 
 import pytest
+import requests
 
+#!/usr/bin/env python3
+"""
+API test: create knowledge base by uploading a zip archive and verify ingestion.
+Requires server to be running locally on port 8000.
+"""
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
-import requests
 
 BASE_URL = os.environ.get("TEST_BASE_URL", "http://localhost:8000")
 

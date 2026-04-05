@@ -25,6 +25,11 @@ import asyncio
 import pytest
 import requests
 
+from tests.utils.real_llm_data_factory import (
+    LLMResponseValidator,
+    RealLLMTestDataFactory,
+)
+
 pytestmark = [
     pytest.mark.api,
     pytest.mark.real_api,
@@ -36,11 +41,6 @@ pytestmark = [
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 60
 STREAMING_TIMEOUT = 120
-
-from tests.utils.real_llm_data_factory import (
-    LLMResponseValidator,
-    RealLLMTestDataFactory,
-)
 
 
 class TestLLMServiceAPI:
@@ -236,7 +236,7 @@ class TestLLMServiceAPI:
                     if len(chunks) > 100:
                         break
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             pytest.fail(f"Streaming failed: {e}")
 
         print(f"   📊 Streaming chunks received: {len(chunks)}")
@@ -246,7 +246,8 @@ class TestLLMServiceAPI:
         streaming_validation = LLMResponseValidator.validate_streaming_coherence(chunks, test_metadata)
 
         print(
-            f"   📊 Progression found: {streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
+            f"   📊 Progression found: "
+            f"{streaming_validation['progression_found']}/{streaming_validation['progression_expected']}"
         )
 
         # CRITICAL: Streaming must be coherent and progressive
@@ -320,7 +321,7 @@ class TestLLMServiceAPI:
                         "error": f"HTTP {response.status_code}",
                     }
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 print(f"      ❌ {model_name}: {str(e)}")
                 model_results[model_name] = {"success": False, "error": str(e)}
 

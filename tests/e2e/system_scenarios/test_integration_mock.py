@@ -38,21 +38,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pytest
-
-# Mark all tests in this module as comprehensive integration tests
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.slow,
-    pytest.mark.mock_only,
-    pytest.mark.critical,
-]
-
-# Add parent directory to path for imports
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)  # Go up one level to reach agentflow root
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 # Framework imports
 from framework.agents.agent import Agent
@@ -67,6 +55,14 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.utils.enhanced_test_validators import (
     assert_performance_acceptable,
 )
+
+# Mark all tests in this module as comprehensive integration tests
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.mock_only,
+    pytest.mark.critical,
+]
 
 # Test utilities
 
@@ -984,7 +980,7 @@ async def test_error_handling_comprehensive(_isolated_service_registry, _enhance
         # Try to register same tool again - this should fail
         with pytest.raises(ValueError):
             duplicate_agent.register_tool(calculator_tool)
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         pytest.fail(f"Unexpected error: {e}")
 
 
@@ -1185,7 +1181,7 @@ async def test_performance_benchmarks(performance_monitor, _enhanced_mock_llm_se
                 reflection,
                 retrieval,
             )
-    except Exception:
+    except ImportError:
         pass
     events = await collect_events(
         perf_agent.run(
@@ -1278,7 +1274,7 @@ async def main():
         assert "Result: 15" in str(events[-1].content)
         print("   ✅ Basic tool functionality test passed")
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"   ❌ Basic tool functionality test failed: {e}")
 
     # Test 2: Basic agent functionality
@@ -1298,7 +1294,7 @@ async def main():
         assert len(events) >= 1
         print("   ✅ Basic agent functionality test passed")
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"   ❌ Basic agent functionality test failed: {e}")
 
     # Test 3: Sub-agent functionality
@@ -1323,7 +1319,7 @@ async def main():
         assert len(events) >= 1
         print("   ✅ Sub-agent functionality test passed")
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"   ❌ Sub-agent functionality test failed: {e}")
 
     # Test 4: Error handling
@@ -1352,7 +1348,7 @@ async def main():
         assert len(events) >= 1
         print("   ✅ Error handling test passed")
 
-    except Exception as e:
+    except (RuntimeError, OSError, ValueError) as e:
         print(f"   ❌ Error handling test failed: {e}")
 
     # Test 5: Streaming modes
@@ -1368,7 +1364,7 @@ async def main():
         assert len(events) >= 1
         print("   ✅ Streaming modes test passed")
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError) as e:
         print(f"   ❌ Streaming modes test failed: {e}")
 
     print("\n" + "=" * 80)
@@ -1398,7 +1394,7 @@ def cleanup_test_environment():
 
         print("🧹 Test environment cleaned up successfully")
 
-    except Exception as e:
+    except ImportError as e:
         print(f"⚠️  Warning during cleanup: {e}")
 
 

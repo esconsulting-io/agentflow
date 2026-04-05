@@ -134,7 +134,7 @@ class TestSSEStreamingCompleteness:
                 # This will raise an exception
                 async for result in mock_retrieval_tool_failure("failing query"):
                     yield Event(type=EventType.DELTA, call_id="test_call_456", content=result)
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 # Yield error event instead of hanging
                 yield Event(
                     type=EventType.ERROR,

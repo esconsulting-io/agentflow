@@ -7,9 +7,6 @@ testing patterns from the unified utilities and correct Agent APIs.
 
 import pytest
 
-# Mark all tests in this module as unit tests
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 from framework import tool
 from framework.agents.agent import Agent
 from framework.models.agent_models import AgentConfig
@@ -17,6 +14,8 @@ from framework.services import ServiceRegistry
 from tests.conftest import create_unique_tool_copy
 from tests.utils.unified_test_utils import TestServiceFactory
 
+# Mark all tests in this module as unit tests
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 class TestAgentInitialization:
     """Test agent initialization and basic setup."""

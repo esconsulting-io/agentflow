@@ -13,16 +13,6 @@ from unittest.mock import patch
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.core,
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-]
-
 # Import vision module components
 from framework.vision import (
     ImageProcessor,
@@ -36,6 +26,16 @@ from framework.vision import (
     is_text_only_model,
     supports_vision_model,
 )
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
 
 
 class TestVisionModelDetection:

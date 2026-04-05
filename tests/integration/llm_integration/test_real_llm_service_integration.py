@@ -23,6 +23,13 @@ from datetime import datetime, timezone
 
 import pytest
 
+from framework.services import ServiceRegistry
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_llm_data_factory import (
+    LLMResponseValidator,
+    RealLLMTestDataFactory,
+)
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.real_api,
@@ -30,13 +37,6 @@ pytestmark = [
     pytest.mark.critical,
     pytest.mark.llm_integration,
 ]
-
-from framework.services import ServiceRegistry
-from tests.utils.mock_services import MockLLMService
-from tests.utils.real_llm_data_factory import (
-    LLMResponseValidator,
-    RealLLMTestDataFactory,
-)
 
 
 class TestRealLLMServiceIntegration:
@@ -212,7 +212,7 @@ class TestRealLLMServiceIntegration:
                         if chunk_count > 200:
                             break
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             pytest.fail(f"Real streaming failed: {e}")
 
         duration = time.time() - start_time
@@ -490,7 +490,7 @@ class TestRealLLMServiceIntegration:
                 print(f"      ✅ Service handled {scenario['name']} gracefully")
                 error_results.append({"scenario": scenario["name"], "handled": True, "error": None})
 
-            except Exception as e:
+            except (ConnectionError, TimeoutError) as e:
                 # Error is expected - validate it's handled appropriately
                 error_msg = str(e)
 

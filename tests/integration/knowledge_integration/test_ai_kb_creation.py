@@ -1,11 +1,3 @@
-#!/usr/bin/env python3
-"""
-Integration Tests for AI-Powered Knowledge Base Creation
-
-Tests the complete AI workflow from document analysis through intelligent
-configuration to knowledge base creation with optimized settings.
-"""
-
 import asyncio
 import tempfile
 from pathlib import Path
@@ -13,13 +5,18 @@ from typing import Any
 
 import pytest
 
-# Mark all tests in this module as integration tests
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
-
 # Framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import determine_source_type
 
+#!/usr/bin/env python3
+"""
+Integration Tests for AI-Powered Knowledge Base Creation
+Tests the complete AI workflow from document analysis through intelligent
+configuration to knowledge base creation with optimized settings.
+"""
+# Mark all tests in this module as integration tests
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 class TestAIKnowledgeBaseCreation:
     """Test AI-powered knowledge base creation and configuration."""
@@ -378,7 +375,7 @@ if __name__ == "__main__":
 
             return True
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError) as e:
             print(f"⚠️ AI configuration test failed (expected in test environment): {e}")
             return False
 
@@ -532,7 +529,7 @@ if __name__ == "__main__":
             try:
                 size_mb = path.stat().st_size / 1024 / 1024
                 analysis["total_size_mb"] += size_mb
-            except Exception:
+            except (RuntimeError, OSError, ValueError):
                 analysis["total_size_mb"] += 1  # Default 1MB
 
         # Set flags based on file types

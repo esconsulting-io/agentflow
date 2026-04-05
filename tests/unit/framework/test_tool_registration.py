@@ -9,14 +9,13 @@ import asyncio
 
 import pytest
 
-# Mark all tests in this module as unit tests
-pytestmark = [pytest.mark.unit, pytest.mark.smoke]
-
 from framework import tool
 from framework.agents.agent import Agent
 from framework.registry import global_tool_registry  # Fix: Import instance, not class
 from tests.conftest import create_unique_tool_copy
 
+# Mark all tests in this module as unit tests
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 class TestToolDecorator:
     """Test the @tool decorator functionality."""
@@ -376,7 +375,7 @@ class TestToolIntegration:
                     },
                 ):
                     events.append(event)
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 events.append(f"Exception: {e}")
             return events
 
