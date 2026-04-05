@@ -781,9 +781,9 @@ async def kb_search(sample_files):
     Returns a KnowledgeBase instance configured for testing.
     """
     # Import here to avoid circular imports
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
     import uuid as _uuid
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
 
     kb = KnowledgeBase(
         name=f"test_search_{_uuid.uuid4().hex[:8]}",

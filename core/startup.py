@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 
 from config.settings import MAIN_AGENT_NAME
-
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, set_current_tenant

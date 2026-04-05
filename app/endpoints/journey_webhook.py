@@ -10,12 +10,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
+from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger

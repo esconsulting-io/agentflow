@@ -32,6 +32,7 @@ parent_dir = os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
+from framework.artifacts.artifact import ARTIFACTS, Artifact
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -39,7 +40,6 @@ from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     _get_tag_open_pattern,
 )
-from framework.artifacts.artifact import ARTIFACTS, Artifact
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,

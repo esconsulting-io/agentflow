@@ -29,6 +29,7 @@ from framework.attachments.parsers import (
     get_parser,
 )
 
+
 def validate_text_parsing_accuracy(result: dict, original_content: str) -> dict[str, Any]:
     """
     Validate text file parsing accuracy and completeness.

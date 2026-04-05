@@ -360,7 +360,6 @@ async def test_temperature_normalization_applied():
 
 def test_budget_enforcement_configured():
     """LiteLLMService __init__ sets litellm.max_budget and budget_duration."""
-    from framework.llm.litellm_service import _litellm_any
 
     mock_any = MagicMock()
     with patch("framework.llm.litellm_service._litellm_any", mock_any):
