@@ -21,6 +21,9 @@ import sys
 import uuid
 
 import httpx
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
 
 DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
 
@@ -120,12 +123,23 @@ def build_run_payload(
     }
 
 
+def _build_headers() -> dict[str, str]:
+    """Build request headers including Cloudflare Access service token if configured."""
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
+    cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
+    if cf_client_id and cf_client_secret:
+        headers["CF-Access-Client-Id"] = cf_client_id
+        headers["CF-Access-Client-Secret"] = cf_client_secret
+    return headers
+
+
 def upload_run(payload: dict, api_base: str | None = None) -> dict | None:
     """POST a run to the dashboard API. Returns the response or None on failure."""
     base = api_base or DASHBOARD_API
 
     try:
-        resp = httpx.post(f"{base}/runs", json=payload, timeout=30.0)
+        resp = httpx.post(f"{base}/runs", json=payload, headers=_build_headers(), timeout=30.0)
         if resp.status_code in (200, 201):
             data = resp.json()
             print(f"  Uploaded run {data.get('id', '?')} to {base}/runs")
