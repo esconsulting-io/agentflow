@@ -21,8 +21,7 @@ import litellm
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
-    LITELLM_BUDGET_DURATION,
-    LITELLM_MAX_BUDGET,
+    LLM_BUDGET_PER_TENANT,
     REDIS_URL,
 )
 from framework.cancellation import OperationCancelled
@@ -125,6 +124,39 @@ def build_tenant_cache_key(tenant_id: str | None, model: str, content_parts: lis
     return f"{tenant_id}:{digest}"
 
 
+# ============================================================================
+# PER-TENANT BUDGET ENFORCEMENT
+# ============================================================================
+# In-memory spend counter per tenant per monthly period. Resets on process
+# restart; future: back with Redis or DB for cross-replica accuracy.
+
+_tenant_spend: dict[str, float] = {}
+
+
+def _budget_key(tenant_id: str) -> str:
+    from datetime import datetime, timezone
+
+    return f"{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+
+
+def check_tenant_budget(tenant_id: str | None) -> None:
+    if not tenant_id:
+        return
+    current = _tenant_spend.get(_budget_key(tenant_id), 0.0)
+    if current >= LLM_BUDGET_PER_TENANT:
+        raise RuntimeError(
+            f"Tenant '{tenant_id}' LLM budget exceeded: "
+            f"${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
+        )
+
+
+def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
+    if not tenant_id or cost <= 0:
+        return
+    key = _budget_key(tenant_id)
+    _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
+
+
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
     """
     Normalize LLM parameters based on model-specific requirements.
@@ -195,13 +227,6 @@ class LiteLLMService:
         _litellm_any.request_timeout = request_timeout
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
-
-        # Process-level budget safety net — prevents runaway spend across all
-        # tenants in this process. Per-tenant budgets should be enforced in the
-        # database layer on top of this.
-        _litellm_any.max_budget = LITELLM_MAX_BUDGET
-        _litellm_any.budget_duration = LITELLM_BUDGET_DURATION
-        logger.info("LLM budget: $%s per %s (process-level safety net)", LITELLM_MAX_BUDGET, LITELLM_BUDGET_DURATION)
 
         # Cap concurrent outbound LLM calls to avoid flooding provider rate limits.
         _llm_concurrency = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
@@ -274,6 +299,7 @@ class LiteLLMService:
         llmobs_model_provider: str | None = None,
         llmobs_reasoning_summary: str | None = None,
         llmobs_operation: str = "responses_api",
+        tenant_id: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -399,6 +425,9 @@ class LiteLLMService:
                 except Exception as e:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
 
+            if total_cost is not None:
+                record_tenant_spend(tenant_id, total_cost)
+
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 context.add_llm_metrics(
                     input_tokens,
@@ -523,10 +552,10 @@ class LiteLLMService:
 
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
-        # Use provided model or fall back to default
+        check_tenant_budget(tenant_id)
+
         target_model = model or self.default_model
 
-        # Validate model is provided
         if not target_model:
             raise ValueError(
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
@@ -751,6 +780,7 @@ class LiteLLMService:
                     llmobs_input_data=_cc_llmobs_input_data,
                     llmobs_model_provider=_cc_model_provider,
                     llmobs_operation="chat_completion",
+                    tenant_id=tenant_id,
                 )
             except Exception as e:
                 with contextlib.suppress(Exception):
@@ -815,6 +845,8 @@ class LiteLLMService:
                             cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
                         except Exception as e:
                             logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
+
+                    record_tenant_spend(tenant_id, cost)
 
                     if context and hasattr(context, "add_llm_metrics"):
                         context_window = get_model_context_window(target_model) if self.enable_token_counting else None
@@ -1334,6 +1366,8 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
         """
+        check_tenant_budget(tenant_id)
+
         target_model = model or self.default_model
         if not target_model:
             raise ValueError("Model must be specified")
@@ -1537,6 +1571,7 @@ class LiteLLMService:
                 llmobs_input_data=llmobs_input_data,
                 llmobs_model_provider=llmobs_model_provider,
                 llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+                tenant_id=tenant_id,
             )
         except Exception as e:
             import sys as _sys
