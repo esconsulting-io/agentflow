@@ -188,11 +188,14 @@ async def try_acquire_sse_slot() -> bool:
     Returns True if a slot was acquired (caller MUST ensure the stream
     generator eventually releases it). Returns False when at capacity.
     """
-    try:
-        await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.0)
-        return True
-    except asyncio.TimeoutError:
+    # Don't use asyncio.wait_for(acquire(), timeout=0.0) — on Python 3.14+
+    # the zero-timeout fast path cancels the task before the coroutine runs,
+    # so it ALWAYS times out even when slots are available.
+    if _sse_semaphore.locked():
         return False
+    # Value > 0 guarantees acquire() completes without suspension.
+    await _sse_semaphore.acquire()
+    return True
 
 
 def release_sse_slot() -> None:
