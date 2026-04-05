@@ -111,15 +111,33 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
     return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
-def build_tenant_cache_key(tenant_id: str | None, model: str, content_parts: list[str]) -> str | None:
+def build_tenant_cache_key(
+    tenant_id: str | None,
+    model: str,
+    messages: list[dict],
+    temperature: float | None = None,
+    tools: list | None = None,
+    tool_choice: str | None = None,
+) -> str | None:
     """Build a tenant-scoped cache key for LiteLLM's preset_cache_key parameter.
 
+    Includes roles, content, model, and key parameters to prevent cross-request collisions.
     Returns None when tenant_id is absent (lets LiteLLM use default key generation).
     """
     if not tenant_id:
         return None
+    key_parts: list = [
+        model,
+        [(m.get("role", ""), str(m.get("content", ""))) for m in messages],
+    ]
+    if temperature is not None:
+        key_parts.append(temperature)
+    if tools:
+        key_parts.append(len(tools))
+    if tool_choice:
+        key_parts.append(tool_choice)
     digest = hashlib.sha256(
-        json.dumps([model, *content_parts], sort_keys=True, ensure_ascii=False).encode()
+        json.dumps(key_parts, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()[:24]
     return f"{tenant_id}:{digest}"
 
@@ -670,11 +688,13 @@ class LiteLLMService:
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
-        # Tenant-scoped cache key — prevents cross-tenant cache hits
         cache_key = build_tenant_cache_key(
             tenant_id,
             target_model,
-            [str(m.get("content", "")) for m in normalized_messages],
+            normalized_messages,
+            temperature=litellm_params.get("temperature"),
+            tools=litellm_params.get("tools"),
+            tool_choice=litellm_params.get("tool_choice"),
         )
         if cache_key:
             litellm_params["preset_cache_key"] = cache_key
@@ -1465,11 +1485,13 @@ class LiteLLMService:
 
         params["drop_params"] = True
 
-        # Tenant-scoped cache key
         cache_key = build_tenant_cache_key(
             tenant_id,
             target_model,
-            [str(m.get("content", "")) for m in normalized_messages],
+            normalized_messages,
+            temperature=params.get("temperature"),
+            tools=params.get("tools"),
+            tool_choice=params.get("tool_choice"),
         )
         if cache_key:
             params["preset_cache_key"] = cache_key
