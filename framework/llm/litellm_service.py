@@ -293,7 +293,7 @@ class LiteLLMService:
                     else:
                         enable_cache(type="local", supported_call_types=cache_call_types)
                         logger.warning("LiteLLM cache: in-memory (set REDIS_URL for cross-replica sharing)")
-            except Exception as e:
+            except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.warning(f"Failed to enable LiteLLM cache: {e}")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
@@ -418,7 +418,7 @@ class LiteLLMService:
                 if self.enable_token_counting and messages:
                     try:
                         input_tokens = _litellm_token_counter(model=model, messages=messages)
-                    except Exception as e:
+                    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                         logger.warning(f"Fallback token counting failed: {e}")
 
             total_tokens = input_tokens + output_tokens
@@ -438,7 +438,7 @@ class LiteLLMService:
                         completion_tokens=output_tokens,
                     )
                     total_cost = input_cost + output_cost
-                except Exception as e:
+                except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
 
             if total_cost is not None:
@@ -477,7 +477,7 @@ class LiteLLMService:
                     _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
                 if first_token_time is not None:
                     _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                 pass
 
             try:
@@ -490,7 +490,7 @@ class LiteLLMService:
                         span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
                 if span_cm is not None:
                     span_cm.__exit__(None, None, None)
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                 pass
 
             if llmobs_span is not None and completed:
@@ -861,7 +861,7 @@ class LiteLLMService:
                                 completion_tokens=output_tokens,
                             )
                             cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
-                        except Exception as e:
+                        except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                             logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
 
                     record_tenant_spend(tenant_id, cost)
@@ -1001,7 +1001,7 @@ class LiteLLMService:
 
             if overhead_ms is not None:
                 logger.debug(f"LiteLLM overhead: {float(overhead_ms):.1f}ms")
-        except Exception:
+        except (ConnectionError, TimeoutError, ValueError, RuntimeError):
             pass  # Don't fail the request if monitoring fails
 
     def get_cache_stats(self) -> dict[str, Any]:
@@ -1572,7 +1572,7 @@ class LiteLLMService:
                 _resp_m = _RespMetricsClient.get()
                 _resp_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
                 _resp_m.increment("llm.calls", tags=[f"model:{target_model}"])
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                 pass
 
             adapted = self._adapt_responses_stream(raw_stream, response_metadata)
@@ -1703,7 +1703,7 @@ class LiteLLMService:
                             if choices:
                                 msg = choices[0].get("message", {})
                                 content = msg.get("content", "")
-                    except Exception:
+                    except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                         content = None
 
                     try:
@@ -1719,11 +1719,11 @@ class LiteLLMService:
                             if self.enable_cost_tracking:
                                 try:
                                     cost = _litellm_completion_cost(completion_response=result, model=model)
-                                except Exception:
+                                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                                     cost = None
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")
-                    except Exception:
+                    except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                         usage = None
 
                     return {
@@ -1735,7 +1735,7 @@ class LiteLLMService:
                         "error": None,
                     }
 
-                except Exception as e:
+                except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                     if type(e).__name__ == "OperationCancelled":
                         return {
                             "success": False,

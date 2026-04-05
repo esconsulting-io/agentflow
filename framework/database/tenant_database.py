@@ -208,7 +208,7 @@ class TenantDatabase:
             async with self.session() as session:
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Database health check failed for tenant '{self.tenant}': {e}")
             return False
 
@@ -231,7 +231,7 @@ class TenantDatabase:
                 logger.info(f"Database initialized for tenant '{self.tenant}'")
                 return True
             return False
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Failed to initialize database for tenant '{self.tenant}': {e}")
             return False
 
@@ -246,7 +246,7 @@ class TenantDatabase:
             try:
                 await engine.dispose()
                 logger.debug(f"Closed database connection for tenant '{tenant}'")
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.error(f"Error closing database for tenant '{tenant}': {e}")
 
         cls._engine_cache.clear()
@@ -269,7 +269,7 @@ class TenantDatabase:
                 del cls._session_factories[tenant]
                 cls._initialized_tenants.discard(tenant)
                 logger.info(f"Closed database connection for tenant '{tenant}'")
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.error(f"Error closing database for tenant '{tenant}': {e}")
 
     @classmethod

@@ -107,7 +107,7 @@ async def get_file_metadata(file_path: str) -> dict[str, Any]:
                 "processing_status": "missing",
             }
             return result
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Error getting metadata for file '{file_path}': {e}")
         return {
             "filename": Path(file_path).name,
@@ -236,7 +236,7 @@ async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str
                     },
                 )
                 logger.info(f"Uploaded knowledge base file to S3: {s3_key}")
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Failed to upload knowledge base file to S3: {e}")
 
         saved_files.append(str(file_path))
@@ -303,10 +303,10 @@ async def cleanup_kb_data(kb_name: str) -> None:
                     await s3_service.delete_file(file_info["key"])
 
                 logger.info(f"Cleaned up {len(files)} S3 files for KB '{kb_name}'")
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Error cleaning up S3 files for KB '{kb_name}': {e}")
 
         logger.debug(f"Cleaned up data for KB '{kb_name}'")
 
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Error cleaning up data for KB '{kb_name}': {e}")

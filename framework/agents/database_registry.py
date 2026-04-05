@@ -149,7 +149,7 @@ class DatabaseBackedRegistry:
         except ValueError as e:
             logger.warning(f"Agent {agent_id} not found: {e}")
             return None
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error loading agent {agent_id}: {e}")
             return None
 
@@ -185,7 +185,7 @@ class DatabaseBackedRegistry:
                 else:
                     logger.debug(f"Agent with name '{name}' not found in database")
                     return None
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.error(f"Error looking up agent by name '{name}': {e}")
                 return None
 
@@ -207,7 +207,7 @@ class DatabaseBackedRegistry:
         try:
             db = await get_database()
             return await db.list_agents()
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error listing agents: {e}")
             return []
 
@@ -260,7 +260,7 @@ class DatabaseBackedRegistry:
             db = await get_database()
             agent_data = await db.get_agent(agent_id)
             return agent_data is not None
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error checking agent existence {agent_id}: {e}")
             return False
 
@@ -312,7 +312,7 @@ class DatabaseBackedRegistry:
             logger.info(
                 f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
             )
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error refreshing name cache: {e}")
 
     async def get_agent_count(self) -> int:
@@ -331,7 +331,7 @@ class DatabaseBackedRegistry:
             db = await get_database()
             stats = await db.get_agent_stats()
             return stats.get("total_agents", 0)
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error getting agent count: {e}")
             return 0
 
@@ -354,7 +354,7 @@ class DatabaseBackedRegistry:
         try:
             db = await get_database()
             return await db.search_agents(query, limit=limit)
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error searching agents: {e}")
             return []
 

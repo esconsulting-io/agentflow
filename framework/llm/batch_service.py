@@ -75,7 +75,7 @@ class BatchLLMService:
             try:
                 messages = build_messages(item)
                 message_sets.append(messages)
-            except Exception as e:
+            except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.error(f"Failed to build messages for item: {e}")
                 # Add empty messages to maintain index alignment
                 message_sets.append([{"role": "user", "content": "Error: Failed to build prompt"}])

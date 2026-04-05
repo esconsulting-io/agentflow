@@ -114,7 +114,8 @@ class ContxtProcessor:
             if hasattr(summary_resp, "choices") and summary_resp.choices:
                 summary = summary_resp.choices[0].message.content.strip()
                 logger.debug(
-                    f"Summarized document ({len(document_content)} chars → {len(summary)} chars) for contextual retrieval"
+                    f"Summarized document ({len(document_content)} chars → "
+                    f"{len(summary)} chars) for contextual retrieval"
                 )
                 return summary
         except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
@@ -163,7 +164,8 @@ class ContxtProcessor:
 {chunk_content}
 </chunk>
 
-Provide a brief context (1-2 sentences) that situates this chunk within the document for search retrieval. Be specific and concise."""
+Provide a brief context (1-2 sentences) that situates this chunk within the \
+document for search retrieval. Be specific and concise."""
 
     async def _generate_context_for_chunk(self, document_text: str, chunk: Document) -> Document:
         """Generate contextual information for a single chunk.

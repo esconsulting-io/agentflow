@@ -53,7 +53,7 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
         try:
             await account_summary(account_id=account_id, force_refresh=True)
             results.append({"account_id": account_id, "status": "ok"})
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning("account_summary_refresh failed for %s: %s", account_id, e)
             results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
@@ -78,7 +78,7 @@ async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) ->
         try:
             await company_news(account_id=account_id)
             results.append({"account_id": account_id, "status": "ok"})
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning("account_news_refresh failed for %s: %s", account_id, e)
             results.append({"account_id": account_id, "status": "error", "error": str(e)})
 

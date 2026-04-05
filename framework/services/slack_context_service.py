@@ -62,7 +62,7 @@ async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
                 continue
             directory[u["id"]] = u
         return directory
-    except Exception as exc:
+    except (ValueError, TypeError, RuntimeError) as exc:
         logger.warning("Failed to fetch Slack user directory: %s", exc)
         return {}
 
@@ -117,7 +117,7 @@ async def _fetch_channel_context(
             "name": name,
             "content": "\n".join(lines),
         }
-    except Exception as exc:
+    except (ValueError, TypeError, RuntimeError) as exc:
         logger.warning("Failed to fetch Slack channel context for %s: %s", channel_id, exc)
         return None
 
@@ -166,7 +166,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
             }
 
         return _format_user_entity(user_id, name, matched)
-    except Exception as exc:
+    except (ValueError, TypeError, RuntimeError) as exc:
         logger.warning("Failed to fetch Slack user context for %s: %s", user_id, exc)
         return None
 

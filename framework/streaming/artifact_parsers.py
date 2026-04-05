@@ -256,7 +256,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
 
         return {"value": data}
 
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.error(f"Failed to parse {artifact_type} artifact: {e}")
         # Return raw content on parse error
         return {"raw_xml": xml_content, "parse_error": str(e)}

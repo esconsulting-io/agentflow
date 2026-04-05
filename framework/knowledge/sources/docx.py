@@ -89,7 +89,8 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Reads DOCX files from the specified paths, extracts text, chunks using enhanced strategies, and yields Documents with batch enrichment.
+        Reads DOCX files from the specified paths, extracts text, chunks using
+        enhanced strategies, and yields Documents with batch enrichment.
         """
         # Step 1: Load all files and prepare metadata
         files_to_process = []

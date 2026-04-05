@@ -277,7 +277,7 @@ class Tool(Executable):
                 func_name=self.func.__name__,
                 param_descriptions=self.param_descriptions,
             )
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
             return None
 
@@ -322,7 +322,7 @@ class Tool(Executable):
                         return origin.__name__
                 return type_str
 
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.debug(f"Failed to infer content type for tool '{self.name}': {e}")
             return None
 
@@ -427,7 +427,7 @@ class Tool(Executable):
         else:
             try:
                 base_schema = get_parameter_schema_clean(self.args_schema)
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
                 base_schema = {"type": "object", "properties": {}, "required": []}
         # Global execution-control flag for async delegation.
@@ -436,7 +436,10 @@ class Tool(Executable):
         if isinstance(properties, dict) and "blocking" not in properties:
             properties["blocking"] = {
                 "type": "boolean",
-                "description": "Whether to wait for this tool result in the current turn. Set false to run in background.",
+                "description": (
+                    "Whether to wait for this tool result in the current turn. "
+                    "Set false to run in background."
+                ),
                 "default": True,
             }
         required = base_schema.get("required")

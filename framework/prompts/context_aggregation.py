@@ -38,7 +38,7 @@ TURN_INPUT_KIND_PARTS = "parts"
 def _safe_str(value: Any) -> str:
     try:
         return "" if value is None else str(value)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return ""
 
 

@@ -83,7 +83,7 @@ async def get_knowledge_bases_context(
                 .limit(max_kbs + 1)
             )
             rows = result.all()
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return ""
 
     if not rows:

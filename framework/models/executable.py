@@ -282,7 +282,7 @@ def _load_llmobs() -> Any | None:
         from ddtrace.llmobs import LLMObs
 
         _LLMOBS = LLMObs
-    except Exception as exc:  # pragma: no cover - environment dependent
+    except (ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
         _LLMOBS_LOAD_ERROR = exc
         _LLMOBS = None
     return _LLMOBS
@@ -309,7 +309,7 @@ def _open_llmobs_context_manager(factory: Any, candidate_kwargs: list[dict[str, 
             if _looks_like_signature_mismatch(exc):
                 continue
             break
-        except Exception:
+        except (ValueError, RuntimeError):
             continue
     return contextlib.nullcontext(_NOOP_LLMOBS_SPAN), _NOOP_LLMOBS_SPAN
 
@@ -550,7 +550,7 @@ def annotate_llmobs_span(
                 return
             except TypeError:
                 pass
-            except Exception:
+            except (ValueError, RuntimeError):
                 pass
 
     if span is None:
@@ -981,7 +981,7 @@ class Executable(ABC):
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
                 _obs_span_closed = True
-            except Exception:
+            except (ConnectionError, TimeoutError, ValueError):
                 pass
 
             # Persist a root-level cancelled assistant segment so timeline reconstruction
@@ -1000,7 +1000,7 @@ class Executable(ABC):
                         extra_metadata={"cancelled": True},
                         status="cancelled",
                     )
-                except Exception:
+                except (ValueError, TypeError, RuntimeError):
                     # Never block cancellation event streaming on persistence failures.
                     pass
 
@@ -1019,7 +1019,7 @@ class Executable(ABC):
             # Preserve cooperative cancellation semantics end-to-end.
             raise
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             success = False
             final_result = None
             self.error_count += 1
@@ -1029,14 +1029,14 @@ class Executable(ABC):
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
                 _obs_span_closed = True
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
 
             error_info = None
             if isinstance(e, FrameworkError):
                 try:
                     error_info = e.to_error_info().model_dump()  # type: ignore[attr-defined]
-                except Exception:
+                except (ValueError, TypeError, RuntimeError):
                     error_info = None
 
             # Persist error as agent text part for root-level agent executions only.
@@ -1064,7 +1064,7 @@ class Executable(ABC):
                             "error_info": error_info,
                         },
                     )
-                except Exception as persist_err:
+                except (ValueError, TypeError, RuntimeError) as persist_err:
                     logger.error(
                         "Failed to persist error text conversation_id=%s call_id=%s: %s",
                         context.conversation_id,
@@ -1140,7 +1140,7 @@ class Executable(ABC):
                     _tag_span("error.msg", terminal_error_message or "")
                 if not _obs_span_closed:
                     _obs_span_cm.__exit__(None, None, None)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
 
             try:
@@ -1154,7 +1154,7 @@ class Executable(ABC):
                 _obs_metrics.increment("execution.count", tags=_obs_tags)
                 if not success:
                     _obs_metrics.increment("execution.errors", tags=_obs_tags)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist metrics.
@@ -1165,7 +1165,7 @@ class Executable(ABC):
                     from framework.services.conversation_service import ConversationService
 
                     await ConversationService.clear_last_response_id(context.conversation_id)
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError) as e:
                     from framework.logging.enhanced_logger import get_logger as _get_logger
 
                     _get_logger().warning(
@@ -1221,7 +1221,7 @@ class Executable(ABC):
                             custom_metrics=custom_metrics,
                         ),
                     )
-                except Exception:
+                except (ValueError, TypeError, RuntimeError):
                     # Never block terminal stream events on metrics persistence failures.
                     pass
 

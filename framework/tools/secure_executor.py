@@ -99,7 +99,7 @@ class SecureExecutor:
             return
         except ImportError:
             logger.debug("WASM executor not available, using RestrictedPython")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
         finally:
             if self.mode == "wasm" and not self._use_wasm:
@@ -135,7 +135,7 @@ class SecureExecutor:
                 # Execute with RestrictedPython
                 return self._execute_with_restricted_python(execution_code, start_time)
 
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             execution_time = time.time() - start_time
             return SecureExecutionResult(
                 success=False,
@@ -277,7 +277,7 @@ class SecureExecutor:
             # Collect output from PrintCollector
             try:
                 output = captured_output.getvalue() or restricted_globals.get("_print", lambda: "")()
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 output = captured_output.getvalue()
             execution_time = time.time() - start_time
 
@@ -291,7 +291,7 @@ class SecureExecutor:
             try:
                 json_tail = json.dumps(result, default=str) if result is not None else "null"
                 output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
-            except Exception:
+            except (json.JSONDecodeError, KeyError, TypeError):
                 pass
 
             return SecureExecutionResult(
@@ -301,7 +301,7 @@ class SecureExecutor:
                 execution_time=execution_time,
             )
 
-        except Exception as e:
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
             execution_time = time.time() - start_time
             return SecureExecutionResult(
                 success=False,

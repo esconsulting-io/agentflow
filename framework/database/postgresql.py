@@ -98,7 +98,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Database health check failed: {e}")
             return False
 
@@ -244,7 +244,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                     WHERE conversation_id = :conversation_id
                       AND (
                         :expected_updated_at IS NULL
-                        OR COALESCE(extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', '') = :expected_updated_at
+                        OR COALESCE(
+                            extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
+                        ) = :expected_updated_at
                       )
                     RETURNING conversation_id
                     """

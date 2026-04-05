@@ -32,7 +32,11 @@ CAPABILITIES = """**Your Capabilities:**
 - Calculations
 
 **Voice**:
-- Outbound phone calls (make_call) — a voice agent conducts the conversation based on a provided objective. The user sees a live call artifact showing real-time status (ringing, in-progress, ended), streaming transcript, call summary, recording playback, and a retry button. Always use blocking=false for calls.
+- Outbound phone calls (make_call) — a voice agent conducts the conversation \
+based on a provided objective. The user sees a live call artifact showing \
+real-time status (ringing, in-progress, ended), streaming transcript, call \
+summary, recording playback, and a retry button. Always use blocking=false \
+for calls.
 """
 
 __all__ = ["CAPABILITIES"]

@@ -37,7 +37,7 @@ class TracingMiddleware(BaseHTTPMiddleware):
                     tenant = get_current_tenant()
                     if tenant:
                         span.set_tag("tenant", tenant)
-                except Exception:
+                except (ConnectionError, TimeoutError, ValueError):
                     pass
 
             # 3. Best-effort conversation_id extraction for agent chat POSTs
@@ -70,6 +70,6 @@ async def _extract_conversation_id(request: Request) -> str | None:
             data: Any = json.loads(body)
             if isinstance(data, dict):
                 return data.get("conversation_id")
-    except Exception:
+    except (json.JSONDecodeError, KeyError, TypeError):
         pass
     return None

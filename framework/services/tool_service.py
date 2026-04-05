@@ -127,10 +127,17 @@ class ToolService:
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text("""
-                INSERT INTO tools (tool_id, created_by_user_id, name, description, function_code,
-                                   configuration, is_system_tool, tool_type, created_at, updated_at, is_active, extra_metadata)
-                VALUES (:tool_id, :created_by_user_id, :name, :description, :function_code,
-                        CAST(:configuration AS jsonb), :is_system_tool, :tool_type, :created_at, :updated_at, :is_active, CAST(:metadata AS jsonb))
+                INSERT INTO tools (
+                    tool_id, created_by_user_id, name, description,
+                    function_code, configuration, is_system_tool, tool_type,
+                    created_at, updated_at, is_active, extra_metadata
+                )
+                VALUES (
+                    :tool_id, :created_by_user_id, :name, :description,
+                    :function_code, CAST(:configuration AS jsonb),
+                    :is_system_tool, :tool_type, :created_at, :updated_at,
+                    :is_active, CAST(:metadata AS jsonb)
+                )
             """),
                 {
                     "tool_id": tool.tool_id,

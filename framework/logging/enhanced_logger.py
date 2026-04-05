@@ -75,18 +75,18 @@ def json_serialize_default(obj):
 
         try:
             return asdict(obj)
-        except Exception:
+        except (json.JSONDecodeError, KeyError, TypeError):
             pass
     if isinstance(obj, pydantic.BaseModel):
         try:
             return obj.model_dump(mode="json")
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             pass
     if isinstance(obj, datetime):
         return obj.isoformat()
     try:
         return repr(obj)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return f"<unserializable object type {type(obj).__name__}>"
 
 
@@ -152,7 +152,7 @@ class EnhancedJSONFormatter(logging.Formatter):
 
         try:
             return json.dumps(log_data, default=json_serialize_default)
-        except Exception as e:
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
             fallback_log = log_data.copy()
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
             fallback_log["message"] = record.getMessage()
@@ -196,7 +196,7 @@ class DatadogHandler(logging.Handler):
             self._queue.put_nowait(log_entry)
         except Full:
             pass  # Drop log rather than block or OOM
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             self.handleError(record)
 
     @staticmethod
@@ -206,7 +206,7 @@ class DatadogHandler(logging.Handler):
             from framework.database.connection import get_current_tenant
 
             return get_current_tenant()
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             return None
 
     def _format_record(self, record: logging.LogRecord) -> dict:

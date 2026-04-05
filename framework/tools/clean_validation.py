@@ -88,7 +88,7 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
         try:
             # Build Literal[value1, value2, ...] dynamically.
             return Literal.__getitem__(tuple(enum_values))
-        except Exception:
+        except (json.JSONDecodeError, KeyError, TypeError):
             logger.warning(f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.")
 
     json_type = prop_schema.get("type")
@@ -98,7 +98,7 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
             item_type = _json_schema_to_python_type(f"{prop_name}[]", item_schema)
             try:
                 return list[item_type]
-            except Exception:
+            except (json.JSONDecodeError, KeyError, TypeError):
                 return list[Any]
         return list[Any]
 
@@ -220,7 +220,7 @@ def create_model_from_signature(
 
     try:
         type_hints = get_type_hints(func)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         # Be resilient to forward-ref / import issues; fall back to Any.
         type_hints = {}
 
@@ -274,7 +274,7 @@ def create_model_from_signature(
     model_config = ConfigDict(extra="forbid", populate_by_name=has_aliases)
     try:
         return create_model(model_name, __config__=model_config, **fields)
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to create model for {func_name}: {e}")
         return None
 
@@ -422,6 +422,6 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
 
         return {"type": "object", "properties": properties, "required": required}
 
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to generate schema: {e}")
         return {"type": "object", "properties": {}, "required": []}

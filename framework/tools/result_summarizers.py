@@ -178,7 +178,7 @@ async def cache_large_result(
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )
-    except Exception:
+    except (json.JSONDecodeError, KeyError, TypeError):
         logger.warning("Cache store failed for %s, skipping cache", tool_name, exc_info=True)
         return None
     summary = config.summarizer(result, tool_name)

@@ -31,6 +31,7 @@ from framework.streaming.artifact_parsers import (
     get_artifact_types,
     parse_artifact_xml,
 )
+from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS
 from framework.streaming.plan_payload import (
     compute_plan_render_meta,
     parse_partial_draft_plan_xml,
@@ -51,8 +52,6 @@ SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s
 # lazily derived from the ARTIFACTS registry.  Compile once on first use.
 _tag_open_pattern_cache: re.Pattern | None = None
 _buffered_tags_cache: set[str] | None = None
-
-from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS
 
 
 def _get_buffered_tags() -> set[str]:
@@ -184,7 +183,8 @@ class ArtifactMiddleware:
         ``<table ref="cr_abc" />``                      → ``<table data='[...]' />``
         ``<meetings ref="cr_abc" />``                   → ``<meetings>[...]</meetings>``
         ``<calendar ref="cr_abc" />``                   → ``<calendar>[...]</calendar>``
-        ``<account_activity_timeline ref="cr_abc" />`` → ``<account_activity_timeline>{...}</account_activity_timeline>``
+        ``<account_activity_timeline ref="cr_abc" />``
+            → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """
         from framework.tools.result_cache import get_result_cache
 
@@ -470,7 +470,7 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError) as e:
                     logger.error(f"Failed to create artifact: {e}")
                     # On error, emit the raw XML
                     output = tag_xml
@@ -640,7 +640,7 @@ class ArtifactMiddleware:
                 parsed_value = json.loads(raw_value)
                 self._append_partial_field(fields, key, parsed_value)
                 continue
-            except Exception:
+            except (json.JSONDecodeError, KeyError, TypeError):
                 pass
 
             normalized_value = re.sub(r"<[^>]+>", " ", raw_value)
@@ -695,7 +695,7 @@ class ArtifactMiddleware:
                 candidate = f"{candidate}}}"
             try:
                 parsed = json.loads(candidate)
-            except Exception:
+            except (json.JSONDecodeError, KeyError, TypeError):
                 continue
             if isinstance(parsed, dict):
                 return parsed
@@ -790,7 +790,7 @@ class ArtifactMiddleware:
                 self.artifact_execution_marked = True
             except ValueError:
                 raise
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Failed to mark streaming artifact as executing: {e}")
         partial_content = self._parse_partial_streaming_artifact_content(
             artifact_type,
@@ -836,7 +836,7 @@ class ArtifactMiddleware:
                 renderable_unit_type=renderable_unit_type,
             )
             return marker
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
             return ""
 
@@ -863,7 +863,7 @@ class ArtifactMiddleware:
                 artifact_id=artifact_id,
                 state={"stream_status": "error"},
             )
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
                 "Failed to mark incomplete streaming artifact as error for "
                 f"{artifact_type}:{artifact_id} ({reason}): {e}"
@@ -919,7 +919,7 @@ class ArtifactMiddleware:
                     created_by_part_id=self.message_id,
                     state={"stream_status": "in_progress"},
                 )
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
             return ""
 
@@ -972,7 +972,7 @@ class ArtifactMiddleware:
                 content=content,
                 state=state,
             )
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)
 
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:

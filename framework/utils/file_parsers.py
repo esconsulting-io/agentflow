@@ -73,7 +73,7 @@ def parse_upload_file(content: str) -> list[dict[str, Any]]:
         # Ensure we actually got valid CSV data
         if items and all(isinstance(item, dict) for item in items):
             return items
-    except (csv.Error, Exception):
+    except (csv.Error, ValueError, TypeError, UnicodeDecodeError):
         pass
 
     # If we get here, parsing failed

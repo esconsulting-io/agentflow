@@ -112,7 +112,7 @@ class TenantLLMService:
                 logger.debug(f"Tenant settings table not found - defaulting to Syncly keys for {tenant_id}")
                 return False
             raise
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             # On any error, default to Syncly keys (safe fallback)
             logger.warning(f"Error checking tenant custom keys flag for {tenant_id}: {e}. Defaulting to Syncly keys.")
             return False
@@ -161,7 +161,7 @@ class TenantLLMService:
                         "Falling back to default Syncly API keys."
                     )
                     return None
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError) as e:
                     # Other decryption errors - log and fall back
                     logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
                     return None
@@ -239,7 +239,7 @@ class TenantLLMService:
             if is_new_key:
                 try:
                     await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError) as e:
                     # Don't fail the save if we can't set the flag
                     logger.warning(f"Could not auto-opt-in tenant {tenant_id}: {e}")
 

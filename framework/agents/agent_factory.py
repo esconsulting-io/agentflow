@@ -222,7 +222,7 @@ class AgentFactory:
                 agent._registered_knowledge_bases = kb_ids
                 logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
 
-        except Exception as e:
+        except (ConnectionError, RuntimeError, OSError) as e:
             # Table might not exist yet (before migration)
             logger.debug(f"Could not load KBs for agent {agent_id}: {e}")
 

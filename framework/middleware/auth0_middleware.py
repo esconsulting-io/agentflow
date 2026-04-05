@@ -74,7 +74,7 @@ def get_dynamodb():
                     _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
 
                     logger.info(f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}")
-                except Exception as e:
+                except (ConnectionError, TimeoutError, ValueError) as e:
                     logger.warning(f"Failed to initialize DynamoDB client: {e}")
                     _dynamodb = None
 
@@ -173,7 +173,7 @@ async def read_user_cache(auth0_user_id: str) -> dict | None:
         logger.debug(f"DynamoDB cache hit for {auth0_user_id[:16]}... (age: {cache_age_ms / 1000:.0f}s)")
         return user_info
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError) as e:
         logger.warning(f"Failed to read DynamoDB cache: {e}")
         return None
 
@@ -216,7 +216,7 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
         await run_with_timeout(write_to_dynamo, timeout_type="general", wrap_errors=False)
         logger.debug(f"Updated DynamoDB cache for {auth0_user_id[:16]}...")
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError) as e:
         logger.warning(f"Failed to write DynamoDB cache: {e}")
 
 
@@ -327,7 +327,7 @@ def _get_dev_user() -> Auth0User:
             parsed = urlparse(db_url)
             db_name = (parsed.path or "").lstrip("/")
             tenant_name = db_name or "seed"
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to parse tenant from DATABASE_URL, defaulting to 'seed': %s", e)
             tenant_name = "seed"
     return Auth0User(
@@ -372,7 +372,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             from framework.database.connection import set_current_tenant
 
             set_current_tenant(dev_user.tenant_name)
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to set dev tenant context: %s", e)
         return dev_user
 
@@ -463,7 +463,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         from framework.database.connection import set_current_tenant
 
         set_current_tenant(tenant_name)
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError) as e:
         logger.warning("Failed to set tenant context for user %s: %s", user.email, e)
 
     return user
@@ -489,7 +489,7 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
             from framework.database.connection import set_current_tenant
 
             set_current_tenant(dev_user.tenant_name)
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to set dev tenant context (optional auth): %s", e)
         return dev_user
 
@@ -581,6 +581,6 @@ async def get_optional_tenant_database(
 
     try:
         return TenantDatabase(current_user.tenant_name)
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError) as e:
         logger.warning(f"Failed to create optional database: {e}")
         return None

@@ -238,7 +238,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 capability_tools = global_tool_registry.get_capability_tools()
 
             self._register_tools(list(capability_tools.values()))
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             # Surface unexpected registry/tool issues without preventing agent startup.
             logger.warning(f"Failed to register capability tools for '{self.name}': {e}", exc_info=True)
         self._register_agent_specific_tools()
@@ -261,14 +261,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             tools_registered = self._register_tools(agent_tools)
             if tools_registered > 0:
                 logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to register agent-specific tools for '{self.name}': {e}")
 
     def reload_tools_from_registry(self) -> int:
         """Reload agent-specific tools from global registry. Returns count of new tools."""
         try:
             return self._register_tools(global_tool_registry.get_tools_for_agent(self.name))
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to reload tools for '{self.name}': {e}")
             return 0
 
@@ -519,7 +519,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 )
                 if prior_parts:
                     conversation_history = self._build_sub_agent_scoped_history(prior_parts)
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     f"Failed to load scoped sub-agent history for conversation "
                     f"'{context.conversation_id}' and sub-agent '{agent_name}': {e}"
@@ -713,7 +713,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 if artifact_middleware:
                     try:
                         processed_content = await artifact_middleware.process_chunk(delta.content)
-                    except Exception:
+                    except (ValueError, TypeError, RuntimeError):
                         logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
                         artifact_middleware = None
                         processed_content = delta.content
@@ -767,7 +767,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         if artifact_middleware:
             try:
                 final_content = await artifact_middleware.flush()
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 logger.warning("Artifact middleware flush failed", exc_info=True)
                 final_content = None
             if final_content:
@@ -857,7 +857,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     if delta.function.arguments:
                         tool_calls_buffer[delta_id]["function"]["arguments"] += delta.function.arguments
 
-            except Exception as e:
+            except (ValueError, TypeError, KeyError) as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
 
@@ -1012,7 +1012,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         try:
             _ = self.llm_service
-        except Exception as e:
+        except (ConnectionError, RuntimeError, ValueError) as e:
             yield Event.error(
                 call_id=context.call_id,
                 error_message=f"LLM service not available for agent '{self.name}': {str(e)}. "
@@ -1027,7 +1027,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         try:
             request_context = await self._prepare_request_context(request_context, context)
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError, KeyError) as e:
             logger.warning(
                 "Runtime request context preparation failed for agent '%s': %s",
                 self.name,
@@ -1058,7 +1058,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     include_seq_map=True,
                 )
                 context.conversation_history, history_seq_map = result
-            except Exception as e:
+            except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     f"Failed to rebuild LLM history from parts for conversation '{context.conversation_id}': {e}"
                 )
@@ -1534,7 +1534,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         "agent.turns": str(turn),
                     },
                 )
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
             _do_llmobs_handle.close()
 

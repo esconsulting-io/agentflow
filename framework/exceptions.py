@@ -166,7 +166,10 @@ class ToolRetryFailedError(ToolExecutionError):
         error_type: str | None = None,
         inputs: dict[str, Any] | None = None,
     ):
-        final_message = f"Tool '{tool_name}' failed after {attempts} attempt(s). Last error: {last_exception}. Original Message: {message}"
+        final_message = (
+            f"Tool '{tool_name}' failed after {attempts} attempt(s). "
+            f"Last error: {last_exception}. Original Message: {message}"
+        )
         base_details = {"attempts": attempts, "last_exception": str(last_exception)}
         if details:
             base_details.update(details)

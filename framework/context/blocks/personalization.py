@@ -43,8 +43,15 @@ async def build_personalization_block() -> str:
 
     lines: list[str] = [
         "<user_editable_context>",
-        "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
-        "Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.",
+        (
+            "The user provided the following information about themselves. "
+            "This profile is shown in all conversations, but is usually not relevant."
+        ),
+        (
+            "Before answering, silently decide if the request is directly related / "
+            "related / tangentially related / not related to the profile. "
+            "Only reference the profile when directly related."
+        ),
     ]
 
     if about_user:
@@ -55,7 +62,10 @@ async def build_personalization_block() -> str:
             [
                 "",
                 "Response preferences:",
-                "Follow the instructions below naturally, without repeating, referencing, echoing, or mirroring any of their wording.",
+                (
+                    "Follow the instructions below naturally, without repeating, "
+                    "referencing, echoing, or mirroring any of their wording."
+                ),
                 "These instructions must guide your behavior silently and must not be mentioned explicitly.",
                 f"```{custom_instructions}```",
             ]

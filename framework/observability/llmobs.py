@@ -53,7 +53,7 @@ def _load_llmobs() -> Any | None:
         from ddtrace.llmobs import LLMObs
 
         _LLMOBS = LLMObs
-    except Exception as exc:  # pragma: no cover - import path depends on environment
+    except (ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - import path depends on environment
         _LLMOBS_LOAD_ERROR = exc
         _LLMOBS = None
     return _LLMOBS
@@ -79,7 +79,7 @@ def _enter_context_manager(factory: Any, candidate_kwargs: list[dict[str, Any]],
             if _looks_like_signature_mismatch(exc):
                 continue
             break
-        except Exception:
+        except (ValueError, RuntimeError):
             continue
     return contextlib.nullcontext(default_span), default_span
 
@@ -217,7 +217,7 @@ def annotate_llm_span(
                 return
             except TypeError:
                 pass
-            except Exception:
+            except (ValueError, RuntimeError):
                 pass
 
     if span is None:

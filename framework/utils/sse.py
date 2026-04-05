@@ -112,7 +112,7 @@ def safe_json_serialize(
             # Pydantic v1
             if hasattr(obj, "dict") and callable(obj.dict):
                 return obj.dict()
-        except Exception:
+        except (json.JSONDecodeError, KeyError, TypeError):
             # Fall through to generic handling below
             pass
 
@@ -261,7 +261,7 @@ def create_sse_response(
 
                     await cancel_call(last_root_call_id)
                     logger.info("Cancelled agent execution %s on client disconnect", last_root_call_id)
-                except Exception:
+                except (ValueError, TypeError, RuntimeError):
                     pass
             if hasattr(event_generator, "aclose"):
                 with contextlib.suppress(Exception):

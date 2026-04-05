@@ -43,7 +43,9 @@ CRITICAL:
 REFLECTION_PROMPT = dedent(
     """\
 <context>
-Your task is to assess another AI's response based on an original user query and some additional conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
+Your task is to assess another AI's response based on an original user query \
+and some additional conversation history. Focus on factual accuracy, relevance, \
+and whether the response directly addresses the query.
 </context>
 
 Original User Query:
@@ -63,17 +65,22 @@ Agent's Answer to Evaluate:
 
 Provide your assessment as a JSON object with EXACTLY this structure:
 {{
-    "adequate": true,  // Boolean: true if the response is good enough to be passed along. False if it contains obvious hallucinations, is irrelevant, or fails to answer the question entirely.
-    "critique": "If 'adequate' is false, provide a brief one-sentence explanation of the primary issue. If true, this field can be omitted.'"
+    "adequate": true,  // Boolean: true if the response is good enough to be \
+passed along. False if it contains obvious hallucinations, is irrelevant, or \
+fails to answer the question entirely.
+    "critique": "If 'adequate' is false, provide a brief one-sentence \
+explanation of the primary issue. If true, this field can be omitted.'"
 }}
 
-IMPORTANT: Return ONLY the JSON object, no additional text or explanation. If 'adequate' is true, the 'critique' field is optional.
+IMPORTANT: Return ONLY the JSON object, no additional text or explanation. \
+If 'adequate' is true, the 'critique' field is optional.
 """
 )
 
 REFINEMENT_PROMPT = dedent(
     """\
-Your previous answer was flagged as inadequate. Can you review the critique and output an improved answer that addresses any concerns.
+Your previous answer was flagged as inadequate. Can you review the critique \
+and output an improved answer that addresses any concerns.
 
 Critique: {critique}
 """
@@ -82,12 +89,17 @@ Critique: {critique}
 RETRIEVAL_CONTEXT_PROMPT = dedent(
     """\
 <knowledge_base_context source="automatic_retrieval" type="background_knowledge">
-Here is relevant background knowledge to help provide context and guide our thinking as we answer the user's question comprehensively:
+Here is relevant background knowledge to help provide context and guide our \
+thinking as we answer the user's question comprehensively:
 
 **Knowledge Sources** ({source_count} sources, {doc_count} documents):
 {formatted_documents}
 
-The above examples were automatically retrieved from knowledge bases based on the user's query. They represent the top {doc_count} most similar chunks. If you would like to retrieve more chunks, use your retrieval tool to search the relevant knowledge bases. Please prioritize these sources over any general knowledge since they likely reflect more correct and up-to-date information.
+The above examples were automatically retrieved from knowledge bases based on \
+the user's query. They represent the top {doc_count} most similar chunks. If \
+you would like to retrieve more chunks, use your retrieval tool to search the \
+relevant knowledge bases. Please prioritize these sources over any general \
+knowledge since they likely reflect more correct and up-to-date information.
 </knowledge_base_context>
 """
 )
@@ -96,11 +108,13 @@ COMBINED_CONTEXT_PROMPT = dedent(
     """\
 <combined_context>
 <knowledge_base_context source="automatic_retrieval" type="background_knowledge">
-**Background Knowledge** ({kb_source_count} knowledge bases, {kb_doc_count} documents):
+**Background Knowledge** ({kb_source_count} knowledge bases, \
+{kb_doc_count} documents):
 {formatted_kb_documents}
 </knowledge_base_context>
 
-<uploaded_documents source="user_attachments" type="primary_sources" count="{file_count}">
+<uploaded_documents source="user_attachments" type="primary_sources" \
+count="{file_count}">
 **Uploaded Documents** ({file_count} files):
 {formatted_file_documents}
 </uploaded_documents>
@@ -109,14 +123,22 @@ COMBINED_CONTEXT_PROMPT = dedent(
 **User's Question**: {user_message}
 </user_query>
 
-The background knowledge above was automatically retrieved from knowledge bases based on the user's query, representing the top {kb_doc_count} most similar chunks. The uploaded documents are the user's primary sources. If you need more knowledge base content, use your retrieval tool to search the relevant knowledge bases. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
+The background knowledge above was automatically retrieved from knowledge \
+bases based on the user's query, representing the top {kb_doc_count} most \
+similar chunks. The uploaded documents are the user's primary sources. If you \
+need more knowledge base content, use your retrieval tool to search the \
+relevant knowledge bases. For images, use your vision capabilities to analyze \
+them directly. Use both the background knowledge and uploaded documents to \
+provide a comprehensive response. Prioritize the uploaded documents for \
+specific details and the background knowledge for broader context.
 </combined_context>
 """
 )
 
 QUERY_REWRITE_PROMPT = dedent(
     """\
-Given the conversation history and the current user query, rewrite the query to be more specific and standalone for better document retrieval.
+Given the conversation history and the current user query, rewrite the query \
+to be more specific and standalone for better document retrieval.
 
 Conversation History:
 {history}
@@ -124,7 +146,8 @@ Conversation History:
 Current Query:
 {query}
 
-Rewrite the query to be self-contained and optimized for searching relevant documents. Include important context from the conversation history if relevant.
+Rewrite the query to be self-contained and optimized for searching relevant \
+documents. Include important context from the conversation history if relevant.
 
 Return only the rewritten query, no additional text.
 """

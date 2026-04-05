@@ -1403,7 +1403,7 @@ class KnowledgeBase:
                         "results_count": str(len(final_documents)),
                     },
                 )
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 pass
             _kb_llmobs_handle.close()
 

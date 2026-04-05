@@ -113,7 +113,7 @@ class SettingsService:
             logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
 
             return copy.deepcopy(merged)
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
             return copy.deepcopy(DEFAULT_SETTINGS)
 

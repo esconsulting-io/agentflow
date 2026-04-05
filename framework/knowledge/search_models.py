@@ -312,9 +312,6 @@ class SearchResponse:
         }
 
 
-# Import SearchQuality from search_config
-from framework.knowledge.search_config import SearchQuality
-
 # ============ FACTORY FUNCTIONS ============
 
 

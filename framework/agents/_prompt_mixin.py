@@ -96,7 +96,7 @@ class PromptMixin:
                 del self._configured_prompt_cache[oldest_key]
             self._configured_prompt_cache[cache_key] = result.prompt
             return result.prompt
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
             return None
 
@@ -206,7 +206,7 @@ class PromptMixin:
             for key, value in engine_blocks.items():
                 if key not in blocks:
                     blocks[key] = value
-        except Exception as exc:
+        except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning("Context engine failed for agent '%s': %s", self.name, exc)
         phase1_ms = (time.perf_counter() - phase1_start) * 1000
 
@@ -326,7 +326,7 @@ class PromptMixin:
     def _try_build_reminder(reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
         try:
             content = builder(request_context)
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.debug("Failed to build system reminder '%s': %s", reminder_type, e)
             return None
         if not isinstance(content, str) or not content.strip():
@@ -396,7 +396,7 @@ class PromptMixin:
                 lines.append(f"  user_date: {now_local.strftime('%Y-%m-%d')}")
                 lines.append(f"  user_time: {now_local.strftime('%H:%M:%S')}")
                 lines.append(f"  user_day_of_week: {now_local.strftime('%A')}")
-            except Exception as e:
+            except (KeyError, ValueError) as e:
                 # If timezone parsing fails, omit local fields (UTC is still present).
                 logger.debug(f"Skipping invalid user timezone '{user_tz}': {e}")
 

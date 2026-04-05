@@ -75,7 +75,7 @@ class TenantToolState:
                 self._tool_target_agents[tool_name].add(agent_name)
 
             logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.error(f"Failed to load tool assignments: {e}")
 
         # Load user-created tools from tools table
@@ -112,12 +112,12 @@ class TenantToolState:
                         )
 
                         self._user_tools[tool.name] = tool
-                    except Exception as e:
+                    except (ValueError, TypeError, RuntimeError) as e:
                         logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
                         continue
 
                 logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Error loading user tools: {e}")
 
         await self._sync_decorator_targets_to_db(db)
@@ -259,7 +259,7 @@ class TenantToolState:
                     parts.append(f"{assignments_pruned} stale assignments deactivated")
                 if parts:
                     logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to sync decorator tools to DB: {e}")
 
     def get_tools_for_agent(

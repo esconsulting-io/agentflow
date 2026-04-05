@@ -45,7 +45,7 @@ class VisionAnalyzer:
         except FileNotFoundError:
             logger.error(f"Vision analysis failed: File not found at {file_path}")
             return "Vision analysis failed: File not found."
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError, OSError) as e:
             logger.error(f"Error reading image file for vision analysis: {e}")
             return "Vision analysis failed: Could not read image file."
 
@@ -93,6 +93,6 @@ class VisionAnalyzer:
             else:
                 return "Vision analysis failed: No content in response."
 
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError, OSError) as e:
             logger.error(f"Error during vision analysis: {e}")
             return f"Vision analysis failed: {e}"

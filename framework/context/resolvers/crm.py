@@ -169,7 +169,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             "name": ref.get("name", "") or record.get("name", ""),
             "content": content,
         }
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.warning("Failed to resolve CRM entity %s %s: %s", record_type, record_id, e)
         return None
 

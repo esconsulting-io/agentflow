@@ -90,7 +90,7 @@ def encode_image_to_base64(file_path: str) -> str | None:
     try:
         with open(file_path, "rb") as image_file:
             return base64.b64encode(image_file.read()).decode("utf-8")
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error encoding image to base64: {e}")
         return None
 
@@ -113,7 +113,7 @@ def get_image_size(file_path: str) -> tuple[int, int]:
     except ImportError:
         logger.debug("PIL not available for image dimension detection")
         return (1024, 1024)
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.debug(f"Could not get image dimensions: {e}")
         return (1024, 1024)
 
@@ -164,7 +164,7 @@ def determine_detail_level(file_path: str, force_detail: str | None = None) -> s
                 return "high"
             else:
                 return "low"
-        except Exception:
+        except (ConnectionError, TimeoutError, ValueError, OSError):
             # Default to low detail if we can't determine
             return "low"
 
@@ -186,7 +186,7 @@ def is_image_url(url: str) -> bool:
         # Check if it looks like an image URL
         image_extensions = (".jpg", ".jpeg", ".png", ".webp", ".gif")
         return parsed.path.lower().endswith(image_extensions) or "image" in url.lower()
-    except Exception:
+    except (ConnectionError, TimeoutError, ValueError, OSError):
         return False
 
 
@@ -219,6 +219,6 @@ def validate_image_file(file_path: str) -> bool:
 
         return True
 
-    except Exception as e:
+    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error validating image file: {e}")
         return False
