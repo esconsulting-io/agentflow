@@ -85,7 +85,6 @@ python -m scripts.eval.tool_map                    # Dump tool-agent mapping
 | `.pre-commit-config.yaml` | Pre-commit hooks (ruff, bandit, detect-private-key) |
 | `docker-compose.yml` | Services: API, Redis, PostgreSQL, Nginx, DataDog |
 | `framework/observability/trajectory.py` | ATIF v1.6 trajectory serializer |
-| `agents/verification_agent.py` | Quality-checking VerificationSubAgent |
 | `meta/program.md` | Meta-agent directive for recursive self-improvement |
 | `scripts/meta_loop.py` | Autonomous improvement loop orchestrator |
 

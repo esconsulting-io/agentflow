@@ -56,7 +56,6 @@ def _compute_tool_f1(reference: list[str], actual: list[str]) -> float:
 
 
 
-# _parse_run_log and _parse_results_tsv moved to scripts.eval.utils
 
 
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:

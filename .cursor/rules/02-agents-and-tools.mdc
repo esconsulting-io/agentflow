@@ -27,7 +27,6 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
 | `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
 | `agents/general_sub_agent.py` | SubAgent | General-purpose sub-agent (fallback) |
-| `agents/verification_agent.py` | VerificationAgent | Quality-checking sub-agent (evaluates response quality) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)

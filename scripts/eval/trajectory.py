@@ -47,7 +47,6 @@ FAILURE_PATTERNS = {
 
 
 
-# _parse_run_log and _parse_scored_tsv moved to scripts.eval.utils
 
 
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
