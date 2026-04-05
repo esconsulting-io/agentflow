@@ -62,7 +62,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_ids,
 )
-from framework.utils.sse import create_sse_response
+from framework.utils.sse import create_sse_response, try_acquire_sse_slot
 from framework.vision import get_default_vision_model
 
 # Strong references to fire-and-forget tasks to prevent GC before completion.
@@ -861,6 +861,8 @@ async def chat_with_agent(
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             return create_sse_response(event_generator)
         else:
             _execution_handed_off = True
@@ -970,6 +972,8 @@ async def run_tool_directly(
         )
 
         if request.stream:
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             return create_sse_response(event_generator)
 
         events = await collect_events_to_json(event_generator)
@@ -1067,6 +1071,8 @@ async def run_sub_agent_directly(
 
         # Return streaming or collected response based on user preference
         if request.stream:
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _execution_handed_off = True
             return create_sse_response(event_generator)
         else:
@@ -1447,4 +1453,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
+    if not await try_acquire_sse_slot():
+        raise HTTPException(status_code=503, detail="Server at streaming capacity")
     return create_sse_response(compress_stream())

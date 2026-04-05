@@ -521,6 +521,42 @@ async def get_pending_jobs(
         return jobs
 
 
+async def recover_stale_batch_jobs(
+    tenant_id: str | None = None,
+    stale_after_seconds: int = 1800,
+) -> int:
+    """Reset non-async batch jobs stuck in 'processing' beyond the threshold back to 'queued'.
+
+    Covers the case where a worker crashes after mark_processing but before
+    completing the job. Async jobs (tool_async/sub_agent_async) have their own
+    recovery path in recover_stale_async_jobs.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id else ""
+        result = await session.execute(
+            sa.text(
+                f"""
+                UPDATE batch_jobs
+                SET status = 'queued', started_at = NULL
+                WHERE status = 'processing'
+                  AND started_at IS NOT NULL
+                  AND started_at < :cutoff
+                  AND (metadata->>'operation' IS NULL
+                       OR metadata->>'operation' NOT IN ('tool_async', 'sub_agent_async'))
+                  {tenant_clause}
+                """
+            ),
+            {"cutoff": cutoff, **({"tenant_id": tenant_id} if tenant_id else {})},
+        )
+        recovered = result.rowcount
+        await session.commit()
+    if recovered:
+        logger.info("Recovered %d stale batch job(s) for tenant %s", recovered, tenant_id or "all")
+    return recovered
+
+
 async def recover_stale_async_jobs(
     tenant_id: str | None = None,
     stale_after_seconds: int = 900,
@@ -812,4 +848,5 @@ __all__ = [
     "get_job",
     "get_pending_jobs",
     "recover_stale_async_jobs",
+    "recover_stale_batch_jobs",
 ]

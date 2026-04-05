@@ -20,6 +20,7 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
     recover_stale_async_jobs,
+    recover_stale_batch_jobs,
 )
 from framework.batch.processor import process_async_job, process_batch_job
 from framework.logging.enhanced_logger import get_logger
@@ -70,6 +71,7 @@ class BatchJobWorker(PollingWorker):
         try:
             _reap_finished_tasks()
 
+            await recover_stale_batch_jobs(tenant_id=self.tenant)
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
             if recovered_jobs:
                 logger.warning(

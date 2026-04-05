@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from config.settings import settings as app_settings
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -86,8 +86,9 @@ class SettingsService:
         Returns:
             Merged settings dictionary
         """
-        # Check cache first
-        cache_key = user_id
+        # Cache key includes tenant to prevent cross-tenant hits in shared process
+        tenant = get_current_tenant() or ""
+        cache_key = f"{tenant}:{user_id}"
         _evict_expired_settings()
 
         if cache_key in _settings_cache:
@@ -140,7 +141,8 @@ class SettingsService:
             await self._db.upsert_user_settings(user_id, updated_settings)
 
             # Invalidate cache for this user
-            _settings_cache.pop(user_id, None)
+            tenant = get_current_tenant() or ""
+            _settings_cache.pop(f"{tenant}:{user_id}", None)
 
             # Return merged view
             return await self.get_settings(user_id)
@@ -168,7 +170,8 @@ class SettingsService:
         await self._db.upsert_user_settings(user_id, {})
 
         # Invalidate cache for this user
-        _settings_cache.pop(user_id, None)
+        tenant = get_current_tenant() or ""
+        _settings_cache.pop(f"{tenant}:{user_id}", None)
 
         return await self.get_settings(user_id)
 

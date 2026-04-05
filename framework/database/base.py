@@ -22,8 +22,8 @@ class DatabaseConfig(BaseModel):
 
     database_type: str  # "postgresql", "snowflake", "sqlite"
     connection_string: str
-    pool_size: int = 10
-    max_overflow: int = 20
+    pool_size: int = 5
+    max_overflow: int = 10
     pool_timeout: int = 30
     pool_recycle: int = 3600
     echo: bool = False  # SQLAlchemy echo for debugging

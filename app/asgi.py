@@ -55,7 +55,7 @@ logger = get_logger()
 
 # Filter noisy Uvicorn access logs (health checks, docs)
 class _UvicornAccessFilter(logging.Filter):
-    _NOISY_PATHS = ("/health", "/docs", "/redoc", "/openapi.json")
+    _NOISY_PATHS = ("/health", "/ready", "/docs", "/redoc", "/openapi.json")
 
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
@@ -196,6 +196,24 @@ async def health_check():
 
     status_code = 200 if health_status["status"] != "unhealthy" else 503
     return JSONResponse(content=health_status, status_code=status_code)
+
+
+@app.get("/ready", tags=["system"], summary="Readiness Probe for ALB Target Health")
+async def readiness_check():
+    """Returns 200 when the replica can serve traffic (DB connected).
+
+    Use as the ALB target-group health check. /health stays as a liveness probe.
+    """
+    from framework.database.connection import health_check_database
+
+    try:
+        db_ok = await health_check_database()
+    except Exception:
+        db_ok = False
+
+    if db_ok:
+        return JSONResponse(content={"ready": True}, status_code=200)
+    return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
 
 
 @app.get(

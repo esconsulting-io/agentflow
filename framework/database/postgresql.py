@@ -68,6 +68,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
                 pool_recycle=self.config.pool_recycle,
+                pool_pre_ping=True,
                 echo=self.config.echo,
             )
 

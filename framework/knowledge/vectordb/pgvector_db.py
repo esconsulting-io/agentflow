@@ -29,7 +29,7 @@ logger = get_logger()
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
 _shared_pool_lock = asyncio.Lock()
-_SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "10"))
+_SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 
 class PGVectorDB(BaseVectorDB, HybridSearchMixin):

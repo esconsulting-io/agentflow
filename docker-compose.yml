@@ -22,6 +22,8 @@ services:
       - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # Redis for LLM response caching (matches Syncly API REDIS_URL convention)
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow
@@ -82,6 +84,8 @@ services:
       - PORT=8000
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # Redis for LLM response caching
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow

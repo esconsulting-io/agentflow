@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import os
 import time
 import warnings
@@ -19,8 +21,7 @@ import litellm
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
-    LITELLM_BUDGET_DURATION,
-    LITELLM_MAX_BUDGET,
+    REDIS_URL,
 )
 from framework.cancellation import OperationCancelled
 from framework.llm.llm_protocol import ResponseMetadata
@@ -109,6 +110,19 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
     return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
+def build_tenant_cache_key(tenant_id: str | None, model: str, content_parts: list[str]) -> str | None:
+    """Build a tenant-scoped cache key for LiteLLM's preset_cache_key parameter.
+
+    Returns None when tenant_id is absent (lets LiteLLM use default key generation).
+    """
+    if not tenant_id:
+        return None
+    digest = hashlib.sha256(
+        json.dumps([model, *content_parts], sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()[:24]
+    return f"{tenant_id}:{digest}"
+
+
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
     """
     Normalize LLM parameters based on model-specific requirements.
@@ -180,10 +194,11 @@ class LiteLLMService:
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
-        # Set budget limits to prevent runaway costs
-        _litellm_any.max_budget = LITELLM_MAX_BUDGET
-        _litellm_any.budget_duration = LITELLM_BUDGET_DURATION
-        logger.info(f"Budget limit: ${_litellm_any.max_budget} per {_litellm_any.budget_duration}")
+        # Cap concurrent outbound LLM calls to avoid flooding provider rate limits.
+        # Wraps the litellm.acompletion / aresponses calls — not the full method,
+        # so streaming responses are not held under the semaphore after setup.
+        _llm_concurrency = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+        self._llm_semaphore = asyncio.Semaphore(_llm_concurrency)
 
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":
@@ -197,29 +212,41 @@ class LiteLLMService:
         # Lazy initialization (only created when tenant_id is provided)
         self._tenant_llm_service = None
 
-        # Semantic caching configuration (for completions, embeddings, rerank)
+        # Semantic caching — tenant isolation is enforced via preset_cache_key on
+        # every call, not by LiteLLM's built-in key generation.
         enable_semantic_cache = (
             os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         )
 
         if enable_semantic_cache:
+            cache_call_types = [
+                "completion",
+                "acompletion",
+                "embedding",
+                "aembedding",
+                "rerank",
+                "arerank",
+            ]
             try:
-                # Use in-memory cache for simplicity (can upgrade to Redis/S3 later)
                 enable_cache = getattr(_litellm_any, "enable_cache", None)
                 if callable(enable_cache):
-                    enable_cache(
-                        type="local",  # In-memory cache (no Redis needed)
-                        supported_call_types=[
-                            "completion",
-                            "acompletion",
-                            "embedding",
-                            "aembedding",
-                            "rerank",
-                            "arerank",
-                        ],
-                    )
+                    if REDIS_URL:
+                        from urllib.parse import urlparse
+
+                        parsed = urlparse(REDIS_URL)
+                        enable_cache(
+                            type="redis",
+                            host=parsed.hostname or "localhost",
+                            port=parsed.port or 6379,
+                            password=parsed.password or None,
+                            supported_call_types=cache_call_types,
+                        )
+                        logger.info("LiteLLM cache: Redis (%s:%s)", parsed.hostname, parsed.port)
+                    else:
+                        enable_cache(type="local", supported_call_types=cache_call_types)
+                        logger.warning("LiteLLM cache: in-memory (set REDIS_URL for cross-replica sharing)")
             except Exception as e:
-                logger.warning(f"Failed to enable semantic cache: {e}")
+                logger.warning(f"Failed to enable LiteLLM cache: {e}")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 
@@ -607,6 +634,15 @@ class LiteLLMService:
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
+        # Tenant-scoped cache key — prevents cross-tenant cache hits
+        cache_key = build_tenant_cache_key(
+            tenant_id,
+            target_model,
+            [str(m.get("content", "")) for m in normalized_messages],
+        )
+        if cache_key:
+            litellm_params["preset_cache_key"] = cache_key
+
         operation_type = "stream" if stream else "completion"
         request_start = time.perf_counter()
 
@@ -684,7 +720,8 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    result = await litellm.acompletion(**litellm_params)
+                    async with self._llm_semaphore:
+                        result = await litellm.acompletion(**litellm_params)
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
@@ -746,7 +783,8 @@ class LiteLLMService:
                             },
                             tags=_cc_llmobs_tags,
                         )
-                        result = await litellm.acompletion(**litellm_params)
+                        async with self._llm_semaphore:
+                            result = await litellm.acompletion(**litellm_params)
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
@@ -1386,6 +1424,15 @@ class LiteLLMService:
 
         params["drop_params"] = True
 
+        # Tenant-scoped cache key
+        cache_key = build_tenant_cache_key(
+            tenant_id,
+            target_model,
+            [str(m.get("content", "")) for m in normalized_messages],
+        )
+        if cache_key:
+            params["preset_cache_key"] = cache_key
+
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         llmobs_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
@@ -1448,11 +1495,12 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                raw_stream = await _litellm_any.aresponses(
-                    **params,
-                    num_retries=3,
-                    retry_strategy="exponential_backoff_retry",
-                )
+                async with self._llm_semaphore:
+                    raw_stream = await _litellm_any.aresponses(
+                        **params,
+                        num_retries=3,
+                        retry_strategy="exponential_backoff_retry",
+                    )
             request_duration = time.perf_counter() - request_start
             logger.info(
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",

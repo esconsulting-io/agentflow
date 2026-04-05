@@ -138,6 +138,11 @@ async def poll_tenant(tenant_id: str) -> None:
             logger.info("Skipping duplicate execution for job %s (key %s)", job_id, execution_key)
             continue
 
+        # Advance next_run_at BEFORE executing the handler so that a
+        # long-running handler doesn't appear "due" on the next poll cycle,
+        # which would create a second concurrent execution.
+        await _update_job_after_run(job_id, schedule, tz, 0, error=None)
+
         start_ms = time.monotonic_ns() // 1_000_000
         error_msg: str | None = None
         result: dict[str, Any] | None = None
