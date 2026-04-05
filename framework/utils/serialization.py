@@ -47,7 +47,7 @@ def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | No
         logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning fallback value.")
         return fallback
 
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
+    except (KeyError, TypeError) as e:
         # Handle any other unexpected errors
         context_msg = f" (context: {context})" if context else ""
         logger.warning(f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value.")

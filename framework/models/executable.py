@@ -1019,7 +1019,7 @@ class Executable(ABC):
             # Preserve cooperative cancellation semantics end-to-end.
             raise
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
             success = False
             final_result = None
             self.error_count += 1

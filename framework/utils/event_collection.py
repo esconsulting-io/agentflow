@@ -51,7 +51,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
                 # Non-Event objects are supported for specialized streams.
                 events.append({"content": safe_json_serialize(event), "seq": seq_fallback})
                 seq_fallback += 1
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
+    except (KeyError, TypeError, ValueError) as e:
         logger.error(f"Error collecting events: {e}")
         events.append(
             {

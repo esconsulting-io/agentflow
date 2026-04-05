@@ -233,7 +233,7 @@ class ConversationMemoryManager:
                 existing_checkpoint=existing_checkpoint,
                 force_refresh_summary=force_refresh_summary,
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Conversation summarization failed; using recent messages only "
                 "(conversation_id=%s, old_count=%d, recent_count=%d): %s",
@@ -307,7 +307,7 @@ class ConversationMemoryManager:
                         "Background summarization completed for conversation '%s'",
                         conversation_id,
                     )
-            except Exception as e:
+            except (RuntimeError, ValueError, OSError) as e:
                 logger.warning(
                     "Background summarization failed for conversation '%s': %s",
                     conversation_id,
@@ -402,7 +402,7 @@ class ConversationMemoryManager:
             if not isinstance(raw, dict):
                 return None
             return MemoryCheckpoint.model_validate(raw)
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to load memory checkpoint for conversation '%s': %s",
                 conversation_id,
@@ -451,7 +451,7 @@ class ConversationMemoryManager:
                 "Failed to persist memory checkpoint after retries for conversation '%s'",
                 conversation_id,
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to persist memory checkpoint for conversation '%s': %s",
                 conversation_id,
@@ -480,7 +480,7 @@ class ConversationMemoryManager:
                     "covered_until_seq": covered_until_seq,
                 },
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to write compaction context for conversation '%s': %s",
                 conversation_id,

@@ -52,7 +52,7 @@ def test_question_manager_singleton_is_thread_safe(reset_question_manager_single
 
 
 def test_question_manager_warns_for_multi_worker_config(
-    reset_question_manager_singleton,
+    reset_question_manager_singleton,  # noqa: ARG001
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("UVICORN_WORKERS", "2")

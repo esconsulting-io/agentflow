@@ -161,7 +161,7 @@ class TenantLLMService:
                         "Falling back to default Syncly API keys."
                     )
                     return None
-                except (ValueError, TypeError, RuntimeError) as e:
+                except (TypeError, RuntimeError) as e:
                     # Other decryption errors - log and fall back
                     logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
                     return None

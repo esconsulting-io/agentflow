@@ -788,9 +788,7 @@ class ArtifactMiddleware:
                     state={"stream_status": "executing"},
                 )
                 self.artifact_execution_marked = True
-            except ValueError:
-                raise
-            except (ValueError, TypeError, RuntimeError) as e:
+            except (TypeError, RuntimeError) as e:
                 logger.warning(f"Failed to mark streaming artifact as executing: {e}")
         partial_content = self._parse_partial_streaming_artifact_content(
             artifact_type,
