@@ -9,6 +9,7 @@ Aggregates record detail, related records, and recent engagement
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -24,6 +25,8 @@ from tools.records.records_tools import (
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
     _require_non_empty_string,
 )
+
+logger = logging.getLogger(__name__)
 
 ENGAGEMENT_EMAILS_QUERY = """\
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
@@ -127,17 +130,16 @@ async def _fetch_engagement(
             ENGAGEMENT_MEETINGS_QUERY,
             {"input": meeting_input},
             tool_name=tool_name,
-        ) if account_id else _noop_dict(),
+        )
+        if account_id
+        else _noop_dict(),
     )
 
     email_payload = (email_resp.get("searchSynclyEmails") or {}) if isinstance(email_resp, dict) else {}
     meeting_payload = (meeting_resp.get("searchSynclyMeetings") or {}) if isinstance(meeting_resp, dict) else {}
 
     meetings = meeting_payload.get("data") or []
-    meeting_uuids = [
-        m["uuid"] for m in meetings
-        if isinstance(m, dict) and m.get("uuid")
-    ]
+    meeting_uuids = [m["uuid"] for m in meetings if isinstance(m, dict) and m.get("uuid")]
 
     if meeting_uuids:
         batch_resp = await execute_graphql(
@@ -148,8 +150,7 @@ async def _fetch_engagement(
         )
         details = (batch_resp.get("meetingsByUuids") or []) if isinstance(batch_resp, dict) else []
         attendees_by_uuid = {
-            d["uuid"]: d.get("attendees") or []
-            for d in details if isinstance(d, dict) and d.get("uuid")
+            d["uuid"]: d.get("attendees") or [] for d in details if isinstance(d, dict) and d.get("uuid")
         }
         for m in meetings:
             if isinstance(m, dict) and m.get("uuid") in attendees_by_uuid:
@@ -201,12 +202,16 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     account_id = contact.get("accountId")
     contact_email = contact.get("email")
 
-    account_task = execute_graphql(
-        "GetSynclyAccount",
-        GET_ACCOUNT_QUERY,
-        {"accountId": account_id},
-        tool_name=tool_name,
-    ) if account_id else _noop_dict()
+    account_task = (
+        execute_graphql(
+            "GetSynclyAccount",
+            GET_ACCOUNT_QUERY,
+            {"accountId": account_id},
+            tool_name=tool_name,
+        )
+        if account_id
+        else _noop_dict()
+    )
 
     engagement_task = _fetch_engagement(
         account_id=account_id,
@@ -215,7 +220,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     )
 
     account_resp, engagement = await asyncio.gather(account_task, engagement_task)
-    account = (account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None)
+    account = account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None
 
     return {
         "contact": contact,
@@ -259,26 +264,54 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
         execute_graphql(
             "SearchSynclyContacts",
             SEARCH_SYNCLY_CONTACTS_QUERY,
-            {"input": {
-                "filters": {"bool": {"must": [{"term": {"accountId": normalized}}]}},
-                "limit": 10,
-            }},
+            {
+                "input": {
+                    "filters": {"bool": {"must": [{"term": {"accountId": normalized}}]}},
+                    "limit": 10,
+                }
+            },
             tool_name=tool_name,
         ),
         execute_graphql(
             "SearchSynclyOpportunities",
             SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
-            {"input": {
-                "filters": {"bool": {"must": [
-                    {"term": {"accountId": normalized}},
-                    {"term": {"isClosed": False}},
-                ]}},
-                "limit": 10,
-            }},
+            {
+                "input": {
+                    "filters": {
+                        "bool": {
+                            "must": [
+                                {"term": {"accountId": normalized}},
+                                {"term": {"isClosed": False}},
+                            ]
+                        }
+                    },
+                    "limit": 10,
+                }
+            },
             tool_name=tool_name,
         ),
         _fetch_engagement(account_id=normalized, contact_email=None, tool_name=tool_name),
+        return_exceptions=True,
     )
+
+    # Account is the primary entity — re-raise if it failed.
+    if isinstance(account_resp, BaseException):
+        raise account_resp
+
+    # Gracefully degrade on secondary query failures.
+    warnings: list[str] = []
+    if isinstance(contacts_resp, BaseException):
+        logger.warning("get_account_information: contacts query failed: %s", contacts_resp)
+        contacts_resp = None
+        warnings.append("contacts data unavailable")
+    if isinstance(opps_resp, BaseException):
+        logger.warning("get_account_information: opportunities query failed: %s", opps_resp)
+        opps_resp = None
+        warnings.append("opportunities data unavailable")
+    if isinstance(engagement, BaseException):
+        logger.warning("get_account_information: engagement query failed: %s", engagement)
+        engagement = None
+        warnings.append("engagement data unavailable")
 
     account = extract_graphql_payload(account_resp, "synclyAccount", tool_name=tool_name)
     if account is None:
@@ -287,12 +320,15 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
     opps_payload = (opps_resp.get("searchSynclyOpportunities") or {}) if isinstance(opps_resp, dict) else {}
 
-    return {
+    result: dict[str, Any] = {
         "account": account,
         "key_contacts": contacts_payload.get("data") or [],
         "open_opportunities": opps_payload.get("data") or [],
         "engagement": engagement,
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 @depends_on_client("graphql")
@@ -332,22 +368,32 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
 
     account_id = opp.get("accountId")
 
-    account_task = execute_graphql(
-        "GetSynclyAccount",
-        GET_ACCOUNT_QUERY,
-        {"accountId": account_id},
-        tool_name=tool_name,
-    ) if account_id else _noop_dict()
+    account_task = (
+        execute_graphql(
+            "GetSynclyAccount",
+            GET_ACCOUNT_QUERY,
+            {"accountId": account_id},
+            tool_name=tool_name,
+        )
+        if account_id
+        else _noop_dict()
+    )
 
-    contacts_task = execute_graphql(
-        "SearchSynclyContacts",
-        SEARCH_SYNCLY_CONTACTS_QUERY,
-        {"input": {
-            "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
-            "limit": 10,
-        }},
-        tool_name=tool_name,
-    ) if account_id else _noop_dict()
+    contacts_task = (
+        execute_graphql(
+            "SearchSynclyContacts",
+            SEARCH_SYNCLY_CONTACTS_QUERY,
+            {
+                "input": {
+                    "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
+                    "limit": 10,
+                }
+            },
+            tool_name=tool_name,
+        )
+        if account_id
+        else _noop_dict()
+    )
 
     engagement_task = _fetch_engagement(
         account_id=account_id,
@@ -356,10 +402,12 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
     )
 
     account_resp, contacts_resp, engagement = await asyncio.gather(
-        account_task, contacts_task, engagement_task,
+        account_task,
+        contacts_task,
+        engagement_task,
     )
 
-    account = (account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None)
+    account = account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
 
     return {
