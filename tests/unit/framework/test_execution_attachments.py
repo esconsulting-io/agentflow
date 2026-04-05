@@ -33,7 +33,7 @@ async def test_gather_attachment_contents_rejects_blank_attachment_id(monkeypatc
 async def test_gather_attachment_contents_raises_when_attachment_missing(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_content(_file_id: str, _tenant: str | None = None):
+    async def _fake_get_attachment_content(_file_id: str, tenant: str | None = None):  # noqa: ARG001
         return None
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)

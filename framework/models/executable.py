@@ -1019,7 +1019,7 @@ class Executable(ABC):
             # Preserve cooperative cancellation semantics end-to-end.
             raise
 
-        except (ConnectionError, TimeoutError, ValueError) as e:
+        except Exception as e:
             success = False
             final_result = None
             self.error_count += 1

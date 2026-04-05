@@ -383,7 +383,7 @@ class TestPromptConfigurationEndpoints:
             assert "Sub-agent 'nonexistent' not found" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
-    async def test_endpoint_error_handling(self, _sample_configuration_request):
+    async def test_endpoint_error_handling(self, sample_configuration_request):  # noqa: ARG002
         with patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent:
             mock_get_agent.side_effect = Exception("Test error")
 

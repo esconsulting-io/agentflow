@@ -100,7 +100,6 @@ try:
 except ImportError:
     sys.modules.setdefault("docx", _stub_module("docx"))
 sys.modules.setdefault("faiss", _stub_module("faiss"))
-sys.modules.setdefault("xmltodict", _stub_module("xmltodict"))
 # ChromaDB removed - using pgvector exclusively
 
 # Suppress noisy DeprecationWarnings from SWIG types seen in CI

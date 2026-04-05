@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 class TestAgentInitialization:
     """Test agent initialization and basic setup."""
 
-    def test_basic_agent_creation(self, _full_test_environment, test_assertions):
+    def test_basic_agent_creation(self, full_test_environment, test_assertions):  # noqa: ARG002
         """Test basic agent creation with minimal parameters."""
         agent = Agent(name="TestAgent")
 
@@ -34,7 +34,7 @@ class TestAgentInitialization:
         # Use unified assertions
         test_assertions.assert_service_registered("llm_service")
 
-    def test_agent_with_full_configuration(self, _full_test_environment):
+    def test_agent_with_full_configuration(self, full_test_environment):  # noqa: ARG002
         """Test agent creation with complete configuration."""
         agent = Agent(
             name="FullTestAgent",
@@ -51,7 +51,7 @@ class TestAgentInitialization:
         assert agent.config.enable_reflection is True
         assert agent.config.enable_retrieval is True
 
-    def test_agent_initialization_with_llm_service(self, _isolated_service_registry):
+    def test_agent_initialization_with_llm_service(self, isolated_service_registry):  # noqa: ARG002
         """Test agent initialization with specific LLM service."""
         mock_llm = TestServiceFactory.create_mock_llm_service()
         ServiceRegistry.register("llm_service", mock_llm)
@@ -61,7 +61,7 @@ class TestAgentInitialization:
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
 
-    def test_agent_preserves_name_from_override_config(self, _full_test_environment):
+    def test_agent_preserves_name_from_override_config(self, full_test_environment):  # noqa: ARG002
         """Explicit AgentConfig name must not be replaced by class-name fallback."""
         config = AgentConfig(name="MainAgent")
         agent = Agent(config=config)
@@ -71,7 +71,7 @@ class TestAgentInitialization:
 class TestAgentToolManagement:
     """Test agent tool registration and management."""
 
-    def test_tool_registration(self, _full_test_environment, test_assertions):
+    def test_tool_registration(self, full_test_environment, test_assertions):  # noqa: ARG002
         """Test basic tool registration."""
 
         # Fix: Create real Tool instance instead of Mock
@@ -91,7 +91,7 @@ class TestAgentToolManagement:
         assert agent.tool_manager.has_tool_id(tool_instance.id)
         test_assertions.assert_service_registered("llm_service")
 
-    def test_bulk_tool_registration(self, _full_test_environment):
+    def test_bulk_tool_registration(self, full_test_environment):  # noqa: ARG002
         """Test registering multiple tools at once."""
         agent = Agent(name="TestAgent")
 
@@ -100,8 +100,8 @@ class TestAgentToolManagement:
         for i in range(3):
 
             @tool(name=f"test_tool_{i}")
-            async def test_function(_i=i):
-                return f"result_{_i}"
+            async def test_function(i=i):  # noqa: ARG001
+                return f"result_{i}"
 
             tool_instance = create_unique_tool_copy(test_function)
             tools.append(tool_instance)
@@ -114,7 +114,7 @@ class TestAgentToolManagement:
         for tool_instance in tools:
             assert agent.tool_manager.has_tool_id(tool_instance.id)
 
-    def test_tool_listing(self, _full_test_environment):
+    def test_tool_listing(self, full_test_environment):  # noqa: ARG002
         """Test listing registered tools."""
         agent = Agent(name="TestAgent")
 
@@ -135,7 +135,7 @@ class TestAgentToolManagement:
 class TestAgentSubAgentManagement:
     """Test sub-agent registration and management."""
 
-    def test_sub_agent_registration(self, _full_test_environment):
+    def test_sub_agent_registration(self, full_test_environment):  # noqa: ARG002
         """Test basic sub-agent registration."""
         parent_agent = Agent(name="ParentAgent")
 
@@ -149,7 +149,7 @@ class TestAgentSubAgentManagement:
         assert "SubAgent" in parent_agent.list_sub_agents()
         assert len(parent_agent.list_sub_agents()) >= 1
 
-    def test_multiple_sub_agents(self, _full_test_environment):
+    def test_multiple_sub_agents(self, full_test_environment):  # noqa: ARG002
         """Test registering multiple sub-agents."""
         parent_agent = Agent(name="ParentAgent")
 
@@ -169,7 +169,7 @@ class TestAgentSubAgentManagement:
 class TestAgentCapabilities:
     """Test agent capability management."""
 
-    def test_multiple_capabilities(self, _full_test_environment):
+    def test_multiple_capabilities(self, full_test_environment):  # noqa: ARG002
         """Test enabling multiple capabilities."""
         agent = Agent(
             name="TestAgent",
@@ -188,7 +188,7 @@ class TestAgentCapabilities:
 class TestAgentErrorHandling:
     """Test agent error handling and resilience."""
 
-    def test_invalid_tool_registration(self, _full_test_environment):
+    def test_invalid_tool_registration(self, full_test_environment):  # noqa: ARG002
         """Test error handling for invalid tool registration."""
         agent = Agent(name="TestAgent")
 
@@ -196,7 +196,7 @@ class TestAgentErrorHandling:
         with pytest.raises((ValueError, TypeError)):
             agent.register_tool(None)
 
-    def test_duplicate_sub_agent_registration(self, _full_test_environment):
+    def test_duplicate_sub_agent_registration(self, full_test_environment):  # noqa: ARG002
         """Test error handling for duplicate sub-agent names."""
         parent_agent = Agent(name="ParentAgent")
 
@@ -215,7 +215,7 @@ class TestAgentErrorHandling:
 class TestAgentConfiguration:
     """Test agent configuration management."""
 
-    def test_llm_config_override(self, _full_test_environment):
+    def test_llm_config_override(self, full_test_environment):  # noqa: ARG002
         """Test LLM configuration override."""
         custom_config = {"model": "gpt-4", "temperature": 0.7, "max_tokens": 1000}
 
@@ -226,7 +226,7 @@ class TestAgentConfiguration:
         assert agent.config.llm_config["temperature"] == 0.7
         assert agent.config.llm_config["max_tokens"] == 1000
 
-    def test_system_prompt_configuration(self, _full_test_environment):
+    def test_system_prompt_configuration(self, full_test_environment):  # noqa: ARG002
         """Test system prompt configuration."""
         custom_prompt = "You are a helpful test assistant."
         agent = Agent(name="TestAgent", system_prompt=custom_prompt)

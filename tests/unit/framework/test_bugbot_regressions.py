@@ -41,7 +41,7 @@ def reset_question_manager_singleton(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(env_var, raising=False)
 
 
-def test_question_manager_singleton_is_thread_safe(_reset_question_manager_singleton):
+def test_question_manager_singleton_is_thread_safe(reset_question_manager_singleton):  # noqa: ARG001
     def _get_manager(_: int):
         return question_manager_module.get_question_manager()
 
@@ -52,7 +52,7 @@ def test_question_manager_singleton_is_thread_safe(_reset_question_manager_singl
 
 
 def test_question_manager_warns_for_multi_worker_config(
-    _reset_question_manager_singleton,
+    reset_question_manager_singleton,
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("UVICORN_WORKERS", "2")
@@ -61,7 +61,7 @@ def test_question_manager_warns_for_multi_worker_config(
 
 
 @pytest.mark.asyncio
-async def test_question_manager_is_scoped_per_event_loop(_reset_question_manager_singleton):
+async def test_question_manager_is_scoped_per_event_loop(reset_question_manager_singleton):  # noqa: ARG001
     manager_in_primary_loop = question_manager_module.get_question_manager()
 
     def _get_manager_id_from_new_loop() -> int:

@@ -10,7 +10,7 @@ class _FakeLLMService:
     def __init__(self):
         self.prompts: list[str] = []
 
-    async def create_chat_completion(self, *, messages, _model, _temperature, _stream, _max_tokens):
+    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
         summary_text = f"summary-{len(self.prompts)}"
@@ -20,7 +20,7 @@ class _FakeLLMService:
 
 
 class _FailingLLMService:
-    async def create_chat_completion(self, *, _messages, _model, _temperature, _stream, _max_tokens):
+    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
         raise RuntimeError("simulated llm failure")
 
 

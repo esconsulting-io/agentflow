@@ -119,7 +119,7 @@ Test body.
 
 
 class TestPromptSkillTargeting:
-    def test_build_prompt_uses_agent_name_for_skill_filtering(self, _seeded_global_skills):
+    def test_build_prompt_uses_agent_name_for_skill_filtering(self, seeded_global_skills):  # noqa: ARG002
         result = build_prompt(
             blocks=["available_skills"],
             agent_name="MainAgent",
@@ -131,7 +131,7 @@ class TestPromptSkillTargeting:
         assert "<name>main-only-skill</name>" in result.prompt
         assert "<name>salesforce-only-skill</name>" not in result.prompt
 
-    def test_prompt_builder_build_uses_agent_name_for_skill_filtering(self, _seeded_global_skills):
+    def test_prompt_builder_build_uses_agent_name_for_skill_filtering(self, seeded_global_skills):  # noqa: ARG002
         builder = PromptBuilder("MainAgent")
         for block_id in builder.blocks:
             builder.blocks[block_id].enabled = block_id == "available_skills"
@@ -144,7 +144,7 @@ class TestPromptSkillTargeting:
         assert "<name>main-only-skill</name>" in result.prompt
         assert "<name>salesforce-only-skill</name>" not in result.prompt
 
-    def test_build_prompt_includes_only_meetings_agent_skills(self, _seeded_global_skills):
+    def test_build_prompt_includes_only_meetings_agent_skills(self, seeded_global_skills):  # noqa: ARG002
         result = build_prompt(
             blocks=["available_skills"],
             agent_name="MeetingsAgent",
@@ -157,7 +157,7 @@ class TestPromptSkillTargeting:
         assert "<name>main-only-skill</name>" not in result.prompt
         assert "<name>salesforce-only-skill</name>" not in result.prompt
 
-    def test_build_prompt_includes_only_emails_agent_skills(self, _seeded_global_skills):
+    def test_build_prompt_includes_only_emails_agent_skills(self, seeded_global_skills):  # noqa: ARG002
         result = build_prompt(
             blocks=["available_skills"],
             agent_name="EmailsAgent",

@@ -49,7 +49,7 @@ async def test_poll_call_status_retries_after_transient_http_error(monkeypatch: 
     monkeypatch.setattr(call_tools, "POLL_INTERVAL_SECONDS", 1)
     monkeypatch.setattr(call_tools, "POLL_TIMEOUT_SECONDS", 3)
     monkeypatch.setattr(call_tools.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(call_tools.httpx, "AsyncClient", lambda _timeout=30.0: fake_client)
+    monkeypatch.setattr(call_tools.httpx, "AsyncClient", lambda timeout=30.0: fake_client)  # noqa: ARG005
 
     result = await call_tools._poll_call_status("call_123")
 

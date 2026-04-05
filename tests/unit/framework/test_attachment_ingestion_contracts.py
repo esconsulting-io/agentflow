@@ -31,7 +31,7 @@ async def test_get_attachment_content_requires_tenant_context(monkeypatch):
 async def test_get_attachment_content_requires_s3_key(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_metadata(file_id: str, _tenant: str | None = None):
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
         return {"file_id": file_id, "original_name": "a.txt", "file_type": ".txt"}
 
     monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
@@ -44,7 +44,7 @@ async def test_get_attachment_content_requires_s3_key(monkeypatch):
 async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_metadata(file_id: str, _tenant: str | None = None):
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
         return {"file_id": file_id, "s3_key": "attachments/key"}
 
     class _FakeS3Service:
@@ -62,7 +62,7 @@ async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
 async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_metadata(file_id: str, _tenant: str | None = None):
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
         return {"file_id": file_id, "s3_key": "attachments/key", "original_name": "a.txt"}
 
     class _FakeS3Service:
@@ -95,7 +95,7 @@ async def test_delete_attachment_requires_tenant_context(monkeypatch):
 async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_metadata(file_id: str, _tenant: str | None = None):
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
         return {"file_id": file_id, "s3_key": "attachments/key", "file_path": None}
 
     class _FakeS3Service:
