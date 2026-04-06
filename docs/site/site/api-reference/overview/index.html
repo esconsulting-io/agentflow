@@ -1,0 +1,2997 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Enterprise Multi-Agent Orchestration Platform — API Reference & Developer Documentation">
+      
+      
+        <meta name="author" content="ES Consulting, LLC">
+      
+      
+        <link rel="canonical" href="https://docs.agentflow.ai/api-reference/overview/">
+      
+      
+        <link rel="prev" href="../../sdk/conversations/">
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/logo.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+    
+    
+      
+        <title>API Reference - AgentFlow Documentation</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.484c7ddc.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/custom.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#api-reference" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="AgentFlow Documentation" class="md-header__button md-logo" aria-label="AgentFlow Documentation" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            AgentFlow Documentation
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              API Reference
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="AgentFlow Documentation" class="md-nav__button md-logo" aria-label="AgentFlow Documentation" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    AgentFlow Documentation
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_1" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../.." class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_1" id="__nav_1_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core Concepts
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Core Concepts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agents & Sub-Agents
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools & Composability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/knowledge-bases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Knowledge Bases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifacts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming & Events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/approvals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Approvals
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/conversations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conversations & Memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/prompt-system/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prompt System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/context-blocks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Context Blocks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/skills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skills & Playbooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Models & Providers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/personalization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Personalization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/batch-processing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Batch Processing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/activity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Activity Timeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python SDK
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SDK Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agents
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/knowledge-bases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Knowledge Bases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/skills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skills
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sdk/conversations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conversations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#base-url" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Base URL
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#authentication" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authentication
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#interactive-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interactive documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#endpoint-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Endpoint groups
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Endpoint groups">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#system" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        System
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agents" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-execution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agent execution
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sub-agents" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sub-agents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capabilities
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prompt-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prompt configuration
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#context-blocks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context blocks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#skills" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Skills
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#knowledge-bases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Knowledge bases
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-scoped-knowledge-bases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agent-scoped knowledge bases
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conversations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conversations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#approvals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Approvals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#artifacts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Artifacts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cancellation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cancellation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#llm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LLM
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#email" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Email
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meetings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Meetings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tasks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activity-timeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activity timeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-attachments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files &amp; attachments
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#completions-sync" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Completions (sync)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#batches-async" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batches (async)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#user-settings-personalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        User settings &amp; personalization
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#voice-vapi" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Voice (Vapi)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#base-url" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Base URL
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#authentication" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authentication
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#interactive-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interactive documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#endpoint-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Endpoint groups
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Endpoint groups">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#system" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        System
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agents" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-execution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agent execution
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sub-agents" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sub-agents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capabilities
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prompt-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prompt configuration
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#context-blocks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context blocks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#skills" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Skills
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#knowledge-bases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Knowledge bases
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-scoped-knowledge-bases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agent-scoped knowledge bases
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conversations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conversations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#approvals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Approvals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#artifacts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Artifacts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cancellation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cancellation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#llm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LLM
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#email" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Email
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meetings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Meetings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tasks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activity-timeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activity timeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-attachments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files &amp; attachments
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#completions-sync" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Completions (sync)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#batches-async" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batches (async)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#user-settings-personalization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        User settings &amp; personalization
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#voice-vapi" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Voice (Vapi)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="api-reference">API Reference<a class="headerlink" href="#api-reference" title="Permanent link">&para;</a></h1>
+<p>AgentFlow exposes a comprehensive REST API with SSE streaming support. All endpoints require <strong>Bearer token authentication</strong> (Auth0 JWT) unless noted otherwise.</p>
+<h2 id="base-url">Base URL<a class="headerlink" href="#base-url" title="Permanent link">&para;</a></h2>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>https://your-instance.agentflow.ai
+</span></code></pre></div>
+<h2 id="authentication">Authentication<a class="headerlink" href="#authentication" title="Permanent link">&para;</a></h2>
+<p>Include your bearer token in the <code>Authorization</code> header:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Authorization: Bearer YOUR_TOKEN&quot;</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>https://your-instance.agentflow.ai/agents
+</span></code></pre></div>
+<h2 id="interactive-documentation">Interactive documentation<a class="headerlink" href="#interactive-documentation" title="Permanent link">&para;</a></h2>
+<p>Interactive API documentation is available on every AgentFlow deployment:</p>
+<table>
+<thead>
+<tr>
+<th>Format</th>
+<th>URL</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Swagger UI</strong></td>
+<td><code>/docs</code></td>
+<td>Interactive API explorer with try-it-out</td>
+</tr>
+<tr>
+<td><strong>ReDoc</strong></td>
+<td><code>/redoc</code></td>
+<td>Clean, readable API reference</td>
+</tr>
+<tr>
+<td><strong>OpenAPI spec</strong></td>
+<td><code>/openapi.json</code></td>
+<td>Machine-readable spec for code generation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="endpoint-groups">Endpoint groups<a class="headerlink" href="#endpoint-groups" title="Permanent link">&para;</a></h2>
+<h3 id="system">System<a class="headerlink" href="#system" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/</code></td>
+<td>Health check (API status)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/health</code></td>
+<td>Detailed health check (API + memory)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/ready</code></td>
+<td>Readiness probe (verifies database)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agents/stats</code></td>
+<td>Agent registry statistics</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/models</code></td>
+<td>List available LLM models with capabilities and pricing</td>
+</tr>
+</tbody>
+</table>
+<h3 id="agents">Agents<a class="headerlink" href="#agents" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agents</code></td>
+<td>List all agents</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}</code></td>
+<td>Get agent details</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/agent/{id}/config</code></td>
+<td>Update agent configuration</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/agent/{id}</code></td>
+<td>Delete an agent</td>
+</tr>
+</tbody>
+</table>
+<h3 id="agent-execution">Agent execution<a class="headerlink" href="#agent-execution" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/chat</code></td>
+<td>Chat with an agent (streaming or non-streaming)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/tools/{tool}/run</code></td>
+<td>Execute a specific tool</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/run</code></td>
+<td>Run a sub-agent directly</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/context/warm</code></td>
+<td>Pre-warm context blocks</td>
+</tr>
+</tbody>
+</table>
+<h3 id="sub-agents">Sub-agents<a class="headerlink" href="#sub-agents" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/subagents</code></td>
+<td>List sub-agents</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/subagents</code></td>
+<td>Create a sub-agent</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tools">Tools<a class="headerlink" href="#tools" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/tools</code></td>
+<td>List agent tools</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/tools/{tool}</code></td>
+<td>Get tool details</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/tools</code></td>
+<td>Register a new tool</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/agent/{id}/tools/{tool}/approval</code></td>
+<td>Configure tool approval</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/agent/{id}/tools/{tool}</code></td>
+<td>Remove a tool</td>
+</tr>
+</tbody>
+</table>
+<h3 id="capabilities">Capabilities<a class="headerlink" href="#capabilities" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/capability/retrieve</code></td>
+<td>Invoke retrieval capability</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/capability/plan</code></td>
+<td>Invoke planning capability</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/capability/reflect</code></td>
+<td>Invoke reflection capability</td>
+</tr>
+</tbody>
+</table>
+<h3 id="prompt-configuration">Prompt configuration<a class="headerlink" href="#prompt-configuration" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/prompts/blocks</code></td>
+<td>List available prompt blocks with metadata</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/prompts/blocks/{block_id}</code></td>
+<td>Get block details (content, type, category)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/prompts/config</code></td>
+<td>Get current prompt configuration</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/prompts/config</code></td>
+<td>Save prompt configuration</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/agent/{id}/prompts/config</code></td>
+<td>Update prompt configuration</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/agent/{id}/prompts/config</code></td>
+<td>Reset to agent defaults</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/prompts/preview</code></td>
+<td>Preview assembled prompt</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/prompts/full-preview</code></td>
+<td>Preview with dynamic context (KB, attachments)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/prompts/validate</code></td>
+<td>Validate a configuration</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/prompts/analyze</code></td>
+<td>Analyze static vs dynamic content</td>
+</tr>
+</tbody>
+</table>
+<p>Sub-agent variants available at <code>/agent/{id}/subagents/{sub_id}/prompts/*</code>.</p>
+<h3 id="context-blocks">Context blocks<a class="headerlink" href="#context-blocks" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/context/blocks</code></td>
+<td>List registered context blocks for an agent</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/context/blocks/build</code></td>
+<td>Build and return rendered context block content</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/context/warm</code></td>
+<td>Pre-warm context blocks (cache for faster first message)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="skills">Skills<a class="headerlink" href="#skills" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/skills</code></td>
+<td>List all discovered skills</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/skills/{name}</code></td>
+<td>Get skill by name (includes full playbook body)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/skills/{name}/content</code></td>
+<td>Get skill content or support file</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/skills</code></td>
+<td>List skills assigned to a specific agent</td>
+</tr>
+</tbody>
+</table>
+<h3 id="knowledge-bases">Knowledge bases<a class="headerlink" href="#knowledge-bases" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases</code></td>
+<td>List all knowledge bases</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}</code></td>
+<td>Get KB details</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases</code></td>
+<td>Create a knowledge base</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/create-from-url</code></td>
+<td>Create KB from URL</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/{id}/search</code></td>
+<td>Search a knowledge base</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/files</code></td>
+<td>List files in KB</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/documents</code></td>
+<td>List documents (chunks)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/summary</code></td>
+<td>Get KB summary</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/api/knowledge-bases/{id}</code></td>
+<td>Update KB metadata</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/{id}/refresh</code></td>
+<td>Re-index KB</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/knowledge-bases/{id}</code></td>
+<td>Delete KB</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/knowledge-bases/{id}/documents/{doc_id}</code></td>
+<td>Delete document</td>
+</tr>
+</tbody>
+</table>
+<h3 id="agent-scoped-knowledge-bases">Agent-scoped knowledge bases<a class="headerlink" href="#agent-scoped-knowledge-bases" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/kb</code></td>
+<td>List KBs bound to agent</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/kb/{kb_name}/search</code></td>
+<td>Search KB through agent</td>
+</tr>
+</tbody>
+</table>
+<h3 id="conversations">Conversations<a class="headerlink" href="#conversations" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/conversations</code></td>
+<td>List conversations</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/conversations/{id}</code></td>
+<td>Get full conversation</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/conversations/{id}/title</code></td>
+<td>Get conversation title</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/agent/conversations/{id}/title</code></td>
+<td>Update title</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/conversations/{id}/title/generate</code></td>
+<td>Generate title from content</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/conversations/{id}/timeline</code></td>
+<td>Get execution timeline</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/conversations/{id}/llm-format</code></td>
+<td>Export in LLM format</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/api/conversations/{id}</code></td>
+<td>Update conversation</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/conversations/{id}</code></td>
+<td>Delete conversation</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/conversations/{conv_id}/compress</code></td>
+<td>Compress memory</td>
+</tr>
+</tbody>
+</table>
+<h3 id="approvals">Approvals<a class="headerlink" href="#approvals" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/approvals/pending</code></td>
+<td>List pending approvals</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/approvals/{id}</code></td>
+<td>Get approval details</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/approvals/{id}/respond</code></td>
+<td>Approve or deny</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/approvals/{id}</code></td>
+<td>Cancel approval</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/approvals/bulk-respond</code></td>
+<td>Bulk approve/deny</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/approvals/tools/{tool_id}/stats</code></td>
+<td>Tool approval statistics</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/approvals/dashboard/summary</code></td>
+<td>Dashboard summary</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/approvals/cleanup-expired</code></td>
+<td>Clean up expired requests</td>
+</tr>
+</tbody>
+</table>
+<h3 id="artifacts">Artifacts<a class="headerlink" href="#artifacts" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/artifacts/types</code></td>
+<td>List registered artifact types with UI metadata</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/artifacts/{artifact_id}</code></td>
+<td>Get artifact content and state</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/artifacts/conversation/{conversation_id}</code></td>
+<td>List artifacts in a conversation</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/artifacts/{artifact_id}/state</code></td>
+<td>Update artifact state (sent, scheduled, etc.)</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/artifacts/{artifact_id}/content</code></td>
+<td>Edit artifact content inline</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/artifacts/{artifact_id}/create-task</code></td>
+<td>Create a task from a draft artifact</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/artifacts/{artifact_id}/schedule-meeting</code></td>
+<td>Schedule meeting via Google Calendar</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/artifacts/{artifact_id}/scheduled-task</code></td>
+<td>Create/update scheduled agent task</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/artifacts/{artifact_id}/scheduled-task/active</code></td>
+<td>Toggle scheduled task active/inactive</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/artifacts/{artifact_id}/scheduled-task</code></td>
+<td>Delete scheduled task</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/artifacts/{artifact_id}/interaction</code></td>
+<td>Record user interaction with artifact</td>
+</tr>
+</tbody>
+</table>
+<h3 id="cancellation">Cancellation<a class="headerlink" href="#cancellation" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/cancel/active-calls</code></td>
+<td>List active executions</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/cancel/{call_id}</code></td>
+<td>Cancel specific execution</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/cancel/all</code></td>
+<td>Cancel all executions</td>
+</tr>
+</tbody>
+</table>
+<h3 id="llm">LLM<a class="headerlink" href="#llm" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/llm/chat</code></td>
+<td>Direct LLM chat (SSE supported)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/llm/autocomplete</code></td>
+<td>Text autocomplete</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/llm/recommend</code></td>
+<td>Content recommendations</td>
+</tr>
+</tbody>
+</table>
+<h3 id="email">Email<a class="headerlink" href="#email" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/emails/draft</code></td>
+<td>Draft an email</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/emails/send</code></td>
+<td>Send an email</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/emails/query</code></td>
+<td>Search emails</td>
+</tr>
+</tbody>
+</table>
+<h3 id="meetings">Meetings<a class="headerlink" href="#meetings" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/meetings</code></td>
+<td>List meetings</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tasks">Tasks<a class="headerlink" href="#tasks" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/tasks</code></td>
+<td>List tasks</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/tasks</code></td>
+<td>Create a task</td>
+</tr>
+</tbody>
+</table>
+<h3 id="activity-timeline">Activity timeline<a class="headerlink" href="#activity-timeline" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/activity/timeline</code></td>
+<td>Cross-domain communication timeline for accounts/contacts</td>
+</tr>
+</tbody>
+</table>
+<h3 id="files-attachments">Files &amp; attachments<a class="headerlink" href="#files-attachments" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/attachments/upload</code></td>
+<td>Upload an attachment</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/attachments</code></td>
+<td>List attachments</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/s3/upload</code></td>
+<td>Upload file to S3</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/files</code></td>
+<td>Upload file for batch processing (CSV/JSON, up to 100MB)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="completions-sync">Completions (sync)<a class="headerlink" href="#completions-sync" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/run</code></td>
+<td>Run batch operation (up to 50 items)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/label</code></td>
+<td>Classify items against categories</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/extract</code></td>
+<td>Extract structured data</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/summarize</code></td>
+<td>Summarize content</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/enrich</code></td>
+<td>Enrich data with computed fields</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/chat</code></td>
+<td>Direct LLM chat</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/recommend</code></td>
+<td>Content recommendations</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/completions/autocomplete</code></td>
+<td>Text autocomplete</td>
+</tr>
+</tbody>
+</table>
+<h3 id="batches-async">Batches (async)<a class="headerlink" href="#batches-async" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/batches</code></td>
+<td>Submit async batch job</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/batches/{batch_id}</code></td>
+<td>Get batch status and progress</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/batches/{batch_id}/output</code></td>
+<td>Download results (JSON/JSONL/CSV)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/batches/{batch_id}/cancel</code></td>
+<td>Cancel a running batch</td>
+</tr>
+</tbody>
+</table>
+<h3 id="user-settings-personalization">User settings &amp; personalization<a class="headerlink" href="#user-settings-personalization" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/settings</code></td>
+<td>Get merged user settings</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/settings</code></td>
+<td>Update user settings (deep merge)</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/settings/reset</code></td>
+<td>Reset to platform defaults</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/settings/defaults</code></td>
+<td>Get platform default settings</td>
+</tr>
+</tbody>
+</table>
+<h3 id="memory">Memory<a class="headerlink" href="#memory" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/memory</code></td>
+<td>Get user memory blocks</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/memory</code></td>
+<td>Update memory</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/memory</code></td>
+<td>Clear memory</td>
+</tr>
+</tbody>
+</table>
+<h3 id="voice-vapi">Voice (Vapi)<a class="headerlink" href="#voice-vapi" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/vapi/webhook</code></td>
+<td>Vapi webhook receiver (status, transcripts, end-of-call reports)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/calls/lookup/by-phone</code></td>
+<td>Look up active call by phone number</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/calls/{vapi_call_id}</code></td>
+<td>Get live call state</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      &copy; ES Consulting, LLC &nbsp;|&nbsp; <a href='https://esconsulting.io'>esconsulting.io</a>
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://esconsulting.io" target="_blank" rel="noopener" title="esconsulting.io" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M351.9 280H161c2.9 64.5 17.2 123.9 37.5 167.4 11.4 24.5 23.7 41.8 35.1 52.4 11.2 10.5 18.9 12.2 22.9 12.2s11.7-1.7 22.9-12.2c11.4-10.6 23.7-28 35.1-52.4 20.3-43.5 34.6-102.9 37.5-167.4zm-191-48h190.9c-2.8-64.5-17.1-123.9-37.4-167.4-11.4-24.4-23.7-41.8-35.1-52.4C268.1 1.7 260.4 0 256.4 0s-11.7 1.7-22.9 12.2c-11.4 10.6-23.7 28-35.1 52.4-20.3 43.5-34.6 102.9-37.5 167.4m-48 0c3.5-85.6 25.6-165.1 57.9-217.3C78.7 47.3 10.9 131.2 1.5 232zM1.5 280c9.4 100.8 77.2 184.7 169.3 217.3-32.3-52.2-54.4-131.7-57.9-217.3zm398.4 0c-3.5 85.6-25.6 165.1-57.9 217.3 92.1-32.7 159.9-116.5 169.3-217.3zm111.4-48C501.9 131.2 434.1 47.3 342 14.7c32.3 52.2 54.4 131.7 57.9 217.3z"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.sections", "navigation.expand", "navigation.top", "navigation.indexes", "toc.follow", "search.suggest", "search.highlight", "content.code.copy", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+      
+    
+  </body>
+</html>

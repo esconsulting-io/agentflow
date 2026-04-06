@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import json
 import os
 import time
 import warnings
@@ -88,14 +86,6 @@ def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, te
     return int(cast(Any, fn(model=model, text=text or "")))
 
 
-def _litellm_cost_per_token(*, model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    fn = getattr(_litellm_any, "cost_per_token", None)
-    if not callable(fn):
-        return 0.0
-    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
-    return float(prompt_cost + completion_cost)
-
-
 def _litellm_cost_breakdown(*, model: str, prompt_tokens: int, completion_tokens: int) -> tuple[float, float]:
     fn = getattr(_litellm_any, "cost_per_token", None)
     if not callable(fn):
@@ -111,65 +101,75 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
     return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
-def build_tenant_cache_key(
-    tenant_id: str | None,
-    model: str,
-    inputs: list,
-    temperature: float | None = None,
-    tools: list | None = None,
-    tool_choice: str | None = None,
-) -> str | None:
-    """Build a tenant-scoped cache key for LiteLLM's preset_cache_key parameter.
-
-    inputs can be LLM messages (list[dict]) or embedding/reranker texts (list[str]).
-    Returns None when tenant_id is absent (lets LiteLLM use default key generation).
-    """
-    if not tenant_id:
-        return None
-    if inputs and isinstance(inputs[0], dict):
-        content_key = [(m.get("role", ""), str(m.get("content", ""))) for m in inputs]
-    else:
-        content_key = inputs
-    key_parts: list = [model, content_key]
-    if temperature is not None:
-        key_parts.append(temperature)
-    if tools:
-        key_parts.append(len(tools))
-    if tool_choice:
-        key_parts.append(tool_choice)
-    digest = hashlib.sha256(json.dumps(key_parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
-    return f"{tenant_id}:{digest}"
-
-
 # ============================================================================
 # PER-TENANT BUDGET ENFORCEMENT
 # ============================================================================
-# In-memory spend counter per tenant per monthly period. Resets on process
-# restart; future: back with Redis or DB for cross-replica accuracy.
+# Uses Redis when REDIS_URL is set (shared across replicas); falls back to
+# in-memory per-process counter otherwise.
 
 _tenant_spend: dict[str, float] = {}
+_budget_redis: Any = None
+_budget_redis_checked = False
+
+_BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
+
+
+def _get_budget_redis() -> Any:
+    global _budget_redis, _budget_redis_checked
+    if _budget_redis_checked:
+        return _budget_redis
+    _budget_redis_checked = True
+    if not REDIS_URL:
+        return None
+    try:
+        import redis.asyncio as aioredis
+
+        _budget_redis = aioredis.from_url(REDIS_URL, decode_responses=True)
+        logger.info("Budget enforcement: Redis-backed (%s)", REDIS_URL.split("@")[-1])
+    except Exception as e:
+        logger.warning("Budget enforcement: Redis unavailable (%s), using in-memory", e)
+    return _budget_redis
 
 
 def _budget_key(tenant_id: str) -> str:
     from datetime import datetime, timezone
 
-    return f"{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    return f"budget:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
-def check_tenant_budget(tenant_id: str | None) -> None:
+async def check_tenant_budget(tenant_id: str | None) -> None:
     if not tenant_id:
         return
-    current = _tenant_spend.get(_budget_key(tenant_id), 0.0)
+    key = _budget_key(tenant_id)
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            current = float(await r.get(key) or 0.0)
+        except Exception as e:
+            logger.warning("Redis budget read failed, using in-memory fallback: %s", e)
+            current = _tenant_spend.get(key, 0.0)
+    else:
+        current = _tenant_spend.get(key, 0.0)
     if current >= LLM_BUDGET_PER_TENANT:
         raise RuntimeError(
             f"Tenant '{tenant_id}' LLM budget exceeded: ${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
         )
 
 
-def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
+async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
     if not tenant_id or cost <= 0:
         return
     key = _budget_key(tenant_id)
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            pipe = r.pipeline()
+            pipe.incrbyfloat(key, cost)
+            pipe.expire(key, _BUDGET_KEY_TTL)
+            await pipe.execute()
+            return
+        except Exception as e:
+            logger.warning("Redis budget write failed, using in-memory fallback: %s", e)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
@@ -260,8 +260,7 @@ class LiteLLMService:
         # Lazy initialization (only created when tenant_id is provided)
         self._tenant_llm_service = None
 
-        # Semantic caching — tenant isolation is enforced via preset_cache_key on
-        # every call, not by LiteLLM's built-in key generation.
+        # Semantic caching — uses LiteLLM's built-in key generation.
         enable_semantic_cache = (
             os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         )
@@ -442,7 +441,7 @@ class LiteLLMService:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
 
             if total_cost is not None:
-                record_tenant_spend(tenant_id, total_cost)
+                await record_tenant_spend(tenant_id, total_cost)
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 context.add_llm_metrics(
@@ -568,7 +567,7 @@ class LiteLLMService:
 
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
-        check_tenant_budget(tenant_id)
+        await check_tenant_budget(tenant_id)
 
         target_model = model or self.default_model
 
@@ -685,17 +684,6 @@ class LiteLLMService:
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
-
-        cache_key = build_tenant_cache_key(
-            tenant_id,
-            target_model,
-            normalized_messages,
-            temperature=litellm_params.get("temperature"),
-            tools=litellm_params.get("tools"),
-            tool_choice=litellm_params.get("tool_choice"),
-        )
-        if cache_key:
-            litellm_params["preset_cache_key"] = cache_key
 
         operation_type = "stream" if stream else "completion"
         request_start = time.perf_counter()
@@ -864,7 +852,7 @@ class LiteLLMService:
                         except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                             logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
 
-                    record_tenant_spend(tenant_id, cost)
+                    await record_tenant_spend(tenant_id, cost)
 
                     if context and hasattr(context, "add_llm_metrics"):
                         context_window = get_model_context_window(target_model) if self.enable_token_counting else None
@@ -1384,7 +1372,7 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
         """
-        check_tenant_budget(tenant_id)
+        await check_tenant_budget(tenant_id)
 
         target_model = model or self.default_model
         if not target_model:
@@ -1482,17 +1470,6 @@ class LiteLLMService:
                 params["api_key"] = api_key
 
         params["drop_params"] = True
-
-        cache_key = build_tenant_cache_key(
-            tenant_id,
-            target_model,
-            normalized_messages,
-            temperature=params.get("temperature"),
-            tools=params.get("tools"),
-            tool_choice=params.get("tool_choice"),
-        )
-        if cache_key:
-            params["preset_cache_key"] = cache_key
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")

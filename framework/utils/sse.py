@@ -437,9 +437,7 @@ def create_sse_response(
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "Cache-Control",
-            "X-Accel-Buffering": "no",  # Disable nginx buffering
-            "Retry": str(retry_timeout),  # Client retry configuration
+            "X-Accel-Buffering": "no",
+            "Retry": str(retry_timeout),
         },
     )

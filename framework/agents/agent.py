@@ -1241,8 +1241,26 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 },
             )
 
+        _seen_injection_ids: set[str] = set()
+
         while not completed and turn < max_turns:
             turn += 1
+
+            if context.parent_call_id and context.conversation_id:
+                try:
+                    injected_parts = await ConversationService.get_pending_injections(
+                        conversation_id=context.conversation_id,
+                        parent_call_id=context.call_id,
+                        exclude_part_ids=_seen_injection_ids,
+                    )
+                    for part in injected_parts:
+                        context.conversation_history.append({"role": "user", "content": part.content})
+                        if isinstance(context.conversation_history_seq_map, list):
+                            context.conversation_history_seq_map.append(part.seq)
+                        _seen_injection_ids.add(part.part_id)
+                        context.seq_counter = max(context.seq_counter, part.seq + 1)
+                except Exception as exc:
+                    logger.warning("Injection check failed (conversation=%s, call=%s): %s", context.conversation_id, context.call_id, exc)
 
             turn_result: ChatTurnResult | None = None
             with _agent_start_span(

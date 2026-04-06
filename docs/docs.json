@@ -1,0 +1,90 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "AgentFlow",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "favicon": "/logo/light.svg",
+  "colors": {
+    "primary": "#067DFF",
+    "light": "#3D9AFF",
+    "dark": "#0562CC",
+    "anchors": {
+      "from": "#067DFF",
+      "to": "#6366F1"
+    }
+  },
+  "topbarLinks": [
+    {
+      "name": "API Status",
+      "url": "https://status.agentflow.ai"
+    }
+  ],
+  "topbarCtaButton": {
+    "name": "Get Started",
+    "url": "/quickstart"
+  },
+  "anchors": [
+    {
+      "name": "API Reference",
+      "icon": "rectangle-terminal",
+      "url": "/api-reference"
+    },
+    {
+      "name": "SDK",
+      "icon": "python",
+      "url": "/sdk"
+    }
+  ],
+  "navigation": [
+    {
+      "group": "Getting Started",
+      "pages": [
+        "introduction",
+        "quickstart",
+        "architecture"
+      ]
+    },
+    {
+      "group": "Core Concepts",
+      "pages": [
+        "concepts/agents",
+        "concepts/tools",
+        "concepts/knowledge-bases",
+        "concepts/artifacts",
+        "concepts/streaming",
+        "concepts/approvals",
+        "concepts/conversations",
+        "concepts/prompt-system",
+        "concepts/context-blocks",
+        "concepts/skills",
+        "concepts/models",
+        "concepts/personalization",
+        "concepts/batch-processing",
+        "concepts/activity"
+      ]
+    },
+    {
+      "group": "Python SDK",
+      "pages": [
+        "sdk/overview",
+        "sdk/agents",
+        "sdk/tools",
+        "sdk/knowledge-bases",
+        "sdk/skills",
+        "sdk/conversations"
+      ]
+    },
+    {
+      "group": "API Reference",
+      "pages": [
+        "api-reference/overview"
+      ]
+    }
+  ],
+  "openapi": "openapi.json",
+  "footerSocials": {
+    "website": "https://agentflow.ai"
+  }
+}

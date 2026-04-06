@@ -20,9 +20,7 @@ Advantages over SentenceTransformers:
 
 import litellm
 
-from framework.database.connection import get_current_tenant
 from framework.knowledge.base import BaseEmbedder
-from framework.llm.litellm_service import build_tenant_cache_key
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -177,10 +175,6 @@ class LiteLLMEmbedder(BaseEmbedder):
             elif "voyage" in self.model.lower():
                 kwargs["input_type"] = "document"
 
-        cache_key = build_tenant_cache_key(get_current_tenant(), self.model, documents)
-        if cache_key:
-            kwargs["preset_cache_key"] = cache_key
-
         response = await litellm.aembedding(**kwargs)
         return [item["embedding"] for item in response.data]
 
@@ -219,10 +213,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                     kwargs["input_type"] = "search_query"
                 elif "voyage" in self.model.lower():
                     kwargs["input_type"] = "query"
-
-            cache_key = build_tenant_cache_key(get_current_tenant(), self.model, [query])
-            if cache_key:
-                kwargs["preset_cache_key"] = cache_key
 
             response = await litellm.aembedding(**kwargs)
 

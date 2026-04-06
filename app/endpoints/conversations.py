@@ -388,6 +388,27 @@ def _build_timeline_from_parts(
                 elif is_execution_request_part_type(child.part_type):
                     nested_events, seq_cursor = _tool_events(child, start_seq_override=seq_cursor)
                     events.extend(nested_events)
+                elif child.part_type == "user" and child.content and child_extra.get("injected"):
+                    events.append(
+                        {
+                            "type": "message",
+                            "role": "injected_user",
+                            "content": child.content,
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                            "metadata": {
+                                "source": child_extra.get("source", "parent_agent"),
+                                "source_agent_name": child_extra.get("source_agent_name"),
+                                "injected": True,
+                            },
+                        }
+                    )
+                    seq_cursor += 1
 
         # End / error event must come after ALL nested content.
         end_seq = seq_cursor

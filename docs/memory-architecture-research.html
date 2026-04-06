@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentFlow Memory Architecture Research</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0a0a0f; --surface: #12121a; --surface-2: #1a1a26; --surface-3: #222233;
+  --border: #2a2a3a; --text: #e8e8f0; --text-dim: #8888aa; --text-muted: #555570;
+  --accent: #ff6b35; --accent-glow: rgba(255,107,53,0.15);
+  --green: #4ade80; --green-dim: rgba(74,222,128,0.15);
+  --blue: #60a5fa; --blue-dim: rgba(96,165,250,0.15);
+  --purple: #a78bfa; --purple-dim: rgba(167,139,250,0.15);
+  --yellow: #fbbf24; --yellow-dim: rgba(251,191,36,0.15);
+  --red: #f87171; --red-dim: rgba(248,113,113,0.15);
+  --cyan: #22d3ee; --cyan-dim: rgba(34,211,238,0.15);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);line-height:1.6;overflow-x:hidden}
+.nav{position:sticky;top:0;z-index:100;background:rgba(10,10,15,0.92);backdrop-filter:blur(20px);border-bottom:1px solid var(--border);padding:0 2rem}
+.nav-inner{max-width:1400px;margin:0 auto;display:flex;align-items:center;gap:0.5rem;overflow-x:auto;scrollbar-width:none}
+.nav-inner::-webkit-scrollbar{display:none}
+.nav-btn{background:none;border:none;color:var(--text-dim);font-family:'Space Mono',monospace;font-size:0.72rem;padding:1rem 0.8rem;cursor:pointer;white-space:nowrap;transition:all 0.2s;border-bottom:2px solid transparent;letter-spacing:0.05em;text-transform:uppercase}
+.nav-btn:hover{color:var(--text)}.nav-btn.active{color:var(--accent);border-bottom-color:var(--accent)}
+.section{display:none;max-width:1400px;margin:0 auto;padding:2rem}
+.section.active{display:block}
+.section-title{font-family:'Space Mono',monospace;font-size:1.8rem;font-weight:700;margin-bottom:0.5rem;background:linear-gradient(135deg,var(--accent),var(--yellow));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.section-subtitle{color:var(--text-dim);font-size:0.95rem;margin-bottom:2rem;max-width:800px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1.5rem;margin-bottom:1rem;transition:border-color 0.2s}
+.card:hover{border-color:var(--accent)}
+.card-title{font-family:'Space Mono',monospace;font-size:1rem;font-weight:700;margin-bottom:0.75rem}
+.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:1rem}
+table{width:100%;border-collapse:collapse;font-size:0.85rem;margin:1rem 0}
+th{font-family:'Space Mono',monospace;font-size:0.7rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--text-dim);text-align:left;padding:0.75rem 1rem;border-bottom:2px solid var(--border);background:var(--surface-2);position:sticky;top:0}
+td{padding:0.6rem 1rem;border-bottom:1px solid var(--border);vertical-align:top}
+tr:hover td{background:var(--surface-2)}
+.table-wrap{overflow-x:auto;border-radius:8px;border:1px solid var(--border)}
+.tag{display:inline-block;font-family:'JetBrains Mono',monospace;font-size:0.65rem;padding:0.2rem 0.5rem;border-radius:4px;margin:0.1rem}
+.tag-green{background:var(--green-dim);color:var(--green)}.tag-blue{background:var(--blue-dim);color:var(--blue)}
+.tag-purple{background:var(--purple-dim);color:var(--purple)}.tag-yellow{background:var(--yellow-dim);color:var(--yellow)}
+.tag-red{background:var(--red-dim);color:var(--red)}.tag-cyan{background:var(--cyan-dim);color:var(--cyan)}
+.tag-accent{background:var(--accent-glow);color:var(--accent)}
+.rec{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1.5rem;margin-bottom:1.5rem;position:relative;overflow:hidden}
+.rec.top{border-color:var(--accent);box-shadow:0 0 40px var(--accent-glow),inset 0 0 40px var(--accent-glow)}
+.rec.top::before{content:'TOP RECOMMENDATION';position:absolute;top:0;right:0;background:var(--accent);color:var(--bg);font-family:'Space Mono',monospace;font-size:0.65rem;font-weight:700;padding:0.3rem 0.8rem;border-bottom-left-radius:8px;letter-spacing:0.1em}
+.rec-num{font-family:'Space Mono',monospace;font-size:3rem;font-weight:700;color:var(--surface-3);position:absolute;right:1.5rem;bottom:0.5rem;line-height:1}
+.rec-title{font-family:'Space Mono',monospace;font-size:1.1rem;font-weight:700;margin-bottom:0.5rem}
+.rec-tags{margin-bottom:1rem}
+.rec p{color:var(--text-dim);font-size:0.9rem;margin-bottom:0.75rem;max-width:900px}
+.rec strong{color:var(--text)}
+details{background:var(--surface-2);border:1px solid var(--border);border-radius:8px;margin:0.75rem 0;overflow:hidden}
+summary{padding:0.75rem 1rem;cursor:pointer;font-family:'Space Mono',monospace;font-size:0.8rem;color:var(--text-dim);transition:color 0.2s}
+summary:hover{color:var(--text)}
+details[open] summary{border-bottom:1px solid var(--border);color:var(--accent)}
+.details-body{padding:1rem;font-size:0.85rem;color:var(--text-dim)}
+.details-body p{margin-bottom:0.5rem}.details-body ul{padding-left:1.2rem}.details-body li{margin-bottom:0.4rem}
+.details-body code{font-family:'JetBrains Mono',monospace;background:var(--surface-3);padding:0.15rem 0.4rem;border-radius:3px;font-size:0.8rem}
+.flow{display:flex;align-items:center;flex-wrap:wrap;gap:0.5rem;margin:1rem 0}
+.flow-step{background:var(--surface-2);border:1px solid var(--border);padding:0.5rem 1rem;border-radius:6px;font-family:'JetBrains Mono',monospace;font-size:0.75rem}
+.flow-arrow{color:var(--text-muted);font-size:1.2rem}
+.check{color:var(--green)}.cross{color:var(--red);opacity:0.5}.partial{color:var(--yellow)}
+.hero{padding:3rem 2rem;text-align:center;border-bottom:1px solid var(--border);background:linear-gradient(180deg,rgba(255,107,53,0.03) 0%,transparent 100%)}
+.hero-title{font-family:'Space Mono',monospace;font-size:2.5rem;font-weight:700;background:linear-gradient(135deg,var(--accent),var(--yellow),var(--accent));-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:0.75rem}
+.hero-sub{color:var(--text-dim);font-size:1.05rem;max-width:700px;margin:0 auto}
+.metric-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:0.75rem;margin:1rem 0}
+.metric{background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:1rem;text-align:center}
+.metric-val{font-family:'Space Mono',monospace;font-size:1.8rem;font-weight:700;color:var(--accent)}
+.metric-label{font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.1em;margin-top:0.25rem}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+@media(max-width:768px){.hero-title{font-size:1.6rem}.section-title{font-size:1.3rem}.card-grid{grid-template-columns:1fr}.metric-grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="hero-title">Memory Architecture Research</div>
+  <div class="hero-sub">Comprehensive analysis of 9 memory systems mapped against AgentFlow's architecture. 10 parallel research agents. Zero corners cut.</div>
+</div>
+<nav class="nav"><div class="nav-inner">
+  <button class="nav-btn active" data-tab="current">Our State</button>
+  <button class="nav-btn" data-tab="landscape">Landscape</button>
+  <button class="nav-btn" data-tab="matrix">Comparison</button>
+  <button class="nav-btn" data-tab="patterns">Key Patterns</button>
+  <button class="nav-btn" data-tab="recs">Recommendations</button>
+  <button class="nav-btn" data-tab="deep">Deep Dives</button>
+</div></nav>
+
+<div id="current" class="section active">
+  <div class="section-title">AgentFlow: Current State</div>
+  <div class="section-subtitle">What we have today, where the gaps are, and what we're working with.</div>
+  <div class="metric-grid">
+    <div class="metric"><div class="metric-val">PG</div><div class="metric-label">Database per tenant</div></div>
+    <div class="metric"><div class="metric-val">pgvector</div><div class="metric-label">Vector store</div></div>
+    <div class="metric"><div class="metric-val">LiteLLM</div><div class="metric-label">LLM Router</div></div>
+    <div class="metric"><div class="metric-val">FastAPI</div><div class="metric-label">Framework</div></div>
+    <div class="metric"><div class="metric-val">Hybrid</div><div class="metric-label">Search (vec+FTS)</div></div>
+    <div class="metric"><div class="metric-val">CAS</div><div class="metric-label">Checkpoint Strategy</div></div>
+  </div>
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-title" style="color:var(--green)">What We Have</div>
+      <ul style="font-size:0.85rem;color:var(--text-dim);padding-left:1rem">
+        <li><strong>Conversation memory</strong> &mdash; Summarization + checkpoint with CAS, stale-serve + background refresh</li>
+        <li><strong>Context engine</strong> &mdash; <code>@context_block</code> decorators, parallel build, per-user cache (5 min TTL)</li>
+        <li><strong>Knowledge bases</strong> &mdash; S3 files, pgvector chunks, hybrid search (vector + tsvector FTS)</li>
+        <li><strong>User settings</strong> &mdash; JSONB <code>user_settings</code> table for personalization, model prefs</li>
+        <li><strong>Cross-conversation search</strong> &mdash; <code>search_past_conversations</code> tool</li>
+        <li><strong>Tenant isolation</strong> &mdash; Database-per-tenant (no tenant_id column needed)</li>
+        <li><strong>System prompt assembly</strong> &mdash; PromptMixin with override &rarr; stored config &rarr; default, plus runtime blocks</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="card-title" style="color:var(--red)">What We're Missing</div>
+      <ul style="font-size:0.85rem;color:var(--text-dim);padding-left:1rem">
+        <li><strong>No persistent memory layer</strong> &mdash; No extracted facts, preferences, or learned patterns persisted across conversations</li>
+        <li><strong>No memory extraction pipeline</strong> &mdash; Conversations aren't mined for reusable knowledge</li>
+        <li><strong>No entity resolution</strong> &mdash; No canonical entity tracking across interactions</li>
+        <li><strong>No temporal reasoning</strong> &mdash; No time-aware memory retrieval</li>
+        <li><strong>No memory consolidation</strong> &mdash; No dedup, merge, or contradiction resolution</li>
+        <li><strong>No user-visible memory</strong> &mdash; Users can't see, edit, or delete what the agent "remembers"</li>
+        <li><strong>No memory decay</strong> &mdash; No mechanism for organic forgetting or relevance scoring</li>
+        <li><strong>No procedural memory</strong> &mdash; Agent can't learn and adapt its own behavior from patterns</li>
+      </ul>
+    </div>
+  </div>
+  <div class="card" style="margin-top:1rem">
+    <div class="card-title">Current Execution Flow (Memory-Relevant Path)</div>
+    <div class="flow">
+      <div class="flow-step" style="border-color:var(--blue)">HTTP Request</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step">Set Tenant Context</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step" style="border-color:var(--green)">Build Context Blocks</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step">Load User Settings</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step" style="border-color:var(--purple)">Manage Conv. Memory</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step">Build System Prompt</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step" style="border-color:var(--accent)">LLM Call</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step">Tool Loop</div>
+      <div class="flow-arrow">&rarr;</div>
+      <div class="flow-step" style="border-color:var(--yellow)">Persist Parts</div>
+    </div>
+    <p style="font-size:0.8rem;color:var(--text-muted);margin-top:0.5rem">Memory injection would slot between "Build Context Blocks" and "Build System Prompt" &mdash; retrieving relevant memories as a context block or prompt section.</p>
+  </div>
+</div>
+
+<div id="landscape" class="section">
+  <div class="section-title">Competitive Landscape</div>
+  <div class="section-subtitle">What each system does, how they approach memory, and what makes them unique.</div>
+  <div class="card-grid">
+    <div class="card"><div class="card-title">Sierra <span class="tag tag-accent">Enterprise CX</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>3-layer memory</strong>: conversation, customer (cross-session via Agent Data Platform), company knowledge (RAG). ADP unifies structured CRM + unstructured history into one layer over existing enterprise systems. Constellation of 15+ models. Expert Answers auto-generates KB articles from escalations.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Memory as unification layer over existing data, not a separate store.</div></div>
+    <div class="card"><div class="card-title">Decagon <span class="tag tag-blue">Enterprise CX</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>5 memory types</strong>: in-session, cross-session, episodic, semantic, procedural. User Memory combines unstructured history + structured extracted metadata. AOPs control when memory is consulted per-workflow. Network of specialized fine-tuned models (80%+ internal). Duet: recursive self-improvement.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Workflow-controlled context assembly &mdash; AOP defines when to read memory.</div></div>
+    <div class="card"><div class="card-title">OpenClaw <span class="tag tag-green">OSS Agent</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>"Dreaming" consolidation</strong>: Background process promotes high-signal short-term memories to long-term. 4-signal scoring: frequency (0.35), relevance (0.35), diversity (0.15), recency (0.15). Ebbinghaus decay. Markdown substrate. Activity-aware scheduling.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Async consolidation avoids conversation latency. Multi-signal gates prevent noise.</div></div>
+    <div class="card"><div class="card-title">LangChain / LangGraph <span class="tag tag-purple">Framework</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>Deep Agents</strong> + 3-layer memory: checkpointer (thread), store (cross-thread), external. Context compression: offload &rarr; truncate &rarr; summarize. CompositeBackend routes paths to different stores. Namespace-scoped with template variables.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Thread-state vs long-term memory separation is the settled pattern.</div></div>
+    <div class="card"><div class="card-title">Mem0 <span class="tag tag-yellow">Memory Layer</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>Dual-store</strong>: vector DB (20+ providers) + optional graph DB. 2-phase: extract &rarr; compare &rarr; ADD/UPDATE/DELETE/NOOP. 4 scope layers. Graph memory for entity relationships. 51.9k stars. Apache 2.0. Every add() requires LLM call.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Broad ecosystem but <7% on multi-hop conflict resolution.</div></div>
+    <div class="card"><div class="card-title">Hindsight (Vectorize) <span class="tag tag-cyan">Memory System</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>4 memory networks</strong>: world, experience, observation, opinion. retain/recall/reflect. Multi-strategy retrieval &rarr; RRF &rarr; cross-encoder. Token-budget retrieval. Entity resolution, causal linking. <strong>91.4% LongMemEval</strong>. PG+pgvector. MIT.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Same stack as us. Best benchmarks. Observation consolidation builds patterns.</div></div>
+    <div class="card"><div class="card-title">Zep / Graphiti <span class="tag tag-blue">Context Platform</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>Graph-first temporal knowledge graph</strong>. Bi-temporal metadata. Thread + Graph API. 5 reranking strategies. Custom entity/edge types. Per-user knowledge graphs. Business data ingestion.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Strongest temporal reasoning. Requires Neo4j (heavy).</div></div>
+    <div class="card"><div class="card-title">LangMem <span class="tag tag-purple">Memory SDK</span></div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>3 memory types</strong>: semantic, episodic, procedural. Hot path + background (ReflectionExecutor). Profile vs Collection patterns. Prompt optimization. Storage-agnostic core. Pre-1.0.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: The extraction pattern is generic and replicable. Procedural memory is unique.</div></div>
+    <div class="card"><div class="card-title">MemoClaw <span class="tag tag-red">Early/Niche</span></div><p style="font-size:0.85rem;color:var(--text-dim)">Typed memory decay (corrections 180d, observations 14d). 4-signal retrieval. Connection-weighted strengthening. PG+pgvector. Solo developer. Ideas &gt; product.</p><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem"><strong>Key insight</strong>: Typed decay half-lives and co-recall strengthening worth adopting as patterns.</div></div>
+  </div>
+</div>
+
+<div id="matrix" class="section">
+  <div class="section-title">Comparison Matrix</div>
+  <div class="section-subtitle">Feature-by-feature across all memory-specific providers.</div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Dimension</th><th>Mem0</th><th>Hindsight</th><th>Zep</th><th>LangMem</th><th>MemoClaw</th></tr></thead>
+    <tbody>
+      <tr><td>Memory Extraction</td><td>LLM per add()</td><td>LLM per retain()</td><td>LLM per episode</td><td>LLM per batch</td><td>Manual store</td></tr>
+      <tr><td>Knowledge Graph</td><td><span class="check">&#10003;</span> 6 providers</td><td><span class="check">&#10003;</span> pgvector native</td><td><span class="check">&#10003;</span> Neo4j+3</td><td><span class="cross">&#10007;</span></td><td><span class="cross">&#10007;</span></td></tr>
+      <tr><td>Temporal Reasoning</td><td><span class="cross">&#10007;</span></td><td><span class="check">&#10003;</span> Dual-time</td><td><span class="check">&#10003;</span> Bi-temporal</td><td><span class="cross">&#10007;</span></td><td><span class="partial">~</span> Recency</td></tr>
+      <tr><td>Entity Resolution</td><td><span class="check">&#10003;</span> Graph only</td><td><span class="check">&#10003;</span> Automatic</td><td><span class="check">&#10003;</span> Hybrid</td><td><span class="cross">&#10007;</span></td><td><span class="cross">&#10007;</span></td></tr>
+      <tr><td>Memory Consolidation</td><td><span class="check">&#10003;</span> LLM-driven</td><td><span class="check">&#10003;</span> Async observations</td><td><span class="check">&#10003;</span> Summary updates</td><td><span class="check">&#10003;</span> Dedup+merge</td><td><span class="partial">~</span> API call</td></tr>
+      <tr><td>Memory Decay</td><td><span class="cross">&#10007;</span></td><td><span class="cross">&#10007;</span></td><td><span class="partial">~</span> Invalidation</td><td><span class="cross">&#10007;</span></td><td><span class="check">&#10003;</span> Typed half-lives</td></tr>
+      <tr><td>Background Processing</td><td><span class="partial">~</span> Summary only</td><td><span class="check">&#10003;</span> Observation consolidation</td><td><span class="partial">~</span> Graph build</td><td><span class="check">&#10003;</span> ReflectionExecutor</td><td><span class="cross">&#10007;</span></td></tr>
+      <tr><td>Hot-Path Tools</td><td><span class="check">&#10003;</span></td><td><span class="check">&#10003;</span></td><td><span class="check">&#10003;</span></td><td><span class="check">&#10003;</span></td><td><span class="check">&#10003;</span></td></tr>
+      <tr><td>Retrieval Strategies</td><td>Vector + graph</td><td>Semantic+BM25+graph+temporal&rarr;RRF</td><td>Semantic+BM25+BFS&rarr;5 rerankers</td><td>Vector search</td><td>Semantic+BM25</td></tr>
+      <tr><td>User Control (CRUD)</td><td><span class="check">&#10003;</span> API+dashboard</td><td><span class="check">&#10003;</span> API+WebUI</td><td><span class="check">&#10003;</span> API+CLI+dashboard</td><td><span class="partial">~</span> API only</td><td><span class="check">&#10003;</span> API+CLI</td></tr>
+      <tr><td>Multi-Tenant</td><td>user_id+org_id</td><td>Per-bank or per-tag</td><td>Per-user graph</td><td>Namespace tuples</td><td>Wallet+namespace</td></tr>
+      <tr><td>Self-Hostable</td><td><span class="check">&#10003;</span> Apache 2.0</td><td><span class="check">&#10003;</span> MIT</td><td><span class="partial">~</span> Graphiti only</td><td><span class="check">&#10003;</span> Full OSS</td><td><span class="cross">&#10007;</span></td></tr>
+      <tr><td>DB Stack</td><td>Qdrant/PG+Neo4j</td><td style="color:var(--green)"><strong>PG+pgvector</strong></td><td>Neo4j primary</td><td>PG via LangGraph</td><td>PG+pgvector</td></tr>
+      <tr><td>LongMemEval</td><td>~49%</td><td style="color:var(--green)"><strong>91.4%</strong></td><td>71.2%</td><td>N/A</td><td>N/A</td></tr>
+    </tbody>
+  </table></div>
+</div>
+
+<div id="patterns" class="section">
+  <div class="section-title">Emergent Patterns</div>
+  <div class="section-subtitle">The recurring architectural themes across all 9 systems.</div>
+  <div class="card-grid">
+    <div class="card"><div class="card-title" style="color:var(--accent)">1. Two-Tier Memory is Settled</div><p style="font-size:0.85rem;color:var(--text-dim)"><strong>Every serious system</strong> separates thread-level state (conversation history) from cross-thread long-term memory (facts, preferences, entities). LangGraph calls these "checkpointer" and "store." Zep calls them "threads" and "graphs." This isn't debatable &mdash; it's the pattern.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--green)">2. Hybrid Hot-Path + Background</div><p style="font-size:0.85rem;color:var(--text-dim)">Best systems offer <strong>both</strong>: agent can explicitly save via tools (hot path), while background catches everything else. LangMem's ReflectionExecutor, OpenClaw's dreaming, Hindsight's consolidation. Pure real-time (Mem0) adds cost. Pure background risks losing critical context.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--blue)">3. Multi-Strategy Retrieval + Fusion</div><p style="font-size:0.85rem;color:var(--text-dim)">Vector similarity alone isn't enough. Hindsight (4 strategies &rarr; RRF), Zep (3 strategies &rarr; 5 rerankers), Decagon (vector + BM25 + reranking). <strong>We already have hybrid search</strong> in our KB system &mdash; extending to memories is natural.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--purple)">4. Consolidation Prevents Bloat</div><p style="font-size:0.85rem;color:var(--text-dim)">Without consolidation, memory stores accumulate noise. Mem0 deduplicates on write, Hindsight synthesizes observations, OpenClaw scores and promotes, LangMem merges contradictions. <strong>Some form of consolidation is non-negotiable</strong> for production.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--yellow)">5. Structured Facts > Raw Text</div><p style="font-size:0.85rem;color:var(--text-dim)">No modern system stores raw conversation text as "memory." They extract <strong>structured facts</strong>: entity-relationship triples (Zep), typed facts with metadata (Hindsight), key-value facts (Mem0). Enables dedup, contradiction detection, and precise retrieval.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--cyan)">6. Context Assembly is First-Class</div><p style="font-size:0.85rem;color:var(--text-dim)">Sierra, Decagon, Zep all treat <strong>how</strong> memories are injected as a major design decision. Our <code>@context_block</code> system is a strong foundation &mdash; memories should integrate as blocks, not ad-hoc prompt stuffing.</p></div>
+  </div>
+  <div class="card" style="margin-top:1rem">
+    <div class="card-title">Patterns Worth Adopting</div>
+    <div class="table-wrap" style="border:none"><table>
+      <thead><tr><th>Pattern</th><th>From</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Typed memory decay</td><td>MemoClaw</td><td>Corrections last longer than observations</td></tr>
+        <tr><td>Observation consolidation</td><td>Hindsight</td><td>"Asked about Python 5x" &rarr; "prefers Python"</td></tr>
+        <tr><td>Debounced background extraction</td><td>LangMem</td><td>Wait for activity to settle, then extract</td></tr>
+        <tr><td>Multi-signal promotion gates</td><td>OpenClaw</td><td>Frequency + relevance + diversity all pass</td></tr>
+        <tr><td>Per-workflow memory consultation</td><td>Decagon</td><td>Not every action needs the same memory</td></tr>
+        <tr><td>Token-budget retrieval</td><td>Hindsight</td><td>Fill N tokens, not fixed top-k</td></tr>
+        <tr><td>Bi-temporal validity windows</td><td>Zep</td><td>"What did we know then?"</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</div>
+
+<div id="recs" class="section">
+  <div class="section-title">Implementation Recommendations</div>
+  <div class="section-subtitle">Five approaches ranked by fit for AgentFlow. Each analyzed across every critical dimension.</div>
+
+  <div class="rec top">
+    <div class="rec-num">01</div>
+    <div class="rec-title" style="color:var(--accent)">Native Memory Layer with Background Consolidation</div>
+    <div class="rec-tags"><span class="tag tag-green">Best Fit</span><span class="tag tag-accent">No New Deps</span><span class="tag tag-blue">Full Control</span><span class="tag tag-purple">Incremental</span></div>
+    <p>Build a first-party memory system inside AgentFlow using our existing PostgreSQL + pgvector stack. Adopt the best patterns from all 9 systems &mdash; LangMem's extraction pipeline, OpenClaw's background consolidation, Hindsight's multi-strategy retrieval, MemoClaw's typed decay &mdash; implemented natively.</p>
+    <details><summary>Architecture</summary><div class="details-body">
+      <p><strong>New tables</strong> (per tenant DB, inheriting isolation for free):</p>
+      <ul>
+        <li><code>memories</code> &mdash; id, user_id, agent_id, memory_type (fact/preference/correction/observation/episode), content, embedding (pgvector), importance (float), access_count, valid_from, valid_until, created_at, last_accessed, metadata (JSONB)</li>
+        <li><code>memory_entities</code> &mdash; id, name, canonical_name, entity_type, summary, embedding, created_at</li>
+        <li><code>memory_entity_links</code> &mdash; memory_id &rarr; entity_id (M2M)</li>
+      </ul>
+      <p>No separate graph database. Entity relationships modeled through memories + entity_links. Covers 90%+ use cases without Neo4j overhead.</p>
+    </div></details>
+    <details><summary>How Memories Get Updated</summary><div class="details-body">
+      <p><strong>Three paths:</strong></p>
+      <ul>
+        <li><strong>Hot-path tool</strong> (<code>save_memory</code>) &mdash; Agent explicitly saves critical facts during conversation. Zero extraction latency. Immediate write.</li>
+        <li><strong>Background extraction</strong> &mdash; After conversation settles (10-30 min), async job extracts memories via cheap LLM. Compares against existing, decides ADD/UPDATE/DELETE.</li>
+        <li><strong>Periodic consolidation ("dreaming")</strong> &mdash; Daily/weekly. Merges duplicates, synthesizes observations, decays low-importance, resolves contradictions.</li>
+      </ul>
+    </div></details>
+    <details><summary>Tenant Separation</summary><div class="details-body">
+      <p><strong>Inherits database-per-tenant with zero work.</strong> Tables live in each tenant's PostgreSQL. Physical isolation. No namespace tricks. Strongest model of any option.</p>
+    </div></details>
+    <details><summary>How Memories Get Pulled into the Harness</summary><div class="details-body">
+      <p><strong>Via existing context engine.</strong> Register <code>@context_block(agent="*", name="user_memories")</code> that runs hybrid search against <code>memories</code> for current user, applies token-budget retrieval, formats as structured block via <code>runtime_prompt_blocks</code>. Slots into existing flow with no harness changes.</p>
+    </div></details>
+    <details><summary>User Control</summary><div class="details-body">
+      <ul>
+        <li><strong>View/Edit/Delete</strong>: API endpoints for full CRUD. Pin memories to prevent decay.</li>
+        <li><strong>Admin</strong>: Tenant admin manages memories across users, sets retention policies per type.</li>
+        <li><strong>Frontend</strong>: Memory panel in snc-spa showing what agent remembers, with controls.</li>
+      </ul>
+    </div></details>
+    <details><summary>Why Top Choice</summary><div class="details-body">
+      <ul>
+        <li><strong>Zero new infrastructure</strong> &mdash; Uses PG + pgvector + LiteLLM we already have</li>
+        <li><strong>Strongest tenant isolation</strong> &mdash; DB-per-tenant = physical isolation</li>
+        <li><strong>Full ownership</strong> &mdash; No vendor lock-in, no external API latency, no cost surprises</li>
+        <li><strong>Natural integration</strong> &mdash; Slots into existing context engine, embedding pipeline, search patterns</li>
+        <li><strong>Incremental deployment</strong> &mdash; Ship retrieval first, then tools, then background extraction, then consolidation</li>
+        <li><strong>Proven patterns</strong> &mdash; Every component maps to a battle-tested pattern from research</li>
+      </ul>
+    </div></details>
+  </div>
+
+  <div class="rec"><div class="rec-num">02</div>
+    <div class="rec-title">Hindsight (Vectorize) Integration</div>
+    <div class="rec-tags"><span class="tag tag-green">Same Stack</span><span class="tag tag-cyan">Best Benchmarks</span><span class="tag tag-green">MIT</span></div>
+    <p>Deploy Hindsight alongside AgentFlow. PG+pgvector (our stack), MIT licensed, 91.4% LongMemEval. 4 memory networks, entity resolution, temporal reasoning, token-budget retrieval built-in.</p>
+    <details><summary>Tradeoffs</summary><div class="details-body">
+      <p><strong>Pros</strong>: Best retrieval quality. Same DB. MIT. Rich structure. Entity resolution. Token-budget &gt; top-k.</p>
+      <p><strong>Cons</strong>: Separate service. Every retain() = LLM call. Bank-per-tenant doesn't map 1:1 to DB-per-tenant. Adds ops complexity. Newer project (7.3k stars).</p>
+    </div></details>
+  </div>
+
+  <div class="rec"><div class="rec-num">03</div>
+    <div class="rec-title">Mem0 OSS Self-Hosted</div>
+    <div class="rec-tags"><span class="tag tag-yellow">Largest Community</span><span class="tag tag-green">Apache 2.0</span><span class="tag tag-purple">Graph Optional</span></div>
+    <p>Deploy Mem0's OSS library within/alongside AgentFlow. Use pgvector backend. Largest community (51.9k stars). Optional Neo4j for graph.</p>
+    <details><summary>Tradeoffs</summary><div class="details-body">
+      <p><strong>Pros</strong>: Largest ecosystem. Broad provider support. Drop-in. Apache 2.0.</p>
+      <p><strong>Cons</strong>: 2 LLM calls per add(). Weak conflict resolution (<7%). Tenant model mismatch. No dashboard in OSS. No background processing. Lower benchmark scores.</p>
+    </div></details>
+  </div>
+
+  <div class="rec"><div class="rec-num">04</div>
+    <div class="rec-title">Zep Cloud + Graphiti Patterns</div>
+    <div class="rec-tags"><span class="tag tag-blue">Best Temporal</span><span class="tag tag-yellow">Neo4j Required</span><span class="tag tag-red">Highest Complexity</span></div>
+    <p>Use Zep Cloud managed service, or self-host Graphiti+Neo4j. Strongest temporal reasoning. Best for "when did we learn this?" use cases.</p>
+    <details><summary>Tradeoffs</summary><div class="details-body">
+      <p><strong>Pros</strong>: Best temporal reasoning. Rich context assembly. Business data ingestion. Custom ontology. Eval framework.</p>
+      <p><strong>Cons</strong>: <strong>Requires Neo4j</strong>. Opaque pricing. Self-hosting loses features. Zep CE deprecated. Doesn't fit DB-per-tenant. Most complex option.</p>
+    </div></details>
+  </div>
+
+  <div class="rec"><div class="rec-num">05</div>
+    <div class="rec-title">LangMem-Inspired Custom Build</div>
+    <div class="rec-tags"><span class="tag tag-purple">Procedural Memory</span><span class="tag tag-green">Proven Patterns</span><span class="tag tag-blue">Lightweight</span></div>
+    <p>Adopt LangMem's extraction patterns (hot-path + ReflectionExecutor background) on our own storage. Adds procedural memory (prompt optimization). Simpler than #1 but fewer features.</p>
+    <details><summary>Tradeoffs</summary><div class="details-body">
+      <p><strong>Pros</strong>: Procedural memory. Clean pipeline. Debouncing. Uses our stack.</p>
+      <p><strong>Cons</strong>: Pre-1.0 API. No entity resolution. No temporal reasoning. No graph. Weaker retrieval. Essentially a simpler #1 &mdash; if building custom, might as well go full.</p>
+    </div></details>
+  </div>
+
+  <div style="margin-top:2rem">
+    <div class="card-title" style="margin-bottom:1rem">Comparison Across All Dimensions</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Dimension</th><th style="color:var(--accent)">#1 Native</th><th>#2 Hindsight</th><th>#3 Mem0</th><th>#4 Zep</th><th>#5 LangMem</th></tr></thead>
+      <tbody>
+        <tr><td>New infra</td><td style="color:var(--green)">None</td><td>Service</td><td>Optional Neo4j</td><td style="color:var(--red)">Neo4j</td><td style="color:var(--green)">None</td></tr>
+        <tr><td>Tenant fit</td><td style="color:var(--green)">Perfect</td><td>Good</td><td>Moderate</td><td>Moderate</td><td>Good</td></tr>
+        <tr><td>Effort</td><td>2-4 weeks</td><td>1-2 weeks</td><td>Days</td><td>3-5 weeks</td><td>2-3 weeks</td></tr>
+        <tr><td>Ops cost</td><td style="color:var(--green)">Low</td><td>Medium</td><td>Medium</td><td style="color:var(--red)">High</td><td style="color:var(--green)">Low</td></tr>
+        <tr><td>Quality</td><td>High</td><td style="color:var(--green)">Highest</td><td>Moderate</td><td>High</td><td>Moderate</td></tr>
+        <tr><td>Lock-in risk</td><td style="color:var(--green)">Zero</td><td>Low</td><td>Low</td><td>Medium</td><td>Low</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</div>
+
+<div id="deep" class="section">
+  <div class="section-title">Deep Dives</div>
+  <div class="section-subtitle">Detailed findings for each system with citations.</div>
+  <details><summary>Sierra AI</summary><div class="details-body"><p><strong>ADP</strong> unifies structured CRM + unstructured chat into one intelligent layer over existing enterprise systems. <strong>3 memory layers</strong>: conversation, customer, company knowledge. <strong>Constellation of models</strong>: 15+ models routed per-task. <strong>Expert Answers</strong>: escalation resolutions &rarr; KB articles. <strong>Immutable snapshots</strong> for reproducibility.</p><p>Sources: <a href="https://sierra.ai/blog/agent-data-platform">ADP</a>, <a href="https://sierra.ai/blog/constellation-of-models">Constellation</a>, <a href="https://sierra.ai/blog/enterprise-grade-agents">Enterprise Agents</a>, <a href="https://github.com/sierra-research/tau-bench">&tau;-Bench</a></p></div></details>
+  <details><summary>Decagon</summary><div class="details-body"><p><strong>5 memory types</strong>. <strong>User Memory</strong> (March 2026): unstructured + structured metadata. <strong>AOPs</strong>: NL &rarr; compiled code. <strong>Model network</strong>: 80%+ internal. <strong>Duet</strong>: recursive self-improvement.</p><p>Sources: <a href="https://decagon.ai/blog/user-memory">User Memory</a>, <a href="https://decagon.ai/product/aop">AOPs</a>, <a href="https://decagon.ai/blog/fine-tuning-ai-agents">Fine-Tuning</a></p></div></details>
+  <details><summary>OpenClaw Dreaming</summary><div class="details-body"><p><strong>Dreaming</strong>: background consolidation. <strong>4-signal scoring</strong>. <strong>3 modes</strong>: consolidate/reflect/organize. <strong>Ebbinghaus decay</strong>: 0.99^days. <strong>Activity guard</strong>. <strong>Pre-compaction flush</strong>.</p><p>Sources: <a href="https://docs.openclaw.ai/concepts/memory">Memory Docs</a>, <a href="https://docs.openclaw.ai/concepts/memory-dreaming">Dreaming</a>, <a href="https://github.com/openclaw/openclaw/pull/19685">PR #19685</a></p></div></details>
+  <details><summary>LangChain / Deep Agents</summary><div class="details-body"><p><strong>Deep Agents</strong>: harness with planning + subagents. <strong>3-layer memory</strong>. <strong>Context compression</strong>: offload &rarr; truncate &rarr; summarize. <strong>CompositeBackend</strong>. <strong>AsyncPostgresSaver gotcha</strong>: threading.Lock serializes async.</p><p>Sources: <a href="https://blog.langchain.dev/deep-agents/">Deep Agents</a>, <a href="https://blog.langchain.dev/context-management-for-deepagents/">Context Mgmt</a>, <a href="https://docs.langchain.com/oss/python/langgraph/memory">Memory Docs</a></p></div></details>
+  <details><summary>Mem0</summary><div class="details-body"><p><strong>2-phase pipeline</strong>: extract &rarr; compare &rarr; ADD/UPDATE/DELETE/NOOP. <strong>Dual store</strong>: 20+ vector + 6 graph DBs. <strong>4 scope layers</strong>. <strong>26% better</strong> than OpenAI memory but <strong><7% multi-hop</strong>. <strong>Cost</strong>: 200+ LLM calls over 100 turns.</p><p>Sources: <a href="https://mem0.ai">mem0.ai</a>, <a href="https://arxiv.org/html/2504.19413">Paper</a>, <a href="https://github.com/mem0ai/mem0">GitHub (51.9k)</a></p></div></details>
+  <details><summary>Hindsight (Vectorize)</summary><div class="details-body"><p><strong>4 networks</strong>: world/experience/observation/opinion. <strong>retain/recall/reflect</strong>. <strong>91.4% LongMemEval</strong>. <strong>Token-budget retrieval</strong>. <strong>Entity resolution</strong>, causal linking. <strong>PG+pgvector</strong>. MIT. Self-hostable.</p><p>Sources: <a href="https://vectorize.io/hindsight">Product</a>, <a href="https://github.com/vectorize-io/hindsight">GitHub (7.3k)</a>, <a href="https://hindsight.vectorize.io">Docs</a></p></div></details>
+  <details><summary>Zep / Graphiti</summary><div class="details-body"><p><strong>Temporal knowledge graph</strong>. <strong>Bi-temporal</strong>: created_at/expired_at + valid_at/invalid_at. <strong>5 rerankers</strong>. <strong>Custom ontology</strong> via Pydantic. <strong>Per-user graphs</strong>. <strong>Business data ingestion</strong>. Requires Neo4j.</p><p>Sources: <a href="https://www.getzep.com">getzep.com</a>, <a href="https://github.com/getzep/graphiti">Graphiti (24k)</a>, <a href="https://arxiv.org/abs/2501.13956">Paper</a></p></div></details>
+  <details><summary>LangMem</summary><div class="details-body"><p><strong>3 types</strong>: semantic/episodic/procedural. <strong>Hot + background</strong>. <strong>ReflectionExecutor</strong> with debouncing. <strong>Profile vs Collection</strong>. <strong>Prompt optimization</strong>. Storage-agnostic core. Pre-1.0 (v0.0.30).</p><p>Sources: <a href="https://github.com/langchain-ai/langmem">GitHub (1.4k)</a>, <a href="https://langchain-ai.github.io/langmem/concepts/conceptual_guide/">Conceptual Guide</a></p></div></details>
+  <details><summary>MemoClaw</summary><div class="details-body"><p>Solo-developer MaaS. <strong>Typed decay</strong>: corrections 180d, observations 14d. <strong>4-signal retrieval</strong>. <strong>Connection-weighted strengthening</strong>. Crypto wallet auth. Ideas &gt; product.</p><p>Sources: <a href="https://memoclaw.com">memoclaw.com</a>, <a href="https://docs.memoclaw.com">Docs</a></p></div></details>
+</div>
+
+<script>
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.tab).classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

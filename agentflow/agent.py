@@ -855,6 +855,153 @@ class Agent:
         await self._client.delete(f"/conversations/{conversation_id}")
         return True
 
+    # === Prompt Configuration ===
+
+    async def get_prompt_blocks(self) -> list[dict[str, Any]]:
+        """
+        List available prompt blocks for this agent.
+
+        Returns:
+            List of block metadata (id, name, category, type, content)
+        """
+        response = await self._client.get(f"/agent/{self.id}/prompts/blocks")
+        return response.get("blocks", [])
+
+    async def get_prompt_config(self) -> dict[str, Any]:
+        """
+        Get the current prompt configuration for this agent.
+
+        Returns:
+            Configuration dict with selected_blocks, custom_instructions, etc.
+        """
+        return await self._client.get(f"/agent/{self.id}/prompts/config")
+
+    async def save_prompt_config(
+        self,
+        selected_blocks: list[str],
+        *,
+        include_datetime: bool = True,
+        custom_instructions: str | None = None,
+        block_overrides: dict[str, dict[str, Any]] | None = None,
+        custom_blocks: list[dict[str, Any]] | None = None,
+        block_order: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Save a prompt configuration for this agent.
+
+        Args:
+            selected_blocks: List of block IDs to include
+            include_datetime: Whether to include datetime block
+            custom_instructions: Custom instructions to append
+            block_overrides: Override content for specific blocks
+            custom_blocks: Custom blocks to inject
+            block_order: Explicit block ordering
+
+        Returns:
+            Saved configuration
+        """
+        payload: dict[str, Any] = {
+            "selected_blocks": selected_blocks,
+            "include_datetime": include_datetime,
+        }
+        if custom_instructions is not None:
+            payload["custom_instructions"] = custom_instructions
+        if block_overrides is not None:
+            payload["block_overrides"] = block_overrides
+        if custom_blocks is not None:
+            payload["custom_blocks"] = custom_blocks
+        if block_order is not None:
+            payload["block_order"] = block_order
+
+        return await self._client.post(f"/agent/{self.id}/prompts/config", payload)
+
+    async def preview_prompt(
+        self,
+        selected_blocks: list[str],
+        *,
+        include_datetime: bool = True,
+        custom_instructions: str | None = None,
+        block_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Preview the assembled prompt without saving.
+
+        Args:
+            selected_blocks: List of block IDs to include
+            include_datetime: Whether to include datetime block
+            custom_instructions: Custom instructions to append
+            block_overrides: Override content for specific blocks
+
+        Returns:
+            Preview dict with full_prompt, blocks_used, estimated_tokens
+        """
+        payload: dict[str, Any] = {
+            "selected_blocks": selected_blocks,
+            "include_datetime": include_datetime,
+        }
+        if custom_instructions is not None:
+            payload["custom_instructions"] = custom_instructions
+        if block_overrides is not None:
+            payload["block_overrides"] = block_overrides
+
+        return await self._client.post(f"/agent/{self.id}/prompts/preview", payload)
+
+    async def reset_prompt_config(self) -> dict[str, Any]:
+        """
+        Reset prompt configuration to agent defaults.
+
+        Returns:
+            Default configuration
+        """
+        return await self._client.delete(f"/agent/{self.id}/prompts/config")
+
+    # === Context Blocks ===
+
+    async def list_context_blocks(self) -> list[dict[str, Any]]:
+        """
+        List registered context blocks for this agent.
+
+        Returns:
+            List of context block metadata (name, agents)
+        """
+        return await self._client.get(f"/agent/{self.id}/context/blocks")
+
+    async def build_context(self) -> dict[str, str]:
+        """
+        Build all context blocks and return rendered content.
+
+        Runs all registered context blocks for this agent in parallel
+        and returns the rendered text for each.
+
+        Returns:
+            Dict mapping block name to rendered content string
+        """
+        response = await self._client.post(f"/agent/{self.id}/context/blocks/build")
+        return response.get("blocks", {})
+
+    async def warm_context(self) -> dict[str, Any]:
+        """
+        Pre-warm context blocks for faster first message.
+
+        Caches context block results so the first chat message
+        doesn't incur the latency of building all blocks.
+
+        Returns:
+            Status dict
+        """
+        return await self._client.post("/agent/context/warm")
+
+    # === Skills ===
+
+    async def list_skills(self) -> list[dict[str, Any]]:
+        """
+        List skills assigned to this agent.
+
+        Returns:
+            List of skill metadata (name, description, agents)
+        """
+        return await self._client.get(f"/agent/{self.id}/skills")
+
     def __repr__(self) -> str:
         return f"Agent(id='{self.id}', name='{self.name}')"
 

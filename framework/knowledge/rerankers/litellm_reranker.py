@@ -13,9 +13,7 @@ Replaces the no-op reranker with actual learned reranking.
 
 import litellm
 
-from framework.database.connection import get_current_tenant
 from framework.knowledge.base import Document
-from framework.llm.litellm_service import build_tenant_cache_key
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -99,9 +97,6 @@ class LiteLLMReranker:
                 "custom_llm_provider": self.provider,
                 "return_documents": self.return_documents,
             }
-            cache_key = build_tenant_cache_key(get_current_tenant(), self.model, [query, *doc_texts])
-            if cache_key:
-                rerank_kwargs["preset_cache_key"] = cache_key
 
             response = await litellm.arerank(**rerank_kwargs)
 

@@ -294,6 +294,20 @@ class ConversationService:
         return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq)
 
     @staticmethod
+    async def get_pending_injections(
+        conversation_id: str,
+        parent_call_id: str,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Get injected user parts scoped to a sub-agent execution.
+
+        Returns user parts with extra_metadata.injected = true, excluding any
+        already-processed part IDs passed in exclude_part_ids.
+        """
+        db = await get_database()
+        return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
+
+    @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
         """Get statistics for a conversation."""
         db = await get_database()

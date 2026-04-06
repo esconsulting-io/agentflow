@@ -570,6 +570,33 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
     )
 
 
+async def _persist_error_assistant_message(
+    conversation_id: str,
+    error_type: str,
+    error_message: str,
+) -> None:
+    """Persist an error assistant message so it survives page refresh."""
+    try:
+        from framework.services.execution_service import ExecutionService
+
+        error_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        await ExecutionService.record_text_segment(
+            conversation_id=conversation_id,
+            call_id=f"err_{uuid.uuid4().hex[:12]}",
+            parent_call_id=None,
+            root_call_id=None,
+            content="**Error**: Something went wrong while processing your request.",
+            seq=error_seq,
+            extra_metadata={
+                "is_error": True,
+                "error_type": error_type,
+                "error_message": error_message,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
+        logger.error("Failed to persist error for conversation_id=%s: %s", conversation_id, e)
+
+
 async def _generate_title_background(conversation_id: str, user_message: str):
     """Background task to generate conversation title from first user message."""
     title = await title_service.generate_title(user_message, conversation_id, max_length=60)
@@ -861,19 +888,19 @@ async def chat_with_agent(
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             try:
-                _execution_handed_off = True
                 if is_new_conversation:
                     _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                     _background_tasks.add(_title_task)
                     _title_task.add_done_callback(_background_tasks.discard)
                 schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+                _execution_handed_off = True
                 return create_sse_response(event_generator)
             except Exception:
                 release_sse_slot()
                 raise
         else:
-            _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
+            _execution_handed_off = True
             if is_new_conversation:
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
@@ -881,38 +908,22 @@ async def chat_with_agent(
             schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             return {"events": events}
 
-    except HTTPException:
+    except HTTPException as http_exc:
+        if _persisted_conversation_id:
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(http_exc).__name__,
+                error_message=http_exc.detail or str(http_exc),
+            )
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
         if _persisted_conversation_id and not _execution_handed_off:
-            try:
-                from framework.services.execution_service import ExecutionService
-
-                error_seq = await ConversationService.reserve_seq_block(
-                    _persisted_conversation_id,
-                    block_size=1,
-                )
-
-                await ExecutionService.record_text_segment(
-                    conversation_id=_persisted_conversation_id,
-                    call_id=f"err_{uuid.uuid4().hex[:12]}",
-                    parent_call_id=None,
-                    root_call_id=None,
-                    content="**Error**: Something went wrong while processing your request.",
-                    seq=error_seq,
-                    extra_metadata={
-                        "is_error": True,
-                        "error_type": type(e).__name__,
-                        "error_message": str(e),
-                    },
-                )
-            except Exception as persist_err:  # noqa: BLE001 — must not mask original endpoint failure
-                logger.error(
-                    "Failed to persist endpoint-level error for conversation_id=%s: %s",
-                    _persisted_conversation_id,
-                    persist_err,
-                )
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
@@ -1092,41 +1103,25 @@ async def run_sub_agent_directly(
                 release_sse_slot()
                 raise
         else:
-            _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
+            _execution_handed_off = True
             return {"events": events}
-    except HTTPException:
+    except HTTPException as http_exc:
+        if _persisted_conversation_id:
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(http_exc).__name__,
+                error_message=http_exc.detail or str(http_exc),
+            )
         raise
     except Exception as e:
         logger.exception("Error running sub-agent")
         if _persisted_conversation_id and not _execution_handed_off:
-            try:
-                from framework.services.execution_service import ExecutionService
-
-                error_seq = await ConversationService.reserve_seq_block(
-                    _persisted_conversation_id,
-                    block_size=1,
-                )
-
-                await ExecutionService.record_text_segment(
-                    conversation_id=_persisted_conversation_id,
-                    call_id=f"err_{uuid.uuid4().hex[:12]}",
-                    parent_call_id=None,
-                    root_call_id=None,
-                    content="**Error**: Something went wrong while processing your request.",
-                    seq=error_seq,
-                    extra_metadata={
-                        "is_error": True,
-                        "error_type": type(e).__name__,
-                        "error_message": str(e),
-                    },
-                )
-            except Exception as persist_err:  # noqa: BLE001 — must not mask original endpoint failure
-                logger.error(
-                    "Failed to persist endpoint-level error for conversation_id=%s: %s",
-                    _persisted_conversation_id,
-                    persist_err,
-                )
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 

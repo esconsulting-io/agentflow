@@ -56,6 +56,7 @@ from agentflow.agent import Agent, AgentConfig, SubAgent
 from agentflow.client import Client
 from agentflow.conversation import Conversation, ConversationInfo, Message
 from agentflow.knowledge_base import KB, KBConfig, KnowledgeBase, SearchResult
+from agentflow.skill import Skill, SkillInfo
 from agentflow.system import HealthStatus, System, SystemInfo
 from agentflow.tool import Tool, ToolConfig
 
@@ -73,6 +74,9 @@ __all__ = [
     "KBConfig",
     "SearchResult",
     "KB",  # Alias for KnowledgeBase
+    # Skills
+    "Skill",
+    "SkillInfo",
     # System
     "System",
     "HealthStatus",

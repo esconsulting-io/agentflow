@@ -17,6 +17,7 @@ from app.endpoints import (
     cancellation_router,
     capabilities_router,
     completions_router,
+    context_blocks_router,
     emails_router,
     execution_router,
     files_router,
@@ -27,6 +28,7 @@ from app.endpoints import (
     prompts_router,
     s3_management_router,
     settings_router,
+    skills_router,
     subagents_router,
     tasks_router,
     tool_cache_router,
@@ -166,6 +168,8 @@ app.include_router(subagents_router)
 app.include_router(tasks_router)
 app.include_router(meetings_router)
 app.include_router(vapi_webhook_router)
+app.include_router(skills_router)
+app.include_router(context_blocks_router)
 
 
 @app.get("/", tags=["system"], summary="Health Check")

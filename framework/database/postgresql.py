@@ -581,6 +581,41 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get sub-agent history for {tool_name} in {conversation_id}: {e}")
             raise
 
+    async def get_pending_injections(
+        self,
+        conversation_id: str,
+        parent_call_id: str,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Get injected user parts scoped to a sub-agent execution.
+
+        Returns user parts with extra_metadata.injected = true that have not
+        yet been processed (not in exclude_part_ids).
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.parent_call_id == parent_call_id,
+                        ConversationPart.part_type == "user",
+                        text("extra_metadata->>'injected' = 'true'"),
+                    )
+                    .order_by(ConversationPart.seq)
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                if exclude_part_ids:
+                    parts = [p for p in parts if p.part_id not in exclude_part_ids]
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to get pending injections for %s in %s: %s",
+                parent_call_id, conversation_id, e,
+            )
+            raise
+
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
         """Convert database ConversationPart model to ConversationPartData."""
         return ConversationPartData(

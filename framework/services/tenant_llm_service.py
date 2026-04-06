@@ -1,5 +1,6 @@
 """Tenant-aware LLM configuration and API key management"""
 
+import time
 import uuid
 
 import sqlalchemy as sa
@@ -14,13 +15,16 @@ from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
 
+_CUSTOM_KEYS_CACHE_TTL = 60  # seconds
+
 
 class TenantLLMService:
     """Manages tenant-specific LLM configurations and API keys"""
 
     def __init__(self):
         self.secrets_manager = SecretsManagerService()
-        self._encryption = None  # Lazy-loaded only when needed
+        self._encryption = None
+        self._custom_keys_cache: dict[str, tuple[bool, float]] = {}
 
     def _get_encryption(self):
         """Lazy-load encryption service only when needed (for tenant keys)"""
@@ -68,7 +72,7 @@ class TenantLLMService:
                 return None
         else:
             # Tenant NOT opted in: ONLY use Syncly default key, skip database lookup
-            default_key = self.secrets_manager.get_api_key(provider)
+            default_key = await self.secrets_manager.get_api_key(provider)
             if default_key:
                 logger.debug(f"Using default Syncly key for {tenant_id}/{provider}")
                 return default_key
@@ -79,13 +83,14 @@ class TenantLLMService:
     async def _tenant_uses_custom_keys(self, tenant_id: str) -> bool:
         """
         Check if tenant has opted in to use custom API keys.
-
-        Args:
-            tenant_id: Tenant identifier (can be UUID string or Auth0 tenant ID)
-
-        Returns:
-            True if tenant uses custom keys, False otherwise
+        Results are cached for _CUSTOM_KEYS_CACHE_TTL seconds per tenant.
         """
+        cached = self._custom_keys_cache.get(tenant_id)
+        if cached is not None:
+            result, expiry = cached
+            if time.monotonic() < expiry:
+                return result
+
         db = await get_database()
 
         try:
@@ -102,18 +107,15 @@ class TenantLLMService:
                     .limit(1)
                 )
                 has_keys = result.scalar_one_or_none() is not None
-                if has_keys:
-                    logger.debug(f"Tenant {tenant_id} has custom keys - opted in")
+                self._custom_keys_cache[tenant_id] = (has_keys, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
                 return has_keys
 
         except ProgrammingError as e:
-            # Tables don't exist yet - default to Syncly keys
             if "does not exist" in str(e):
-                logger.debug(f"Tenant settings table not found - defaulting to Syncly keys for {tenant_id}")
+                self._custom_keys_cache[tenant_id] = (False, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
                 return False
             raise
         except (ValueError, TypeError, RuntimeError) as e:
-            # On any error, default to Syncly keys (safe fallback)
             logger.warning(f"Error checking tenant custom keys flag for {tenant_id}: {e}. Defaulting to Syncly keys.")
             return False
 
@@ -245,6 +247,7 @@ class TenantLLMService:
 
             await session.commit()
             await session.refresh(existing)
+            self._custom_keys_cache.pop(tenant_id, None)
             return existing
 
     async def get_tenant_configurations(self, _tenant_id: str) -> list[LLMConfigurationModel]:
@@ -302,6 +305,7 @@ class TenantLLMService:
             config.deleted_at = utc_now_naive()
             config.updated_by_user_id = user_id
             await session.commit()
+            self._custom_keys_cache.pop(tenant_id, None)
 
             logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
             return True
