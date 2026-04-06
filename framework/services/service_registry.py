@@ -36,7 +36,7 @@ class ServiceRegistry:
             raise ValueError(
                 f"Service '{name}' not found. "
                 f"Available services: {list(cls._services.keys())}. "
-                f"Did you forget to call initialize_app()?"
+                f"Did you forget to call get_application()?"
             )
         return cls._services[name]
 

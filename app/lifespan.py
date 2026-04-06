@@ -5,16 +5,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
 logger = get_logger()
-
-_batch_worker_task: asyncio.Task | None = None
-_stale_calls_cleanup_task: asyncio.Task | None = None
-_expired_cache_cleanup_task: asyncio.Task | None = None
-_scheduled_job_worker_task: asyncio.Task | None = None
 
 
 def _enable_llmobs() -> None:
@@ -38,9 +33,9 @@ async def lifespan(app: FastAPI):
     _enable_llmobs()
 
     # Initialize with new database-driven architecture
-    from core.startup import initialize_application
+    from core.startup import get_application
 
-    application = await initialize_application()
+    application = await get_application()
 
     # Store application instance globally for cleanup
     app.state.application = application
@@ -63,18 +58,18 @@ async def lifespan(app: FastAPI):
     #   "worker" — background workers only (still serves /health for probes)
     worker_mode = os.getenv("WORKER_MODE", "both").lower()
 
-    global _batch_worker_task, _stale_calls_cleanup_task, _expired_cache_cleanup_task, _scheduled_job_worker_task
+    app.state.worker_tasks = []
     if worker_mode in ("both", "worker"):
-        _batch_worker_task = asyncio.create_task(_run_batch_worker())
+        app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
         logger.info("Background batch worker started")
 
-        _stale_calls_cleanup_task = asyncio.create_task(_run_stale_calls_cleanup())
+        app.state.worker_tasks.append(asyncio.create_task(_run_stale_calls_cleanup()))
         logger.info("Stale calls cleanup task started")
 
-        _expired_cache_cleanup_task = asyncio.create_task(_run_expired_cache_cleanup())
+        app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
         logger.info("Expired cache cleanup task started")
 
-        _scheduled_job_worker_task = asyncio.create_task(_run_scheduled_job_worker())
+        app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
     else:
         logger.info("Background workers disabled (WORKER_MODE=%s)", worker_mode)
@@ -87,17 +82,13 @@ async def lifespan(app: FastAPI):
         logger.info("Starting application shutdown cleanup...")
 
         SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
-        for task, name in [
-            (_expired_cache_cleanup_task, "Expired cache cleanup"),
-            (_stale_calls_cleanup_task, "Stale calls cleanup"),
-            (_scheduled_job_worker_task, "Scheduled job worker"),
-            (_batch_worker_task, "Background batch worker"),
-        ]:
-            if task and not task.done():
+        for task in reversed(app.state.worker_tasks):
+            if not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                     await asyncio.wait_for(task, timeout=SHUTDOWN_TASK_TIMEOUT)
-                logger.info(f"{name} task stopped")
+        if app.state.worker_tasks:
+            logger.info("All %d worker tasks stopped", len(app.state.worker_tasks))
 
         try:
             await application.shutdown()
@@ -116,7 +107,7 @@ async def lifespan(app: FastAPI):
 async def _cleanup_knowledge_bases():
     """Clean up knowledge base resources."""
     try:
-        KnowledgeBase.clear(global_clear=True)
+        kb_registry.clear(global_clear=True)
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
         logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)

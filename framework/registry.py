@@ -16,6 +16,7 @@ DB (tools + agent_tools tables) so the DB stays in sync with code without
 manual seed_system_tools.py runs.
 """
 
+import asyncio
 import threading
 from collections import defaultdict
 from typing import Any
@@ -40,89 +41,93 @@ class TenantToolState:
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
+        self._load_lock = asyncio.Lock()
 
     async def ensure_loaded(self) -> None:
         """Load tool-agent assignments and user-created tools from the current tenant's DB."""
         if self._loaded:
             return
+        async with self._load_lock:
+            if self._loaded:
+                return
 
-        from framework.database.connection import get_database
+            from framework.database.connection import get_database
 
-        db = await get_database()
-        if not db or not hasattr(db, "async_session_factory"):
-            logger.warning("Database not available for loading tenant tool state")
+            db = await get_database()
+            if not db or not hasattr(db, "async_session_factory"):
+                logger.warning("Database not available for loading tenant tool state")
+                self._loaded = True
+                return
+
+            # Load tool-agent assignments from agent_tools table
+            try:
+                from sqlalchemy import text
+
+                async with db.async_session_factory() as session:
+                    result = await session.execute(
+                        text("""
+                            SELECT at.agent_id, at.tool_name, a.name as agent_name
+                            FROM agent_tools at
+                            JOIN agents a ON at.agent_id = a.agent_id
+                            WHERE at.is_active = true AND a.is_active = true
+                        """)
+                    )
+                    assignments = result.fetchall()
+
+                for row in assignments:
+                    tool_name = row.tool_name
+                    agent_name = row.agent_name
+                    self._tool_target_agents[tool_name].add(agent_name)
+
+                logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
+            except (ValueError, TypeError, RuntimeError) as e:
+                logger.error(f"Failed to load tool assignments: {e}")
+
+            # Load user-created tools from tools table
+            try:
+                from framework.models.approval_models import ApprovalConfig
+                from framework.services.tool_service import ToolService
+
+                user_tools = await ToolService.list_tools(include_system=False)
+
+                if user_tools:
+                    for tool_data in user_tools:
+                        try:
+                            config = tool_data.configuration or {}
+                            approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
+
+                            tool = Tool(
+                                name=tool_data.name,
+                                description=tool_data.description,
+                                function_code=tool_data.function_code,
+                                tags=config.get("tags", []),
+                                group=config.get("group"),
+                                icon=config.get("icon"),
+                                icon_type=config.get("icon_type"),
+                                icon_color=config.get("icon_color"),
+                                icon_variant=config.get("icon_variant"),
+                                animation_type=config.get("animation_type"),
+                                secure_execution=config.get("secure_execution", True),
+                                execution_timeout=config.get("execution_timeout"),
+                                llm_usage=config.get("llm_usage"),
+                                credentials=config.get("credentials"),
+                                approval_config=approval_cfg,
+                                args_schema=config.get("args_schema"),
+                                param_descriptions=config.get("param_descriptions"),
+                            )
+
+                            self._user_tools[tool.name] = tool
+                        except (ValueError, TypeError, RuntimeError) as e:
+                            logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
+                            continue
+
+                    logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
+            except (ValueError, TypeError, RuntimeError) as e:
+                logger.warning(f"Error loading user tools: {e}")
+
+            await self._sync_decorator_targets_to_db(db)
+
             self._loaded = True
-            return
-
-        # Load tool-agent assignments from agent_tools table
-        try:
-            from sqlalchemy import text
-
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    text("""
-                        SELECT at.agent_id, at.tool_name, a.name as agent_name
-                        FROM agent_tools at
-                        JOIN agents a ON at.agent_id = a.agent_id
-                        WHERE at.is_active = true AND a.is_active = true
-                    """)
-                )
-                assignments = result.fetchall()
-
-            for row in assignments:
-                tool_name = row.tool_name
-                agent_name = row.agent_name
-                self._tool_target_agents[tool_name].add(agent_name)
-
-            logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.error(f"Failed to load tool assignments: {e}")
-
-        # Load user-created tools from tools table
-        try:
-            from framework.models.approval_models import ApprovalConfig
-            from framework.services.tool_service import ToolService
-
-            user_tools = await ToolService.list_tools(include_system=False)
-
-            if user_tools:
-                for tool_data in user_tools:
-                    try:
-                        config = tool_data.configuration or {}
-                        approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
-
-                        tool = Tool(
-                            name=tool_data.name,
-                            description=tool_data.description,
-                            function_code=tool_data.function_code,
-                            tags=config.get("tags", []),
-                            group=config.get("group"),
-                            icon=config.get("icon"),
-                            icon_type=config.get("icon_type"),
-                            icon_color=config.get("icon_color"),
-                            icon_variant=config.get("icon_variant"),
-                            animation_type=config.get("animation_type"),
-                            secure_execution=config.get("secure_execution", True),
-                            execution_timeout=config.get("execution_timeout"),
-                            llm_usage=config.get("llm_usage"),
-                            credentials=config.get("credentials"),
-                            approval_config=approval_cfg,
-                            args_schema=config.get("args_schema"),
-                            param_descriptions=config.get("param_descriptions"),
-                        )
-
-                        self._user_tools[tool.name] = tool
-                    except (ValueError, TypeError, RuntimeError) as e:
-                        logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
-                        continue
-
-                logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Error loading user tools: {e}")
-
-        await self._sync_decorator_targets_to_db(db)
-
-        self._loaded = True
 
     async def _sync_decorator_targets_to_db(self, db: Any) -> None:
         """

@@ -181,10 +181,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """
             )
 
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb "
-                f"ON {self.table_name}(kb_id);"
-            )
+            await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
                 f"ON {self.table_name}(kb_id, document_id, chunk_index);"
@@ -895,10 +892,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
             key_vec = f"emb_{field}"
             key_w = f"w_{field}"
-            select_parts.append(
-                f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector)), 0) "
-                f"* $${{{key_w}}}$$"
-            )
+            select_parts.append(f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector)), 0) * $${{{key_w}}}$$")
             qv = (query_field_embeddings or {}).get(field) or query_embedding
             bind_vectors.append((key_vec, qv))
             bind_weights.append((key_w, float(alpha)))
@@ -906,7 +900,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         blended_expr = " + ".join(select_parts)
         sql = (
             f"SELECT id, content, chunk_metadata, document_id, chunk_index, "
-            f"source_file, ({blended_expr}) AS similarity "
+            f"source_file, embedding, ({blended_expr}) AS similarity "
             f"FROM {self.table_name} "
         )
         if where_clause:
@@ -956,6 +950,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
                     if similarity >= threshold:
+                        # Include the embedding for downstream MMR (avoids re-embedding via API)
+                        raw_emb = row.get("embedding")
+                        if raw_emb is not None:
+                            md["embedding"] = list(raw_emb) if not isinstance(raw_emb, list) else raw_emb
                         doc = Document(id=row["id"], content=row["content"], metadata=md)
                         results.append((doc, similarity))
             except Exception as e:

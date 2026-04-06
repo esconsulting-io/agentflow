@@ -27,6 +27,7 @@ def _pg_available() -> bool:
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
 async def test_pgvector_semantic_executes_without_placeholder_error(_tmp_path):
+    from framework.knowledge import kb_registry
     from framework.knowledge.base import Document
     from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -36,7 +37,7 @@ async def test_pgvector_semantic_executes_without_placeholder_error(_tmp_path):
         source_paths=[],
         vector_db_type="pgvector",
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     # Insert docs via add_document_chunks (handles canonical IDs and metadata)
     docs = [
@@ -67,4 +68,4 @@ async def test_pgvector_semantic_executes_without_placeholder_error(_tmp_path):
     )
     assert isinstance(res, list)
 
-    KnowledgeBase.clear()
+    kb_registry.clear()

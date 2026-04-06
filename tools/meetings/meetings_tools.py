@@ -473,8 +473,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     ),
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="magnifying_glass",
     source_type="meetings",
 )
 async def search_meetings(

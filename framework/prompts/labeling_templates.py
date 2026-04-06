@@ -45,14 +45,9 @@ LABELING_TEMPLATES: dict[str, dict[str, Any]] = {
         },
     },
     "extraction": {
-        "system": (
-            "You are an entity extraction expert. "
-            "Extract the specified entities from the provided text."
-        ),
+        "system": ("You are an entity extraction expert. Extract the specified entities from the provided text."),
         "user_template": (
-            "Extract the following entities from the text:\n\n"
-            "Text: {text}\n\n"
-            "Entities to extract: {entities}"
+            "Extract the following entities from the text:\n\nText: {text}\n\nEntities to extract: {entities}"
         ),
         "response_format": {
             "type": "json_schema",

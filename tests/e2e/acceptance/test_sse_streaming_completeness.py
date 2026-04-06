@@ -96,7 +96,9 @@ class TestSSEStreamingCompleteness:
             # SSE should be properly formatted data events
             assert isinstance(chunk, str), "SSE chunks should be strings"
             if chunk.strip():  # Skip empty chunks
-                assert chunk.startswith("data: ") or chunk.startswith(": "), f"Invalid SSE format: {chunk[:50]}"
+                assert chunk.startswith("data: ") or chunk.startswith(": ") or chunk.startswith("retry: "), (
+                    f"Invalid SSE format: {chunk[:50]}"
+                )
 
         # Verify we got data
         assert len(sse_data_chunks) > 0, "Should receive SSE data"

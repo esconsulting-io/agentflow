@@ -350,29 +350,10 @@ def build_llm_input_with_context_tags(
     )
 
 
-def add_prompt_context(
-    *,
-    message: str,
-    kb_results: dict[str, Any] | None = None,
-    file_contents: list[dict[str, Any]] | None = None,
-    entities: list[dict[str, Any]] | None = None,
-    **kwargs: Any,
-) -> PromptContext:
-    """Standard API for adding <DOCUMENT>/<KB>/<ENTITY> prompt context tags."""
-    return build_llm_input_with_context_tags(
-        message=message,
-        kb_results=kb_results,
-        file_contents=file_contents,
-        entities=entities,
-        **kwargs,
-    )
-
-
 __all__ = [
     "PromptContext",
     "TURN_INPUT_ENRICHMENT_KEY",
     "build_llm_input_with_context_tags",
     "build_turn_input_artifact",
-    "add_prompt_context",
     "extract_turn_input_content",
 ]

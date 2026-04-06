@@ -59,58 +59,6 @@ def invalidate_artifact_type_caches() -> None:
     artifact_middleware._tag_open_pattern_cache = None
 
 
-# Backward-compatible module-level names used by middleware and elsewhere.
-# These are lazy properties — read via the functions above at runtime, but
-# at import time we bind them to objects that support ``in`` / iteration.
-
-
-class _LazySet:
-    """Set-like wrapper that resolves from a callable on first access."""
-
-    def __init__(self, resolver):
-        self._resolver = resolver
-
-    def __contains__(self, item):
-        return item in self._resolver()
-
-    def __iter__(self):
-        return iter(self._resolver())
-
-    def __len__(self):
-        return len(self._resolver())
-
-    def __or__(self, other):
-        return self._resolver() | (other._resolver() if isinstance(other, _LazySet) else other)
-
-    def __ror__(self, other):
-        return (other._resolver() if isinstance(other, _LazySet) else other) | self._resolver()
-
-    def __sub__(self, other):
-        return self._resolver() - (other._resolver() if isinstance(other, _LazySet) else other)
-
-    def __and__(self, other):
-        return self._resolver() & (other._resolver() if isinstance(other, _LazySet) else other)
-
-    def __rand__(self, other):
-        return (other._resolver() if isinstance(other, _LazySet) else other) & self._resolver()
-
-    def __eq__(self, other):
-        resolved = self._resolver()
-        return resolved == (other._resolver() if isinstance(other, _LazySet) else other)
-
-    __hash__ = None
-
-    def __bool__(self):
-        return bool(self._resolver())
-
-    def __repr__(self):
-        return repr(self._resolver())
-
-
-ARTIFACT_TYPES: set[str] | _LazySet = _LazySet(get_artifact_types)
-STREAMING_ARTIFACT_TYPES: set[str] | _LazySet = _LazySet(get_streaming_artifact_types)
-
-
 # UI component tags that need buffering but NOT database storage
 UI_COMPONENT_TAGS: set[str] = {
     "timeline",
@@ -143,7 +91,10 @@ SELF_CLOSING_TAGS: set[str] = {
     "cite",
 }
 
-ALL_BUFFERED_TAGS: set[str] | _LazySet = _LazySet(lambda: get_artifact_types() | UI_COMPONENT_TAGS)
+
+def get_all_buffered_tags() -> set[str]:
+    """All tags that need buffering: artifact types + UI component tags."""
+    return get_artifact_types() | UI_COMPONENT_TAGS
 
 
 def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: str) -> str | None:

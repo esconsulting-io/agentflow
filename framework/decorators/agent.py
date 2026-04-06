@@ -35,7 +35,7 @@ def agent(
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
-    planning_max_thought_steps: int | None = None,  # noqa: ARG001
+    planning_max_thought_steps: int | None = None,
     custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
@@ -43,7 +43,7 @@ def agent(
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
     enable_retrieval: bool = False,
-    retrieval_config: dict[str, Any] | None = None,  # noqa: ARG001
+    retrieval_config: dict[str, Any] | None = None,
     knowledge_bases: list[dict[str, Any]] | None = None,
 ) -> Callable:
     """
@@ -154,6 +154,8 @@ def agent(
             config_kwargs["planning_config"] = planning_config_obj
         if reflection_config_obj is not None:
             config_kwargs["reflection_config"] = reflection_config_obj
+        if retrieval_config is not None:
+            config_kwargs["retrieval_config"] = retrieval_config
         if knowledge_bases is not None:
             # Convert list of dicts to list of names if needed
             config_kwargs["knowledge_bases"] = (
@@ -165,6 +167,10 @@ def agent(
         # Create AgentConfig instance (validates at decoration time)
         cls._agent_config = AgentConfig(**config_kwargs)
         cls._agent_label = label
+
+        if planning_max_thought_steps is not None:
+            cls._planning_max_thought_steps = planning_max_thought_steps
+
         return cls
 
     if cls is None:

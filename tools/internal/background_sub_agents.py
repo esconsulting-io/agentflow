@@ -181,30 +181,57 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
     tool_name = config.get("tool_name")
 
     if raw_status == "queued":
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task is queued, not started yet."}
+        return {
+            "task_id": task_id,
+            "status": status,
+            "tool_name": tool_name,
+            "summary": "Task is queued, not started yet.",
+        }
     if raw_status == "completed":
         return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task finished."}
     if raw_status == "failed":
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task failed.", "error": job.get("error")}
+        return {
+            "task_id": task_id,
+            "status": status,
+            "tool_name": tool_name,
+            "summary": "Task failed.",
+            "error": job.get("error"),
+        }
     if raw_status == "cancelled":
         return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task was cancelled."}
 
     conversation_id = config.get("conversation_id")
     tool_call_id = config.get("tool_call_id")
     if not conversation_id or not tool_call_id:
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Running (no conversation context available for detailed status)."}
+        return {
+            "task_id": task_id,
+            "status": status,
+            "tool_name": tool_name,
+            "summary": "Running (no conversation context available for detailed status).",
+        }
 
     from framework.services.conversation_service import ConversationService
 
     parts = await ConversationService.get_conversation_parts(
-        conversation_id, parent_call_id=tool_call_id,
+        conversation_id,
+        parent_call_id=tool_call_id,
     )
     if not parts:
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Running, but no activity recorded yet."}
+        return {
+            "task_id": task_id,
+            "status": status,
+            "tool_name": tool_name,
+            "summary": "Running, but no activity recorded yet.",
+        }
 
     context_messages = _build_status_context(parts)
     if not context_messages:
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Running, but no summarizable activity yet."}
+        return {
+            "task_id": task_id,
+            "status": status,
+            "tool_name": tool_name,
+            "summary": "Running, but no summarizable activity yet.",
+        }
 
     from framework.llm.llm_protocol import LLMService
     from framework.services.service_registry import ServiceRegistry
@@ -222,7 +249,7 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
         summary = ""
         if completion and completion.choices:
             summary = completion.choices[0].message.content or ""
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — status check is best-effort
         logger.warning("Status check LLM call failed for task %s: %s", task_id, exc)
         agent_parts = [p for p in parts if getattr(p, "part_type", None) == "agent" and getattr(p, "content", None)]
         if agent_parts:
@@ -328,5 +355,8 @@ async def send_message_to_sub_agent(task_id: str, message: str) -> dict[str, Any
     return {
         "sent": True,
         "task_id": task_id,
-        "note": "Message queued. The sub-agent will see it on its next turn if still running, otherwise on its next invocation.",
+        "note": (
+            "Message queued. The sub-agent will see it on its next turn "
+            "if still running, otherwise on its next invocation."
+        ),
     }

@@ -9,7 +9,7 @@ import tempfile
 
 import pytest
 
-from framework.knowledge import KnowledgeBase
+from framework.knowledge import KnowledgeBase, kb_registry
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -115,7 +115,7 @@ class TestKBEnrichment:
         finally:
             # Cleanup
             os.unlink(temp_path)
-            KnowledgeBase.clear()
+            kb_registry.clear()
 
     async def test_enriched_metadata_preserved(self):
         """Test that enriched metadata is searchable and filterable."""
@@ -161,4 +161,4 @@ class TestKBEnrichment:
 
         finally:
             os.unlink(temp_path)
-            KnowledgeBase.clear()
+            kb_registry.clear()

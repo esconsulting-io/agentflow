@@ -5,6 +5,7 @@ from __future__ import annotations
 from framework.context.engine import context_block
 
 
+# agent=[] matches all agents — an empty list is the wildcard convention
 @context_block(agent=[], name="user_memory")
 async def build_user_memory_block() -> str:
     from framework.context.tool_context import get_user_id

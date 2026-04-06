@@ -10,16 +10,6 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 
-VISION_PATTERNS: tuple[str, ...] = (
-    "gpt-5",  # GPT-5 series supports vision
-    "grok-",  # All Grok models support vision
-    "claude-sonnet-4",
-    "claude-opus-4",
-    "claude-haiku-4",
-    "gemini-2.5",
-    "gemini-3",
-)
-
 
 class ReasoningEffort(str, Enum):
     """
@@ -53,24 +43,14 @@ class ModelSpec:
     default_temperature: float = 0.0
     min_temperature: float = 0.0
     max_temperature: float = 2.0
+    # Vision/image input support
+    supports_vision: bool = False
 
 
-# Model registry with context window sizes
-MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # ===========================================
-    # OpenAI GPT-5 Series (Latest Generation Only)
-    # ===========================================
-    # GPT-5: supports minimal, low, medium, high - fixed temperature=1.0
-    "gpt-5": ModelSpec(
-        "GPT-5",
-        400000,
-        "openai",
-        "OpenAI's latest flagship model",
-        ["minimal", "low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-    ),
+# Canonical model registry — one entry per model, keyed by provider-prefixed ID.
+# Bare-name aliases (e.g. "gpt-5") are derived automatically below.
+_CANONICAL_REGISTRY: dict[str, ModelSpec] = {
+    # === OpenAI GPT-5 Series ===
     "openai/gpt-5": ModelSpec(
         "GPT-5",
         400000,
@@ -82,17 +62,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5.1: supports low, medium, high (NOT none or minimal) - fixed temperature=1.0
-    "gpt-5.1": ModelSpec(
-        "GPT-5.1",
-        450000,
-        "openai",
-        "Enhanced GPT-5 with improved capabilities",
-        ["low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5.1": ModelSpec(
         "GPT-5.1",
@@ -105,17 +75,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5.2: supports low, medium, high (NOT none or minimal) - fixed temperature=1.0
-    "gpt-5.2": ModelSpec(
-        "GPT-5.2",
-        400000,
-        "openai",
-        "Latest GPT-5 series model",
-        ["low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5.2": ModelSpec(
         "GPT-5.2",
@@ -128,17 +88,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5-mini: supports minimal, low, medium, high (NOT none) - fixed temperature=1.0
-    "gpt-5-mini": ModelSpec(
-        "GPT-5 mini",
-        400000,
-        "openai",
-        "Smaller, cost-optimized GPT-5",
-        ["minimal", "low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5-mini": ModelSpec(
         "GPT-5 mini",
@@ -151,17 +101,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5-nano: supports minimal, low, medium, high (NOT none) - fixed temperature=1.0
-    "gpt-5-nano": ModelSpec(
-        "GPT-5 nano",
-        400000,
-        "openai",
-        "Fastest, most efficient GPT-5",
-        ["minimal", "low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5-nano": ModelSpec(
         "GPT-5 nano",
@@ -174,17 +114,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5.4: supports none, low, medium, high, xhigh - fixed temperature=1.0
-    "gpt-5.4": ModelSpec(
-        "GPT-5.4",
-        1050000,
-        "openai",
-        "Frontier model for agentic, coding, and professional workflows",
-        ["none", "low", "medium", "high", "xhigh"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5.4": ModelSpec(
         "GPT-5.4",
@@ -197,17 +127,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5.4-mini: supports reasoning - fixed temperature=1.0
-    "gpt-5.4-mini": ModelSpec(
-        "GPT-5.4 mini",
-        400000,
-        "openai",
-        "Strongest mini model for coding, computer use, and subagents",
-        ["low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5.4-mini": ModelSpec(
         "GPT-5.4 mini",
@@ -220,17 +140,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
-    ),
-    # GPT-5.4-nano: fast, cost-efficient for high-volume tasks - fixed temperature=1.0
-    "gpt-5.4-nano": ModelSpec(
-        "GPT-5.4 nano",
-        400000,
-        "openai",
-        "Cheapest GPT-5.4-class model for high-volume tasks",
-        ["low", "medium", "high"],
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "openai/gpt-5.4-nano": ModelSpec(
         "GPT-5.4 nano",
@@ -243,13 +153,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
+        supports_vision=True,
     ),
-    # ===========================================
-    # Anthropic Claude 4+ Models (Latest Generation Only)
-    # ===========================================
-    "claude-sonnet-4-20250514": ModelSpec(
-        "Claude Sonnet 4", 200000, "anthropic", "Claude 4 Sonnet model", default_temperature=0.7, max_temperature=1.0
-    ),
+    # === Anthropic Claude 4+ ===
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
         "Claude Sonnet 4",
         200000,
@@ -259,9 +165,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "claude-opus-4-20250522": ModelSpec(
-        "Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model", default_temperature=0.7, max_temperature=1.0
+        supports_vision=True,
     ),
     "anthropic/claude-opus-4-20250522": ModelSpec(
         "Claude Opus 4",
@@ -272,14 +176,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "claude-opus-4-1-20250805": ModelSpec(
-        "Claude Opus 4.1",
-        200000,
-        "anthropic",
-        "Claude 4.1 enhanced model",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "anthropic/claude-opus-4-1-20250805": ModelSpec(
         "Claude Opus 4.1",
@@ -290,15 +187,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    # Claude 4.5 Series
-    "claude-opus-4-5-20251015": ModelSpec(
-        "Claude Opus 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 flagship model",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "anthropic/claude-opus-4-5-20251015": ModelSpec(
         "Claude Opus 4.5",
@@ -309,15 +198,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    # Claude 4.6 Series (Latest)
-    "claude-opus-4-6": ModelSpec(
-        "Claude Opus 4.6",
-        200000,
-        "anthropic",
-        "Anthropic's most intelligent model for agents and coding",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "anthropic/claude-opus-4-6": ModelSpec(
         "Claude Opus 4.6",
@@ -328,14 +209,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "claude-sonnet-4-5-20250929": ModelSpec(
-        "Claude Sonnet 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 balanced model",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
         "Claude Sonnet 4.5",
@@ -346,14 +220,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "claude-haiku-4-5-20251101": ModelSpec(
-        "Claude Haiku 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 fast and efficient model",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "anthropic/claude-haiku-4-5-20251101": ModelSpec(
         "Claude Haiku 4.5",
@@ -364,19 +231,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_vision=True,
     ),
-    # ===========================================
-    # XAI Grok 3+ Models (Latest Generation Only)
-    # ===========================================
-    # Grok 3 series
-    "grok-3": ModelSpec(
-        "Grok 3",
-        131072,
-        "xai",
-        "XAI's advanced model with strong capabilities",
-        default_temperature=0.7,
-        max_temperature=1.0,
-    ),
+    # === XAI Grok 3+ ===
     "xai/grok-3": ModelSpec(
         "Grok 3",
         131072,
@@ -386,15 +243,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "grok-3-mini": ModelSpec(
-        "Grok 3 Mini",
-        131072,
-        "xai",
-        "Smaller, more efficient Grok 3",
-        ["low", "high"],
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "xai/grok-3-mini": ModelSpec(
         "Grok 3 Mini",
@@ -406,10 +255,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    # Grok 4 series (reasoning-only model)
-    "grok-4": ModelSpec(
-        "Grok 4", 256000, "xai", "XAI's most capable reasoning model", default_temperature=0.7, max_temperature=1.0
+        supports_vision=True,
     ),
     "xai/grok-4": ModelSpec(
         "Grok 4",
@@ -420,15 +266,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    # Grok 4.1 Fast series - 2M context window, optimized for agentic workflows
-    "grok-4-1-fast-reasoning": ModelSpec(
-        "Grok 4.1 Fast Reasoning",
-        2000000,
-        "xai",
-        "Fast reasoning model with chain-of-thought for complex problems",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "xai/grok-4-1-fast-reasoning": ModelSpec(
         "Grok 4.1 Fast Reasoning",
@@ -439,14 +277,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
-    ),
-    "grok-4-1-fast-non-reasoning": ModelSpec(
-        "Grok 4.1 Fast",
-        2000000,
-        "xai",
-        "Fast non-reasoning model optimized for speed and tool-calling",
-        default_temperature=0.7,
-        max_temperature=1.0,
+        supports_vision=True,
     ),
     "xai/grok-4-1-fast-non-reasoning": ModelSpec(
         "Grok 4.1 Fast",
@@ -457,18 +288,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_vision=True,
     ),
-    # ===========================================
-    # Google Gemini 2.5+ Models (Latest Generation Only)
-    # ===========================================
-    # Gemini 3 Series (Preview)
-    "gemini-3-pro-preview": ModelSpec(
-        "Gemini 3 Pro Preview",
-        1048576,
-        "google",
-        "Google's most powerful model for multimodal understanding",
-        default_temperature=0.7,
-    ),
+    # === Google Gemini 2.5+ ===
     "google/gemini-3-pro-preview": ModelSpec(
         "Gemini 3 Pro Preview",
         1048576,
@@ -477,13 +299,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.002, "output": 0.012},
         max_tokens=8192,
         default_temperature=0.7,
-    ),
-    "gemini-3-flash-preview": ModelSpec(
-        "Gemini 3 Flash Preview",
-        1048576,
-        "google",
-        "Fast Gemini 3 with superior search and grounding",
-        default_temperature=0.7,
+        supports_vision=True,
     ),
     "google/gemini-3-flash-preview": ModelSpec(
         "Gemini 3 Flash Preview",
@@ -493,10 +309,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.0005, "output": 0.003},
         max_tokens=8192,
         default_temperature=0.7,
-    ),
-    # Gemini 2.5 Series
-    "gemini-2.5-pro": ModelSpec(
-        "Gemini 2.5 Pro", 1048576, "google", "Google's state-of-the-art multipurpose model", default_temperature=0.7
+        supports_vision=True,
     ),
     "google/gemini-2.5-pro": ModelSpec(
         "Gemini 2.5 Pro",
@@ -506,13 +319,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
         max_tokens=8192,
         default_temperature=0.7,
-    ),
-    "gemini-2.5-flash": ModelSpec(
-        "Gemini 2.5 Flash",
-        1048576,
-        "google",
-        "Hybrid reasoning model with 1M context and thinking budgets",
-        default_temperature=0.7,
+        supports_vision=True,
     ),
     "google/gemini-2.5-flash": ModelSpec(
         "Gemini 2.5 Flash",
@@ -522,13 +329,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.0003, "output": 0.0025},
         max_tokens=8192,
         default_temperature=0.7,
-    ),
-    "gemini-2.5-flash-lite": ModelSpec(
-        "Gemini 2.5 Flash-Lite",
-        1048576,
-        "google",
-        "Most cost-effective Gemini model for scale",
-        default_temperature=0.7,
+        supports_vision=True,
     ),
     "google/gemini-2.5-flash-lite": ModelSpec(
         "Gemini 2.5 Flash-Lite",
@@ -538,8 +339,17 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.0001, "output": 0.0004},
         max_tokens=8192,
         default_temperature=0.7,
+        supports_vision=True,
     ),
 }
+
+# Build the lookup registry: both "provider/model" and bare "model" keys point to the same ModelSpec.
+MODEL_REGISTRY: dict[str, ModelSpec] = {}
+for _key, _spec in _CANONICAL_REGISTRY.items():
+    MODEL_REGISTRY[_key] = _spec
+    _bare = _key.split("/", 1)[1]
+    if _bare not in MODEL_REGISTRY:
+        MODEL_REGISTRY[_bare] = _spec
 
 
 def get_supported_model_ids() -> list[str]:
@@ -559,9 +369,9 @@ def is_supported_model(model: object) -> bool:
 
 
 def supports_vision(model: str) -> bool:
-    """Check if a model supports vision/image input using stable string patterns."""
-    model_name = model.split("/")[-1] if "/" in model else model
-    return any(pattern in model_name for pattern in VISION_PATTERNS)
+    """Check if a model supports vision/image input via the model registry."""
+    spec = get_model_spec(model)
+    return spec.supports_vision if spec else False
 
 
 def get_model_context_window(model: str) -> int | None:
@@ -583,27 +393,14 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
-    # Try exact match first
+    # Try exact match (handles both "provider/model" and bare "model" keys)
     spec = MODEL_REGISTRY.get(model)
     if spec:
         return spec
 
-    # Try normalized lookup (remove provider prefix)
+    # If provider-prefixed, try bare name
     if "/" in model:
-        normalized = model.split("/", 1)[1]
-        spec = MODEL_REGISTRY.get(normalized)
-        if spec:
-            return spec
-
-    # Try with provider prefix
-    for registry_key in MODEL_REGISTRY:
-        if (
-            "/" not in registry_key
-            and registry_key == model
-            or "/" in registry_key
-            and registry_key.endswith("/" + model)
-        ):
-            return MODEL_REGISTRY[registry_key]
+        return MODEL_REGISTRY.get(model.split("/", 1)[1])
 
     return None
 
@@ -754,20 +551,6 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
             return "medium"
         return spec.supported_reasoning_efforts[0] if spec.supported_reasoning_efforts else None
 
-    # Fallback to provider-based mapping if no model spec found
-    provider_prefix = model.split("/")[0] if "/" in model else "unknown"
-
-    if provider_prefix == "openai":
-        # Default OpenAI behavior - pass through as-is
-        # Most OpenAI models will either support it or ignore it via drop_params
-        return effort
-    else:
-        # Non-OpenAI providers via LiteLLM: map minimal/none to low
-        effort_mapping = {
-            "minimal": "low",
-            "none": "low",
-            "low": "low",
-            "medium": "medium",
-            "high": "high",
-        }
-        return effort_mapping.get(effort.lower(), "medium")
+    # Unknown model — don't send reasoning_effort to avoid provider errors.
+    # LiteLLM's drop_params=True handles most cases, but not all providers honor it.
+    return None

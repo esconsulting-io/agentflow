@@ -132,7 +132,7 @@ class TestKBCreateAndSearch:
         try:
             from framework.database.connection import get_database
             from framework.database.migration_models import KnowledgeBaseModel
-            from framework.knowledge.knowledge_base import KnowledgeBase
+            from framework.knowledge import kb_registry
             from framework.services.service_registry import ServiceRegistry
 
             # Delete from database (cascades to kb_documents)
@@ -152,9 +152,8 @@ class TestKBCreateAndSearch:
                     pass  # S3 cleanup is best-effort
 
             # Clear from in-memory registry
-            if KnowledgeBase.get_by_id(kb_id):
-                KnowledgeBase._knowledge_bases.pop(kb_id, None)
-                KnowledgeBase._name_to_id.pop(kb_name, None)
+            if kb_registry.get_by_id(kb_id):
+                kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
 
             # Cleanup local uploads directory
             upload_dir = Path("uploads/knowledge_bases") / kb_name
@@ -611,7 +610,7 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
     """Standalone cleanup function for non-fixture test."""
     try:
         from framework.database.connection import get_database
-        from framework.knowledge.knowledge_base import KnowledgeBase
+        from framework.knowledge import kb_registry
         from framework.services.service_registry import ServiceRegistry
 
         # Delete from database
@@ -633,9 +632,8 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
                 pass
 
         # Clear registry
-        if KnowledgeBase.get_by_id(kb_id):
-            KnowledgeBase._knowledge_bases.pop(kb_id, None)
-            KnowledgeBase._name_to_id.pop(kb_name, None)
+        if kb_registry.get_by_id(kb_id):
+            kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
 
         # Cleanup uploads
         upload_dir = Path("uploads/knowledge_bases") / kb_name

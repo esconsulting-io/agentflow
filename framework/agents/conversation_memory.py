@@ -215,6 +215,21 @@ class ConversationMemoryManager:
                         existing_checkpoint=existing_checkpoint,
                         conversation_id=conversation_id,
                     )
+                # Warn the LLM about messages not yet covered by the summary
+                gap_start = existing_checkpoint.covered_until_seq
+                earliest_recent_seq = (
+                    conversation_seqs[target_covered_count] if target_covered_count < len(conversation_seqs) else None
+                )
+                if earliest_recent_seq is not None and gap_start < earliest_recent_seq:
+                    gap_notice = {
+                        "role": "system",
+                        "content": (
+                            "[Note: Some earlier messages in this conversation are being summarized "
+                            "and may not be fully reflected in the summary above. If the user references "
+                            "something not in your context, let them know you may need to review earlier messages.]"
+                        ),
+                    }
+                    return system_msgs + [summary_msg, gap_notice] + recent_msgs
                 return system_msgs + [summary_msg] + recent_msgs
             elif covered_count >= target_covered_count:
                 # Checkpoint is current — use it directly

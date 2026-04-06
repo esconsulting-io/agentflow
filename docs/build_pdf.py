@@ -14,38 +14,50 @@ from fpdf.enums import XPos, YPos
 DOCS_DIR = Path(__file__).parent
 
 PAGE_ORDER = [
-    ("Getting Started", [
-        "introduction.mdx",
-        "quickstart.mdx",
-        "architecture.mdx",
-    ]),
-    ("Core Concepts", [
-        "concepts/agents.mdx",
-        "concepts/tools.mdx",
-        "concepts/knowledge-bases.mdx",
-        "concepts/artifacts.mdx",
-        "concepts/streaming.mdx",
-        "concepts/approvals.mdx",
-        "concepts/conversations.mdx",
-        "concepts/prompt-system.mdx",
-        "concepts/context-blocks.mdx",
-        "concepts/skills.mdx",
-        "concepts/models.mdx",
-        "concepts/personalization.mdx",
-        "concepts/batch-processing.mdx",
-        "concepts/activity.mdx",
-    ]),
-    ("Python SDK", [
-        "sdk/overview.mdx",
-        "sdk/agents.mdx",
-        "sdk/tools.mdx",
-        "sdk/knowledge-bases.mdx",
-        "sdk/skills.mdx",
-        "sdk/conversations.mdx",
-    ]),
-    ("API Reference", [
-        "api-reference/overview.mdx",
-    ]),
+    (
+        "Getting Started",
+        [
+            "introduction.mdx",
+            "quickstart.mdx",
+            "architecture.mdx",
+        ],
+    ),
+    (
+        "Core Concepts",
+        [
+            "concepts/agents.mdx",
+            "concepts/tools.mdx",
+            "concepts/knowledge-bases.mdx",
+            "concepts/artifacts.mdx",
+            "concepts/streaming.mdx",
+            "concepts/approvals.mdx",
+            "concepts/conversations.mdx",
+            "concepts/prompt-system.mdx",
+            "concepts/context-blocks.mdx",
+            "concepts/skills.mdx",
+            "concepts/models.mdx",
+            "concepts/personalization.mdx",
+            "concepts/batch-processing.mdx",
+            "concepts/activity.mdx",
+        ],
+    ),
+    (
+        "Python SDK",
+        [
+            "sdk/overview.mdx",
+            "sdk/agents.mdx",
+            "sdk/tools.mdx",
+            "sdk/knowledge-bases.mdx",
+            "sdk/skills.mdx",
+            "sdk/conversations.mdx",
+        ],
+    ),
+    (
+        "API Reference",
+        [
+            "api-reference/overview.mdx",
+        ],
+    ),
 ]
 
 BRAND_BLUE = (6, 125, 255)
@@ -103,7 +115,6 @@ def strip_mdx_components(text: str) -> str:
 
 
 class AgentFlowPDF(FPDF):
-
     def __init__(self):
         super().__init__(orientation="P", unit="mm", format="A4")
         self.set_auto_page_break(auto=True, margin=22)
@@ -120,7 +131,7 @@ class AgentFlowPDF(FPDF):
             return
         self.set_font("Inter", "", 7)
         self.set_text_color(*GRAY_TEXT)
-        self.cell(0, 6, f"AgentFlow Documentation — ES Consulting, LLC", new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
+        self.cell(0, 6, "AgentFlow Documentation — ES Consulting, LLC", new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
         self.cell(0, 6, self.section_title, new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R")
         self.set_draw_color(*TABLE_BORDER)
         self.line(self.l_margin, self.get_y() + 1, self.w - self.r_margin, self.get_y() + 1)
@@ -143,7 +154,9 @@ class AgentFlowPDF(FPDF):
         self.ln(4)
         self.set_font("Inter", "", 16)
         self.set_text_color(*GRAY_TEXT)
-        self.cell(0, 10, "Enterprise Multi-Agent Orchestration Platform", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
+        self.cell(
+            0, 10, "Enterprise Multi-Agent Orchestration Platform", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C"
+        )
         self.ln(8)
         self.set_font("Inter", "", 12)
         self.cell(0, 8, "API Reference & Developer Documentation", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
@@ -175,7 +188,7 @@ class AgentFlowPDF(FPDF):
                     continue
                 raw = full_path.read_text(encoding="utf-8")
                 content = strip_frontmatter(raw)
-                title_match = re.search(r'^#\s+(.+)$', content, re.MULTILINE)
+                title_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
                 title = title_match.group(1).strip() if title_match else Path(page_path).stem.replace("-", " ").title()
 
                 self.set_font("Inter", "", 10)
@@ -415,7 +428,7 @@ def main():
     pdf.toc_page(PAGE_ORDER)
 
     for section_name, pages in PAGE_ORDER:
-        for page_idx, page_path in enumerate(pages):
+        for _page_idx, page_path in enumerate(pages):
             full_path = DOCS_DIR / page_path
             if not full_path.exists():
                 print(f"  Skipping {page_path} (not found)")

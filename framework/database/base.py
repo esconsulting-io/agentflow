@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from framework.models.enums import ExecutionType
 
@@ -41,6 +41,34 @@ class ConversationData(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_active: bool = True
+
+
+class PartExtraMetadata(BaseModel):
+    """Known keys for conversation part extra_metadata.
+
+    Uses extra="allow" so unknown keys are preserved (no migration needed).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    content_type: str | None = None
+    background: bool | None = None
+    is_error: bool | None = None
+    error_type: str | None = None
+    error_message: str | None = None
+    injected: bool | None = None
+    source: str | None = None
+    source_agent_name: str | None = None
+    ui_hidden: bool | None = None
+    trigger_type: str | None = None
+    trigger_display: str | None = None
+    hidden: bool | None = None
+    cached_tool_result: bool | None = None
+    show_in_timeline: bool | None = None
+    show_in_panel: bool | None = None
+    show_prompt_to_user: bool | None = None
+    interaction_event_type: str | None = None
+    approval_event_type: str | None = None
 
 
 class ConversationPartData(BaseModel):
@@ -75,7 +103,7 @@ class ConversationPartData(BaseModel):
     duration_ms: int | None = None
 
     display_metadata: dict[str, Any] | None = None
-    extra_metadata: dict[str, Any] | None = None
+    extra_metadata: dict[str, Any] | None = None  # See PartExtraMetadata for known keys
 
 
 EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}

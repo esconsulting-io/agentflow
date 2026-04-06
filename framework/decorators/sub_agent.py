@@ -208,14 +208,8 @@ def sub_agent(
             cls._approval_config = approval_config
 
         if master_agents_list:
-            # Store registration info (used by seed scripts to populate agent_subagents table)
-            cls._sub_agent_registration = {
-                "registration_type": "sub_agent",
-                "sub_agent_class": cls,
-                "target_master_agent_names": master_agents_list,
-                "agent_config": agent_config.model_dump(),
-                "is_sub_agent_class": True,
-            }
+            # Used by seed scripts to populate agent_subagents table
+            cls._master_agent_names = master_agents_list
 
         return cls
 

@@ -38,7 +38,7 @@ from framework.prompts.builder import (
     list_prompt_blocks,
     validate_prompt_configuration,
 )
-from framework.prompts.context_aggregation import add_prompt_context
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.services.settings_service import get_settings_service
 from framework.vision import create_vision_message
 
@@ -296,7 +296,7 @@ async def preview_system_prompt(
         # 3. Combine contexts into final message (shared packing)
         final_context_message = ""
         if kb_results or file_contents:
-            packed = add_prompt_context(
+            packed = build_llm_input_with_context_tags(
                 message=enhanced_message,
                 kb_results=kb_results,
                 file_contents=file_contents,

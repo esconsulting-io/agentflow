@@ -36,25 +36,6 @@ class ResultSource(Enum):
     UNKNOWN = "unknown"  # Fallback when source cannot be determined
 
 
-class DocumentSourceType(Enum):
-    """
-    Type of document source for KB ingestion.
-
-    This indicates the format/origin of documents added to a knowledge base.
-    """
-
-    FILE = "file"  # Generic text file
-    PDF = "pdf"  # PDF document
-    DOCX = "docx"  # Word document
-    POWERPOINT = "powerpoint"  # PowerPoint/PPTX
-    EXCEL = "excel"  # Excel/XLSX
-    URL = "url"  # Single URL/webpage
-    WEBSITE = "website"  # Crawled website (multiple pages)
-    CODE = "code"  # Source code files
-    MARKDOWN = "markdown"  # Markdown files
-    HTML = "html"  # HTML content
-
-
 @dataclass
 class SearchParams:
     """
@@ -348,37 +329,3 @@ def create_search_params(
         neighboring_chunks_count=preset.context_window,
         **overrides,
     )
-
-
-def create_research_params(query: str = "", **overrides) -> SearchParams:
-    """Create search params optimized for research with high recall."""
-    return create_search_params(
-        query=query,
-        quality=SearchQuality.PERMISSIVE,
-        enable_query_expansion=True,
-        enable_surrounding_chunks=True,
-        neighboring_chunks_count=2,
-        **overrides,
-    )
-
-
-def create_fast_params(query: str = "", **overrides) -> SearchParams:
-    """Create search params optimized for speed."""
-    return create_search_params(
-        query=query,
-        quality=SearchQuality.FAST,
-        enable_query_expansion=False,
-        enable_surrounding_chunks=False,
-        **overrides,
-    )
-
-
-# Backwards compatibility aliases for old factory functions
-def create_search_request(query: str, quality: SearchQuality = SearchQuality.BALANCED, **overrides) -> SearchParams:
-    """Deprecated: Use create_search_params instead."""
-    return create_search_params(query=query, quality=quality, **overrides)
-
-
-def create_research_search_request(query: str, **overrides) -> SearchParams:
-    """Deprecated: Use create_research_params instead."""
-    return create_research_params(query=query, **overrides)

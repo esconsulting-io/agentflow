@@ -1,0 +1,790 @@
+"""
+TimelineBuilder: transforms raw conversation_parts into UI-ready timeline messages.
+
+Extracted from conversations.py (_build_timeline_from_parts) for testability
+and readability. The builder converts flat DB rows into a nested event structure
+with unifiedEvents for tool/sub-agent execution trees.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from framework.database.base import (
+    ConversationPartData,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+)
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+
+def build_assistant_metadata(
+    metric: Any | None,
+    call_id: str | None,
+) -> dict[str, Any]:
+    """Build flat metadata dict for an assistant message.
+
+    Uses only primary per-request values from custom_metrics (persisted during
+    execution). Missing metric data is logged loudly so persistence/data-shape
+    issues are visible and can be fixed at write-time.
+    """
+    if not metric:
+        raise ValueError(f"Missing execution metric for assistant message metadata (call_id={call_id})")
+
+    cm = getattr(metric, "custom_metrics", None) or {}
+    required_keys = (
+        "primary_model",
+        "primary_total_tokens",
+        "primary_context_window_size",
+        "primary_context_usage_percentage",
+    )
+    missing_keys = [k for k in required_keys if cm.get(k) is None]
+    if missing_keys:
+        raise ValueError(
+            "Execution metric missing primary custom_metrics "
+            f"{missing_keys} (call_id={call_id} metric_id={getattr(metric, 'metric_id', None)} "
+            f"conversation_id={getattr(metric, 'conversation_id', None)})"
+        )
+
+    result = {
+        "model": cm.get("primary_model"),
+        "tokens": cm.get("primary_total_tokens"),
+        "cost": getattr(metric, "total_cost", None),
+        "duration": getattr(metric, "duration_ms", None),
+        "context_window_size": cm.get("primary_context_window_size"),
+        "context_usage_percentage": cm.get("primary_context_usage_percentage"),
+    }
+    reasoning = cm.get("primary_reasoning_effort")
+    if reasoning is not None:
+        result["reasoning_effort"] = reasoning
+    return result
+
+
+class TimelineBuilder:
+    """Transforms raw conversation parts into UI-ready timeline messages.
+
+    Usage::
+
+        builder = TimelineBuilder(parts, metrics, attachments, conversation_metadata)
+        messages = builder.build()
+    """
+
+    def __init__(
+        self,
+        parts: list[ConversationPartData],
+        metrics: list[Any],
+        attachments: list[Any] | None = None,
+        conversation_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        self._parts = parts
+        self._metrics = metrics
+        self._attachments = attachments or []
+        self._conversation_metadata = conversation_metadata or {}
+
+        # Lookup tables built during _prepare()
+        self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
+        self._metrics_by_call_id: dict[str, Any] = {}
+        self._root_parts: list[ConversationPartData] = []
+        self._children_by_parent: dict[str, list[ConversationPartData]] = {}
+        self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
+        self._system_generated: bool = False
+        self._first_user_part_id: str | None = None
+
+    # ------------------------------------------------------------------
+    # Public entry point
+    # ------------------------------------------------------------------
+
+    def build(self) -> list[dict[str, Any]]:
+        """Build and return the full timeline message list."""
+        if not self._parts:
+            return []
+
+        self._prepare()
+        turns = self._group_into_turns()
+        ui_messages = self._build_ui_messages(turns)
+
+        ui_messages.sort(
+            key=lambda m: (
+                int(m.get("seq") or 0),
+                int(m.get("timestamp") or 0),
+                str(m.get("id") or ""),
+            )
+        )
+        return ui_messages
+
+    # ------------------------------------------------------------------
+    # Phase 1: Prepare lookup tables
+    # ------------------------------------------------------------------
+
+    def _prepare(self) -> None:
+        """Index parts, attachments, and metrics for fast lookup."""
+        # Attachments by part_id
+        for att in self._attachments:
+            att_key = getattr(att, "part_id", None)
+            if att_key:
+                self._attachments_by_id.setdefault(att_key, []).append(
+                    {
+                        "file_id": att.attachment_id,
+                        "original_name": att.filename,
+                        "file_type": att.file_type,
+                        "file_size": att.file_size,
+                        "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
+                        "summary": att.metadata.get("summary") if att.metadata else None,
+                    }
+                )
+
+        # Metrics by call_id
+        self._metrics_by_call_id = {m.call_id: m for m in self._metrics}
+
+        # Partition parts into root vs nested
+        for p in self._parts:
+            if p.parent_call_id is None:
+                self._root_parts.append(p)
+            else:
+                self._children_by_parent.setdefault(p.parent_call_id, []).append(p)
+            if is_execution_response_part_type(p.part_type) and isinstance(p.call_id, str) and p.call_id.strip():
+                self._response_parts_by_call_id[p.call_id] = p
+
+        self._system_generated = bool(self._conversation_metadata.get("system_generated"))
+        sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
+        self._first_user_part_id = next((p.part_id for p in sorted_roots if p.part_type == "user"), None)
+
+    # ------------------------------------------------------------------
+    # Phase 2: Group root parts into turns
+    # ------------------------------------------------------------------
+
+    def _group_into_turns(self) -> list[list[ConversationPartData]]:
+        """Bundle root parts into conversational turns.
+
+        A turn starts with a user part and collects subsequent non-user parts
+        until the next user part. Background completion parts are emitted as
+        standalone assistant turns.
+        """
+        turns: list[list[ConversationPartData]] = []
+        current_turn: list[ConversationPartData] = []
+        for p in sorted(self._root_parts, key=self._part_sort_key):
+            if p.part_type == "user":
+                if current_turn:
+                    turns.append(current_turn)
+                current_turn = [p]
+            elif self._is_background_agent_part(p):
+                if current_turn:
+                    turns.append(current_turn)
+                    current_turn = []
+                turns.append([p])
+            else:
+                current_turn.append(p)
+        if current_turn:
+            turns.append(current_turn)
+        return turns
+
+    # ------------------------------------------------------------------
+    # Phase 3: Build execution event trees
+    # ------------------------------------------------------------------
+
+    def _build_tool_events(
+        self,
+        ep: ConversationPartData,
+        *,
+        start_seq_override: int | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Build start/delta/end/error events for an execution request part.
+
+        Nested tools/sub-agents persist local seq values starting at 0. To
+        preserve correct ordering on reload, nested children are rebased onto
+        a monotonically increasing seq stream anchored at the parent START seq.
+
+        Returns (events, next_seq_cursor).
+        """
+        events: list[dict[str, Any]] = []
+        response_part = (
+            self._response_parts_by_call_id.get(ep.call_id)
+            if isinstance(ep.call_id, str) and ep.call_id.strip()
+            else None
+        )
+        dm = ep.display_metadata or {}
+        display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
+        call_type = self._call_type(ep.part_type)
+        input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
+        is_non_blocking = input_payload.get("blocking") is False
+        execution_status = response_part.status if response_part is not None else ep.status
+
+        start_seq = start_seq_override if start_seq_override is not None else (ep.seq if ep.seq is not None else 0)
+        seq_cursor = start_seq
+
+        events.append(
+            {
+                "type": "start",
+                "call_id": ep.call_id,
+                "parent_call_id": ep.parent_call_id,
+                "root_call_id": ep.root_call_id or ep.call_id,
+                "content": {"input": ep.input_data},
+                "display_config": {
+                    "icon": dm.get("icon"),
+                    "icon_color": dm.get("icon_color"),
+                    "animation_type": dm.get("animation_type"),
+                    "title": display_label,
+                },
+                "metadata": {
+                    "display_name": display_label,
+                    "label": dm.get("label"),
+                    "content_type": dm.get("content_type"),
+                    "non_blocking": is_non_blocking,
+                    "execution_status": execution_status,
+                    "show_prompt_to_user": dm.get("show_prompt_to_user", False),
+                    "show_in_timeline": dm.get("show_in_timeline", True),
+                    "show_in_panel": dm.get("show_in_panel", False),
+                    "source_type": dm.get("source_type"),
+                },
+                "timestamp": ep.started_at.isoformat() if ep.started_at else None,
+                "call_type": call_type,
+                "call_name": ep.tool_name,
+                "seq": start_seq,
+            }
+        )
+        seq_cursor += 1
+
+        # Emit nested children rebased after START
+        if ep.call_id and ep.call_id in self._children_by_parent:
+            for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
+                child_extra = getattr(child, "extra_metadata", None) or {}
+                interaction_event_type = child_extra.get("interaction_event_type")
+                if not isinstance(interaction_event_type, str) or not interaction_event_type:
+                    interaction_event_type = child_extra.get("approval_event_type")
+
+                if child.part_type == "agent" and isinstance(interaction_event_type, str) and interaction_event_type:
+                    interaction_payload = child_extra.get("interaction_payload")
+                    if interaction_payload is None:
+                        interaction_payload = child_extra.get("approval_payload")
+                    events.append(
+                        {
+                            "type": interaction_event_type,
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "content": interaction_payload or {},
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                        }
+                    )
+                    seq_cursor += 1
+                elif child.part_type == "agent" and child.content:
+                    child_metadata: dict[str, Any] = {}
+                    if child_extra.get("content_type"):
+                        child_metadata["content_type"] = child_extra.get("content_type")
+                    if "show_in_timeline" in child_extra:
+                        child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
+                    events.append(
+                        {
+                            "type": "delta",
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "content": child.content,
+                            "metadata": child_metadata or None,
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                        }
+                    )
+                    seq_cursor += 1
+                elif is_execution_request_part_type(child.part_type):
+                    nested_events, seq_cursor = self._build_tool_events(child, start_seq_override=seq_cursor)
+                    events.extend(nested_events)
+                elif child.part_type == "user" and child.content and child_extra.get("injected"):
+                    events.append(
+                        {
+                            "type": "message",
+                            "role": "injected_user",
+                            "content": child.content,
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                            "metadata": {
+                                "source": child_extra.get("source", "parent_agent"),
+                                "source_agent_name": child_extra.get("source_agent_name"),
+                                "injected": True,
+                            },
+                        }
+                    )
+                    seq_cursor += 1
+
+        # Terminal event after ALL nested content
+        end_seq = seq_cursor
+        seq_cursor += 1
+
+        terminal_part = response_part or ep
+        term_args = (ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, end_seq)
+        if terminal_part.status == "completed" and terminal_part.completed_at:
+            events.append(self._end_event(*term_args))
+        elif terminal_part.status == "failed" and terminal_part.error_info:
+            events.append(self._error_event(*term_args))
+        elif terminal_part.status == "cancelled":
+            events.append(self._cancelled_event(*term_args))
+
+        return events, seq_cursor
+
+    # ------------------------------------------------------------------
+    # Phase 4: Build UI messages from turns
+    # ------------------------------------------------------------------
+
+    def _build_ui_messages(self, turns: list[list[ConversationPartData]]) -> list[dict[str, Any]]:
+        """Transform grouped turns into UI-ready message dicts."""
+        ui_messages: list[dict[str, Any]] = []
+
+        for turn_parts in turns:
+            # Separate system_context events
+            sc_events, non_sc_parts = self._extract_system_context(turn_parts)
+            if not non_sc_parts:
+                ui_messages.extend(sc_events)
+                continue
+            ui_messages.extend(sc_events)
+            turn_parts = non_sc_parts
+
+            user_part = turn_parts[0] if turn_parts and turn_parts[0].part_type == "user" else None
+            all_agent_parts = [p for p in turn_parts if p.part_type == "agent"]
+            reasoning_agent_parts = [
+                p
+                for p in all_agent_parts
+                if ((getattr(p, "extra_metadata", None) or {}).get("content_type") == "reasoning")
+            ]
+            agent_parts = [
+                p
+                for p in all_agent_parts
+                if ((getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning")
+            ]
+
+            # Emit user message
+            user_msg = self._build_user_message(user_part)
+            if user_msg is not None:
+                if user_msg.get("_hide_user"):
+                    user_part = None
+                else:
+                    ui_messages.append(user_msg)
+
+            if not all_agent_parts:
+                continue
+
+            # Build assistant message with unifiedEvents
+            asst_msg = self._build_assistant_message(
+                user_part,
+                all_agent_parts,
+                agent_parts,
+                reasoning_agent_parts,
+            )
+            ui_messages.append(asst_msg)
+
+        return ui_messages
+
+    # ------------------------------------------------------------------
+    # Sub-builders
+    # ------------------------------------------------------------------
+
+    def _extract_system_context(
+        self,
+        turn_parts: list[ConversationPartData],
+    ) -> tuple[list[dict[str, Any]], list[ConversationPartData]]:
+        """Split system_context parts from regular parts."""
+        sc_events: list[dict[str, Any]] = []
+        non_sc: list[ConversationPartData] = []
+        for p in turn_parts:
+            if p.part_type == "system_context":
+                sc_extra = getattr(p, "extra_metadata", None) or {}
+                sc_events.append(
+                    {
+                        "type": "event",
+                        "id": p.part_id,
+                        "role": "event",
+                        "content": str(sc_extra.get("trigger_display", "System update")),
+                        "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
+                        "seq": p.seq,
+                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_context"))},
+                    }
+                )
+            else:
+                non_sc.append(p)
+        return sc_events, non_sc
+
+    def _build_user_message(self, user_part: ConversationPartData | None) -> dict[str, Any] | None:
+        """Build a user message dict, or None if the part should be hidden entirely."""
+        if user_part is None:
+            return None
+
+        user_extra = getattr(user_part, "extra_metadata", None) or {}
+        hide_system_seed = (
+            self._system_generated and user_part.part_id == self._first_user_part_id and bool(user_extra.get("hidden"))
+        )
+        if hide_system_seed:
+            return {"_hide_user": True}
+
+        ts_ms = self._to_timestamp_ms(user_part.started_at, user_part.completed_at)
+
+        if bool(user_extra.get("ui_hidden")):
+            trigger_type = str(user_extra.get("trigger_type") or "background_followup")
+            trigger_display = str(user_extra.get("trigger_display") or "System event")
+            return {
+                "type": "event",
+                "id": user_part.part_id,
+                "role": "event",
+                "content": trigger_display,
+                "timestamp": ts_ms,
+                "seq": user_part.seq,
+                "metadata": {"ui_hidden": True, "trigger_type": trigger_type},
+            }
+
+        msg: dict[str, Any] = {
+            "type": "message",
+            "id": user_part.part_id,
+            "role": "user",
+            "content": user_part.content or "",
+            "timestamp": ts_ms,
+            "seq": user_part.seq,
+            "metadata": {},
+        }
+        if user_part.part_id in self._attachments_by_id:
+            msg["attachments"] = self._attachments_by_id[user_part.part_id]
+        return msg
+
+    def _build_assistant_message(
+        self,
+        user_part: ConversationPartData | None,
+        all_agent_parts: list[ConversationPartData],
+        agent_parts: list[ConversationPartData],
+        reasoning_agent_parts: list[ConversationPartData],
+    ) -> dict[str, Any]:
+        """Build an assistant message with nested unifiedEvents."""
+        root_call_id = all_agent_parts[0].call_id
+        metric = self._metrics_by_call_id.get(root_call_id) if root_call_id else None
+        full_content = "\n\n".join(p.content for p in agent_parts if p.content)
+        reasoning_summary = "\n\n".join(p.content for p in reasoning_agent_parts if p.content)
+        last_agent = all_agent_parts[-1]
+        ts_ms = self._to_timestamp_ms(
+            last_agent.started_at,
+            last_agent.completed_at,
+            getattr(metric, "timestamp", None),
+        )
+
+        has_background_agent = any(self._is_background_agent_part(ap) for ap in all_agent_parts)
+        is_cancelled_root = any((ap.status or "") == "cancelled" for ap in all_agent_parts)
+        error_agent_parts = [
+            ap for ap in agent_parts if bool((getattr(ap, "extra_metadata", None) or {}).get("is_error"))
+        ]
+        is_error_root = bool(error_agent_parts)
+
+        # Collect execution parts (skip for background completion turns)
+        exec_parts: list[ConversationPartData] = []
+        if not has_background_agent:
+            exec_parts = self._children_by_parent.get(root_call_id, []) if root_call_id else []
+            exec_parts = [p for p in exec_parts if is_execution_request_part_type(p.part_type)]
+
+        unified_events = self._build_unified_events(
+            root_call_id,
+            all_agent_parts,
+            exec_parts,
+            full_content,
+            is_cancelled_root,
+        )
+
+        # Build metadata
+        asst_metadata = self._resolve_assistant_metadata(
+            metric,
+            root_call_id,
+            has_background_agent,
+            user_part,
+        )
+        if is_error_root:
+            error_extra = getattr(error_agent_parts[-1], "extra_metadata", None) or {}
+            asst_metadata["is_error"] = True
+            if error_extra.get("error_type"):
+                asst_metadata["error_type"] = error_extra.get("error_type")
+            if error_extra.get("error_message"):
+                asst_metadata["error_message"] = error_extra.get("error_message")
+
+        asst_msg: dict[str, Any] = {
+            "type": "message",
+            "id": last_agent.part_id,
+            "role": "assistant",
+            "content": full_content,
+            "timestamp": ts_ms,
+            "seq": last_agent.seq,
+            "metadata": asst_metadata,
+            "unifiedEvents": unified_events,
+        }
+        if reasoning_summary:
+            asst_msg["reasoningSummary"] = reasoning_summary
+        return asst_msg
+
+    def _build_unified_events(
+        self,
+        root_call_id: str | None,
+        all_agent_parts: list[ConversationPartData],
+        exec_parts: list[ConversationPartData],
+        full_content: str,
+        is_cancelled_root: bool,
+    ) -> list[dict[str, Any]]:
+        """Build the unifiedEvents array for an assistant message."""
+        unified_events: list[dict[str, Any]] = []
+        has_execution = bool(exec_parts)
+
+        # Agent START event
+        if root_call_id and (has_execution or len(all_agent_parts) > 1):
+            first_part = all_agent_parts[0]
+            all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
+            all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
+            min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
+            agent_start_seq = min_seq - 1 if min_seq > 0 else 0
+            unified_events.append(
+                {
+                    "type": "start",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                    "content": {},
+                    "metadata": {"display_name": "Assistant"},
+                    "timestamp": first_part.started_at.isoformat() if first_part.started_at else None,
+                    "call_type": "agent",
+                    "call_name": "Assistant",
+                    "seq": agent_start_seq,
+                }
+            )
+
+        # Agent text + reasoning as delta events
+        for ap in all_agent_parts:
+            if not ap.content:
+                continue
+            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            is_reasoning = ap_extra.get("content_type") == "reasoning"
+            event: dict[str, Any] = {
+                "type": "delta",
+                "call_id": root_call_id,
+                "parent_call_id": None,
+                "root_call_id": root_call_id,
+                "content": ap.content,
+                "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                "call_type": "agent",
+                "call_name": "Assistant",
+                "seq": ap.seq,
+            }
+            if is_reasoning:
+                event["metadata"] = {
+                    "content_type": "reasoning",
+                    "show_in_timeline": bool(ap_extra.get("show_in_timeline", False)),
+                }
+            unified_events.append(event)
+
+        # Tool/sub-agent execution events
+        for ep in exec_parts:
+            tool_events, _ = self._build_tool_events(ep)
+            unified_events.extend(tool_events)
+
+        # Agent terminal event
+        should_emit_terminal = bool(root_call_id and (has_execution or len(all_agent_parts) > 1 or is_cancelled_root))
+        if should_emit_terminal:
+            max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
+            agent_end_seq = max_seq + 1
+            last_agent = all_agent_parts[-1]
+            if is_cancelled_root:
+                terminal_metadata = {"display_name": "Cancelled", "icon": "x_circle", "execution_status": "cancelled"}
+                terminal_content: dict[str, Any] = {"result": full_content, "cancelled": True}
+            else:
+                terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
+                terminal_content = {"result": full_content}
+            unified_events.append(
+                {
+                    "type": "end",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                    "content": terminal_content,
+                    "metadata": terminal_metadata,
+                    "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
+                    "call_type": "agent",
+                    "call_name": "Assistant",
+                    "seq": agent_end_seq,
+                }
+            )
+
+        # Sort by seq for deterministic ordering
+        unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
+        return unified_events
+
+    def _resolve_assistant_metadata(
+        self,
+        metric: Any | None,
+        root_call_id: str | None,
+        has_background_agent: bool,
+        user_part: ConversationPartData | None,
+    ) -> dict[str, Any]:
+        """Build assistant metadata, handling missing metrics gracefully."""
+        if has_background_agent:
+            if metric is not None:
+                try:
+                    return build_assistant_metadata(metric, root_call_id)
+                except ValueError:
+                    return {}
+            return {}
+
+        try:
+            return build_assistant_metadata(metric, root_call_id)
+        except ValueError as e:
+            user_extra = getattr(user_part, "extra_metadata", None) or {}
+            if bool(user_extra.get("ui_hidden")):
+                logger.debug("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+            else:
+                logger.warning("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+            return {}
+
+    # ------------------------------------------------------------------
+    # Terminal event helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _end_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+        return {
+            "type": "end",
+            "call_id": ep.call_id,
+            "parent_call_id": ep.parent_call_id,
+            "root_call_id": ep.root_call_id or ep.call_id,
+            "content": terminal_part.output_data,
+            "display_config": {
+                "icon": dm.get("icon"),
+                "icon_color": dm.get("icon_color"),
+                "title": display_label,
+                "duration_ms": terminal_part.duration_ms,
+            },
+            "metadata": {
+                "display_name": display_label,
+                "label": dm.get("label"),
+                "content_type": dm.get("content_type"),
+                "non_blocking": is_non_blocking,
+                "execution_status": execution_status,
+            },
+            "timestamp": terminal_part.completed_at.isoformat(),
+            "call_type": call_type,
+            "call_name": ep.tool_name,
+            "seq": seq,
+        }
+
+    @staticmethod
+    def _error_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+        return {
+            "type": "error",
+            "call_id": ep.call_id,
+            "parent_call_id": ep.parent_call_id,
+            "root_call_id": ep.root_call_id or ep.call_id,
+            "content": terminal_part.error_info,
+            "display_config": {
+                "icon": "exclamation-circle",
+                "title": ep.tool_name,
+                "duration_ms": terminal_part.duration_ms,
+            },
+            "metadata": {
+                "display_name": display_label,
+                "label": dm.get("label"),
+                "non_blocking": is_non_blocking,
+                "execution_status": execution_status,
+            },
+            "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
+            if (terminal_part.completed_at or terminal_part.started_at)
+            else None,
+            "call_type": call_type,
+            "call_name": ep.tool_name,
+            "seq": seq,
+        }
+
+    @staticmethod
+    def _cancelled_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+        return {
+            "type": "end",
+            "call_id": ep.call_id,
+            "parent_call_id": ep.parent_call_id,
+            "root_call_id": ep.root_call_id or ep.call_id,
+            "content": terminal_part.output_data or {"cancelled": True},
+            "display_config": {
+                "icon": dm.get("icon"),
+                "icon_color": dm.get("icon_color"),
+                "title": display_label,
+                "duration_ms": terminal_part.duration_ms,
+            },
+            "metadata": {
+                "display_name": "Cancelled",
+                "label": dm.get("label"),
+                "non_blocking": is_non_blocking,
+                "execution_status": execution_status,
+            },
+            "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
+            if (terminal_part.completed_at or terminal_part.started_at)
+            else None,
+            "call_type": call_type,
+            "call_name": ep.tool_name,
+            "seq": seq,
+        }
+
+    # ------------------------------------------------------------------
+    # Static utilities
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _to_timestamp_ms(*candidates: Any) -> int:
+        for value in candidates:
+            if value is None:
+                continue
+            if isinstance(value, datetime):
+                dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+                ts = dt.timestamp()
+                if ts > 0:
+                    return int(ts * 1000)
+                continue
+            if isinstance(value, (int, float)):
+                if value <= 0:
+                    continue
+                return int(value if value > 10_000_000_000 else value * 1000)
+            ts_getter = getattr(value, "timestamp", None)
+            if callable(ts_getter):
+                try:
+                    ts = float(ts_getter())
+                except (TypeError, ValueError):
+                    continue
+                if ts > 0:
+                    return int(ts * 1000)
+        return 0
+
+    @staticmethod
+    def _part_sort_key(p: ConversationPartData) -> tuple[int, int, str]:
+        return (
+            int(p.seq) if p.seq is not None else 0,
+            int(p.started_at.timestamp() * 1000) if p.started_at else 0,
+            str(getattr(p, "part_id", "")),
+        )
+
+    @staticmethod
+    def _child_sort_key(cp: ConversationPartData) -> tuple[int, str]:
+        return (
+            int(cp.seq) if isinstance(cp.seq, int) else 0,
+            cp.started_at.isoformat() if cp.started_at else "",
+        )
+
+    @staticmethod
+    def _is_background_agent_part(part: ConversationPartData) -> bool:
+        if part.part_type != "agent":
+            return False
+        extra = getattr(part, "extra_metadata", None) or {}
+        return bool(extra.get("background"))
+
+    @staticmethod
+    def _call_type(part_type: str) -> str:
+        if part_type in {"sub_agent_request", "sub_agent_response"}:
+            return "sub_agent"
+        if part_type in {"tool_request", "tool_response"}:
+            return "tool"
+        return part_type

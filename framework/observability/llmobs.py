@@ -14,27 +14,12 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from framework.observability._noop import NOOP_SPAN
+
 _LLMOBS = None
 _LLMOBS_LOAD_ERROR: Exception | None = None
 
-
-class _NoOpSpan:
-    """Minimal stand-in for a Datadog span."""
-
-    trace_id: int = 0
-    span_id: int = 0
-
-    def set_tag(self, key: str, value: Any) -> None:  # noqa: ARG002
-        pass
-
-    def set_metric(self, key: str, value: float) -> None:  # noqa: ARG002
-        pass
-
-    def finish(self) -> None:
-        pass
-
-
-_NOOP_SPAN = _NoOpSpan()
+_NOOP_SPAN = NOOP_SPAN
 
 
 def _llmobs_enabled() -> bool:
@@ -63,25 +48,14 @@ def _filter_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in kwargs.items() if value is not None}
 
 
-def _looks_like_signature_mismatch(error: TypeError) -> bool:
-    message = str(error).lower()
-    return "unexpected keyword" in message or "positional argument" in message or "required positional" in message
-
-
-def _enter_context_manager(factory: Any, candidate_kwargs: list[dict[str, Any]], default_span: Any = _NOOP_SPAN):
-    """Best-effort entry into a Datadog context manager with fallback signatures."""
-    for kwargs in candidate_kwargs:
-        try:
-            cm = factory(**_filter_kwargs(kwargs))
-            span = cm.__enter__()
-            return cm, span
-        except TypeError as exc:
-            if _looks_like_signature_mismatch(exc):
-                continue
-            break
-        except (ValueError, RuntimeError):
-            continue
-    return contextlib.nullcontext(default_span), default_span
+def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: Any = _NOOP_SPAN):
+    """Enter a Datadog context manager, or return a no-op span on failure."""
+    try:
+        cm = factory(**_filter_kwargs(kwargs))
+        span = cm.__enter__()
+        return cm, span
+    except (TypeError, ValueError, RuntimeError):
+        return contextlib.nullcontext(default_span), default_span
 
 
 @dataclass(slots=True)
@@ -141,24 +115,18 @@ def start_llm_span(
     if not callable(factory):
         return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
 
-    candidate_kwargs = [
-        {
-            "name": name,
-            "ml_app": ml_app,
-            "model_name": model_name,
-            "model_provider": model_provider,
-            "input_data": input_data,
-            "output_data": output_data,
-            "metadata": metadata,
-            "metrics": metrics,
-            "tags": tags,
-        },
-        {"name": name, "ml_app": ml_app, "model_name": model_name, "model_provider": model_provider},
-        {"name": name, "ml_app": ml_app},
-        {"name": name},
-        {},
-    ]
-    cm, span = _enter_context_manager(factory, candidate_kwargs)
+    kwargs = {
+        "name": name,
+        "ml_app": ml_app,
+        "model_name": model_name,
+        "model_provider": model_provider,
+        "input_data": input_data,
+        "output_data": output_data,
+        "metadata": metadata,
+        "metrics": metrics,
+        "tags": tags,
+    }
+    cm, span = _enter_context_manager(factory, kwargs)
     return LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
 
 
@@ -179,13 +147,7 @@ def annotation_context(
         yield None
         return
 
-    candidate_kwargs = [
-        {"prompt": prompt, "tags": tags},
-        {"prompt": prompt},
-        {"tags": tags},
-        {},
-    ]
-    cm, _span = _enter_context_manager(factory, candidate_kwargs)
+    cm, _span = _enter_context_manager(factory, {"prompt": prompt, "tags": tags})
     with cm:
         yield _span
 
@@ -212,13 +174,9 @@ def annotate_llm_span(
                 "metrics": metrics,
                 "tags": tags,
             }
-            try:
+            with contextlib.suppress(TypeError, ValueError, RuntimeError):
                 annotate(**_filter_kwargs(kwargs))
                 return
-            except TypeError:
-                pass
-            except (ValueError, RuntimeError):
-                pass
 
     if span is None:
         return

@@ -268,50 +268,6 @@ def _create_context_document(
     return Document(id=chunk.id, content=chunk.content, metadata=chunk_metadata)
 
 
-async def _fetch_neighbor_fallback(
-    doc: Document,
-    score: float,
-    context_window: int,
-    chunk_fetcher: Any,
-    expanded_results: list[tuple[Document, float]],
-    expanded_docs: set[str],
-) -> tuple[list[tuple[Document, float]], set[str]]:
-    """Fallback to fetch neighbors from database."""
-    try:
-        document_id = doc.metadata.get("document_id")
-        center_index = doc.metadata.get("chunk_index", 0)
-
-        if document_id and chunk_fetcher and hasattr(chunk_fetcher, "fetch_neighbor_chunks"):
-            neighbor_chunks = await chunk_fetcher.fetch_neighbor_chunks(document_id, int(center_index), context_window)
-
-            # Recompute primary within returned neighbors
-            p_idx = next((i for i, c in enumerate(neighbor_chunks) if c.id == doc.id), 0)
-
-            for i, chunk in enumerate(neighbor_chunks):
-                if chunk.id in expanded_docs:
-                    continue
-
-                cscore = score if i == p_idx else get_context_score(score, abs(i - p_idx))
-
-                context_doc = _create_context_document(
-                    chunk=chunk,
-                    primary_doc=doc,
-                    is_primary=(i == p_idx),
-                    distance=abs(i - p_idx),
-                )
-
-                expanded_results.append((context_doc, cscore))
-                expanded_docs.add(chunk.id)
-    except Exception as e:  # noqa: BLE001 — neighbor fetch fallback
-        logger.debug(f"Neighbor fetch fallback failed: {e}")
-        # Include original if not already included
-        if doc.id not in expanded_docs:
-            expanded_results.append((doc, score))
-            expanded_docs.add(doc.id)
-
-    return expanded_results, expanded_docs
-
-
 def enrich_context_source_metadata(
     results: list[tuple[Document, float]],
 ) -> list[tuple[Document, float]]:

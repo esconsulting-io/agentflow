@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 import time
 import warnings
 from types import SimpleNamespace
@@ -24,7 +25,12 @@ from config.settings import (
 )
 from framework.cancellation import OperationCancelled
 from framework.llm.llm_protocol import ResponseMetadata
-from framework.llm.model_registry import get_model_context_window, get_model_spec, map_reasoning_effort_for_model
+from framework.llm.model_registry import (
+    get_model_context_window,
+    get_model_spec,
+    map_reasoning_effort_for_model,
+    normalize_temperature_for_model,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
@@ -126,7 +132,7 @@ def _get_budget_redis() -> Any:
 
         _budget_redis = aioredis.from_url(REDIS_URL, decode_responses=True)
         logger.info("Budget enforcement: Redis-backed (%s)", REDIS_URL.split("@")[-1])
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
         logger.warning("Budget enforcement: Redis unavailable (%s), using in-memory", e)
     return _budget_redis
 
@@ -138,6 +144,11 @@ def _budget_key(tenant_id: str) -> str:
 
 
 async def check_tenant_budget(tenant_id: str | None) -> None:
+    # NOTE: There is a known check-then-act race condition between check_tenant_budget
+    # and record_tenant_spend. With high concurrency, multiple requests may pass the
+    # budget check before any records spend, allowing overspend up to
+    # concurrent_requests * max_request_cost. An atomic Lua script could fix this
+    # for Redis-backed budgets but is not yet implemented.
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
@@ -145,7 +156,7 @@ async def check_tenant_budget(tenant_id: str | None) -> None:
     if r is not None:
         try:
             current = float(await r.get(key) or 0.0)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
             logger.warning("Redis budget read failed, using in-memory fallback: %s", e)
             current = _tenant_spend.get(key, 0.0)
     else:
@@ -168,7 +179,7 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
             pipe.expire(key, _BUDGET_KEY_TTL)
             await pipe.execute()
             return
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
             logger.warning("Redis budget write failed, using in-memory fallback: %s", e)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
@@ -699,8 +710,6 @@ class LiteLLMService:
             f"{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
-        import sys as _sys
-
         from framework.observability.metrics import MetricsClient as _ObsMetricsClient
         from framework.observability.tracing import start_span as _obs_start_span
 
@@ -790,9 +799,9 @@ class LiteLLMService:
                 )
             except Exception as e:
                 with contextlib.suppress(Exception):
-                    _llm_span_cm.__exit__(*_sys.exc_info())
+                    _llm_span_cm.__exit__(*sys.exc_info())
                 if _cc_llmobs_span_handle is not None:
-                    _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=_sys.exc_info())
+                    _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
                 logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                 raise
         else:
@@ -943,7 +952,7 @@ class LiteLLMService:
 
                 except Exception as e:
                     if _cc_llmobs_span_handle is not None:
-                        _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=_sys.exc_info())
+                        _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
                     logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                     raise
 
@@ -1425,6 +1434,9 @@ class LiteLLMService:
             "timeout": self.request_timeout,
         }
 
+        if temperature is not None:
+            temperature = normalize_temperature_for_model(target_model, temperature)
+
         spec = get_model_spec(target_model)
         has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
         if has_variable_temperature:
@@ -1571,13 +1583,11 @@ class LiteLLMService:
                 tenant_id=tenant_id,
             )
         except Exception as e:
-            import sys as _sys
-
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):
-                    _resp_span_cm.__exit__(*_sys.exc_info())
+                    _resp_span_cm.__exit__(*sys.exc_info())
             if llmobs_span_handle is not None:
-                _finish_llmobs_span(llmobs_span_handle, exc_info=_sys.exc_info())
+                _finish_llmobs_span(llmobs_span_handle, exc_info=sys.exc_info())
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 logger.warning(
                     "Responses API previous_response_id '%s' was not found for '%s'",

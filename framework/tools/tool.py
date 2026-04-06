@@ -437,8 +437,7 @@ class Tool(Executable):
             properties["blocking"] = {
                 "type": "boolean",
                 "description": (
-                    "Whether to wait for this tool result in the current turn. "
-                    "Set false to run in background."
+                    "Whether to wait for this tool result in the current turn. Set false to run in background."
                 ),
                 "default": True,
             }

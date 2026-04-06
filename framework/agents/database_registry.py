@@ -286,6 +286,7 @@ class DatabaseBackedRegistry:
 
         if agent_id:
             tenant_cache.pop(agent_id, None)
+            await self.refresh_name_cache()
             logger.debug(f"Invalidated cache for agent {agent_id} (tenant: {tenant_key})")
         else:
             self._cache.pop(tenant_key, None)

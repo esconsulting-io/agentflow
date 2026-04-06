@@ -279,8 +279,7 @@ async def search_multiple_kbs(
             "per_kb_limit": effective_per_kb_limit,
             "similarity_threshold": similarity_threshold,
             "explanation": (
-                f"Results from {len(kb_names_searched)} knowledge base(s) "
-                f"using {search_type} search with RRF fusion"
+                f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search with RRF fusion"
             ),
             "advanced_features": {
                 "query_rewrite": enable_query_rewrite,

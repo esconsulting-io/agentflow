@@ -9,7 +9,6 @@ import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -50,7 +49,7 @@ from framework.memory.sleep_time import schedule_memory_reflection
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
@@ -363,19 +362,6 @@ async def _persist_user_message(
             exc_info=True,
         )
         raise
-
-
-def _format_message_timestamp(client_timezone: str | None) -> str:
-    """Human-readable timestamp prefix for LLM temporal awareness."""
-    now_utc = datetime.now(timezone.utc)
-    if client_timezone:
-        try:
-            now_local = now_utc.astimezone(ZoneInfo(client_timezone))
-            ts = now_local.strftime("[%a %Y-%m-%d %H:%M")
-            return f"{ts} {client_timezone}]"
-        except (KeyError, ValueError, OverflowError):
-            pass
-    return now_utc.strftime("[%a %Y-%m-%d %H:%M UTC]")
 
 
 async def _reserve_seq_and_persist_user_message(
@@ -732,9 +718,13 @@ async def chat_with_agent(
             return is_new, [], None
 
         async def _resolve_context_refs():
-            if not request.context_refs:
+            try:
+                if not request.context_refs:
+                    return []
+                return await resolve_entities(request.context_refs)
+            except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
+                logger.warning("Context reference resolution failed (non-fatal): %s", e)
                 return []
-            return await resolve_entities(request.context_refs)
 
         async def _search_kb():
             if not request.knowledge_base_ids:
@@ -801,7 +791,7 @@ async def chat_with_agent(
 
         enrichment_data: dict[str, Any] | None = None
         if kb_results or file_contents or all_entities:
-            packed = add_prompt_context(
+            packed = build_llm_input_with_context_tags(
                 message=llm_input,
                 kb_results=kb_results,
                 file_contents=file_contents,
@@ -809,11 +799,6 @@ async def chat_with_agent(
             )
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
-
-        # Prepend timestamp for LLM temporal awareness across turns.
-        # Persisted in turn_input (LLM sees it); raw content (UI) stays clean.
-        msg_timestamp = _format_message_timestamp(getattr(request, "client_timezone", None))
-        llm_input = f"{msg_timestamp} {llm_input}"
 
         updated_vision_parts = None
         if vision_message_parts:

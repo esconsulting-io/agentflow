@@ -188,6 +188,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Cached to avoid repeated prompt-config store reads.
         self._include_datetime: bool | None = None
         self._sub_agents: dict[str, Agent] = {}
+        self._capability_tool_names: set[str] = set()
         self._db_agent_id: str | None = None
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: dict[str, Agent] = {}
@@ -217,17 +218,17 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """
-        Register capability tools (retrieval, planning, reflection) if any capability is enabled.
-        """
-        has_any_capability = any(
-            (
-                self.config.enable_retrieval,
-                self.config.enable_planning,
-                self.config.enable_reflection,
+        """Register only the capability tools whose corresponding config flag is enabled."""
+        enabled = {
+            name
+            for name, flag in (
+                ("retrieval", self.config.enable_retrieval),
+                ("planning", self.config.enable_planning),
+                ("reflection", self.config.enable_reflection),
             )
-        )
-        if not has_any_capability:
+            if flag
+        }
+        if not enabled:
             self._register_agent_specific_tools()
             return
         try:
@@ -237,9 +238,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 import_internal_capability_modules()
                 capability_tools = global_tool_registry.get_capability_tools()
 
-            self._register_tools(list(capability_tools.values()))
+            to_register = [tool for name, tool in capability_tools.items() if name in enabled]
+            self._register_tools(to_register)
+            self._capability_tool_names = {t.name for t in to_register}
         except (ValueError, TypeError, RuntimeError) as e:
-            # Surface unexpected registry/tool issues without preventing agent startup.
             logger.warning(f"Failed to register capability tools for '{self.name}': {e}", exc_info=True)
         self._register_agent_specific_tools()
 
@@ -353,6 +355,11 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self._sub_agents[agent.name] = agent
 
         if getattr(agent, "role", None) == ExecutionType.SUB_AGENT:
+            # NOTE: sub_agent_tool_wrapper is never invoked at runtime because
+            # tool_executor.py intercepts sub-agent calls via `tool_name in self.sub_agents`
+            # before reaching the tool_manager. However, the Tool registration below is
+            # required for schema generation — tool_manager.get_openai_tools() uses it to
+            # produce the function-calling schema the LLM needs to know about sub-agents.
 
             async def sub_agent_tool_wrapper(
                 message: str = "",
@@ -470,7 +477,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 return sub_agent
             return None
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — fallback on agent load failure
             logger.error(f"Failed to load sub-agent {agent_id}: {e}", exc_info=True)
             return None
 
@@ -539,6 +546,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             initial_seq=context.seq_counter,
             request_context=request_context,
             cancellation_token=context.cancellation_token,
+            depth=context.depth + 1,
         ):
             yield event
 
@@ -1243,7 +1251,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         _seen_injection_ids: set[str] = set()
 
+        force_final_turn = False
+        empty_response_retries = 0
+
         while not completed and turn < max_turns:
+            if context.cancellation_token and context.cancellation_token.is_set():
+                raise OperationCancelled(context.call_id)
             turn += 1
 
             if context.parent_call_id and context.conversation_id:
@@ -1259,8 +1272,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             context.conversation_history_seq_map.append(part.seq)
                         _seen_injection_ids.add(part.part_id)
                         context.seq_counter = max(context.seq_counter, part.seq + 1)
-                except Exception as exc:
-                    logger.warning("Injection check failed (conversation=%s, call=%s): %s", context.conversation_id, context.call_id, exc)
+                except Exception as exc:  # noqa: BLE001 — must not crash the loop
+                    logger.warning(
+                        "Injection check failed (conversation=%s, call=%s): %s",
+                        context.conversation_id,
+                        context.call_id,
+                        exc,
+                    )
 
             turn_result: ChatTurnResult | None = None
             with _agent_start_span(
@@ -1268,9 +1286,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 resource=self.name,
                 tags={"turn": turn, "agent.name": self.name},
             ):
+                turn_kwargs = {**chat_kwargs, "tools": []} if force_final_turn else chat_kwargs
                 async for event, result in self._process_chat_turn(
                     context,
-                    **chat_kwargs,
+                    **turn_kwargs,
                 ):
                     if event is not None:
                         yield event
@@ -1322,8 +1341,21 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 ):
                     yield tool_event
 
+                # Check context window usage after tool execution
+                usage_pct = context.get_llm_metrics().get("context_usage_percentage")
+                if usage_pct and usage_pct > 85:
+                    logger.warning(
+                        "Context window usage at %.1f%%, forcing final turn without tools",
+                        usage_pct,
+                    )
+                    force_final_turn = True
+
                 continue
             elif turn_result.content:
+                # TODO: When reflection is enabled, text deltas are streamed to the client before
+                # the reflection check. If reflection rejects the response, the user has already
+                # seen the "bad" text. Consider buffering deltas when reflection is active.
+
                 # If reflection is enabled, don't persist/commit the assistant response until
                 # reflection approves it.
                 reflection_result = None
@@ -1405,6 +1437,15 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 break
 
             else:
+                if empty_response_retries < 2:
+                    empty_response_retries += 1
+                    logger.warning(
+                        "LLM returned empty response on turn %d, retrying (attempt %d)",
+                        turn,
+                        empty_response_retries,
+                    )
+                    continue
+
                 error_msg = (
                     f"LLM returned neither content nor tool calls on turn {turn}. "
                     f"This indicates an LLM service or configuration issue. "
@@ -1440,7 +1481,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                                 custom_metrics=context.get_custom_metrics(),
                             ),
                         )
-                    except Exception as metrics_err:
+                    except Exception as metrics_err:  # noqa: BLE001 — metrics are best-effort
                         logger.error(
                             "log_execution_metrics failed for failed agent call: %s",
                             metrics_err,

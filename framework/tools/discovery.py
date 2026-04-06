@@ -45,7 +45,7 @@ def import_tool_modules(package: str = "tools") -> ToolDiscoveryResult:
         try:
             importlib.import_module(full_name)
             result.loaded_modules.append(full_name)
-        except (ImportError) as e:
+        except ImportError as e:
             result.failed_modules[full_name] = str(e)
             continue
 
@@ -54,7 +54,7 @@ def import_tool_modules(package: str = "tools") -> ToolDiscoveryResult:
 
         try:
             sub_package = importlib.import_module(full_name)
-        except (ImportError) as e:
+        except ImportError as e:
             result.failed_modules[full_name] = str(e)
             continue
 
@@ -66,7 +66,7 @@ def import_tool_modules(package: str = "tools") -> ToolDiscoveryResult:
             try:
                 importlib.import_module(sub_full_name)
                 result.loaded_modules.append(sub_full_name)
-            except (ImportError) as e:
+            except ImportError as e:
                 result.failed_modules[sub_full_name] = str(e)
 
     return result
@@ -91,6 +91,6 @@ def import_internal_capability_modules() -> ToolDiscoveryResult:
         try:
             importlib.import_module(module)
             result.loaded_modules.append(module)
-        except (ImportError) as e:
+        except ImportError as e:
             result.failed_modules[module] = str(e)
     return result

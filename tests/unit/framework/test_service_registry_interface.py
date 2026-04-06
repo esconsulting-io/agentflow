@@ -60,7 +60,7 @@ class TestServiceRegistryInterface:
         error_msg = str(exc_info.value)
         assert "Service 'nonexistent_service' not found" in error_msg
         assert "Available services: []" in error_msg
-        assert "Did you forget to call initialize_app()?" in error_msg
+        assert "Did you forget to call get_application()?" in error_msg
 
     def test_get_nonexistent_service_with_type(self, isolated_service_registry):  # noqa: ARG002
         """Test error handling for nonexistent service with type parameter."""

@@ -55,9 +55,9 @@ def setup_services():
 
     # Clear KBs
     try:
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import kb_registry
 
-        KnowledgeBase.clear()
+        kb_registry.clear()
     except ImportError:
         pass
 
@@ -104,7 +104,7 @@ class TestKBDocumentFilterEndpoint:
         """Test filtering documents by category via HTTP endpoint."""
         import uuid
 
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import KnowledgeBase, kb_registry
 
         temp_dir = tempfile.mkdtemp()
 
@@ -137,7 +137,7 @@ class TestKBDocumentFilterEndpoint:
             # Register KB so endpoint can find it
             import asyncio
 
-            asyncio.run(KnowledgeBase.register(kb, auto_initialize=True))
+            asyncio.run(kb_registry.register(kb, auto_initialize=True))
 
             # Test the endpoint
             print(f"\n🌐 Testing HTTP POST /api/knowledge-bases/{kb.id}/documents/filter")
@@ -213,7 +213,7 @@ class TestKBDocumentFilterEndpoint:
 
         finally:
             with contextlib.suppress(BaseException):
-                KnowledgeBase.clear()
+                kb_registry.clear()
             with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
 

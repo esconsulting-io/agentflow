@@ -162,20 +162,17 @@ class AgentFactory:
         # Initialize the agent to register capability tools and decorator-based tools
         agent._ensure_initialized()
 
-        # Re-scope tools using tenant-aware filtering.
-        # _ensure_initialized used global-only decorator filtering; tenant-scoped
-        # filtering ensures DB assignments (agent_tools table) are respected and
-        # user-created tools from the tenant's DB are included.
+        # Apply tenant-scoped tool configuration:
+        # 1. Remove code-registered tools the tenant has deactivated (is_active=false)
+        #    but never remove capability tools — those are config-driven.
+        # 2. Add tenant-specific tools (DB assignments, user-created tools).
         scoped_tools = await global_tool_registry.get_tools_for_agent_scoped(agent.name)
-        scoped_tool_ids = {t.id for t in scoped_tools}
+        scoped_names = {t.name for t in scoped_tools}
 
-        # Remove tools that aren't in the scoped set for this tenant
         for name in list(agent.tool_manager.tools.keys()):
-            tool = agent.tool_manager.tools[name]
-            if tool.id not in scoped_tool_ids:
+            if name not in scoped_names and name not in agent._capability_tool_names:
                 agent.tool_manager.remove_tool(name)
 
-        # Add scoped tools not yet registered (e.g., user-created tools)
         agent._register_tools(scoped_tools)
 
         # Load knowledge bases from database (agent_kbs junction table)

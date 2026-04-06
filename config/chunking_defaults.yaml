@@ -7,7 +7,7 @@ document_types:
     chunk_size: 1400
     overlap: 0.125  # 12.5% overlap (simplified)
     preserve_paragraph_boundaries: true
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     length_function: "token"
     preserve_headers: true
     add_document_context: true
@@ -17,7 +17,7 @@ document_types:
     chunk_size: 1400
     overlap: 0.125  # 12.5% overlap
     preserve_headers: true
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     length_function: "token"
     preserve_paragraph_boundaries: true
     add_document_context: true
@@ -29,7 +29,7 @@ document_types:
     preserve_headers: true
     preserve_code_blocks: true
     length_function: "token"
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     add_document_context: true
     
   code:
@@ -37,7 +37,7 @@ document_types:
     chunk_size: 1500
     overlap: 0.10  # 10% overlap
     preserve_code_blocks: true
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     length_function: "token"
     preserve_headers: true
     add_document_context: true
@@ -48,7 +48,7 @@ document_types:
     overlap: 0.125  # 12.5% overlap
     preserve_headers: true
     length_function: "token"
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     preserve_paragraph_boundaries: true
     add_document_context: true
     
@@ -58,7 +58,7 @@ document_types:
     overlap: 0.15  # 15% overlap
     preserve_sentence_boundaries: true
     length_function: "token"
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     preserve_paragraph_boundaries: true
     add_document_context: true
     
@@ -67,7 +67,7 @@ document_types:
     chunk_size: 800
     overlap: 0.10  # 10% overlap
     length_function: "character"
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     add_document_context: true
   
   csv:
@@ -75,7 +75,7 @@ document_types:
     chunk_size: 800
     overlap: 0.10  # 10% overlap
     length_function: "character"
-    min_tokens_per_chunk: 1
+    min_tokens_per_chunk: 30
     add_document_context: true
 
 # Global defaults (applied if not specified in document type config)

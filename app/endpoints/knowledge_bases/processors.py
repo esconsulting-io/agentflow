@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.endpoints.knowledge_bases import logger
+from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
@@ -450,7 +451,7 @@ async def register_kb_in_registry(kb: KnowledgeBase) -> None:
         kb: KnowledgeBase instance
     """
     try:
-        await KnowledgeBase.register(kb, auto_initialize=False)
+        await kb_registry.register(kb, auto_initialize=False)
         logger.info(f"Registered KB '{kb.name}' (ID: {kb.id}) in registry")
     except (RuntimeError, OSError) as e:
         logger.warning(f"Failed to register KB in registry: {e}")

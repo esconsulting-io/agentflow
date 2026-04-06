@@ -31,7 +31,7 @@ def _verify_vapi_secret(request: Request) -> bool:
     """Verify the x-vapi-secret header matches the configured webhook secret."""
     secret = os.getenv("VAPI_WEBHOOK_SECRET")
     if not secret:
-        return True
+        return False
     return hmac.compare_digest(
         request.headers.get("x-vapi-secret", ""),
         secret,

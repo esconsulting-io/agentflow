@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import threading
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
 
 import boto3
 import jwt
@@ -22,9 +21,6 @@ import requests
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-
-if TYPE_CHECKING:
-    from framework.database.tenant_database import TenantDatabase
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
@@ -447,7 +443,12 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
 
     # Extract tenant from syncly custom claims (matches Syncly API)
     syncly_data = user_info.get("syncly", {})
-    tenant_name = syncly_data.get("tenant") or "default"
+    tenant_name = syncly_data.get("tenant")
+    if not tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is not associated with a tenant. Contact your administrator.",
+        )
     auth0_tenant_id = syncly_data.get("tenant_id")
 
     user = Auth0User(
@@ -474,7 +475,8 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     FastAPI dependency to get current user, or None if not authenticated.
 
     This is useful for endpoints that work both with and without authentication.
-    In dev mode (DEV_AUTH_BYPASS=true), always returns the mock dev user.
+    In dev mode (DEV_AUTH_BYPASS=true), returns the mock dev user when no
+    credentials are provided; real credentials are preferred when present.
 
     Args:
         credentials: HTTP Bearer token credentials
@@ -482,8 +484,8 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     Returns:
         Auth0User if authenticated, None otherwise
     """
-    # Check for dev mode bypass
-    if settings.DEV_AUTH_BYPASS:
+    # Dev mode bypass only when no real credentials are provided
+    if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user()
         try:
             from framework.database.connection import set_current_tenant
@@ -499,88 +501,4 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     try:
         return await get_current_user(credentials)
     except HTTPException:
-        return None
-
-
-# =============================================================================
-# Tenant Database Dependencies
-# =============================================================================
-
-
-async def get_tenant_database(current_user: Auth0User = Depends(get_current_user)) -> TenantDatabase:
-    """
-    FastAPI dependency to get tenant-scoped database connection.
-
-    1. User is authenticated and tenant extracted from JWT
-    2. Database connection is created for that specific tenant
-    3. All queries are automatically scoped to tenant's database
-
-    Usage in endpoints:
-        @router.get("/items")
-        async def list_items(
-            db: TenantDatabase = Depends(get_tenant_database),
-            current_user: Auth0User = Depends(get_current_user),
-        ):
-            async with db.session() as session:
-                # All queries scoped to current_user's tenant database
-                ...
-
-    Args:
-        current_user: Authenticated user from get_current_user dependency
-
-    Returns:
-        TenantDatabase instance connected to user's tenant database
-
-    Raises:
-        HTTPException: If tenant database is not available
-    """
-    from framework.database.tenant_database import TenantDatabase
-
-    # Use tenant_name as database name (same as Syncly)
-    tenant_name = current_user.tenant_name
-
-    try:
-        db = TenantDatabase(tenant_name)
-
-        # Optionally verify connection on first use
-        # (this adds latency but catches config errors early)
-        # if not await db.health_check():
-        #     raise HTTPException(
-        #         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        #         detail=f"Database not available for tenant"
-        #     )
-
-        return db
-
-    except Exception as e:
-        logger.error(f"Failed to create database for tenant '{tenant_name}': {e}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database service unavailable"
-        ) from e
-
-
-async def get_optional_tenant_database(
-    current_user: Auth0User | None = Depends(get_optional_user),
-) -> TenantDatabase | None:
-    """
-    FastAPI dependency to get tenant database if user is authenticated.
-
-    Returns None if user is not authenticated (for endpoints that work
-    both with and without authentication).
-
-    Args:
-        current_user: Optional authenticated user
-
-    Returns:
-        TenantDatabase if authenticated, None otherwise
-    """
-    if current_user is None:
-        return None
-
-    from framework.database.tenant_database import TenantDatabase
-
-    try:
-        return TenantDatabase(current_user.tenant_name)
-    except (ConnectionError, TimeoutError, ValueError) as e:
-        logger.warning(f"Failed to create optional database: {e}")
         return None

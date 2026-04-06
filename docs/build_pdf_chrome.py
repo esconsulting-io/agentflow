@@ -11,7 +11,6 @@ Prerequisites:
 """
 
 import asyncio
-import sys
 from pathlib import Path
 
 DOCS_DIR = Path(__file__).parent
@@ -85,27 +84,29 @@ async def print_pages_to_pdfs():
     for i, path in enumerate(PAGES):
         url = f"{BASE_URL}{path}"
         label = path.strip("/") or "introduction"
-        print(f"  [{i+1}/{len(PAGES)}] {label}...")
+        print(f"  [{i + 1}/{len(PAGES)}] {label}...")
 
         await page.goto(url, {"waitUntil": "networkidle0", "timeout": 15000})
         await page.addStyleTag({"content": hide_nav_css})
         await asyncio.sleep(0.3)
 
         pdf_path = tmp_dir / f"{i:02d}_{label.replace('/', '_')}.pdf"
-        await page.pdf({
-            "path": str(pdf_path),
-            "format": "A4",
-            "printBackground": True,
-            "margin": {"top": "2cm", "bottom": "2.5cm", "left": "1.5cm", "right": "1.5cm"},
-            "displayHeaderFooter": True,
-            "headerTemplate": "<div></div>",
-            "footerTemplate": """
+        await page.pdf(
+            {
+                "path": str(pdf_path),
+                "format": "A4",
+                "printBackground": True,
+                "margin": {"top": "2cm", "bottom": "2.5cm", "left": "1.5cm", "right": "1.5cm"},
+                "displayHeaderFooter": True,
+                "headerTemplate": "<div></div>",
+                "footerTemplate": """
                 <div style="font-size:8pt; color:#999; width:100%; text-align:center; padding:0 1.5cm;">
                     <span>AgentFlow Documentation — ES Consulting, LLC</span>
                     <span style="float:right;">Page <span class="pageNumber"></span></span>
                 </div>
             """,
-        })
+            }
+        )
         pdf_paths.append(pdf_path)
 
     await browser.close()
@@ -128,33 +129,42 @@ def merge_pdfs(pdf_paths):
     shape.commit()
 
     green = (0.243, 0.812, 0.557)
-    white = (1, 1, 1)
     gray = (0.7, 0.7, 0.7)
 
     cover_page.insert_text(
-        fitz.Point(595/2 - 120, 280),
+        fitz.Point(595 / 2 - 120, 280),
         "AgentFlow",
-        fontsize=42, fontname="helv", color=green,
+        fontsize=42,
+        fontname="helv",
+        color=green,
     )
     cover_page.insert_text(
-        fitz.Point(595/2 - 195, 330),
+        fitz.Point(595 / 2 - 195, 330),
         "Enterprise Multi-Agent Orchestration Platform",
-        fontsize=14, fontname="helv", color=gray,
+        fontsize=14,
+        fontname="helv",
+        color=gray,
     )
     cover_page.insert_text(
-        fitz.Point(595/2 - 135, 365),
+        fitz.Point(595 / 2 - 135, 365),
         "API Reference & Developer Documentation",
-        fontsize=11, fontname="helv", color=gray,
+        fontsize=11,
+        fontname="helv",
+        color=gray,
     )
     cover_page.insert_text(
-        fitz.Point(595/2 - 70, 480),
+        fitz.Point(595 / 2 - 70, 480),
         "ES Consulting, LLC",
-        fontsize=14, fontname="helv", color=green,
+        fontsize=14,
+        fontname="helv",
+        color=green,
     )
     cover_page.insert_text(
-        fitz.Point(595/2 - 48, 505),
+        fitz.Point(595 / 2 - 48, 505),
         "esconsulting.io",
-        fontsize=10, fontname="helv", color=gray,
+        fontsize=10,
+        fontname="helv",
+        color=gray,
     )
 
     cover.close()
@@ -169,6 +179,7 @@ def merge_pdfs(pdf_paths):
     merged.close()
 
     import shutil
+
     shutil.rmtree(DOCS_DIR / "_pdf_tmp", ignore_errors=True)
 
     size_mb = OUTPUT_PATH.stat().st_size / (1024 * 1024)

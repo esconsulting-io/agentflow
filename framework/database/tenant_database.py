@@ -68,11 +68,9 @@ class TenantDatabase:
             logger.warning("No tenant provided, falling back to 'seed'")
             tenant = "seed"
 
-        tenant = tenant.strip()
-        if not tenant:
-            raise ValueError("Tenant name cannot be empty")
+        from framework.database.connection import validate_tenant_name
 
-        self.tenant = tenant
+        self.tenant = validate_tenant_name(tenant)
         self._ensure_engine_exists()
 
     def _get_connection_params(self) -> dict[str, Any]:

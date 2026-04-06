@@ -205,6 +205,10 @@ class _HistoryRebuilder:
                 i += 1
 
             elif part.part_type == "system_context":
+                # system_context parts are replayed as user-role messages because:
+                # 1. Some LLM APIs don't support multiple system messages
+                # 2. User-role context is more reliably attended to for injected content
+                # 3. The content is not LLM instructions but factual context (e.g., compaction markers)
                 self._append(
                     {"role": MessageRole.USER, "content": part.content or ""},
                     part.seq if isinstance(part.seq, int) else None,

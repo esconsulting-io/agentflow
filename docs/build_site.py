@@ -18,38 +18,50 @@ SITE_DIR = DOCS_DIR / "site"
 SITE_DOCS_DIR = SITE_DIR / "docs"
 
 PAGE_ORDER = [
-    ("Getting Started", [
-        ("introduction.mdx", "index.md", "Introduction"),
-        ("quickstart.mdx", "quickstart.md", "Quickstart"),
-        ("architecture.mdx", "architecture.md", "Architecture"),
-    ]),
-    ("Core Concepts", [
-        ("concepts/agents.mdx", "concepts/agents.md", "Agents & Sub-Agents"),
-        ("concepts/tools.mdx", "concepts/tools.md", "Tools & Composability"),
-        ("concepts/knowledge-bases.mdx", "concepts/knowledge-bases.md", "Knowledge Bases"),
-        ("concepts/artifacts.mdx", "concepts/artifacts.md", "Artifacts"),
-        ("concepts/streaming.mdx", "concepts/streaming.md", "Streaming & Events"),
-        ("concepts/approvals.mdx", "concepts/approvals.md", "Approvals"),
-        ("concepts/conversations.mdx", "concepts/conversations.md", "Conversations & Memory"),
-        ("concepts/prompt-system.mdx", "concepts/prompt-system.md", "Prompt System"),
-        ("concepts/context-blocks.mdx", "concepts/context-blocks.md", "Context Blocks"),
-        ("concepts/skills.mdx", "concepts/skills.md", "Skills & Playbooks"),
-        ("concepts/models.mdx", "concepts/models.md", "Models & Providers"),
-        ("concepts/personalization.mdx", "concepts/personalization.md", "Personalization"),
-        ("concepts/batch-processing.mdx", "concepts/batch-processing.md", "Batch Processing"),
-        ("concepts/activity.mdx", "concepts/activity.md", "Activity Timeline"),
-    ]),
-    ("Python SDK", [
-        ("sdk/overview.mdx", "sdk/overview.md", "SDK Overview"),
-        ("sdk/agents.mdx", "sdk/agents.md", "Agents"),
-        ("sdk/tools.mdx", "sdk/tools.md", "Tools"),
-        ("sdk/knowledge-bases.mdx", "sdk/knowledge-bases.md", "Knowledge Bases"),
-        ("sdk/skills.mdx", "sdk/skills.md", "Skills"),
-        ("sdk/conversations.mdx", "sdk/conversations.md", "Conversations"),
-    ]),
-    ("API Reference", [
-        ("api-reference/overview.mdx", "api-reference/overview.md", "API Reference"),
-    ]),
+    (
+        "Getting Started",
+        [
+            ("introduction.mdx", "index.md", "Introduction"),
+            ("quickstart.mdx", "quickstart.md", "Quickstart"),
+            ("architecture.mdx", "architecture.md", "Architecture"),
+        ],
+    ),
+    (
+        "Core Concepts",
+        [
+            ("concepts/agents.mdx", "concepts/agents.md", "Agents & Sub-Agents"),
+            ("concepts/tools.mdx", "concepts/tools.md", "Tools & Composability"),
+            ("concepts/knowledge-bases.mdx", "concepts/knowledge-bases.md", "Knowledge Bases"),
+            ("concepts/artifacts.mdx", "concepts/artifacts.md", "Artifacts"),
+            ("concepts/streaming.mdx", "concepts/streaming.md", "Streaming & Events"),
+            ("concepts/approvals.mdx", "concepts/approvals.md", "Approvals"),
+            ("concepts/conversations.mdx", "concepts/conversations.md", "Conversations & Memory"),
+            ("concepts/prompt-system.mdx", "concepts/prompt-system.md", "Prompt System"),
+            ("concepts/context-blocks.mdx", "concepts/context-blocks.md", "Context Blocks"),
+            ("concepts/skills.mdx", "concepts/skills.md", "Skills & Playbooks"),
+            ("concepts/models.mdx", "concepts/models.md", "Models & Providers"),
+            ("concepts/personalization.mdx", "concepts/personalization.md", "Personalization"),
+            ("concepts/batch-processing.mdx", "concepts/batch-processing.md", "Batch Processing"),
+            ("concepts/activity.mdx", "concepts/activity.md", "Activity Timeline"),
+        ],
+    ),
+    (
+        "Python SDK",
+        [
+            ("sdk/overview.mdx", "sdk/overview.md", "SDK Overview"),
+            ("sdk/agents.mdx", "sdk/agents.md", "Agents"),
+            ("sdk/tools.mdx", "sdk/tools.md", "Tools"),
+            ("sdk/knowledge-bases.mdx", "sdk/knowledge-bases.md", "Knowledge Bases"),
+            ("sdk/skills.mdx", "sdk/skills.md", "Skills"),
+            ("sdk/conversations.mdx", "sdk/conversations.md", "Conversations"),
+        ],
+    ),
+    (
+        "API Reference",
+        [
+            ("api-reference/overview.mdx", "api-reference/overview.md", "API Reference"),
+        ],
+    ),
 ]
 
 
@@ -69,7 +81,6 @@ def strip_mdx_components(text: str) -> str:
         attrs = m.group(1)
         title_match = re.search(r'title="([^"]*)"', attrs)
         href_match = re.search(r'href="([^"]*)"', attrs)
-        icon_match = re.search(r'icon="([^"]*)"', attrs)
         title = title_match.group(1) if title_match else ""
         href = href_match.group(1) if href_match else ""
         content = m.group(2).strip() if m.lastindex >= 2 else ""
@@ -218,8 +229,12 @@ def main():
     (SITE_DOCS_DIR / "api-reference").mkdir()
     (SITE_DOCS_DIR / "assets").mkdir()
 
-    es_icon = Path("/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Logo-Icon-ae3694b3-68cd-482f-96ab-05abb9de2503.png")
-    es_full = Path("/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Full-Logo-76b17985-bb41-451b-9c46-6008c14e8404.png")
+    es_icon = Path(
+        "/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Logo-Icon-ae3694b3-68cd-482f-96ab-05abb9de2503.png"
+    )
+    es_full = Path(
+        "/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Full-Logo-76b17985-bb41-451b-9c46-6008c14e8404.png"
+    )
     if es_icon.exists():
         shutil.copy2(es_icon, SITE_DOCS_DIR / "assets" / "logo.png")
     if es_full.exists():
@@ -235,7 +250,7 @@ def main():
 
     print("Converting MDX files to Markdown...")
     for _, pages in PAGE_ORDER:
-        for src_path, dest_path, title in pages:
+        for src_path, dest_path, _title in pages:
             full_src = DOCS_DIR / src_path
             if not full_src.exists():
                 print(f"  Skipping {src_path} (not found)")

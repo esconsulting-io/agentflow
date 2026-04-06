@@ -3,7 +3,7 @@ from fastapi import Depends, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.shared import MessageResponse
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge import kb_registry
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_utils import cleanup_kb_data
 
@@ -16,11 +16,7 @@ async def delete_knowledge_base(
     kb = await get_kb_from_database(id)
 
     # Remove from in-memory registry (tenant-scoped)
-    tenant_key = KnowledgeBase._tenant_key()
-    tenant_kbs = KnowledgeBase._knowledge_bases.get(tenant_key, {})
-    tenant_kbs.pop(kb.id, None)
-    tenant_names = KnowledgeBase._name_to_id.get(tenant_key, {})
-    tenant_names.pop(kb.name, None)
+    kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
 
     # Delete from database (PostgreSQL + vector chunks)
     try:

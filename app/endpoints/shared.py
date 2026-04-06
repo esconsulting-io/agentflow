@@ -348,7 +348,6 @@ class AgentConfigResponse(BaseModel):
     system_prompt: str
     custom_instructions: str | None
     additional_context: dict[str, Any] | None
-    examples: list[dict[str, Any]] | None
     max_turns: int
     enable_planning: bool
     enable_reflection: bool
@@ -369,7 +368,6 @@ class AgentConfigUpdate(BaseModel):
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
-    examples: list[dict[str, Any]] | None = None
     max_turns: int | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None

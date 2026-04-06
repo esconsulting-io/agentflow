@@ -108,11 +108,6 @@ class Application:
                 "Agents, tools, and KBs will load lazily per-tenant on first request."
             )
 
-        # Step 7: Initialize additional services
-        logger.info("Initializing additional services...")
-        await self._initialize_services()
-        logger.info("Additional services initialized")
-
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
@@ -194,11 +189,6 @@ class Application:
         batch_service = BatchLLMService(self.llm_service)
         ServiceRegistry.register("batch_service", batch_service)
         logger.debug("BatchLLMService registered")
-
-    async def _initialize_services(self) -> None:
-        """Initialize additional services."""
-        # Note: S3 service is now tenant-scoped and created on-demand via get_s3_service(tenant)
-        # It is no longer registered globally in ServiceRegistry
 
     async def _load_application_tools(self) -> None:
         """Load code-based application tools (from decorators). Tenant-agnostic."""
@@ -316,7 +306,7 @@ class Application:
                 for _, cls, config in discovered
                 if issubclass(cls, SubAgentBase)
                 and MAIN_AGENT_NAME
-                in (getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", []))
+                in getattr(cls, "_master_agent_names", [])
             ]
             if child_names:
                 await _sync_agent_relationships(
@@ -368,10 +358,11 @@ class Application:
             await self.registry.invalidate_cache(global_invalidation=True)
             logger.debug("Registry cache cleared")
 
-        # Close database
-        if self.db:
-            await self.db.close()
-            logger.debug("Database connection closed")
+        # Close all tenant database connections
+        from framework.database.connection import close_database
+
+        await close_database()
+        logger.debug("All database connections closed")
 
         self._initialized = False
         logger.info("Shutdown complete")
@@ -406,13 +397,3 @@ async def get_application() -> Application:
     return _app_instance
 
 
-async def initialize_application() -> Application:
-    """
-    Initialize the application.
-
-    This is the main entry point for application initialization.
-
-    Returns:
-        Initialized Application instance
-    """
-    return await get_application()

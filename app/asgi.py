@@ -134,7 +134,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
     environment = os.getenv("ENVIRONMENT", "dev")
-    detail = str(exc) if environment in {"dev", "dev-next", "development", "test", "local"} else "Internal server error"
+    detail = str(exc) if environment in {"dev", "development", "test", "local"} else "Internal server error"
     return JSONResponse(status_code=500, content={"detail": detail})
 
 

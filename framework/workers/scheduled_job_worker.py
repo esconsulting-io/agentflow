@@ -20,8 +20,10 @@ from sqlalchemy import text
 
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import MetricsClient
 
 logger = get_logger()
+_metrics = MetricsClient.get()
 
 JobHandler = Callable[[str, dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]]
 
@@ -102,27 +104,17 @@ async def _advance_next_run(job_id: str, schedule: str, tz: str) -> None:
         await session.commit()
 
 
-async def _update_job_after_run(
-    job_id: str, schedule: str, tz: str, duration_ms: int, error: str | None = None
-) -> None:
-    from zoneinfo import ZoneInfo
-
-    local_tz = ZoneInfo(tz) if tz and tz != "UTC" else timezone.utc
-    now_local = datetime.now(local_tz)
-    cron = croniter(schedule, now_local)
-    next_run = cron.get_next(datetime).astimezone(timezone.utc)
-
+async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None = None) -> None:
     async with get_async_session() as session:
         await session.execute(
             text(
                 "UPDATE scheduled_jobs "
-                "SET last_run_at = now(), next_run_at = :next_run, "
+                "SET last_run_at = now(), "
                 "last_duration_ms = :duration_ms, last_error = :error, updated_at = now() "
                 "WHERE id = :id"
             ),
             {
                 "id": job_id,
-                "next_run": next_run,
                 "duration_ms": duration_ms,
                 "error": error,
             },
@@ -177,4 +169,8 @@ async def poll_tenant(tenant_id: str) -> None:
         status = "completed" if error_msg is None else "failed"
 
         await _complete_execution(exec_id, status, error=error_msg, result_json=result)
-        await _update_job_after_run(job_id, schedule, tz, duration_ms, error=error_msg)
+        await _update_job_after_run(job_id, duration_ms, error=error_msg)
+
+        tags = [f"tenant:{tenant_id}", f"job_type:{job_type}", f"status:{status}"]
+        _metrics.increment("worker.scheduled.jobs_executed", tags=tags)
+        _metrics.histogram("worker.scheduled.job_duration_ms", duration_ms, tags=tags)

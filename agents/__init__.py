@@ -46,9 +46,6 @@ def register_agent_implementations() -> None:
         )
 
 
-register_agent_implementations()
-
-
 __all__ = [
     "MainAgent",
     "GeneralSubAgent",

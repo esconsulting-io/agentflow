@@ -271,18 +271,18 @@ class TestGlobalToolRegistryTenantState:
 
 
 class TestKnowledgeBaseTenantIsolation:
-    """Verify KnowledgeBase class-level registries are tenant-scoped."""
+    """Verify kb_registry tenant-scoped registries work correctly."""
 
     @pytest.fixture(autouse=True)
     def clean_kb_registry(self):
-        """Clear KnowledgeBase class-level registries before/after each test."""
-        from framework.knowledge.knowledge_base import KnowledgeBase
+        """Clear kb_registry storage before/after each test."""
+        from framework.knowledge import kb_registry
 
-        KnowledgeBase._knowledge_bases.clear()
-        KnowledgeBase._name_to_id.clear()
+        kb_registry._knowledge_bases.clear()
+        kb_registry._name_to_id.clear()
         yield
-        KnowledgeBase._knowledge_bases.clear()
-        KnowledgeBase._name_to_id.clear()
+        kb_registry._knowledge_bases.clear()
+        kb_registry._name_to_id.clear()
 
     def _make_mock_kb(self, name: str, kb_id: str) -> Mock:
         """Create a minimal mock KnowledgeBase."""
@@ -295,62 +295,62 @@ class TestKnowledgeBaseTenantIsolation:
     @pytest.mark.asyncio
     async def test_register_scoped_to_tenant(self):
         """KBs registered under tenant A are not visible from tenant B."""
-        from framework.knowledge.knowledge_base import KnowledgeBase
+        from framework.knowledge import kb_registry
 
         kb_a = self._make_mock_kb("docs", "kb-a")
         kb_b = self._make_mock_kb("docs", "kb-b")
 
         with patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase._tenant_key",
+            "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_a",
         ):
-            await KnowledgeBase.register(kb_a, auto_initialize=False)
-            assert KnowledgeBase.get_by_name("docs") is kb_a
-            assert KnowledgeBase.count() == 1
+            await kb_registry.register(kb_a, auto_initialize=False)
+            assert kb_registry.get_by_name("docs") is kb_a
+            assert kb_registry.count() == 1
 
         with patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase._tenant_key",
+            "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_b",
         ):
-            assert KnowledgeBase.get_by_name("docs") is None
-            assert KnowledgeBase.count() == 0
+            assert kb_registry.get_by_name("docs") is None
+            assert kb_registry.count() == 0
 
-            await KnowledgeBase.register(kb_b, auto_initialize=False)
-            assert KnowledgeBase.get_by_name("docs") is kb_b
+            await kb_registry.register(kb_b, auto_initialize=False)
+            assert kb_registry.get_by_name("docs") is kb_b
 
         with patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase._tenant_key",
+            "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_a",
         ):
-            assert KnowledgeBase.get_by_name("docs") is kb_a
+            assert kb_registry.get_by_name("docs") is kb_a
 
     def test_clear_scoped_to_tenant(self):
-        from framework.knowledge.knowledge_base import KnowledgeBase
+        from framework.knowledge import kb_registry
 
-        KnowledgeBase._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
-        KnowledgeBase._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
-        KnowledgeBase._name_to_id["tenant_a"] = {"A": "kb-a"}
-        KnowledgeBase._name_to_id["tenant_b"] = {"B": "kb-b"}
+        kb_registry._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
+        kb_registry._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
+        kb_registry._name_to_id["tenant_a"] = {"A": "kb-a"}
+        kb_registry._name_to_id["tenant_b"] = {"B": "kb-b"}
 
         with patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase._tenant_key",
+            "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_a",
         ):
-            KnowledgeBase.clear()
+            kb_registry.clear()
 
-        assert "tenant_a" not in KnowledgeBase._knowledge_bases
-        assert "tenant_a" not in KnowledgeBase._name_to_id
-        assert "kb-b" in KnowledgeBase._knowledge_bases["tenant_b"]
+        assert "tenant_a" not in kb_registry._knowledge_bases
+        assert "tenant_a" not in kb_registry._name_to_id
+        assert "kb-b" in kb_registry._knowledge_bases["tenant_b"]
 
     def test_clear_global(self):
-        from framework.knowledge.knowledge_base import KnowledgeBase
+        from framework.knowledge import kb_registry
 
-        KnowledgeBase._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
-        KnowledgeBase._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
+        kb_registry._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
+        kb_registry._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
 
-        KnowledgeBase.clear(global_clear=True)
-        assert len(KnowledgeBase._knowledge_bases) == 0
-        assert len(KnowledgeBase._name_to_id) == 0
+        kb_registry.clear(global_clear=True)
+        assert len(kb_registry._knowledge_bases) == 0
+        assert len(kb_registry._name_to_id) == 0
 
 
 # ===========================================================================

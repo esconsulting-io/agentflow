@@ -16,6 +16,7 @@ import httpx
 import pytest
 from dotenv import load_dotenv
 
+from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
 
@@ -183,10 +184,7 @@ class TestKnowledgeBaseSearchIntegration:
         yield kb
 
         # Cleanup
-        if kb.id in KnowledgeBase._knowledge_bases:
-            del KnowledgeBase._knowledge_bases[kb.id]
-        if kb.name in KnowledgeBase._name_to_id:
-            del KnowledgeBase._name_to_id[kb.name]
+        kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
 
     @pytest.fixture(scope="class")
     async def kb_without_reranking(self, sample_files):
@@ -206,10 +204,7 @@ class TestKnowledgeBaseSearchIntegration:
         yield kb
 
         # Cleanup
-        if kb.id in KnowledgeBase._knowledge_bases:
-            del KnowledgeBase._knowledge_bases[kb.id]
-        if kb.name in KnowledgeBase._name_to_id:
-            del KnowledgeBase._name_to_id[kb.name]
+        kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
 
     @pytest.mark.asyncio
     async def test_reranking_initialization(self, kb_with_reranking):

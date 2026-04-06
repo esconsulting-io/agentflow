@@ -1,17 +1,10 @@
 """Core initialization and configuration."""
 
 from config.settings import MAIN_AGENT_NAME, settings
-
-# Modern database-driven architecture
-from core.startup import get_application, initialize_application
-
-# Legacy alias for backwards compatibility
-initialize_app = initialize_application
+from core.startup import get_application
 
 __all__ = [
     "get_application",
-    "initialize_application",
-    "initialize_app",  # Legacy alias
     "settings",
     "MAIN_AGENT_NAME",
 ]

@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 
+from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -28,7 +29,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(_tmp_path)
         source_paths=[],
         vector_db_type="pgvector",
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     docs: list[Document] = [
         Document(id="kw1", content="rarekeyword_xyz only here", metadata={}),
@@ -55,7 +56,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(_tmp_path)
     # Top result should contain the rare keyword
     assert "rarekeyword_xyz" in results[0].content
 
-    KnowledgeBase.clear()
+    kb_registry.clear()
 
 
 @pytest.mark.asyncio
@@ -71,7 +72,7 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(_tmp_path):
         vector_db_type="pgvector",
         multi_vector_fields=["title"],
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     # Two docs with similar bodies but different titles
     d1 = Document(
@@ -115,4 +116,4 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(_tmp_path):
     assert len(results) >= 2
     assert results[0][0].metadata.get("title") == "Alpha Topic"
 
-    KnowledgeBase.clear()
+    kb_registry.clear()

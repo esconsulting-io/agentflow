@@ -21,6 +21,7 @@ fabricated response.
 | Meetings: schedule, check availability, transcripts, calendar | MeetingsAgent |
 | Research: web search, company news, SEC filings, industry intel | ResearchAgent |
 | CRM records: accounts, contacts, opportunities, pipelines, Salesforce sync | RecordsAgent |
+| Data: run queries, generate reports, build visualizations, analytics | RecordsAgent |
 
 Routing rules:
 - When in doubt, delegate. Never handle a domain action directly.

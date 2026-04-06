@@ -46,7 +46,7 @@ class TestRetrievalTimeoutIntegration:
 
         # Mock a scenario where search times out
         with (
-            patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list,
+            patch("framework.knowledge.kb_registry.list_kbs") as mock_list,
             patch("framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout") as mock_execute,
         ):
             # Setup mock KBs
@@ -81,7 +81,7 @@ class TestRetrievalTimeoutIntegration:
 
         # Create a mock KB that will timeout
         with (
-            patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list,
+            patch("framework.knowledge.kb_registry.list_kbs") as mock_list,
             patch("asyncio.wait_for") as mock_wait_for,
         ):
             # Setup mock KB
@@ -121,7 +121,7 @@ class TestRetrievalTimeoutIntegration:
 
         # Mock successful search operation
         with (
-            patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list,
+            patch("framework.knowledge.kb_registry.list_kbs") as mock_list,
             patch("framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout") as mock_execute,
         ):
             # Setup mock KB
@@ -192,7 +192,7 @@ class TestRetrievalTimeoutIntegration:
         from tools.internal.retrieval import retrieval
 
         # Mock scenario with multiple KBs where some timeout
-        with patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list:
+        with patch("framework.knowledge.kb_registry.list_kbs") as mock_list:
             # Create mock KBs
             kb1 = MagicMock()
             kb1.id = "kb1"

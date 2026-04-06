@@ -1,7 +1,7 @@
 import uuid
 
 from framework.prompts.context_aggregation import (
-    add_prompt_context,
+    build_llm_input_with_context_tags,
     build_turn_input_artifact,
     extract_turn_input_content,
 )
@@ -23,7 +23,7 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
             },
         ],
     }
-    packed = add_prompt_context(message="Tell me about widgets", kb_results=kb_results)
+    packed = build_llm_input_with_context_tags(message="Tell me about widgets", kb_results=kb_results)
     assert "<KB" in packed.llm_input
     assert 'name="AcmeKB"' in packed.llm_input
     assert "KB fact about widgets" in packed.llm_input
@@ -47,7 +47,7 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
             "content": {"text": "col1,col2\n1,2"},
         }
     ]
-    packed = add_prompt_context(
+    packed = build_llm_input_with_context_tags(
         message="Cross-reference file and KB",
         kb_results=kb_results,
         file_contents=file_contents,
@@ -66,7 +66,7 @@ def test_pack_files_only_includes_uploaded_documents_block():
             "content": {"text": "hello world"},
         }
     ]
-    packed = add_prompt_context(message="Use my file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(message="Use my file", file_contents=file_contents)
     assert "<DOCUMENT" in packed.llm_input
     assert 'file="notes.txt"' in packed.llm_input
 
@@ -80,7 +80,7 @@ def test_pack_document_middle_truncation_includes_truncated_marker():
             "content": {"text": long_text},
         }
     ]
-    packed = add_prompt_context(message="Use my long file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(message="Use my long file", file_contents=file_contents)
     assert "(truncated " in packed.llm_input
 
 

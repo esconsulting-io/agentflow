@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 
+from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
@@ -34,7 +35,7 @@ async def test_kb_remains_searchable_during_document_changes():
         source_paths=[],
         vector_db_type="pgvector",
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     try:
         # Phase 1: Add initial documents
@@ -86,4 +87,4 @@ async def test_kb_remains_searchable_during_document_changes():
         assert len(results_after_delete) > 0, "Search should still work after document removal"
 
     finally:
-        KnowledgeBase.clear()
+        kb_registry.clear()

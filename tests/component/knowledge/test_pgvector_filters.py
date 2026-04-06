@@ -3,6 +3,7 @@ import uuid
 
 import pytest
 
+from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -35,7 +36,7 @@ async def test_pgvector_json_dsl_and_filters_sql(_tmp_path):
         source_paths=[],  # we'll add docs directly to the vector DB
         vector_db_type="pgvector",
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     # Create and add a few documents directly to the vector DB
     docs: list[Document] = [
@@ -114,4 +115,4 @@ async def test_pgvector_json_dsl_and_filters_sql(_tmp_path):
     assert not any("Q1 2023" in c for c in contents2), "Should NOT find US doc (region filter)"
 
     # Cleanup registry for isolation
-    KnowledgeBase.clear()
+    kb_registry.clear()

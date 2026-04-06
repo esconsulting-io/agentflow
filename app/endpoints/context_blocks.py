@@ -29,10 +29,7 @@ async def list_context_blocks(agent_id: str = Path(..., description="The agent I
     """List registered context blocks for an agent."""
     agent = await get_agent_by_id(agent_id)
     registrations = global_context_registry.get_blocks_for_agent(agent.name)
-    return [
-        {"name": reg.name, "agents": reg.agents}
-        for reg in registrations
-    ]
+    return [{"name": reg.name, "agents": reg.agents} for reg in registrations]
 
 
 @router.post("/{agent_id}/context/blocks/build", summary="Build Context Blocks")

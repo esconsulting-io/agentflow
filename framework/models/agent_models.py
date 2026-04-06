@@ -239,7 +239,7 @@ class AgentConfig(BaseAgentInfo):
             merged.update(base.model_dump(exclude_none=True))
 
         if override is not None:
-            for k, v in override.model_dump(exclude_none=True).items():
+            for k, v in override.model_dump(exclude_unset=True).items():
                 if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
                     merged[k] = {**merged[k], **v}
                 else:
@@ -367,32 +367,6 @@ class AgentInfo(BaseModel):
 
 class SubAgentInfo(BaseModel):
     """Basic information for listing sub-agents."""
-
-    id: str
-    name: str
-    description: str | None = None
-    icon: str | None = None
-    tool_schema: dict[str, Any] = Field(default_factory=dict)
-
-
-class AgentInfoResponse(BaseModel):
-    """Response DTO mirroring AgentInfo."""
-
-    id: str
-    name: str
-    label: str | None = None
-    description: str | None = None
-    icon: str | None = None
-    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
-    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
-    icon_display: str | None = None  # Display value for the icon
-    tool_count: int = 0
-    sub_agent_count: int = 0
-    capabilities: dict[str, bool] = Field(default_factory=dict)
-
-
-class SubAgentInfoResponse(BaseModel):
-    """Response DTO mirroring SubAgentInfo."""
 
     id: str
     name: str

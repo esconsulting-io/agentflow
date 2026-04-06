@@ -20,9 +20,7 @@ __all__ = [
     "KnowledgeConfig",
     "AgentConfig",
     "AgentInfo",
-    "AgentInfoResponse",
     "SubAgentInfo",
-    "SubAgentInfoResponse",
     # Enums
     "MessageRole",
     "ExecutionType",
@@ -82,7 +80,6 @@ def __getattr__(name: str):
     if name in {
         "AgentConfig",
         "AgentInfo",
-        "AgentInfoResponse",
         "KnowledgeConfig",
         "PlanningConfig",
         "QueryRewriterConfig",
@@ -90,7 +87,6 @@ def __getattr__(name: str):
         "RerankerConfig",
         "RetrievalConfig",
         "SubAgentInfo",
-        "SubAgentInfoResponse",
     }:
         from framework.models import agent_models
 

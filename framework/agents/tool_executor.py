@@ -45,7 +45,7 @@ logger = get_logger()
 # Strong references to fire-and-forget tasks to prevent GC before completion.
 _background_tasks: set[asyncio.Task] = set()
 
-MAX_SUB_AGENT_DEPTH = 10
+MAX_SUB_AGENT_DEPTH = 4
 
 
 def remap_history_seq_map(
@@ -583,6 +583,11 @@ class ToolExecutor:
                         )
                         return
                     else:
+                        # Prefer sub-agent-specific overrides from tool_args if the LLM specified them
+                        sa_model_override = tool_args.get("model") or model_override
+                        sa_temperature = tool_args.get("temperature")
+                        sa_temperature_override = sa_temperature if sa_temperature is not None else temperature_override
+
                         runner = sub_agent.run(
                             input=raw_args,
                             call_id=tool_call_id,
@@ -594,8 +599,8 @@ class ToolExecutor:
                             message_id=context.message_id,
                             conversation_history=scoped_history,
                             initial_seq=context.seq_counter,
-                            model_override=model_override,
-                            temperature_override=temperature_override,
+                            model_override=sa_model_override,
+                            temperature_override=sa_temperature_override,
                             max_tokens_override=max_tokens_override,
                             top_p_override=top_p_override,
                             frequency_penalty_override=frequency_penalty_override,
@@ -749,7 +754,7 @@ class ToolExecutor:
                     "cached_summary": cached_summary,
                 }
 
-            except (ValueError, TypeError, RuntimeError) as e:
+            except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
                 safe_call_id = tool_call_id or context.call_id
                 safe_tool_name = tool_name or "<unknown>"
 

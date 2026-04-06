@@ -455,6 +455,7 @@ async def multi_kb_fixture():
     import os
     import tempfile
 
+    from framework.knowledge import kb_registry
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     # Create temporary test content files
@@ -552,9 +553,9 @@ A/B testing and experimentation help validate hypotheses.
     )
 
     # Register and initialize the knowledge bases
-    await KnowledgeBase.register(tech_kb, auto_initialize=True)
-    await KnowledgeBase.register(business_kb, auto_initialize=True)
-    await KnowledgeBase.register(product_kb, auto_initialize=True)
+    await kb_registry.register(tech_kb, auto_initialize=True)
+    await kb_registry.register(business_kb, auto_initialize=True)
+    await kb_registry.register(product_kb, auto_initialize=True)
 
     kbs = {"tech": tech_kb, "business": business_kb, "product": product_kb}
 
@@ -562,7 +563,7 @@ A/B testing and experimentation help validate hypotheses.
 
     # Cleanup - remove from global registry
     with contextlib.suppress(BaseException):
-        KnowledgeBase.clear()  # Clear all registered KBs
+        kb_registry.clear()
 
     # Remove temp files
     try:
@@ -782,6 +783,7 @@ async def kb_search(sample_files):
     # Import here to avoid circular imports
     import uuid as _uuid
 
+    from framework.knowledge import kb_registry
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     kb = KnowledgeBase(
@@ -797,7 +799,7 @@ async def kb_search(sample_files):
 
     # Cleanup after test
     with contextlib.suppress(Exception):
-        KnowledgeBase.clear()
+        kb_registry.clear()
 
 
 # Custom test collection

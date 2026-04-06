@@ -2,6 +2,7 @@ import contextlib
 
 import pytest
 
+from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
 
 # Mark all tests in this module
@@ -337,7 +338,7 @@ and more widgets.
         chunk_size=100,
     )
     try:
-        await KnowledgeBase.register(kb, auto_initialize=True)
+        await kb_registry.register(kb, auto_initialize=True)
 
         req = exec_mod.BaseAgentRequest(
             message=f"Use the @{kb_name} context to discuss widgets",
@@ -355,7 +356,7 @@ and more widgets.
         assert "KB fact about widgets" in fake_agent.last_input
     finally:
         with contextlib.suppress(Exception):
-            KnowledgeBase.clear()
+            kb_registry.clear()
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -433,7 +434,7 @@ This ensures combined context formatting includes a knowledge_base_context block
         chunk_size=100,
     )
     try:
-        await KnowledgeBase.register(kb, auto_initialize=True)
+        await kb_registry.register(kb, auto_initialize=True)
 
         req = exec_mod.BaseAgentRequest(
             message="Cross-reference the file and KB: KB content here",
@@ -453,7 +454,7 @@ This ensures combined context formatting includes a knowledge_base_context block
         assert "KB content here" in fake_agent.last_input
     finally:
         with contextlib.suppress(Exception):
-            KnowledgeBase.clear()
+            kb_registry.clear()
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -620,7 +621,7 @@ results.
         tags=["test"],
         chunk_size=100,
     )
-    await KnowledgeBase.register(kb, auto_initialize=True)
+    await kb_registry.register(kb, auto_initialize=True)
 
     # Build request that includes both file and KB
     req = exec_mod.BaseAgentRequest(
@@ -649,5 +650,5 @@ results.
     assert "<DOCUMENT " in user_text or "<file_document " in user_text
     # Cleanup KB
     with contextlib.suppress(Exception):
-        KnowledgeBase.clear()
+        kb_registry.clear()
     shutil.rmtree(temp_dir, ignore_errors=True)

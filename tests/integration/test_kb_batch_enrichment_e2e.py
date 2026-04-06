@@ -134,7 +134,7 @@ class TestKBBatchEnrichmentEndToEnd:
         4. Verify batch enrichment worked
         5. Test metadata filtering on enriched fields
         """
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import KnowledgeBase, kb_registry
 
         # Setup temp directory
         temp_dir = tempfile.mkdtemp()
@@ -393,7 +393,7 @@ class TestKBBatchEnrichmentEndToEnd:
         finally:
             # Cleanup
             with contextlib.suppress(BaseException):
-                KnowledgeBase.clear()
+                kb_registry.clear()
 
             with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
@@ -405,7 +405,7 @@ class TestKBBatchEnrichmentEndToEnd:
         This verifies that batch enrichment and metadata filtering work
         identically across different vector database backends.
         """
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import KnowledgeBase, kb_registry
 
         # Setup temp directory
         temp_dir = tempfile.mkdtemp()
@@ -606,7 +606,7 @@ class TestKBBatchEnrichmentEndToEnd:
         finally:
             # Cleanup
             with contextlib.suppress(BaseException):
-                KnowledgeBase.clear()
+                kb_registry.clear()
 
             with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
@@ -620,7 +620,7 @@ class TestKBBatchEnrichmentEndToEnd:
         - Filtering UI sidebars
         - Bulk operations on filtered documents
         """
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import KnowledgeBase, kb_registry
 
         temp_dir = tempfile.mkdtemp()
 
@@ -735,7 +735,7 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             with contextlib.suppress(BaseException):
-                KnowledgeBase.clear()
+                kb_registry.clear()
             with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)
 
@@ -743,7 +743,7 @@ class TestKBBatchEnrichmentEndToEnd:
         """Test that batch enrichment is faster than sequential enrichment."""
         import time
 
-        from framework.knowledge import KnowledgeBase
+        from framework.knowledge import KnowledgeBase, kb_registry
 
         temp_dir = tempfile.mkdtemp()
 
@@ -802,6 +802,6 @@ class TestKBBatchEnrichmentEndToEnd:
 
         finally:
             with contextlib.suppress(BaseException):
-                KnowledgeBase.clear()
+                kb_registry.clear()
             with contextlib.suppress(BaseException):
                 shutil.rmtree(temp_dir)

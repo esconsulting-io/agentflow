@@ -32,9 +32,9 @@ def _set_test_tenant():
     db_conn._tenant_database_instances.clear()
 
     # Clear KB registry to prevent state leaking between tests
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge import kb_registry
 
-    KnowledgeBase.clear()
+    kb_registry.clear()
 
 
 @pytest.fixture
@@ -70,9 +70,9 @@ async def clean_test_kbs():
         except (ConnectionError, TimeoutError):
             pass  # Best-effort cleanup
     # Cleanup: clear in-memory registry
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge import kb_registry
 
-    KnowledgeBase.clear()
+    kb_registry.clear()
 
 
 @pytest.fixture(scope="session")

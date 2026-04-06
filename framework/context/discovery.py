@@ -30,7 +30,7 @@ class ContextDiscoveryResult:
 def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
     try:
         package = importlib.import_module(package_name)
-    except (ImportError) as exc:
+    except ImportError as exc:
         result.failed_modules[package_name] = str(exc)
         return
 
@@ -42,7 +42,7 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
         try:
             importlib.import_module(full_name)
             result.loaded_modules.append(full_name)
-        except (ImportError) as exc:
+        except ImportError as exc:
             result.failed_modules[full_name] = str(exc)
 
 

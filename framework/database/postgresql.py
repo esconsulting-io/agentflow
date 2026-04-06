@@ -612,7 +612,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(
                 "Failed to get pending injections for %s in %s: %s",
-                parent_call_id, conversation_id, e,
+                parent_call_id,
+                conversation_id,
+                e,
             )
             raise
 

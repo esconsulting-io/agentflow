@@ -374,4 +374,4 @@ class TestServiceIntegrationPatterns:
             assert "missing_service" in error_msg
             assert "not found" in error_msg
             assert "existing_service" in error_msg  # Shows available services
-            assert "initialize_app" in error_msg  # Suggests solution
+            assert "get_application" in error_msg  # Suggests solution

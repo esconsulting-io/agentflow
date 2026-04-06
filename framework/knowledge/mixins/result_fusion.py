@@ -94,6 +94,7 @@ async def apply_maximal_marginal_relevance(
     mmr_results = []
     for i, doc_idx in enumerate(selected_docs):
         doc, original_score = results[doc_idx]
+        doc.metadata.pop("embedding", None)
         doc.metadata = {
             **doc.metadata,
             "mmr_score": float(mmr_scores[i]),

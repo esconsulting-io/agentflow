@@ -140,10 +140,17 @@ class RetryManager:
                 # Import litellm error types lazily to avoid hard dep at module level
                 _llm_retry_errors: tuple[type, ...] = ()
                 try:
+                    from litellm.exceptions import APIConnectionError as LiteLLMAPIConnectionError
                     from litellm.exceptions import RateLimitError as LiteLLMRateLimitError
                     from litellm.exceptions import ServiceUnavailableError as LiteLLMServiceUnavailableError
+                    from litellm.exceptions import Timeout as LiteLLMTimeout
 
-                    _llm_retry_errors = (LiteLLMRateLimitError, LiteLLMServiceUnavailableError)
+                    _llm_retry_errors = (
+                        LiteLLMRateLimitError,
+                        LiteLLMServiceUnavailableError,
+                        LiteLLMAPIConnectionError,
+                        LiteLLMTimeout,
+                    )
                 except ImportError:
                     pass
                 default_retry_exceptions = (

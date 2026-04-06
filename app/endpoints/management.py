@@ -61,7 +61,6 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         system_prompt=getattr(agent, "system_prompt", ""),
         custom_instructions=getattr(agent, "custom_instructions", None),
         additional_context=getattr(agent, "additional_context", None),
-        examples=getattr(agent, "examples", None),
         max_turns=getattr(agent, "max_turns", 10),
         enable_planning=getattr(agent, "enable_planning", False),
         enable_reflection=getattr(agent, "enable_reflection", False),
@@ -213,8 +212,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
 
         # Invalidate cache in registry
         registry = get_agent_registry()
-        if hasattr(registry, "invalidate_cache"):
-            await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(agent_id)
 
         logger.info(f"Deleted agent: {agent.name} ({agent_id})")
 
@@ -247,29 +245,6 @@ async def patch_agent_config(
 
     Allows updating system prompt, capabilities, LLM settings.
     Requires authentication.
-    """
-    try:
-        return await _apply_agent_config_updates(agent_id, config_update)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating agent config: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.put("/{agent_id}/config", response_model=AgentConfigResponse)
-async def update_agent_config(
-    config_update: AgentConfigUpdate,
-    agent_id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
-) -> AgentConfigResponse:
-    """
-    Update agent configuration (full update, authenticated).
-
-    This endpoint now persists changes to the database, matching PATCH behavior.
-    Requires authentication. All provided fields will be updated.
-
-    Note: This is now equivalent to PATCH. Consider using PATCH for partial updates.
     """
     try:
         return await _apply_agent_config_updates(agent_id, config_update)

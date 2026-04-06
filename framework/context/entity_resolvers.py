@@ -4,7 +4,7 @@ Entity Resolver Registry — @entity_resolver decorator.
 Provides pluggable resolution of @ mention context refs. Each resolver
 handles a ``system`` key (e.g. "crm", "slack") and returns a list of
 entity context dicts suitable for injection into the user turn via
-``add_prompt_context``.
+``build_llm_input_with_context_tags``.
 
 Usage:
     from framework.context.entity_resolvers import entity_resolver

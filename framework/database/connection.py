@@ -7,6 +7,7 @@ connections across different database backends. Database is required for all ope
 
 import asyncio
 import os
+import re
 from contextvars import ContextVar
 from urllib.parse import urlparse, urlunparse
 
@@ -28,13 +29,29 @@ _tenant_init_locks: dict[str, asyncio.Lock] = {}
 _tenant_init_locks_guard = asyncio.Lock()
 
 
+_VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+def validate_tenant_name(name: str) -> str:
+    """Validate and normalize a tenant name for use as a database name.
+
+    Raises ValueError if the name contains unsafe characters.
+    """
+    name = name.strip().lower()
+    if not _VALID_TENANT_RE.match(name):
+        raise ValueError(
+            f"Invalid tenant name '{name}': must be 1-63 lowercase alphanumeric, hyphen, or underscore characters"
+        )
+    return name
+
+
 def set_current_tenant(tenant_name: str | None) -> None:
     """Set the current tenant name for this request/task context."""
     if tenant_name is None:
         _current_tenant.set(None)
         return
-    tenant_name = tenant_name.strip()
-    _current_tenant.set(tenant_name or None)
+    tenant_name = validate_tenant_name(tenant_name)
+    _current_tenant.set(tenant_name)
 
 
 def get_current_tenant() -> str | None:
@@ -65,6 +82,7 @@ def _build_tenant_database_url(tenant_name: str) -> str:
     - Use AURORA_* env vars (Syncly-aligned)
     - Else fall back to rewriting DATABASE_URL
     """
+    tenant_name = validate_tenant_name(tenant_name)
     host = os.getenv("AURORA_ENDPOINT")
     username = os.getenv("AURORA_USERNAME")
     password = os.getenv("AURORA_PASSWORD")

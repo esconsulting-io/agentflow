@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 # Framework imports
+from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources.file import FileKnowledgeSource
 
@@ -242,10 +243,10 @@ Gadget A,Electronics,$299.99,25,4.9
             )
 
             # Register and initialize
-            await KnowledgeBase.register(kb, auto_initialize=True)
+            await kb_registry.register(kb, auto_initialize=True)
 
             # Verify KB was created successfully
-            retrieved_kb = KnowledgeBase.get(kb_name)
+            retrieved_kb = kb_registry.get(kb_name)
             assert retrieved_kb is not None
             assert retrieved_kb.name == kb_name
 
@@ -282,9 +283,9 @@ Gadget A,Electronics,$299.99,25,4.9
             # Cleanup
             try:
                 # Use proper cleanup method
-                if KnowledgeBase.get(kb_name):
-                    KnowledgeBase._knowledge_bases.pop(kb_name, None)
-                    KnowledgeBase._name_to_id.pop(kb_name, None)
+                kb = kb_registry.get(kb_name)
+                if kb:
+                    kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
                 print(f"🧹 Cleaned up test KB: {kb_name}")
             except OSError as e:
                 print(f"⚠️ Cleanup warning: {e}")

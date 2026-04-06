@@ -41,6 +41,8 @@ def document_to_chunk(doc: Any) -> dict[str, Any]:
     metadata = chunk_data.get("metadata") or {}
     if not isinstance(metadata, dict):
         metadata = dict(metadata)
+    # Strip internal-only fields (embedding is large and only used for MMR)
+    metadata.pop("embedding", None)
 
     chunk_index = metadata.get("chunk_index")
     if chunk_index is None:

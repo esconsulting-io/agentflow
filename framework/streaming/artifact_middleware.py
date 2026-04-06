@@ -24,11 +24,10 @@ from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import (
-    ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
-    STREAMING_ARTIFACT_TYPES,
     UNBUFFERED_UI_COMPONENT_TAGS,
     get_artifact_types,
+    get_streaming_artifact_types,
     parse_artifact_xml,
 )
 from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS
@@ -200,7 +199,7 @@ class ArtifactMiddleware:
             if self._is_position_inside_markdown_code(match.start()):
                 continue
             tag_name = match.group(1)
-            is_artifact_type = tag_name in ARTIFACT_TYPES
+            is_artifact_type = tag_name in get_artifact_types()
             if not is_artifact_type and not self.expand_cache_refs:
                 continue
             cache_id = match.group(3)
@@ -251,7 +250,7 @@ class ArtifactMiddleware:
                     data_json = json.dumps(data, default=str)
                     parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
                 else:
-                    is_artifact_type = tag_name in ARTIFACT_TYPES
+                    is_artifact_type = tag_name in get_artifact_types()
                     if is_artifact_type and isinstance(data, dict):
                         data = {**data, "_cache_id": cache_id}
                     data_json = json.dumps(data, default=str)
@@ -273,38 +272,27 @@ class ArtifactMiddleware:
         """
         await self._expand_cache_refs()
 
-        # First, check for complete self-closing tags and emit them
-        # Process all self-closing tags in sequence
+        # Drain all complete self-closing tags iteratively
+        accumulated: list[str] = []
         while True:
             self_close_match = self._find_first_match_outside_markdown_code(SELF_CLOSING_PATTERN)
             if not self_close_match:
                 break
 
-            # Emit everything before the self-closing tag, then the tag itself
             before = self.buffer[: self_close_match.start()]
             tag = self_close_match.group(0)
-            after = self.buffer[self_close_match.end() :]
-
-            # Update buffer to remaining content and continue processing
-            self.buffer = after
+            self.buffer = self.buffer[self_close_match.end() :]
             self._advance_markdown_code_context(before + tag)
+            accumulated.append(before + tag)
 
-            # Emit: content before + complete tag + recursively process remaining
-            remaining = await self._process_normal_buffer()
-            return before + tag + remaining
+        prefix = "".join(accumulated)
 
         # Check if we have an opening tag for content-bearing tags
         match = self._find_first_match_outside_markdown_code(_get_tag_open_pattern())
 
         if match:
-            tag_type = match.group(1)
-
-            # Skip if this is a self-closing tag type but not self-closed
-            # (we already handled self-closing above, so this is <table ...> not <table .../>)
-            # These need to wait for </table> closing tag
-
-            # Found an opening tag - start buffering
-            self.tag_type = tag_type
+            # Found an opening tag — start buffering
+            self.tag_type = match.group(1)
             self.tag_start = match.group(0)
             self.in_tag = True
 
@@ -314,13 +302,13 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
-            if self.tag_type in ARTIFACT_TYPES:
+            if self.tag_type in get_artifact_types():
                 output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
             tag_output = await self._process_tag_buffer()
-            return output + tag_output
+            return prefix + output + tag_output
 
         # Check for partial tag at end (could be start of a buffered tag)
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
@@ -333,13 +321,13 @@ class ArtifactMiddleware:
                 output = self.buffer[: partial_match.start()]
                 self.buffer = self.buffer[partial_match.start() :]
                 self._advance_markdown_code_context(output)
-                return output
+                return prefix + output
 
         # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
         self._advance_markdown_code_context(output)
-        return output
+        return prefix + output
 
     def _advance_markdown_code_context(self, text: str) -> None:
         """Advance markdown code-span state for emitted text."""
@@ -462,7 +450,7 @@ class ArtifactMiddleware:
             remaining = self.buffer[tag_end:]
 
             # Determine how to handle based on tag type
-            if self.tag_type in ARTIFACT_TYPES:
+            if self.tag_type in get_artifact_types():
                 # Artifact: finalize streaming artifact, or create/update on close.
                 try:
                     if self._is_streaming_artifact() and self.active_artifact_id:
@@ -839,7 +827,7 @@ class ArtifactMiddleware:
             return ""
 
     def _is_streaming_artifact(self) -> bool:
-        return bool(self.tag_type and self.tag_type in STREAMING_ARTIFACT_TYPES)
+        return bool(self.tag_type and self.tag_type in get_streaming_artifact_types())
 
     async def _mark_incomplete_streaming_artifact_as_error(self, reason: str) -> None:
         if not self._is_streaming_artifact() or not self.active_artifact_id:

@@ -188,14 +188,11 @@ async def try_acquire_sse_slot() -> bool:
     Returns True if a slot was acquired (caller MUST ensure the stream
     generator eventually releases it). Returns False when at capacity.
     """
-    # Don't use asyncio.wait_for(acquire(), timeout=0.0) — on Python 3.14+
-    # the zero-timeout fast path cancels the task before the coroutine runs,
-    # so it ALWAYS times out even when slots are available.
-    if _sse_semaphore.locked():
+    try:
+        await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
+        return True
+    except asyncio.TimeoutError:
         return False
-    # Value > 0 guarantees acquire() completes without suspension.
-    await _sse_semaphore.acquire()
-    return True
 
 
 def release_sse_slot() -> None:
@@ -204,8 +201,6 @@ def release_sse_slot() -> None:
 
 def create_sse_response(
     event_generator: AsyncIterator[Any],
-    enable_heartbeat: bool = False,
-    heartbeat_interval: int = 30,
     retry_timeout: int = 5000,
     connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
 ) -> StreamingResponse:
@@ -216,14 +211,12 @@ def create_sse_response(
     - Proper SSE media type and headers
     - Safe JSON serialization
     - Consistent error handling
-    - Optional heartbeat support
     - Retry configuration
 
     Args:
         event_generator: Async generator yielding Event objects or other data
-        enable_heartbeat: Whether to send periodic heartbeat events
-        heartbeat_interval: Seconds between heartbeat events (default: 30)
         retry_timeout: Client retry timeout in milliseconds (default: 5000)
+        connection_timeout: Max connection duration in seconds
 
     Returns:
         StreamingResponse configured for SSE
@@ -251,7 +244,10 @@ def create_sse_response(
         _sse_start = time.perf_counter()
         _sse_metrics.increment("sse.connections_opened")
 
-        last_heartbeat = time.time()
+        # Send SSE retry directive before any data events so the client
+        # knows how long to wait before reconnecting on disconnect.
+        yield f"retry: {retry_timeout}\n\n"
+
         connection_start = time.monotonic()
         seq = 0  # fallback sequencing for non-Event payloads only
         last_root_call_id: str | None = None  # track for error event attribution
@@ -324,54 +320,21 @@ def create_sse_response(
                     event_data = event_to_base_dict(event)
                     if event.metadata:
                         md = event_data.get("metadata") or {}
+                        custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
                         md.update(
                             {
                                 "content_type": _normalize_content_type(
                                     (event.metadata.content_type if event.metadata else None),
                                     event.content,
                                 ),
-                                "icon": (event.metadata.icon if event.metadata else None),
                                 "icon_color": (event.metadata.icon_color if event.metadata else None),
                                 "animation_type": (event.metadata.animation_type if event.metadata else None),
-                                "display_name": (event.metadata.display_name if event.metadata else None),
-                                "label": (event.metadata.label if event.metadata else None),
-                                # Context window usage information (extracted from content for END events)
-                                "context_window_size": (
-                                    event.content.get("context_window_size")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                "context_usage_percentage": (
-                                    event.content.get("context_usage_percentage")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                # Primary per-request metrics for UI
-                                "primary_total_tokens": (
-                                    event.content.get("custom_metrics", {}).get("primary_total_tokens")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                "primary_model": (
-                                    event.content.get("custom_metrics", {}).get("primary_model")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                "primary_context_window_size": (
-                                    event.content.get("custom_metrics", {}).get("primary_context_window_size")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                "primary_context_usage_percentage": (
-                                    event.content.get("custom_metrics", {}).get("primary_context_usage_percentage")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
-                                "primary_reasoning_effort": (
-                                    event.content.get("custom_metrics", {}).get("primary_reasoning_effort")
-                                    if isinstance(event.content, dict)
-                                    else None
-                                ),
+                                # Primary per-request metrics for UI (from custom_metrics in content)
+                                "primary_total_tokens": custom.get("primary_total_tokens"),
+                                "primary_model": custom.get("primary_model"),
+                                "primary_context_window_size": custom.get("primary_context_window_size"),
+                                "primary_context_usage_percentage": custom.get("primary_context_usage_percentage"),
+                                "primary_reasoning_effort": custom.get("primary_reasoning_effort"),
                             }
                         )
                         event_data["metadata"] = md
@@ -387,13 +350,6 @@ def create_sse_response(
                         safe_event.setdefault("seq", seq)
                     seq += 1
                     yield f"data: {json.dumps(safe_event)}\n\n"
-
-                # Send heartbeat if enabled and interval passed
-                if enable_heartbeat:
-                    current_time = time.time()
-                    if current_time - last_heartbeat >= heartbeat_interval:
-                        yield f": heartbeat at {current_time}\n\n"
-                        last_heartbeat = current_time
 
         except asyncio.CancelledError:
             # Client disconnected — cancel the agent so it stops consuming LLM tokens
@@ -438,6 +394,5 @@ def create_sse_response(
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
-            "Retry": str(retry_timeout),
         },
     )

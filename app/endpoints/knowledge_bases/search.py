@@ -10,7 +10,7 @@ from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
-from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @router.post(
@@ -54,7 +54,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 async def search_knowledge_base(
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
-    _current_user: Auth0User | None = Depends(get_optional_user),
+    _current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
@@ -133,7 +133,7 @@ async def search_knowledge_base(
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
-    _current_user: Auth0User | None = Depends(get_optional_user),
+    _current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search across multiple knowledge bases and return fused results.

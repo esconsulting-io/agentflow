@@ -10,7 +10,6 @@ Or deployed as an ECS task with TENANT environment override.
 """
 
 import asyncio
-import contextlib
 import json
 import os
 from typing import Any
@@ -24,22 +23,11 @@ from framework.batch.job_store import (
 )
 from framework.batch.processor import process_async_job, process_batch_job
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import MetricsClient
 from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
-
-_async_job_tasks: dict[str, asyncio.Task] = {}
-
-
-def _reap_finished_tasks() -> None:
-    finished = [jid for jid, t in _async_job_tasks.items() if t.done()]
-    for jid in finished:
-        task = _async_job_tasks.pop(jid)
-        if not task.cancelled() and task.exception():
-            logger.error(
-                "Async job task failed with unhandled exception",
-                extra={"job_id": jid, "error": str(task.exception())},
-            )
+_metrics = MetricsClient.get()
 
 
 class BatchJobWorker(PollingWorker):
@@ -66,10 +54,26 @@ class BatchJobWorker(PollingWorker):
 
     poll_interval: int = 10  # Check for new jobs every 10 seconds
 
+    def __init__(self, tenant: str | None = None) -> None:
+        super().__init__(tenant)
+        self._async_job_tasks: dict[str, asyncio.Task] = {}
+
+    def _reap_finished_tasks(self) -> None:
+        finished = [jid for jid, t in self._async_job_tasks.items() if t.done()]
+        for jid in finished:
+            task = self._async_job_tasks.pop(jid)
+            if not task.cancelled() and task.exception():
+                logger.error(
+                    "Async job task failed with unhandled exception",
+                    extra={"job_id": jid, "error": str(task.exception())},
+                )
+
     async def poll(self) -> None:
         """Check for and process pending batch jobs."""
+        tags = [f"tenant:{self.tenant}"]
+        _metrics.increment("worker.batch.poll", tags=tags)
         try:
-            _reap_finished_tasks()
+            self._reap_finished_tasks()
 
             await recover_stale_batch_jobs(tenant_id=self.tenant)
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
@@ -108,14 +112,16 @@ class BatchJobWorker(PollingWorker):
 
         metadata = job.get("metadata")
         if isinstance(metadata, str):
-            with contextlib.suppress(Exception):
+            try:
                 metadata = json.loads(metadata)
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.warning("Failed to parse job metadata as JSON: %s", e, extra={"job_id": job_id})
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
         try:
             request_payload = job.get("request_payload", {})
             if operation in {"sub_agent_async", "tool_async"}:
-                if job_id in _async_job_tasks and not _async_job_tasks[job_id].done():
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
                 async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
                 async_request_payload["operation"] = operation
@@ -128,19 +134,32 @@ class BatchJobWorker(PollingWorker):
                     ),
                     name=f"async_job_{job_id}",
                 )
-                _async_job_tasks[job_id] = task
+                self._async_job_tasks[job_id] = task
                 logger.info(
                     "Dispatched async job as background task",
                     extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
             else:
-                await process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
+                await asyncio.wait_for(
+                    process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant),
+                    timeout=600,  # 10 minute timeout per batch job
+                )
+                _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
+        except asyncio.TimeoutError:
+            logger.error(
+                "Batch job %s timed out after 600s",
+                job_id,
+                extra={"job_id": job_id, "tenant": self.tenant},
+            )
+            await mark_failed(job_id, "Batch job timed out after 600s")
+            _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:timeout"])
         except Exception as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",
                 exc_info=True,
                 extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
+            _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
             failed = await mark_failed(job_id, str(exc))
             if not failed:
                 started = await mark_processing(job_id)

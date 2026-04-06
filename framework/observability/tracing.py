@@ -7,6 +7,8 @@ import os
 from collections.abc import Generator
 from typing import Any
 
+from framework.observability._noop import NOOP_SPAN
+
 # Module-level tracer: either ddtrace.tracer or None.
 _tracer: Any = None
 
@@ -18,27 +20,7 @@ try:
 except ImportError:
     pass
 
-
-class _NoOpSpan:
-    """Minimal stand-in when tracing is unavailable."""
-
-    trace_id: int = 0
-    span_id: int = 0
-
-    def set_tag(self, key: str, value: Any) -> None:
-        pass
-
-    def set_metric(self, key: str, value: float) -> None:
-        pass
-
-    def finish(self) -> None:
-        pass
-
-    def set_exc_info(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        pass
-
-
-_NOOP_SPAN = _NoOpSpan()
+_NOOP_SPAN = NOOP_SPAN
 
 
 @contextlib.contextmanager
