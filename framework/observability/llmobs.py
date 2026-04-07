@@ -54,7 +54,7 @@ def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: A
         cm = factory(**_filter_kwargs(kwargs))
         span = cm.__enter__()
         return cm, span
-    except (TypeError, ValueError, RuntimeError, AttributeError):
+    except Exception:  # noqa: BLE001 — best-effort; ddtrace raises internal types
         return contextlib.nullcontext(default_span), default_span
 
 
@@ -174,7 +174,7 @@ def annotate_llm_span(
                 "metrics": metrics,
                 "tags": tags,
             }
-            with contextlib.suppress(TypeError, ValueError, RuntimeError, AttributeError):
+            with contextlib.suppress(Exception):  # noqa: BLE001 — best-effort; ddtrace raises internal types
                 annotate(**_filter_kwargs(kwargs))
                 return
 
