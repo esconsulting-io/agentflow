@@ -58,7 +58,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         self.model = model
         self.dimensions = dimensions
         self.encoding_format = encoding_format
-        self._embedding_dim = None
+        self._embedding_dim = dimensions or self._default_dimension(model)
 
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
@@ -82,34 +82,24 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         return bool("cohere" in model_lower or "voyage" in model_lower)
 
+    @staticmethod
+    def _default_dimension(model: str) -> int:
+        """Return the known embedding dimension for a model, or a safe default."""
+        m = model.lower()
+        if "text-embedding-3-large" in m:
+            return 3072
+        if "text-embedding-3-small" in m or "text-embedding-ada-002" in m:
+            return 1536
+        if "cohere" in m:
+            return 1024
+        if "voyage" in m:
+            return 1024
+        if "titan-embed" in m:
+            return 1536
+        return 768
+
     async def initialize(self) -> None:
-        """
-        Initialize embedder (no-op for LiteLLM, models are cloud-based).
-
-        Safe to call multiple times.
-        """
-        # Test connection and get dimension
-        if self._embedding_dim is None:
-            try:
-                test_response = await litellm.aembedding(
-                    model=self.model,
-                    input=["test"],
-                    dimensions=self.dimensions,
-                )
-
-                if test_response.data and len(test_response.data) > 0:
-                    self._embedding_dim = len(test_response.data[0]["embedding"])
-                    logger.debug(f"LiteLLM embedder ready: {self.model} (dim={self._embedding_dim})")
-
-            except Exception as e:  # noqa: BLE001 — probe call to detect embedding dimension; external API
-                logger.warning(f"Failed to initialize LiteLLM embedder: {e}")
-                # Set default dimension based on model
-                if "text-embedding-3-small" in self.model or "text-embedding-ada-002" in self.model:
-                    self._embedding_dim = 1536
-                elif "cohere" in self.model:
-                    self._embedding_dim = 1024
-                else:
-                    self._embedding_dim = 768  # Reasonable default
+        """Initialize embedder (no-op — dimension is resolved from model name)."""
 
     async def embed_documents(self, documents: list[str], batch_size: int = 256) -> list[list[float]]:
         """
