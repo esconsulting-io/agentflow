@@ -22,7 +22,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 from framework.agents._capability_mixin import CapabilityMixin
-from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder
+from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder, TurnState
 from framework.agents._persistence_mixin import PersistenceMixin
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
@@ -30,7 +30,7 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
-from framework.agents.tool_executor import ToolExecutor, _background_tasks, remap_history_seq_map
+from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
@@ -49,6 +49,7 @@ from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
 if TYPE_CHECKING:
@@ -1093,20 +1094,19 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             if history_seq_map is not None:
                 history_seq_map.append(None)
 
+        # Snapshot for remap_history_seq_map (identity-based matching).
         pre_prune_history = list(context.conversation_history)
         pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
 
         # Run response_chain.load() and memory management in parallel.
         # response_chain.load() reads DB/custom_metrics — never touches conversation_history.
-        # Memory management reads/modifies history — never touches response chain state.
-        _memory_history_snapshot = list(context.conversation_history) if context.conversation_history else []
-        _memory_seq_map_snapshot = list(history_seq_map) if history_seq_map is not None else None
-
+        # manage_conversation_history reads the input list without mutation and returns a new
+        # list (or the same list if no pruning was needed), so no extra snapshot is required.
         async def _manage_memory():
             return await self.memory_manager.manage_conversation_history(
-                _memory_history_snapshot,
+                context.conversation_history,
                 conversation_id=(context.conversation_id if not context.parent_call_id else None),
-                seq_map=_memory_seq_map_snapshot,
+                seq_map=history_seq_map,
             )
 
         _, context.conversation_history = await asyncio.gather(
@@ -1122,10 +1122,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             context.conversation_history_seq_map = history_seq_map
 
         max_turns = max_turns or self.config.max_turns
-        turn = 0
-        completed = False
-        reflection_attempts = 0
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
+        ts = TurnState()
 
         effective_capabilities = {
             "retrieval": enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval,
@@ -1197,11 +1195,11 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     seq=context.next_seq(),
                     phase="planning_final_answer",
                 )
-                completed = True
+                ts.completed = True
 
         _do_llmobs_handle = None
 
-        if not completed:
+        if not ts.completed:
             # Create ToolExecutor once for the entire _do() invocation.
             executor = ToolExecutor(
                 tool_manager=self.tool_manager,
@@ -1251,13 +1249,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         _seen_injection_ids: set[str] = set()
 
-        force_final_turn = False
-        empty_response_retries = 0
-
-        while not completed and turn < max_turns:
+        while not ts.completed and ts.turn < max_turns:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
-            turn += 1
+            ts.turn += 1
 
             if context.parent_call_id and context.conversation_id:
                 try:
@@ -1280,27 +1275,43 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         exc,
                     )
 
+            # When reflection may reject this turn's response, buffer deltas
+            # so the client never sees text that gets discarded.
+            will_reflect = (
+                effective_capabilities["reflection"]
+                and ts.reflection_attempts < max_reflection_attempts
+                and not ts.force_final_turn
+            )
+            buffered_events: list[Event] = []
+
             turn_result: ChatTurnResult | None = None
             with _agent_start_span(
                 "agent.turn",
                 resource=self.name,
-                tags={"turn": turn, "agent.name": self.name},
+                tags={"turn": ts.turn, "agent.name": self.name},
             ):
-                turn_kwargs = {**chat_kwargs, "tools": []} if force_final_turn else chat_kwargs
+                turn_kwargs = {**chat_kwargs, "tools": []} if ts.force_final_turn else chat_kwargs
                 async for event, result in self._process_chat_turn(
                     context,
                     **turn_kwargs,
                 ):
                     if event is not None:
-                        yield event
+                        if will_reflect:
+                            buffered_events.append(event)
+                        else:
+                            yield event
                     if result is not None:
                         turn_result = result
             if turn_result is None:
                 raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
             if turn_result.tool_calls:
+                # Flush buffered events — tool turns are not reflected upon.
+                for buffered in buffered_events:
+                    yield buffered
+
                 text_parent = context.call_id if context.parent_call_id else None
-                _t = asyncio.create_task(
+                fire_and_forget(
                     self._record_reasoning_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
@@ -1308,22 +1319,20 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         seq=turn_result.reasoning_start_seq,
                         fallback_content_seq=turn_result.content_start_seq,
                         phase="pre-tool-reasoning",
-                    )
+                    ),
+                    description="record pre-tool reasoning",
                 )
-                _background_tasks.add(_t)
-                _t.add_done_callback(_background_tasks.discard)
                 if turn_result.content:
-                    _t = asyncio.create_task(
+                    fire_and_forget(
                         self._record_text_segment_safe(
                             context=context,
                             parent_call_id=text_parent,
                             content=turn_result.content,
                             seq=turn_result.content_start_seq,
                             phase="pre-tool",
-                        )
+                        ),
+                        description="record pre-tool text",
                     )
-                    _background_tasks.add(_t)
-                    _t.add_done_callback(_background_tasks.discard)
 
                 async for tool_event in executor.execute(
                     tool_calls=turn_result.tool_calls,
@@ -1348,19 +1357,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         "Context window usage at %.1f%%, forcing final turn without tools",
                         usage_pct,
                     )
-                    force_final_turn = True
+                    ts.force_final_turn = True
 
                 continue
             elif turn_result.content:
-                # TODO: When reflection is enabled, text deltas are streamed to the client before
-                # the reflection check. If reflection rejects the response, the user has already
-                # seen the "bad" text. Consider buffering deltas when reflection is active.
-
-                # If reflection is enabled, don't persist/commit the assistant response until
-                # reflection approves it.
                 reflection_result = None
-                if effective_capabilities["reflection"] and reflection_attempts < max_reflection_attempts:
-                    reflection_attempts += 1
+                if will_reflect:
+                    ts.reflection_attempts += 1
                     reflection_call_id = None
                     async for event in self.reflect(
                         turn_result.content,
@@ -1391,6 +1394,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             reflection_result = event.content["result"]
 
                     if isinstance(reflection_result, dict) and not reflection_result.get("adequate", True):
+                        # Reflection rejected — discard buffered deltas (client never sees them).
                         critique = reflection_result.get("critique", "")
                         if critique:
                             refinement_message = REFINEMENT_PROMPT.format(critique=critique)
@@ -1403,6 +1407,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             if context.conversation_history_seq_map is not None:
                                 context.conversation_history_seq_map.append(None)
                         continue
+
+                # Reflection approved (or not active) — flush buffered events.
+                for buffered in buffered_events:
+                    yield buffered
 
                 # Persist this final text segment to conversation_parts
                 text_parent = context.call_id if context.parent_call_id else None
@@ -1433,21 +1441,22 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     context.metadata.additional_data["reflection_adequate"] = reflection_result.get("adequate", True)
                     if not reflection_result.get("adequate", True):
                         context.metadata.additional_data["reflection_reason"] = reflection_result.get("critique", "")
-                completed = True
+                ts.completed = True
                 break
 
             else:
-                if empty_response_retries < 2:
-                    empty_response_retries += 1
+                if ts.empty_response_retries < 2:
+                    ts.empty_response_retries += 1
                     logger.warning(
                         "LLM returned empty response on turn %d, retrying (attempt %d)",
-                        turn,
-                        empty_response_retries,
+                        ts.turn,
+                        ts.empty_response_retries,
                     )
+                    await asyncio.sleep(1.0 * ts.empty_response_retries)
                     continue
 
                 error_msg = (
-                    f"LLM returned neither content nor tool calls on turn {turn}. "
+                    f"LLM returned neither content nor tool calls on turn {ts.turn}. "
                     f"This indicates an LLM service or configuration issue. "
                     f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
                 )
@@ -1491,7 +1500,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     _do_llmobs_handle.close()
                 return
 
-        if not completed and turn >= max_turns:
+        if not ts.completed and ts.turn >= max_turns:
             # Forced no-tools final turn — reuses the same _process_chat_turn helper.
             forced_result: ChatTurnResult | None = None
             async for event, result in self._process_chat_turn(
@@ -1542,7 +1551,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": forced_result.content})
             if context.conversation_history_seq_map is not None:
                 context.conversation_history_seq_map.append(None)
-            completed = True
+            ts.completed = True
         if context.conversation_id:
             llm = context.get_llm_metrics()
             try:
@@ -1579,9 +1588,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 _do_llm = context.get_llm_metrics()
                 _do_annotate_llmobs(
                     span=_do_llmobs_handle.span,
-                    output_data=f"completed={completed}, turns={turn}",
+                    output_data=f"completed={ts.completed}, turns={ts.turn}",
                     metrics={
-                        "turns": float(turn),
+                        "turns": float(ts.turn),
                         "duration_seconds": time.perf_counter() - execution_start,
                         "input_tokens": float(_do_llm.get("input_tokens", 0)),
                         "output_tokens": float(_do_llm.get("output_tokens", 0)),
@@ -1589,8 +1598,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     },
                     tags={
                         "agent.name": self.name,
-                        "agent.completed": str(completed),
-                        "agent.turns": str(turn),
+                        "agent.completed": str(ts.completed),
+                        "agent.turns": str(ts.turn),
                     },
                 )
             except (ValueError, TypeError, RuntimeError):

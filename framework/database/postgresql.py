@@ -272,7 +272,12 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def list_conversations(
-        self, user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        self,
+        user_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
         try:
@@ -284,6 +289,11 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 if agent_id:
                     stmt = stmt.where(Conversation.agent_id == agent_id)
+
+                if source_ref_id:
+                    stmt = stmt.where(
+                        Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id
+                    )
 
                 stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)

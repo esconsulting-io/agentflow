@@ -40,7 +40,7 @@ async def register_call(call_id: str) -> asyncio.Event:
     cancellation_token = asyncio.Event()
     async with _ACTIVE_CALLS_LOCK:
         ACTIVE_CALLS[call_id] = (cancellation_token, time.monotonic())
-    logger.debug(f"Registered active call: {call_id}")
+    logger.debug("Registered active call: %s", call_id)
     return cancellation_token
 
 
@@ -57,7 +57,7 @@ async def deregister_call(call_id: str) -> bool:
     async with _ACTIVE_CALLS_LOCK:
         if call_id in ACTIVE_CALLS:
             del ACTIVE_CALLS[call_id]
-            logger.debug(f"Deregistered active call: {call_id}")
+            logger.debug("Deregistered active call: %s", call_id)
             return True
         return False
 
@@ -77,9 +77,9 @@ async def cancel_call(call_id: str) -> bool:
         if entry is not None:
             entry[0].set()
     if entry is not None:
-        logger.info(f"Cancellation requested for call: {call_id}")
+        logger.info("Cancellation requested for call: %s", call_id)
         return True
-    logger.warning(f"Attempted to cancel unknown call: {call_id}")
+    logger.warning("Attempted to cancel unknown call: %s", call_id)
     return False
 
 
@@ -96,10 +96,10 @@ async def cancel_all_calls() -> list[str]:
             token.set()
     cancelled_calls = [call_id for call_id, _ in items]
     for call_id in cancelled_calls:
-        logger.info(f"Cancellation requested for call: {call_id}")
+        logger.info("Cancellation requested for call: %s", call_id)
 
     if cancelled_calls:
-        logger.info(f"Requested cancellation for {len(cancelled_calls)} active calls")
+        logger.info("Requested cancellation for %d active calls", len(cancelled_calls))
     else:
         logger.info("No active calls to cancel")
 

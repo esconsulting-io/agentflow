@@ -144,11 +144,17 @@ class ConversationService:
 
     @staticmethod
     async def list_conversations(
-        user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        user_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         db = await get_database()
-        return await db.list_conversations(user_id=user_id, limit=limit, offset=offset, agent_id=agent_id)
+        return await db.list_conversations(
+            user_id=user_id, limit=limit, offset=offset, agent_id=agent_id, source_ref_id=source_ref_id
+        )
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:

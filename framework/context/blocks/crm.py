@@ -67,7 +67,7 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
         return None
 
     me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer)
-    me = (me_data or {}).get("me") if isinstance(me_data, dict) else None
+    me = (me_data or {}).get("me")
     if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
         return None
     user_id = _safe_str(me.get("userId")).strip()

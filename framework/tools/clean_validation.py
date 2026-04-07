@@ -387,7 +387,7 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
     """
     try:
         schema = param_model.model_json_schema()
-        defs = schema.get("$defs", {}) if isinstance(schema.get("$defs"), dict) else {}
+        defs = schema.get("$defs") or {}
 
         # Clean up the schema for OpenAI
         properties = _inline_local_refs(schema.get("properties", {}), defs)

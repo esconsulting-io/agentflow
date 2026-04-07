@@ -268,14 +268,10 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if isinstance(tool_calls, list) and tool_calls:
                 entry["tool_calls"] = [
                     {
-                        "name": (
-                            (tool_call.get("function") or {}).get("name") if isinstance(tool_call, dict) else None
-                        ),
-                        "arguments": (
-                            (tool_call.get("function") or {}).get("arguments") if isinstance(tool_call, dict) else None
-                        ),
-                        "tool_id": (tool_call.get("id") if isinstance(tool_call, dict) else None),
-                        "type": (tool_call.get("type") if isinstance(tool_call, dict) else None),
+                        "name": (tool_call.get("function") or {}).get("name"),
+                        "arguments": (tool_call.get("function") or {}).get("arguments"),
+                        "tool_id": tool_call.get("id"),
+                        "type": tool_call.get("type"),
                     }
                     for tool_call in tool_calls
                     if isinstance(tool_call, dict)
@@ -312,12 +308,10 @@ def build_output_data(
         if tool_calls:
             entry["tool_calls"] = [
                 {
-                    "name": ((tool_call.get("function") or {}).get("name") if isinstance(tool_call, dict) else None),
-                    "arguments": (
-                        (tool_call.get("function") or {}).get("arguments") if isinstance(tool_call, dict) else None
-                    ),
-                    "tool_id": (tool_call.get("id") if isinstance(tool_call, dict) else None),
-                    "type": (tool_call.get("type") if isinstance(tool_call, dict) else None),
+                    "name": (tool_call.get("function") or {}).get("name"),
+                    "arguments": (tool_call.get("function") or {}).get("arguments"),
+                    "tool_id": tool_call.get("id"),
+                    "type": tool_call.get("type"),
                 }
                 for tool_call in tool_calls
                 if isinstance(tool_call, dict)

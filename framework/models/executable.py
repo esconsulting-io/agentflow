@@ -282,7 +282,7 @@ def _load_llmobs() -> Any | None:
         from ddtrace.llmobs import LLMObs
 
         _LLMOBS = LLMObs
-    except (ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
+    except (ImportError, ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
         _LLMOBS_LOAD_ERROR = exc
         _LLMOBS = None
     return _LLMOBS

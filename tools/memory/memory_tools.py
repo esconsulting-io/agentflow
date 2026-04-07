@@ -1,6 +1,7 @@
 from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.memory.memory_service import MAX_BLOCK_SIZE, delete_user_memory, update_user_memory
+from framework.memory.sleep_time import suppress_memory_creation
 
 
 @tool(
@@ -15,7 +16,7 @@ from framework.memory.memory_service import MAX_BLOCK_SIZE, delete_user_memory, 
     tags=["memory", "internal"],
     group="Memory",
 )
-async def update_memory(content: str) -> str:
+async def update_memory(content: str, **kwargs) -> str:
     """
     Args:
         content: The complete, updated memory block content.
@@ -25,6 +26,9 @@ async def update_memory(content: str) -> str:
         await update_user_memory(user_id, content)
     except ValueError:
         return f"Memory too large. Keep it under {MAX_BLOCK_SIZE} characters — be more concise."
+    conversation_id = kwargs.get("conversation_id")
+    if conversation_id:
+        suppress_memory_creation(conversation_id)
     return "Memory updated."
 
 

@@ -90,7 +90,7 @@ class KBSearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_and_validate(self) -> KBSearchRequest:
-        q = (self.query or "").strip()
+        q = self.query.strip()
         if not q:
             raise ValueError("query cannot be empty")
         self.query = q

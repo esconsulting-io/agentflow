@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -67,6 +68,7 @@ class ConversationMemoryManager:
 
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
+    MAX_CONVERSATION_LOCKS = 5_000
 
     def __init__(
         self,
@@ -76,16 +78,22 @@ class ConversationMemoryManager:
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
         self._conversation_locks: dict[str, asyncio.Lock] = {}
-        self._background_tasks: set[asyncio.Task] = set()
 
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
         """Get or create a per-conversation lock.
 
-        Locks are never evicted — each is ~100 bytes and the count is bounded
-        by distinct conversations the server handles in its lifetime.
+        Evicts oldest unlocked entries when the dict exceeds MAX_CONVERSATION_LOCKS.
+        Only idle locks are evicted — held locks are skipped to prevent concurrent
+        access to the same conversation's history management.
         """
         lock = self._conversation_locks.get(conversation_id)
         if lock is None:
+            if len(self._conversation_locks) >= self.MAX_CONVERSATION_LOCKS:
+                to_evict = [key for key, lk in self._conversation_locks.items() if not lk.locked()][
+                    : self.MAX_CONVERSATION_LOCKS // 4
+                ]
+                for key in to_evict:
+                    del self._conversation_locks[key]
             lock = asyncio.Lock()
             self._conversation_locks[conversation_id] = lock
         return lock
@@ -329,9 +337,7 @@ class ConversationMemoryManager:
                     e,
                 )
 
-        task = asyncio.create_task(_background_summarize())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+        fire_and_forget(_background_summarize(), description="background conversation summarization")
 
     async def _resolve_summary_text(
         self,

@@ -165,9 +165,9 @@ async def execute_journey_agentflow_chat(
     _require_internal_auth(credentials)
 
     config = payload.config or {}
-    prompt_template = str(config.get("prompt_template") or "").strip()
-    user_id = str(payload.requestedByUserId or "").strip()
-    tenant_name = str(payload.tenantName or "").strip()
+    prompt_template = (config.get("prompt_template") or "").strip()
+    user_id = payload.requestedByUserId
+    tenant_name = payload.tenantName
 
     if not prompt_template:
         return NodeExecutionResponse(success=False, error="Missing required config: prompt_template")
@@ -199,6 +199,15 @@ async def execute_journey_agentflow_chat(
         runtime_call_id = _journey_chat_call_id(payload.correlationId)
         message_id = _journey_chat_part_id(payload.correlationId)
 
+        # primary_object is preserved from the trigger (contact, opportunity, etc.)
+        # with account_id/account_name enriched by the API's buildAgentflowChatContext.
+        primary_object = payload.context.get("primary_object") or {}
+        primary_properties = primary_object.get("properties") or {}
+        object_type = primary_object.get("type")
+        object_id = primary_object.get("id")
+        account_id = primary_properties.get("account_id")
+        account_name = primary_properties.get("account_name")
+
         db = await get_database()
         existing_parts = await db.get_parts_by_call_id(runtime_call_id)
         if existing_parts:
@@ -219,9 +228,18 @@ async def execute_journey_agentflow_chat(
                 "conversation_id": conv_id,
                 "assistant_message": assistant_message,
                 "assistant_part_id": assistant_part_id,
+                "owner_user_id": user_id,
                 "already_processed": True,
                 "in_progress": not has_terminal_part,
             }
+            if object_type:
+                result_payload["object_type"] = object_type
+            if object_id:
+                result_payload["object_id"] = object_id
+            if account_id:
+                result_payload["account_id"] = account_id
+            if account_name:
+                result_payload["account_name"] = account_name
             store_key = str(config.get("store_as") or "agentflow_chat")
             return NodeExecutionResponse(
                 success=True,
@@ -231,7 +249,8 @@ async def execute_journey_agentflow_chat(
 
         conversation_id = str(config.get("conversation_id") or f"conv_{uuid.uuid4().hex[:12]}")
         title_template = str(config.get("title_template") or "").strip()
-        title = _render_template(title_template, payload.context)[0] if title_template else "New Conversation"
+        raw_title = _render_template(title_template, payload.context)[0] if title_template else ""
+        title = re.sub(r"[\s—\-:]+$", "", raw_title).strip() or "New Conversation"
 
         metadata: dict[str, Any] = {
             "auto_created": True,
@@ -242,6 +261,8 @@ async def execute_journey_agentflow_chat(
             "instance_uuid": payload.instanceUuid,
             "node_key": payload.nodeKey,
             "correlation_id": payload.correlationId,
+            "object_type": payload.object.get("type", ""),
+            "object_id": payload.object.get("id", ""),
         }
         if isinstance(config.get("type"), str) and config.get("type"):
             metadata["type"] = config["type"]
@@ -255,7 +276,12 @@ async def execute_journey_agentflow_chat(
             agent_id=agent_id,
             metadata=metadata,
         )
-        if conversation and conversation.user_id and conversation.user_id != user_id:
+        if not conversation:
+            return NodeExecutionResponse(
+                success=False,
+                error=f"Failed to create or retrieve conversation {conversation_id}",
+            )
+        if conversation.user_id and conversation.user_id != user_id:
             return NodeExecutionResponse(
                 success=False,
                 error="Conversation belongs to a different user",
@@ -322,25 +348,16 @@ async def execute_journey_agentflow_chat(
         ).strip()
         assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
 
-        primary_object = payload.context.get("primary_object") if isinstance(payload.context, dict) else None
-        primary_properties = (
-            primary_object.get("properties")
-            if isinstance(primary_object, dict) and isinstance(primary_object.get("properties"), dict)
-            else {}
-        )
-        owner_user_id = user_id
-        account_id = str(primary_properties.get("account_id") or "").strip()
-        raw_account_name = primary_properties.get("account_name")
-        account_name = (
-            raw_account_name.strip() if isinstance(raw_account_name, str) and raw_account_name.strip() else None
-        )
-
-        result_payload = {
+        result_payload: dict[str, Any] = {
             "conversation_id": conversation_id,
             "assistant_message": assistant_message,
             "assistant_part_id": assistant_part_id,
-            "owner_user_id": owner_user_id,
+            "owner_user_id": user_id,
         }
+        if object_type:
+            result_payload["object_type"] = object_type
+        if object_id:
+            result_payload["object_id"] = object_id
         if account_id:
             result_payload["account_id"] = account_id
         if account_name:
@@ -384,13 +401,13 @@ async def execute_scheduled_task(
 ):
     _require_internal_auth(credentials)
 
-    tenant_name = str(payload.tenantName or "").strip()
-    conversation_id = str(payload.conversationId or "").strip()
-    scheduled_task_id = str(payload.scheduledTaskId or "").strip()
-    requested_by_user_id = str(payload.requestedByUserId or "").strip()
-    execution_key = str(payload.executionKey or "").strip()
-    task_name = str(payload.taskName or "").strip()
-    instructions = str(payload.instructions or "").strip()
+    tenant_name = payload.tenantName
+    conversation_id = payload.conversationId
+    scheduled_task_id = payload.scheduledTaskId
+    requested_by_user_id = payload.requestedByUserId
+    execution_key = payload.executionKey
+    task_name = payload.taskName
+    instructions = payload.instructions
 
     if not tenant_name:
         return NodeExecutionResponse(success=False, error="Missing tenantName")

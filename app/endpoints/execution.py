@@ -45,7 +45,7 @@ from framework.context.engine import global_context_registry
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
-from framework.memory.sleep_time import schedule_memory_reflection
+from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -54,6 +54,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.settings_service import get_settings_service
+from framework.utils.async_tasks import fire_and_forget
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -64,9 +65,6 @@ from framework.utils.kwargs_utils import (
 )
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 from framework.vision import get_default_vision_model
-
-# Strong references to fire-and-forget tasks to prevent GC before completion.
-_background_tasks: set[asyncio.Task] = set()
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -177,7 +175,11 @@ async def _fetch_user_profile() -> dict[str, Any]:
 
         if cache_key:
             if len(_user_profile_cache) >= _USER_PROFILE_CACHE_MAX_ENTRIES:
-                _user_profile_cache.clear()
+                # Evict oldest half by insertion order instead of clearing
+                # all entries (which would thrash other tenants' caches).
+                to_evict = list(_user_profile_cache.keys())[: _USER_PROFILE_CACHE_MAX_ENTRIES // 2]
+                for k in to_evict:
+                    del _user_profile_cache[k]
             _user_profile_cache[cache_key] = (profile, time.time())
         return profile
     except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
@@ -874,10 +876,11 @@ async def chat_with_agent(
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             try:
                 if is_new_conversation:
-                    _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
-                    _background_tasks.add(_title_task)
-                    _title_task.add_done_callback(_background_tasks.discard)
-                schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+                    fire_and_forget(
+                        _generate_title_background(conversation_id, request.message),
+                        description="generate conversation title",
+                    )
+                schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
                 _execution_handed_off = True
                 return create_sse_response(event_generator)
             except Exception:
@@ -887,10 +890,11 @@ async def chat_with_agent(
             events = await collect_events_to_json(event_generator)
             _execution_handed_off = True
             if is_new_conversation:
-                _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
-                _background_tasks.add(_title_task)
-                _title_task.add_done_callback(_background_tasks.discard)
-            schedule_memory_reflection(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+                fire_and_forget(
+                    _generate_title_background(conversation_id, request.message),
+                    description="generate conversation title",
+                )
+            schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
             return {"events": events}
 
     except HTTPException as http_exc:

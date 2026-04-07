@@ -304,9 +304,7 @@ class Application:
             child_names = [
                 AGENT_NAME_ALIASES.get(config.get("name") or cls.__name__, config.get("name") or cls.__name__)
                 for _, cls, config in discovered
-                if issubclass(cls, SubAgentBase)
-                and MAIN_AGENT_NAME
-                in getattr(cls, "_master_agent_names", [])
+                if issubclass(cls, SubAgentBase) and MAIN_AGENT_NAME in getattr(cls, "_master_agent_names", [])
             ]
             if child_names:
                 await _sync_agent_relationships(
@@ -395,5 +393,3 @@ async def get_application() -> Application:
         await _app_instance.startup()
 
     return _app_instance
-
-

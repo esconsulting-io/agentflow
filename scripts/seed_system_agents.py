@@ -605,8 +605,7 @@ async def seed_agents(
             child_names = [
                 build_agent_data(cls, cfg)["name"]
                 for _, cls, cfg in discovered
-                if issubclass(cls, SubAgent)
-                and "MainAgent" in getattr(cls, "_master_agent_names", [])
+                if issubclass(cls, SubAgent) and "MainAgent" in getattr(cls, "_master_agent_names", [])
             ]
             rel_stats = await _sync_agent_relationships(
                 db=db,

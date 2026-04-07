@@ -473,16 +473,17 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
         ("user", "u4"),
     )
 
+    from framework.utils.async_tasks import _background_tasks
+
+    tasks_before = set(_background_tasks)
+
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_retry",
         seq_map=_seq_map_for(history),
     )
 
-    # The stale-but-usable checkpoint triggers background summarization.
-    # Wait for the background task to complete so CAS retries are exercised.
-
-    for task in list(manager._background_tasks):
+    for task in list(_background_tasks - tasks_before):
         await task
 
     assert cas_calls["count"] >= 2
@@ -537,8 +538,7 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
         seq_map=_seq_map_for(history),
     )
 
-    # Locks are intentionally retained (never evicted) — each is ~100 bytes
-    # and the count is bounded by distinct conversations. Verify the lock
-    # exists and is released (unlocked) after manage completes.
+    # Locks are retained until the dict exceeds MAX_CONVERSATION_LOCKS.
+    # Verify the lock exists and is released (unlocked) after manage completes.
     assert conv_id in manager._conversation_locks
     assert not manager._conversation_locks[conv_id].locked()

@@ -573,8 +573,8 @@ async def query_activity_timeline(
 
     Exactly one of account_id or contact_id must be provided.
     """
-    account_id = str(request.account_id or "").strip()
-    contact_id = str(request.contact_id or "").strip()
+    account_id = (request.account_id or "").strip()
+    contact_id = (request.contact_id or "").strip()
 
     if bool(account_id) == bool(contact_id):
         raise HTTPException(
@@ -582,7 +582,7 @@ async def query_activity_timeline(
             detail="Provide exactly one of account_id or contact_id",
         )
 
-    requested_types = {str(t).strip().lower() for t in (request.types or []) if str(t).strip()}
+    requested_types = {t.strip().lower() for t in (request.types or []) if t.strip()}
     if not requested_types:
         requested_types = {"email", "meeting"}
     include_emails = "email" in requested_types

@@ -117,17 +117,28 @@ async def list_all_conversations(
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    all_users: bool = Query(False, description="Include conversations from all users in the tenant"),
+    source_ref_id: str | None = Query(None, description="Filter by source_ref.playbookUuid in metadata"),
 ):
     """
     List all conversations with pagination (tenant-scoped).
 
     Returns conversation summaries for sidebar display filtered by authenticated user's tenant.
+    Pass ``all_users=true`` to list all tenant conversations (e.g. for playbook views where
+    conversations are created under account-owner identity, not the browsing user).
+    Pass ``source_ref_id`` to filter to conversations created by a specific playbook.
 
     Requires authentication.
     """
     try:
+        if all_users and not source_ref_id:
+            raise HTTPException(
+                status_code=400,
+                detail="source_ref_id is required when all_users=true",
+            )
+        user_filter = None if all_users else current_user.auth0_user_id
         conversations = await ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id, limit=limit, offset=offset, agent_id=agent_id
+            user_id=user_filter, limit=limit, offset=offset, agent_id=agent_id, source_ref_id=source_ref_id
         )
 
         return {
@@ -140,6 +151,7 @@ async def list_all_conversations(
                     "created_at": conv.created_at.isoformat(),
                     "updated_at": conv.updated_at.isoformat(),
                     "is_active": conv.is_active,
+                    "metadata": conv.metadata or {},
                 }
                 for conv in conversations
             ],

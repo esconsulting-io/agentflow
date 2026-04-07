@@ -71,9 +71,9 @@ def _summarize_meetings(result: dict, _tool_name: str) -> dict:
 
 
 def _summarize_tasks(result: dict, _tool_name: str) -> dict:
-    tasks = result.get("tasks", {})
-    data = tasks.get("data", []) if isinstance(tasks, dict) else []
-    total = tasks.get("pagination", {}).get("total", len(data)) if isinstance(tasks, dict) else len(data)
+    tasks = result.get("tasks") or {}
+    data = tasks.get("data") or []
+    total = tasks.get("pagination", {}).get("total", len(data))
     return {
         "total": total,
         "fields": list(data[0].keys()) if data else [],
