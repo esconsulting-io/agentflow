@@ -4,6 +4,11 @@ alwaysApply: true
 ---
 # Code Conventions
 
+## Git Workflow
+**All work MUST go through a feature branch and pull request.** Never commit directly to `dev` or `main`.
+- Create a new branch before starting any work (`git checkout -b <prefix>/<description>`)
+- Push the branch and open a PR against `dev` for review — no exceptions
+
 ## Pre-Launch Codebase Policy
 **No backward compatibility code.** This codebase is pre-launch.
 - No legacy fallbacks or version guards for old data formats

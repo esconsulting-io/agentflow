@@ -24,6 +24,11 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 | `04-knowledge-bases` | RAG pipeline, PGVector, document sources, search, KB endpoints |
 | `05-testing-and-ops` | Test runner, quality standards, eval pipeline, meta-loop, evals dashboard, Makefile, migrations, Docker |
 
+## Git Workflow
+- **All work MUST go through a feature branch and pull request.** Never commit directly to `dev` or `main`.
+- Create a new branch before starting any work (`git checkout -b <prefix>/<description>`).
+- Push the branch and open a PR against `dev` for review. No exceptions.
+
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
