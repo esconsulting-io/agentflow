@@ -135,9 +135,6 @@ knowledge_bases/stratas_dsr_*.docx
 # Client env files
 clients/**/.env.*
 
-# Claude Code worktrees
-.claude/
-
 # Eval datasets and results (local, not tracked)
 eval_datasets/
 results.tsv
