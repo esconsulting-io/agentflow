@@ -6,10 +6,18 @@ from typing import Any
 
 
 class NoOpSpan:
-    """Minimal stand-in for a Datadog span."""
+    """Minimal stand-in for a Datadog span.
+
+    Must expose the same attributes that ddtrace LLMObs accesses on real spans
+    (e.g. ``span_type``, ``finished``, ``resource``) so that best-effort
+    observability code never raises ``AttributeError``.
+    """
 
     trace_id: int = 0
     span_id: int = 0
+    span_type: str | None = None
+    resource: str | None = None
+    finished: bool = False
 
     def set_tag(self, key: str, value: Any) -> None:  # noqa: ARG002
         pass

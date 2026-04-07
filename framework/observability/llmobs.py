@@ -54,7 +54,7 @@ def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: A
         cm = factory(**_filter_kwargs(kwargs))
         span = cm.__enter__()
         return cm, span
-    except (TypeError, ValueError, RuntimeError):
+    except (TypeError, ValueError, RuntimeError, AttributeError):
         return contextlib.nullcontext(default_span), default_span
 
 
@@ -174,7 +174,7 @@ def annotate_llm_span(
                 "metrics": metrics,
                 "tags": tags,
             }
-            with contextlib.suppress(TypeError, ValueError, RuntimeError):
+            with contextlib.suppress(TypeError, ValueError, RuntimeError, AttributeError):
                 annotate(**_filter_kwargs(kwargs))
                 return
 
