@@ -84,7 +84,23 @@ class LiteLLMEmbedder(BaseEmbedder):
 
     @staticmethod
     def _default_dimension(model: str) -> int:
-        """Return the known embedding dimension for a model, or a safe default."""
+        """Return the known embedding dimension for a model, or a safe default.
+
+        Prefer LiteLLM's model metadata when available to avoid stale hardcoded
+        mappings as providers add new embedding model variants.
+        """
+        # Prefer LiteLLM metadata first (works for provider-prefixed model ids too).
+        candidates = [model, model.lower()]
+        if "/" in model:
+            suffix = model.split("/", 1)[1]
+            candidates.extend([suffix, suffix.lower()])
+
+        for candidate in candidates:
+            data = litellm.model_cost.get(candidate, {})
+            output_vector_size = data.get("output_vector_size")
+            if isinstance(output_vector_size, int) and output_vector_size > 0:
+                return output_vector_size
+
         m = model.lower()
         if "text-embedding-3-large" in m:
             return 3072
@@ -93,6 +109,10 @@ class LiteLLMEmbedder(BaseEmbedder):
         if "cohere" in m:
             return 1024
         if "voyage" in m:
+            return 1024
+        if "titan-embed-text-v2" in m:
+            return 1024
+        if "titan-embed-image-v1" in m:
             return 1024
         if "titan-embed" in m:
             return 1536
