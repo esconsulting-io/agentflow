@@ -4,7 +4,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 
 
-def test_mainagent_relationship_sync_uses_explicit_master_agent_metadata():
+def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
     register_agent_implementations()
     implementations = AgentFactory.list_implementations()
 
@@ -12,7 +12,7 @@ def test_mainagent_relationship_sync_uses_explicit_master_agent_metadata():
     for _name, cls in implementations.items():
         if not issubclass(cls, SubAgent):
             continue
-        if "MainAgent" not in getattr(cls, "_master_agent_names", []):
+        if "MainAgent" not in getattr(cls, "_parent_agent_names", []):
             continue
         config = cls._agent_config.model_dump()
         agent_data = _build_agent_data(cls, config)

@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from framework import tool
 from framework.exceptions import ToolError
+from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.logging.enhanced_logger import get_logger
@@ -108,7 +109,11 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
     icon="circle_stack",
-    description="Search configured knowledge bases for relevant information",
+    description=(
+        "Search knowledge bases for relevant information. "
+        "Your available KBs are listed in your context with IDs and descriptions. "
+        "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope."
+    ),
     source_type="knowledge",
 )
 async def retrieval(
@@ -116,38 +121,16 @@ async def retrieval(
     knowledge_bases: list[str] | None = None,
     limit: int = 5,
     search_type: SearchType = "hybrid",
-    similarity_threshold: float | None = None,
-    enable_query_rewrite: bool = False,
-    enable_query_expansion: bool = False,
-    enable_hyde: bool = False,
-    enable_surrounding_chunks: bool = False,
-    neighboring_chunks_count: int = 0,
-    enable_mmr: bool = True,
-    mmr_lambda: float = 0.5,
-    metadata_filters: dict[str, Any] | None = None,
     **kwargs,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
-    Search knowledge bases for relevant information using advanced search capabilities.
-
-    This tool searches across configured knowledge bases, returning results
-    ranked by relevance using RRF (Reciprocal Rank Fusion) for multi-KB queries.
+    Search knowledge bases for relevant information.
 
     Args:
-        query: The search query string. Should be a natural language question or topic.
-        knowledge_bases: Optional list of KB IDs or names to search. If None, searches all.
-        limit: Maximum number of results to return (default: 5).
-        search_type: Type of search - "semantic", "keyword", or "hybrid" (default: "hybrid").
-        similarity_threshold: Minimum similarity score for semantic results (0.0-1.0).
-        enable_query_rewrite: Enable LLM-powered query rewriting (default: False).
-        enable_query_expansion: Expand query with related terms (default: False).
-        enable_hyde: Use HyDE technique for better semantic matching (default: False).
-        enable_surrounding_chunks: Include neighboring chunks for context (default: False).
-        neighboring_chunks_count: Number of neighboring chunks to include (default: 0).
-        enable_mmr: Enable MMR for result diversification (default: True).
-        mmr_lambda: Diversity control (0.0=diversity, 1.0=relevance, default: 0.5).
-        metadata_filters: Filters for document metadata.
-        **kwargs: Additional search parameters (rerank, rrf_k, alpha).
+        query: Natural language search query.
+        knowledge_bases: KB IDs to search. Use your context to pick the most relevant KBs.
+        limit: Maximum results to return (default: 5).
+        search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
 
     Returns:
         AsyncGenerator yielding RetrievalResult with search results.
@@ -155,7 +138,6 @@ async def retrieval(
     Raises:
         ToolError: If retrieval fails after exhausting retries.
     """
-    # Get agent_id from context for KB access filtering
     from framework.context.tool_context import get_agent_id
 
     agent_id = get_agent_id()
@@ -167,7 +149,6 @@ async def retrieval(
     start_time = time.time()
 
     try:
-        # Get available knowledge bases (filtered by agent's assigned KBs)
         available_kbs = await _get_available_kbs(knowledge_bases, agent_id=agent_id)
 
         if not available_kbs:
@@ -186,32 +167,24 @@ async def retrieval(
             )
             return
 
-        # Use the shared multi-KB search utility
-        from framework.knowledge.internals.timeout_utils import (
-            TimeoutCategory,
-            timeout_manager,
-        )
-
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
             category=TimeoutCategory.SEARCH,
             operation="retrieval_tool_search",
             batch_size=len(available_kbs),
-            # Search parameters
             query=query,
             knowledge_bases=available_kbs,
             limit=limit,
             search_type=search_type,
-            similarity_threshold=similarity_threshold,
-            enable_query_rewrite=enable_query_rewrite,
-            enable_query_expansion=enable_query_expansion,
-            enable_hyde=enable_hyde,
-            enable_surrounding_chunks=enable_surrounding_chunks,
-            neighboring_chunks_count=neighboring_chunks_count,
-            enable_mmr=enable_mmr,
-            mmr_lambda=mmr_lambda,
-            metadata_filters=metadata_filters,
-            # Pass through advanced parameters from kwargs
+            similarity_threshold=kwargs.get("similarity_threshold"),
+            enable_query_rewrite=kwargs.get("enable_query_rewrite", False),
+            enable_query_expansion=kwargs.get("enable_query_expansion", False),
+            enable_hyde=kwargs.get("enable_hyde", False),
+            enable_surrounding_chunks=kwargs.get("enable_surrounding_chunks", False),
+            neighboring_chunks_count=kwargs.get("neighboring_chunks_count", 0),
+            enable_mmr=kwargs.get("enable_mmr", True),
+            mmr_lambda=kwargs.get("mmr_lambda", 0.5),
+            metadata_filters=kwargs.get("metadata_filters"),
             rerank=kwargs.get("rerank"),
             rrf_k=kwargs.get("rrf_k"),
             alpha=kwargs.get("alpha"),
@@ -225,11 +198,6 @@ async def retrieval(
 
     except asyncio.TimeoutError:
         execution_time = time.time() - start_time
-        from framework.knowledge.internals.timeout_utils import (
-            TimeoutCategory,
-            timeout_manager,
-        )
-
         timeout_limit = timeout_manager.config.get_timeout(
             TimeoutCategory.SEARCH,
             "retrieval_tool_search",

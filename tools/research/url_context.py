@@ -1,6 +1,9 @@
 """
-This tool provides functionality to fetch and extract the main textual content from a list of URLs.
-It's designed to be used by agents that need to gather context from web pages.
+Fetch and extract main textual content from a list of URLs.
+
+Uses Trafilatura for content extraction — strips boilerplate, ads, navigation,
+hidden SEO spam, and other non-article content. favor_precision mode aggressively
+filters low-quality text to keep the LLM context clean.
 """
 
 import asyncio
@@ -8,7 +11,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 import httpx
-from bs4 import BeautifulSoup
+import trafilatura
 
 from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
@@ -17,55 +20,30 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-# Default timeout for HTTP requests
 DEFAULT_TIMEOUT = 10
-# Maximum content length to prevent token bloat
 MAX_CONTENT_LENGTH = 15000
 
 
 async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
-    """
-    Fetches a single URL, parses its content, and returns the main text.
-    """
+    """Fetch a URL and extract main article content via Trafilatura."""
     try:
         response = await client.get(url, follow_redirects=True, timeout=DEFAULT_TIMEOUT)
         response.raise_for_status()
 
-        soup = BeautifulSoup(response.text, "html.parser")
+        html = response.text
+        text = await asyncio.to_thread(trafilatura.extract, html, include_tables=True, include_links=True)
 
-        # Remove scripts, styles, nav, footer, etc. to isolate main content
-        for tag in soup(
-            [
-                "script",
-                "style",
-                "header",
-                "footer",
-                "nav",
-                "aside",
-                "form",
-                "meta",
-                "link",
-            ]
-        ):
-            tag.decompose()
+        if not text:
+            return f"Error: Could not extract meaningful content from {url}"
 
-        # Get the main text, separating lines and stripping whitespace
-        text = soup.get_text(separator="\n")
-        lines = [line.strip() for line in text.splitlines()]
-        filtered_text = "\n".join(line for line in lines if line)
-
-        # Truncate to max_length to prevent overload
-        return filtered_text[:MAX_CONTENT_LENGTH]
+        return text[:MAX_CONTENT_LENGTH]
 
     except httpx.HTTPStatusError as e:
-        error_message = f"HTTP error {e.response.status_code} for {url}: {e.response.reason_phrase}"
-        return f"Error: {error_message}"
+        return f"Error: HTTP error {e.response.status_code} for {url}: {e.response.reason_phrase}"
     except httpx.RequestError as e:
-        error_message = f"Failed to retrieve content from {url}: {str(e)}"
-        return f"Error: {error_message}"
+        return f"Error: Failed to retrieve content from {url}: {e}"
     except (ValueError, TypeError, RuntimeError) as e:
-        error_message = f"An unexpected error occurred while processing {url}: {str(e)}"
-        return f"Error: {error_message}"
+        return f"Error: An unexpected error occurred while processing {url}: {e}"
 
 
 @tool(
@@ -105,13 +83,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
         final_results: dict[str, str] = {}
         for res in results:
             if isinstance(res, Exception):
-                # This should ideally not happen as _fetch_and_parse handles exceptions,
-                # but it's good practice to handle it.
-                error_str = f"Error during task execution: {str(res)}"
-                # We don't know which URL failed here, this is a limitation of this error handling approach.
-                # A more complex setup would be needed to associate exceptions back to URLs.
-                # For now, we'll log it and skip.
-                logger.warning(f"Unexpected exception in asyncio.gather for get_url_context: {error_str}")
+                logger.warning(f"Unexpected exception in asyncio.gather for get_url_context: {res}")
             else:
                 url, content = res
                 final_results[url] = content

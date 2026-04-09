@@ -43,7 +43,7 @@ MEETINGS_PROMPT = _prompt_result.prompt
 
 @sub_agent(
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
-    master_agents=["MainAgent"],
+    parent_agents=["MainAgent"],
     description="Handles meeting search, scheduling, transcripts, and calendar operations.",
     system_prompt=MEETINGS_PROMPT,
     enable_reflection=True,

@@ -251,7 +251,7 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
         if completion and completion.choices:
             summary = completion.choices[0].message.content or ""
     except Exception as exc:  # noqa: BLE001 — status check is best-effort
-        logger.warning("Status check LLM call failed for task %s: %s", task_id, exc)
+        logger.warning(f"Status check LLM call failed for task {task_id}: {exc}")
         agent_parts = [p for p in parts if getattr(p, "part_type", None) == "agent" and getattr(p, "content", None)]
         if agent_parts:
             summary = f"Running. Latest activity: {agent_parts[-1].content[:200]}"

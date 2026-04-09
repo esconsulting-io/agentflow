@@ -31,7 +31,7 @@ response = await agent.run("What meetings do I have this week?")
 
 ## Core classes
 
-The SDK is organized around six primary classes that mirror the platform's building blocks:
+The SDK is organized around primary classes that mirror the platform's building blocks:
 
 | Class | Purpose | Key operations |
 |---|---|---|
@@ -39,6 +39,11 @@ The SDK is organized around six primary classes that mirror the platform's build
 | [`Agent`](/sdk/agents) | Create, configure, and run agents | `create`, `get`, `run`, `update`, `delete` |
 | [`Tool`](/sdk/tools) | Register and manage agent tools | `create`, `get`, `list`, `execute`, `set_approval` |
 | [`KnowledgeBase`](/sdk/knowledge-bases) | Document storage and retrieval | `create`, `get`, `search`, `refresh`, `delete` |
+| [`Artifact`](/sdk/artifacts) | Typed agent outputs | `get`, `list_for_conversation`, `update_state`, `download` |
+| [`Approval`](/sdk/approvals) | Tool execution approvals | `list_pending`, `get`, `approve`, `deny`, `bulk_respond` |
+| [`Batch`](/sdk/batches) | Bulk data processing | `label`, `extract`, `summarize`, `submit`, `get_output` |
+| [`Settings`](/sdk/settings) | User preferences | `get`, `update`, `reset` |
+| [`Memory`](/sdk/settings) | Persistent memory blocks | `list_blocks`, `get_block`, `update_block` |
 | [`Skill`](/sdk/skills) | Discover and inspect agent playbooks | `list`, `get`, `list_for_agent`, `get_content` |
 | [`Conversation`](/sdk/conversations) | Multi-turn conversation management | `list`, `get`, `set_title`, `delete` |
 
@@ -145,3 +150,30 @@ except ValueError as e:
 except httpx.HTTPStatusError as e:
     print(f"API error: {e.response.status_code}")
 ```
+
+## Quick access
+
+For simple one-off interactions, use the module-level convenience functions:
+
+```python
+import agentflow as af
+
+af.Client(endpoint="https://your-instance.agentflow.ai")
+
+# Quick chat with default agent (MainAgent)
+response = await af.chat("What meetings do I have today?")
+
+# Chat with a specific agent
+response = await af.chat("Draft an email to John", agent="EmailsAgent")
+
+# With structured output
+from pydantic import BaseModel
+
+class Summary(BaseModel):
+    key_points: list[str]
+    action_items: list[str]
+
+result = await af.chat("Summarize yesterday's calls", response_model=Summary)
+```
+
+`af.run()` is an alias for `af.chat()`.

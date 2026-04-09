@@ -117,7 +117,10 @@ async def get_knowledge_bases_context(
     if len(rows) > max_kbs:
         lines.append("- (and more...)")
 
-    lines.append("Use retrieval/search to query these knowledge bases by name or id.")
+    lines.append(
+        "When searching, pass relevant KB IDs to the retrieval tool's"
+        " knowledge_bases parameter rather than searching all."
+    )
     return "\n".join(lines).strip()
 
 

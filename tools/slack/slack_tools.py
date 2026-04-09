@@ -53,8 +53,6 @@ query SlackConversations($includeDirectMessages: Boolean) {
     is_private
     conversation_type
     dm_user_id
-    is_general
-    is_shared
     is_member
   }
 }
@@ -209,10 +207,8 @@ query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: 
       ts
       text
       user
-      channel {
-        id
-        name
-      }
+      channelId
+      channelName
       permalink
     }
     next_cursor
@@ -1050,14 +1046,13 @@ async def search_slack_messages(
         for msg in messages:
             if not isinstance(msg, dict):
                 continue
-            channel_info = msg.get("channel", {}) or {}
             compact_messages.append(
                 {
                     "ts": msg.get("ts"),
                     "text": msg.get("text"),
                     "user": msg.get("user"),
-                    "channel_id": channel_info.get("id"),
-                    "channel_name": channel_info.get("name"),
+                    "channel_id": msg.get("channelId"),
+                    "channel_name": msg.get("channelName"),
                     "permalink": msg.get("permalink"),
                 }
             )

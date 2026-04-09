@@ -22,22 +22,24 @@ from framework.tools.result_summarizers import _summarize_records, _summarize_sl
 
 
 def _summarize_draft_email(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    body = content.get("body") or ""
     return {
         "to": content.get("to", "?"),
         "cc": content.get("cc") or None,
         "bcc": content.get("bcc") or None,
         "subject": content.get("subject", "?"),
-        "body_preview": (content.get("body") or "")[:200],
+        "body_preview": body[:200] if isinstance(body, str) else "",
     }
 
 
 def _summarize_draft_meeting_invite(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    desc = content.get("description")
     return {
         "name": content.get("name", "?"),
         "start": content.get("startDateTime", "?"),
         "end": content.get("endDateTime"),
         "attendees": content.get("attendees"),
-        "description_preview": (content.get("description") or "")[:200] or None,
+        "description_preview": desc[:200] if isinstance(desc, str) else None,
     }
 
 
@@ -53,11 +55,12 @@ def _summarize_draft_slack_message(content: dict[str, Any], _type: str) -> dict[
 
 def _summarize_draft_task(content: dict[str, Any], _type: str) -> dict[str, Any]:
     assignees = content.get("assignees") or []
+    desc = content.get("description")
     return {
         "name": content.get("name", "?"),
         "due_at": content.get("dueAt") or None,
         "assignee_count": len(assignees) if isinstance(assignees, list) else 0,
-        "description_preview": (content.get("description") or "")[:200] or None,
+        "description_preview": desc[:200] if isinstance(desc, str) else None,
     }
 
 
@@ -81,9 +84,10 @@ def _summarize_draft_plan(content: dict[str, Any], _type: str) -> dict[str, Any]
 
 
 def _summarize_report(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    body = content.get("content") or ""
     return {
         "title": content.get("title", "?"),
-        "content_preview": (content.get("content") or "")[:200],
+        "content_preview": body[:200] if isinstance(body, str) else "",
     }
 
 

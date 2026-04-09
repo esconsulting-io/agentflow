@@ -57,7 +57,11 @@ async def test_complete_step():
         _patch_list([plan]),
         _patch_update(return_value=updated) as mock_update,
     ):
-        results = await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_2", **_KWARGS)
+        results = await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_2"}],
+            **_KWARGS,
+        )
 
     assert len(results) == 1
     assert results[0]["version"] == 4
@@ -77,7 +81,11 @@ async def test_add_step_computes_next_id():
         _patch_list([plan]),
         _patch_update(return_value=updated) as mock_update,
     ):
-        results = await _run_update(plan_uuid=_PLAN_UUID, operation="add_step", step_content="New step", **_KWARGS)
+        results = await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "add_step", "step_content": "New step"}],
+            **_KWARGS,
+        )
 
     written_steps = mock_update.call_args.kwargs["content"]["steps"]
     new_step = written_steps[-1]
@@ -95,13 +103,45 @@ async def test_remove_step_reindexes_order():
         _patch_list([plan]),
         _patch_update(return_value=updated) as mock_update,
     ):
-        results = await _run_update(plan_uuid=_PLAN_UUID, operation="remove_step", step_id="step_2", **_KWARGS)
+        results = await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "remove_step", "step_id": "step_2"}],
+            **_KWARGS,
+        )
 
     written_steps = mock_update.call_args.kwargs["content"]["steps"]
     assert len(written_steps) == 2
     assert [s["id"] for s in written_steps] == ["step_1", "step_3"]
     assert [s["order"] for s in written_steps] == [0, 1]
     assert len(results) == 1
+
+
+async def test_batch_complete_and_start():
+    """Complete step_1 and start step_2 in one call."""
+    plan = _make_plan(version=1)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        results = await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[
+                {"operation": "complete_step", "step_id": "step_1"},
+                {"operation": "start_step", "step_id": "step_2"},
+            ],
+            **_KWARGS,
+        )
+
+    assert len(results) == 1
+    assert results[0]["version"] == 2
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    step_1 = next(s for s in written_steps if s["id"] == "step_1")
+    step_2 = next(s for s in written_steps if s["id"] == "step_2")
+    assert step_1["status"] == "completed"
+    assert step_2["status"] == "in_progress"
+    assert mock_update.call_count == 1
 
 
 async def test_version_conflict_retries_and_succeeds():
@@ -117,7 +157,11 @@ async def test_version_conflict_retries_and_succeeds():
         _patch_get(plan_v5),
         patch.object(ArtifactService, "update_artifact_content", mock_update),
     ):
-        results = await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+        results = await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
 
     assert len(results) == 1
     assert results[0]["version"] == 6
@@ -138,7 +182,11 @@ async def test_version_conflict_exhausted_raises_tool_error():
         _patch_update(side_effect=conflict),
         pytest.raises(ToolError, match="version is 2"),
     ):
-        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
 
 
 async def test_plan_not_found_raises_tool_error():
@@ -146,7 +194,11 @@ async def test_plan_not_found_raises_tool_error():
         _patch_list([]),
         pytest.raises(ToolError, match="not found"),
     ):
-        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
 
 
 async def test_missing_step_id_raises_tool_error():
@@ -156,7 +208,11 @@ async def test_missing_step_id_raises_tool_error():
         _patch_list([plan]),
         pytest.raises(ToolError, match="step_id is required"),
     ):
-        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", **_KWARGS)
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step"}],
+            **_KWARGS,
+        )
 
 
 async def test_step_not_found_raises_tool_error():
@@ -166,4 +222,8 @@ async def test_step_not_found_raises_tool_error():
         _patch_list([plan]),
         pytest.raises(ToolError, match="step_99 not found"),
     ):
-        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_99", **_KWARGS)
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_99"}],
+            **_KWARGS,
+        )

@@ -102,7 +102,7 @@ async def _cleanup_test_kbs_after_each():
         async with db.async_session_factory() as session:
             result = await session.execute(sa.select(KnowledgeBaseModel.id))
             ids_before = {row[0] for row in result.all()}
-    except (RuntimeError, OSError, ConnectionError):
+    except (RuntimeError, OSError, ConnectionError, sa.exc.OperationalError, sa.exc.ProgrammingError):
         pass
 
     yield
@@ -122,7 +122,7 @@ async def _cleanup_test_kbs_after_each():
                     await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == kb_id))
                     await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
                 await session.commit()
-    except (RuntimeError, OSError, ConnectionError):
+    except (RuntimeError, OSError, ConnectionError, sa.exc.OperationalError, sa.exc.ProgrammingError):
         pass
 
 

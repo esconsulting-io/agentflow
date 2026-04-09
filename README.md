@@ -269,9 +269,13 @@ agentflow/ (Backend)
 │   └── ... (12 endpoint modules)
 │
 ├── agents/                     # Agent implementations
-│   ├── master_agent.py         # Master coordination agent
-│   ├── salesforce_agent.py     # Salesforce CRM integration
+│   ├── main_agent.py           # Main coordination agent
+│   ├── records_agent.py        # CRM records (accounts, contacts, opportunities)
 │   ├── meetings_agent.py       # Meeting management
+│   ├── emails_agent.py         # Email operations
+│   ├── tasks_agent.py          # Task management
+│   ├── research_agent.py       # Web search and research
+│   ├── general_sub_agent.py    # General-purpose sub-agent
 │   └── secret_agent.py         # Demo agent
 │
 ├── tools/                      # Tool implementations (15 categories)

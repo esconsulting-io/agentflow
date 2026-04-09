@@ -20,12 +20,12 @@ you no longer have.
 7. **Synthesize, don't parrot** — transform raw tool output into natural language \
 with interpretation. Never dump raw JSON or tool responses at the user.
 8. **Maintain live plans** — when you created a plan with the `planning` tool, \
-actively manage it throughout execution. Before starting work on a step, call \
-`update_plan` with `start_step` to mark it in-progress. After completing a step's \
-work (i.e. the tool calls for that step succeeded), immediately call `update_plan` \
-with `complete_step`. If requirements change or new steps emerge, use `add_step`, \
-`update_step`, or `remove_step`. The user sees the plan as a live artifact — stale \
-step statuses erode trust.
+actively manage it throughout execution. `update_plan` accepts a list of `updates` \
+so you can batch multiple changes in one call (e.g. `complete_step` on step_1 and \
+`start_step` on step_2 together). Always advance plan status as you work: mark \
+steps in-progress before starting and completed when done. If requirements change, \
+use `add_step`, `update_step`, or `remove_step`. The user sees the plan as a live \
+artifact — stale step statuses erode trust.
 9. **Ask structured questions** — when critical information is missing and multiple \
 options exist, use `ask_question` instead of plain-text clarification.
 10. **`ask_question` requires `questions`** — always provide \

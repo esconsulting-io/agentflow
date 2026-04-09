@@ -144,7 +144,7 @@ class Conversation:
         if agent_id:
             params["agent_id"] = agent_id
 
-        response = await client.get("/conversations", params=params)
+        response = await client.get("/api/conversations", params=params)
         conversations = response.get("conversations", [])
 
         return [
@@ -173,9 +173,10 @@ class Conversation:
         """
         client = client or Client.get_instance()
 
-        response = await client.get(f"/conversations/{conversation_id}/full")
+        response = await client.get(f"/agent/conversations/{conversation_id}")
 
-        info = ConversationInfo.from_api_response(response)
+        conv_data = response.get("conversation", response)
+        info = ConversationInfo.from_api_response(conv_data)
         messages = [Message.from_api_response(m) for m in response.get("messages", [])]
 
         return cls(info=info, messages=messages, client=client)
@@ -197,7 +198,7 @@ class Conversation:
             True if deleted
         """
         client = client or Client.get_instance()
-        await client.delete(f"/conversations/{conversation_id}")
+        await client.delete(f"/api/conversations/{conversation_id}")
         return True
 
     # === Instance Methods ===
@@ -209,9 +210,10 @@ class Conversation:
         Returns:
             Updated Conversation (self)
         """
-        response = await self._client.get(f"/conversations/{self.id}/full")
+        response = await self._client.get(f"/agent/conversations/{self.id}")
 
-        self.info = ConversationInfo.from_api_response(response)
+        conv_data = response.get("conversation", response)
+        self.info = ConversationInfo.from_api_response(conv_data)
         self.messages = [Message.from_api_response(m) for m in response.get("messages", [])]
 
         return self
@@ -226,7 +228,7 @@ class Conversation:
         Returns:
             Updated Conversation (self)
         """
-        await self._client.put(f"/conversations/{self.id}/title", {"title": title})
+        await self._client.put(f"/agent/conversations/{self.id}/title", {"title": title})
         self.info.title = title
         return self
 

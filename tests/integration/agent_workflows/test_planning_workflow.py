@@ -48,21 +48,13 @@ class PlanningIntegrationTest:
     def call_update_plan_tool(
         self,
         plan_uuid: str,
-        operation: str,
-        step_id: str = None,
-        step_content: str = None,
+        updates: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Call the update_plan tool and return the result."""
         url = f"{self.base_url}/agent/{self.agent_id}/tools/update_plan/run"
 
-        arguments = {"plan_uuid": plan_uuid, "operation": operation}
-        if step_id:
-            arguments["step_id"] = step_id
-        if step_content:
-            arguments["step_content"] = step_content
-
         payload = {
-            "arguments": arguments,
+            "arguments": {"plan_uuid": plan_uuid, "updates": updates},
             "conversation_id": self.conversation_id,
             "message_id": self.message_id,
             "stream": False,
@@ -105,7 +97,10 @@ class PlanningIntegrationTest:
 
         assert self.plan_uuid, "Plan UUID required from previous test"
 
-        result = self.call_update_plan_tool(plan_uuid=self.plan_uuid, operation="complete_step", step_id="1")
+        result = self.call_update_plan_tool(
+            plan_uuid=self.plan_uuid,
+            updates=[{"operation": "complete_step", "step_id": "1"}],
+        )
 
         # Verify update worked
         assert "plan_uuid" in result, "Update should return plan_uuid"
@@ -135,8 +130,7 @@ class PlanningIntegrationTest:
 
         result = self.call_update_plan_tool(
             plan_uuid=self.plan_uuid,
-            operation="add_step",
-            step_content="Clean up the kitchen after cooking",
+            updates=[{"operation": "add_step", "step_content": "Clean up the kitchen after cooking"}],
         )
 
         # Verify step was added
@@ -162,7 +156,10 @@ class PlanningIntegrationTest:
         original_count = len(current_steps)
 
         # Remove step 2
-        result = self.call_update_plan_tool(plan_uuid=self.plan_uuid, operation="remove_step", step_id="2")
+        result = self.call_update_plan_tool(
+            plan_uuid=self.plan_uuid,
+            updates=[{"operation": "remove_step", "step_id": "2"}],
+        )
 
         # Verify step was removed
         new_count = len(result["steps"])
@@ -183,9 +180,7 @@ class PlanningIntegrationTest:
 
         result = self.call_update_plan_tool(
             plan_uuid=self.plan_uuid,
-            operation="update_step",
-            step_id="1",
-            step_content=new_content,
+            updates=[{"operation": "update_step", "step_id": "1", "step_content": new_content}],
         )
 
         # Verify step content was updated

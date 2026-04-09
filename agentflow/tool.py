@@ -81,9 +81,6 @@ class Tool:
         # Get an existing tool
         tool = await Tool.get(agent_id, "calculator")
 
-        # Update the tool
-        await tool.update(description="Updated description")
-
         # Execute the tool (dry run)
         result = await tool.execute({"x": 5, "y": 3})
 
@@ -266,86 +263,7 @@ class Tool:
 
         return tools
 
-    @classmethod
-    async def list_all(
-        cls,
-        client: Client | None = None,
-    ) -> list[Tool]:
-        """
-        List ALL tools across all agents.
-
-        This returns tools from the global registry, including system tools.
-
-        Args:
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            List of Tool instances
-        """
-        client = client or Client.get_instance()
-
-        response = await client.get("/tools")
-
-        tools = []
-        for tool_data in response:
-            config = ToolConfig(
-                id=tool_data.get("id", ""),
-                name=tool_data.get("name", ""),
-                agent_id=tool_data.get("agent_id") or tool_data.get("agent_name", ""),
-                description=tool_data.get("description"),
-                tags=tool_data.get("tags", []),
-                group=tool_data.get("group"),
-                icon=tool_data.get("icon"),
-                icon_type=tool_data.get("icon_type"),
-                icon_color=tool_data.get("icon_color"),
-                is_system_tool=True,  # Global tools are system tools
-            )
-            tools.append(cls(config, client))
-
-        return tools
-
     # === Instance Methods ===
-
-    async def update(
-        self,
-        description: str | None = None,
-        function_code: str | None = None,
-        tags: list[str] | None = None,
-        group: str | None = None,
-        icon: str | None = None,
-        icon_color: str | None = None,
-        require_approval: bool | None = None,
-    ) -> Tool:
-        """
-        Update the tool configuration.
-
-        Note: Tool updates are limited to certain fields.
-        For approval settings, use set_approval().
-
-        Returns:
-            Updated Tool instance (self)
-        """
-        # Update approval if specified
-        if require_approval is not None:
-            await self.set_approval(require_approval)
-
-        # For other updates, we'd need a PATCH endpoint
-        # Currently the API only supports approval updates
-        if description:
-            self.config.description = description
-        if function_code:
-            self.config.function_code = function_code
-        if tags:
-            self.config.tags = tags
-        if group:
-            self.config.group = group
-        if icon:
-            self.config.icon = icon
-        if icon_color:
-            self.config.icon_color = icon_color
-
-        logger.info(f"Updated tool '{self.name}'")
-        return self
 
     async def set_approval(self, enabled: bool, timeout: int = 300) -> Tool:
         """

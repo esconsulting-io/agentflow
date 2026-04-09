@@ -1,5 +1,5 @@
 """
-SubAgent class - agents that can be called as tools by master agents.
+SubAgent class - agents that can be called as tools by parent agents.
 
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
@@ -23,7 +23,7 @@ logger = get_logger()
 
 
 class SubAgent(Agent):
-    """Sub-agent callable as a tool by master agents."""
+    """Sub-agent callable as a tool by parent agents."""
 
     _default_icon = "users"
 
@@ -32,14 +32,13 @@ class SubAgent(Agent):
         name: str | None = None,
         description: str | None = None,
         icon: str | None = None,
-        master_agent_name: str | None = None,
+        parent_agent_id: str | None = None,
         **config_overrides,
     ):
         """Initialize the SubAgent."""
         super().__init__(name=name, description=description, icon=icon, **config_overrides)
         self._id = str(uuid.uuid4())
-        self.master_agent_name = master_agent_name
-        self._registration_metadata: dict[str, Any] | None = None
+        self.parent_agent_id = parent_agent_id
 
     @property
     def id(self) -> str:
@@ -122,62 +121,43 @@ class SubAgent(Agent):
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
         call_id: str | None = None,
-        **kwargs,
+        root_call_id: str | None = None,
+        verbose: bool = False,
+        **kwargs,  # noqa: ARG002 — forwarded by parent agent dispatch
     ) -> AsyncIterator[Event]:
         """Execute as a tool and yield events.
 
         Args:
-            call_id: The call_id to use. When called from a tool wrapper, this should
-                     be the wrapper's call_id so nested tool calls have correct parent.
+            call_id: When called from a tool wrapper, use the wrapper's call_id
+                     so nested tool calls have the correct parent.
         """
-        if "selected_tools" not in kwargs or kwargs["selected_tools"] is None:
-            kwargs["selected_tools"] = ["all"]
         if model is not None:
             supported_models = set(get_supported_model_ids())
             if model not in supported_models:
                 raise ValueError(f"Unsupported model override '{model}'. Supported models: {sorted(supported_models)}")
-        kwargs["blocking"] = blocking
         if call_id is None:
             call_id = build_call_id("sub_agent")
         async for event in self.run(
             input=message,
             call_id=call_id,
             parent_call_id=parent_call_id,
-            root_call_id=kwargs.get("root_call_id", call_id),
+            root_call_id=root_call_id or call_id,
             stream=True,
-            verbose=kwargs.get("verbose", False),
+            verbose=verbose,
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
             model_override=model,
             temperature_override=temperature,
             reasoning_effort=reasoning_effort,
+            blocking=blocking,
         ):
             yield event
 
-    def register_with_master_agent(self, master_agent_name: str) -> None:
-        """Register this sub-agent with a master agent."""
-        self.master_agent_name = master_agent_name
-        self._registration_metadata = {
-            "registration_type": "sub_agent",
-            "sub_agent_class": self.__class__,
-            "target_master_agent_name": master_agent_name,
-            "agent_config": self.config.model_dump(),
-            "schema_class": self.tool_schema,
-            "tool_definition": self.get_tool_definition(),
-        }
-
-    def get_registration_metadata(self) -> dict[str, Any] | None:
-        """Get the registration metadata for this sub-agent."""
-        return self._registration_metadata
-
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to handle JSON input."""
-        message = input
-        if isinstance(input, str):
-            args = safe_json_loads(input, fallback=None, context="sub_agent_input")
-            if isinstance(args, dict):
-                message = args.get("message", "")
+        args = safe_json_loads(input, fallback=None, context="sub_agent_input")
+        message = args.get("message", "") if isinstance(args, dict) else input
 
         async for event in super()._do(message, context, **kwargs):
             yield event
@@ -187,8 +167,7 @@ class SubAgent(Agent):
         return {
             **super().to_dict(),
             "id": self.id,
-            "master_agent_name": self.master_agent_name,
+            "parent_agent_id": self.parent_agent_id,
             "tool_definition": self.get_tool_definition(),
-            "registration_metadata": self._registration_metadata or {},
             "sub_agent_type": "sub_agent",
         }

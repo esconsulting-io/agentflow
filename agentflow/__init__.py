@@ -53,9 +53,14 @@ Usage:
 """
 
 from agentflow.agent import Agent, AgentConfig, SubAgent
+from agentflow.approval import Approval, ApprovalInfo
+from agentflow.artifact import Artifact, ArtifactInfo
+from agentflow.batch import Batch, BatchStatus
 from agentflow.client import Client
 from agentflow.conversation import Conversation, ConversationInfo, Message
 from agentflow.knowledge_base import KB, KBConfig, KnowledgeBase, SearchResult
+from agentflow.memory import Memory, MemoryBlock
+from agentflow.settings import Settings
 from agentflow.skill import Skill, SkillInfo
 from agentflow.system import HealthStatus, System, SystemInfo
 from agentflow.tool import Tool, ToolConfig
@@ -73,7 +78,7 @@ __all__ = [
     "KnowledgeBase",
     "KBConfig",
     "SearchResult",
-    "KB",  # Alias for KnowledgeBase
+    "KB",
     # Skills
     "Skill",
     "SkillInfo",
@@ -85,6 +90,20 @@ __all__ = [
     "Conversation",
     "ConversationInfo",
     "Message",
+    # Artifacts
+    "Artifact",
+    "ArtifactInfo",
+    # Approvals
+    "Approval",
+    "ApprovalInfo",
+    # Batch
+    "Batch",
+    "BatchStatus",
+    # Settings
+    "Settings",
+    # Memory
+    "Memory",
+    "MemoryBlock",
     # Convenience functions
     "chat",
     "run",

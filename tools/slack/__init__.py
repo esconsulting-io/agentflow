@@ -10,6 +10,7 @@ from tools.slack.slack_tools import (
     get_slack_thread_replies,
     list_slack_channels,
     post_meeting_notes_to_slack,
+    search_slack_messages,
     send_slack_message,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "get_slack_thread_replies",
     "list_slack_channels",
     "post_meeting_notes_to_slack",
+    "search_slack_messages",
     "send_slack_message",
 ]

@@ -1,24 +1,18 @@
 """
 Sub-agent decorator for configuring SubAgent classes with tool capabilities.
-@sub_agent(name="ResearchAgent", master_agents=["MainAgent"], ...)
+@sub_agent(name="ResearchAgent", parent_agents=["MainAgent"], ...)
 
-Note: With DB-first architecture, master_agents parameter is used by seed scripts
+Note: With DB-first architecture, parent_agents parameter is used by seed scripts
 to populate agent_subagents table. No in-memory registration occurs at decoration time.
 """
 
 import inspect
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import _process_approval_config
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
-
-if TYPE_CHECKING:
-    pass
-
-logger = get_logger()
 
 
 def sub_agent(
@@ -28,7 +22,7 @@ def sub_agent(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    master_agents: str | list[str] | None = None,
+    parent_agents: str | list[str] | None = None,
     system_prompt: str | None = None,
     llm_config: dict[str, Any] | None = None,
     reasoning_effort: str | None = None,
@@ -55,45 +49,9 @@ def sub_agent(
     require_approval: bool = False,
 ) -> Callable:
     """
-    Decorator to enhance a SubAgent class with tool capabilities.
-
-    This decorator validates inheritance from SubAgent and stores an AgentConfig
-    instance for later use during instantiation. The master_agents parameter is
-    stored for use by seed scripts to populate the agent_subagents table.
-
-    Args:
-        cls: Class to decorate (when used without parentheses)
-        name: Name of the sub-agent (defaults to class name)
-        label: UI-friendly display label for sub-agent tool usage (defaults to name)
-        description: Description of the sub-agent's capabilities (defaults to docstring)
-        master_agents: Master agent name(s) - used by seed scripts to create relationships
-        system_prompt: System prompt for the sub-agent
-        llm_config: Configuration for the LLM (model, temperature, etc.)
-        reasoning_effort: Default reasoning effort for this sub-agent (minimal, low, medium, high)
-        max_tokens: Maximum output tokens for this sub-agent
-        top_p: Nucleus sampling parameter (0.0 to 1.0)
-        frequency_penalty: Repetition penalty (-2.0 to 2.0)
-        presence_penalty: Topic diversity penalty (-2.0 to 2.0)
-        icon: Optional UI icon identifier
-        icon_type: Icon type (heroicon, custom, emoji, url)
-        enable_planning: Enable pre-run planning phase
-        planning_llm_config: LLM config for planning phase
-        planning_prompt_template: Custom prompt for planning
-        planning_max_thought_steps: Max steps for planning output
-        custom_instructions: Sub-agent-specific instructions for system prompt
-        additional_context_for_prompt: Structured context for system prompt
-        enable_reflection: Enable post-response self-reflection
-        reflection_llm_config: LLM config for reflection phase
-        reflection_prompt_template: Custom prompt for reflection
-        max_reflection_attempts: Max reflection attempts
-        sub_agent_tool_context_description: Description for sub-agent tool context
-        enable_retrieval: Enable retrieval (knowledge base auto-search)
-        retrieval_config: Configuration for retrieval phase
-        knowledge_bases: List of knowledge base configs for retrieval
-        require_approval: Whether sub-agent requires user approval before execution.
-
-    Returns:
-        The decorated class with _agent_config attribute (AgentConfig instance)
+    Decorator to configure a SubAgent class. Validates SubAgent inheritance, builds an
+    AgentConfig, and stores it as cls._agent_config. parent_agents is stored as
+    cls._parent_agent_names for seed scripts to populate agent_subagents.
 
     Raises:
         InvalidAgentDefinitionError: If the class doesn't inherit from SubAgent
@@ -112,17 +70,12 @@ def sub_agent(
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        master_agents_list = (
-            (
-                [master_agents]
-                if isinstance(master_agents, str)
-                else master_agents
-                if isinstance(master_agents, list)
-                else []
-            )
-            if master_agents
-            else []
-        )
+        if isinstance(parent_agents, str):
+            parent_agents_list = [parent_agents]
+        elif isinstance(parent_agents, list):
+            parent_agents_list = parent_agents
+        else:
+            parent_agents_list = []
 
         approval_config = _process_approval_config(require_approval, agent_name)
 
@@ -177,13 +130,10 @@ def sub_agent(
             config_kwargs["planning_config"] = planning_config_obj
         if reflection_config_obj is not None:
             config_kwargs["reflection_config"] = reflection_config_obj
-        if knowledge_bases is not None:
-            # Convert list of dicts to list of names if needed
-            config_kwargs["knowledge_bases"] = (
-                [kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases]
-                if knowledge_bases
-                else None
-            )
+        if knowledge_bases:
+            config_kwargs["knowledge_bases"] = [
+                kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases
+            ]
 
         if agent_id is not None:
             config_kwargs["agent_id"] = agent_id
@@ -211,9 +161,8 @@ def sub_agent(
         if approval_config is not None:
             cls._approval_config = approval_config
 
-        if master_agents_list:
-            # Used by seed scripts to populate agent_subagents table
-            cls._master_agent_names = master_agents_list
+        if parent_agents_list:
+            cls._parent_agent_names = parent_agents_list
 
         return cls
 
@@ -221,20 +170,3 @@ def sub_agent(
         return decorator
     else:
         return decorator(cls)
-
-
-def get_sub_agent_config(cls: type) -> AgentConfig | None:
-    """Get the AgentConfig from a decorated sub-agent class."""
-    config = getattr(cls, "_agent_config", None)
-    if isinstance(config, AgentConfig):
-        return config
-    return None
-
-
-def is_sub_agent_class(cls: type) -> bool:
-    """Check if a class is decorated with @sub_agent."""
-    # Import here to avoid circular imports at module load time
-    from framework.agents.sub_agent import SubAgent
-
-    config = get_sub_agent_config(cls)
-    return config is not None and issubclass(cls, SubAgent)

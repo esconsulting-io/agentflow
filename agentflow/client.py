@@ -33,7 +33,7 @@ class Client:
 
         # Then use classes directly
         agent = await af.Agent.get("MyAgent")
-        tools = await af.Tool.list_all()
+        tools = await af.Tool.list(agent_id="...")
     """
 
     _instance: Client | None = None
@@ -152,7 +152,16 @@ class Client:
         client = await self._get_client()
         response = await client.delete(path)
         response.raise_for_status()
+        if response.status_code == 204 or not response.content:
+            return {}
         return response.json()
+
+    async def get_bytes(self, path: str) -> bytes:
+        """Make a GET request and return raw bytes (for file downloads)."""
+        client = await self._get_client()
+        response = await client.get(path)
+        response.raise_for_status()
+        return response.content
 
     async def stream_post(self, path: str, data: dict[str, Any] | None = None):
         """Make a streaming POST request for SSE responses."""

@@ -218,7 +218,7 @@ class ArtifactMiddleware:
         for i, _tag_name, cache_id, _match, task in fetch_tasks:
             exc = task.exception() if task.done() else None
             if exc is not None:
-                logger.warning("Cache lookup failed for %s: %s", cache_id, exc)
+                logger.warning(f"Cache lookup failed for {cache_id}: {exc}")
                 fetched[i] = None  # treat as expired
             else:
                 fetched[i] = task.result()
@@ -960,7 +960,7 @@ class ArtifactMiddleware:
                 state=state,
             )
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)
+            logger.warning(f"Failed to write artifact context for {artifact_type}:{artifact_id}: {e}")
 
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         artifact_type = self.tag_type

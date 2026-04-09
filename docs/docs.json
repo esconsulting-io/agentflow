@@ -72,6 +72,10 @@
         "sdk/agents",
         "sdk/tools",
         "sdk/knowledge-bases",
+        "sdk/artifacts",
+        "sdk/approvals",
+        "sdk/batches",
+        "sdk/settings",
         "sdk/skills",
         "sdk/conversations"
       ]

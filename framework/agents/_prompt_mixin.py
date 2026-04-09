@@ -208,7 +208,7 @@ class PromptMixin:
                 if key not in blocks:
                     blocks[key] = value
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
-            logger.warning("Context engine failed for agent '%s': %s", self.name, exc)
+            logger.warning(f"Context engine failed for agent '{self.name}': {exc}")
         phase1_ms = (time.perf_counter() - phase1_start) * 1000
 
         # Phase 2: Run agent-specific runtime_prompt_block_builders for any
@@ -225,12 +225,7 @@ class PromptMixin:
             )
             for key, result in zip(missing_keys, results, strict=False):
                 if isinstance(result, Exception):
-                    logger.warning(
-                        "Runtime prompt block '%s' failed for agent '%s': %s",
-                        key,
-                        self.name,
-                        result,
-                    )
+                    logger.warning(f"Runtime prompt block '{key}' failed for agent '{self.name}': {result}")
                     continue
                 if isinstance(result, str) and result.strip():
                     blocks[key] = result.strip()
@@ -240,13 +235,9 @@ class PromptMixin:
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
-            "_prepare_request_context(%s): %.0fms total [engine=%.0fms %s, runtime_builders=%.0fms keys=%s]",
-            self.name,
-            total_ms,
-            phase1_ms,
-            "hit" if cache_hit else "miss",
-            phase2_ms,
-            ",".join(missing_keys) if missing_keys else "none",
+            f"_prepare_request_context({self.name}): {total_ms:.0f}ms total "
+            f"[engine={phase1_ms:.0f}ms {'hit' if cache_hit else 'miss'}, "
+            f"runtime_builders={phase2_ms:.0f}ms keys={','.join(missing_keys) if missing_keys else 'none'}]"
         )
         return ctx
 
@@ -328,7 +319,7 @@ class PromptMixin:
         try:
             content = builder(request_context)
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.debug("Failed to build system reminder '%s': %s", reminder_type, e)
+            logger.debug(f"Failed to build system reminder '{reminder_type}': {e}")
             return None
         if not isinstance(content, str) or not content.strip():
             return None

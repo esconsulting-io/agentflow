@@ -38,7 +38,7 @@ TASKS_PROMPT = _prompt_result.prompt
 
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
-    master_agents=["MainAgent"],
+    parent_agents=["MainAgent"],
     description="Handles task creation, listing, assignment, status updates, and due-date tracking.",
     system_prompt=TASKS_PROMPT,
     enable_reflection=True,

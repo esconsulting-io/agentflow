@@ -9,6 +9,8 @@ import asyncio
 import logging
 from typing import Any
 
+from sqlalchemy import text
+
 from framework.agents.agent import Agent
 from framework.database.connection import get_database
 from framework.registry import global_tool_registry
@@ -175,119 +177,66 @@ class AgentFactory:
 
         agent._register_tools(scoped_tools)
 
-        # Load knowledge bases from database (agent_kbs junction table)
-        await cls._load_agent_kbs(agent, agent_id)
-
-        await cls._load_sub_agents(agent, agent_id)
+        await cls._load_agent_kbs(db, agent, agent_id)
+        await cls._load_sub_agents(db, agent, agent_id)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
 
     @classmethod
-    async def _load_agent_kbs(cls, agent: Agent, agent_id: str) -> None:
-        """
-        Load knowledge base associations from database and set them on the agent.
-
-        Note: This requires the agent_kbs table from migration 034.
-        If the table doesn't exist yet, this silently continues.
-
-        Args:
-            agent: Agent instance to set KBs on
-            agent_id: Database ID of the agent
-        """
+    async def _load_agent_kbs(cls, db: Any, agent: Agent, agent_id: str) -> None:
+        """Load knowledge base associations from the agent_kbs junction table."""
         try:
-            db = await get_database()
-            if not db:
-                return
+            async with db.async_session_factory() as session:
+                result = await session.execute(
+                    text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                    {"agent_id": agent_id},
+                )
+                kb_ids = [row[0] for row in result.fetchall()]
 
-            # Fetch KB IDs from junction table
-            kb_ids: list[str] = []
-
-            if hasattr(db, "async_session_factory"):
-                from sqlalchemy import text
-
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
-                        text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
-                        {"agent_id": agent_id},
-                    )
-                    kb_assignments = result.fetchall()
-                    kb_ids = [row[0] for row in kb_assignments]
-
-            # Set KB IDs on the agent's internal list
             if kb_ids:
                 agent._registered_knowledge_bases = kb_ids
                 logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
 
         except (ConnectionError, RuntimeError, OSError) as e:
-            # Table might not exist yet (before migration)
             logger.debug(f"Could not load KBs for agent {agent_id}: {e}")
 
     @classmethod
-    async def _load_sub_agents(cls, master_agent: Agent, master_id: str) -> None:
+    async def _load_sub_agents(cls, db: Any, parent_agent: Agent, parent_id: str) -> None:
         """
         Load sub-agent relationships from database and register them as tools.
 
-        CRITICAL: Sub-agents must be registered as TOOLS with the master agent
-        so the LLM can call them. Simply storing IDs is not enough!
-
-        Note: This requires the agent_subagents table.
-        If the table doesn't exist yet, this silently continues.
-
-        Args:
-            master_agent: Master agent instance
-            master_id: Database ID of the master agent
+        Sub-agents must be registered as TOOLS with the parent agent
+        so the LLM can call them. Simply storing IDs is not enough.
         """
         try:
-            db = await get_database()
-            if not db:
-                return
-
-            # Fetch relationship IDs first, then close the session before loading sub-agents
-            # This prevents connection pool exhaustion from nested create_from_db calls
-            child_ids: list[str] = []
-
-            if hasattr(db, "async_session_factory"):
-                from sqlalchemy import text
-
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
-                        text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
-                        {"parent_id": master_id},
-                    )
-                    relationships = result.fetchall()
-                    child_ids = [str(row[0]) for row in relationships]
+            async with db.async_session_factory() as session:
+                result = await session.execute(
+                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
+                    {"parent_id": parent_id},
+                )
+                child_ids = [str(row[0]) for row in result.fetchall()]
 
             if not child_ids:
                 return
 
-            logger.info(f"Loading {len(child_ids)} sub-agents for master agent '{master_agent.name}'")
+            logger.info(f"Loading {len(child_ids)} sub-agents for '{parent_agent.name}'")
 
-            # Load all sub-agents concurrently — each create_from_db opens its own session
-            unique_ids = list(dict.fromkeys(child_ids))  # deduplicate while preserving order
             results = await asyncio.gather(
-                *(cls.create_from_db(cid, llm_service=master_agent._llm_service) for cid in unique_ids),
+                *(cls.create_from_db(cid, llm_service=parent_agent._llm_service) for cid in child_ids),
                 return_exceptions=True,
             )
-            for child_id, result in zip(unique_ids, results, strict=False):
-                if isinstance(result, ValueError):
-                    logger.error(f"Invariant violation loading sub-agent {child_id}: {result}")
-                    raise result
-                if isinstance(result, Exception):
-                    logger.error(f"Failed to load and register sub-agent {child_id}: {result}")
-                    raise result
+            for child_id, sub_agent in zip(child_ids, results, strict=False):
+                if isinstance(sub_agent, Exception):
+                    logger.error(f"Failed to load sub-agent {child_id}: {sub_agent}")
+                    raise sub_agent
 
-                sub_agent = result
-                if hasattr(master_agent, "register_sub_agent_id"):
-                    master_agent.register_sub_agent_id(child_id)
-                if hasattr(master_agent, "register_sub_agent"):
-                    master_agent.register_sub_agent(sub_agent)
-                    logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'")
-                else:
-                    logger.warning("Master agent missing register_sub_agent method")
+                parent_agent.register_sub_agent_id(child_id)
+                parent_agent.register_sub_agent(sub_agent)
+                logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
 
         except Exception as e:
-            logger.error(f"Could not load sub-agents for agent {master_id}: {e}")
+            logger.error(f"Could not load sub-agents for agent {parent_id}: {e}")
             raise
 
     @classmethod

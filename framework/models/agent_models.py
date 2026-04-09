@@ -45,6 +45,7 @@ class PlanOperation(str, Enum):
     UPDATE_STEP = "update_step"
     REMOVE_STEP = "remove_step"
     COMPLETE_STEP = "complete_step"
+    START_STEP = "start_step"
 
 
 class PlanStatus(str, Enum):
@@ -321,15 +322,6 @@ class Plan(BaseModel):
         """Update the version and timestamp."""
         self.updated_at = datetime.now()
         self.version += 1
-
-
-class PlanUpdate(BaseModel):
-    """Update operation for an existing plan."""
-
-    plan_uuid: str
-    operation: PlanOperation
-    step_id: str | None = None  # For step-specific operations
-    step_content: str | None = None  # New content for step operations
 
 
 class LocationResult(BaseModel):

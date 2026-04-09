@@ -6,6 +6,7 @@ pydantic>=2.6.0
 PyJWT>=2.8.0  # JWT decoding for Auth0 token parsing (local decode without verification)
 # python-jose removed - using Auth0 /userinfo endpoint for validation (matches Syncly API pattern)
 beautifulsoup4>=4.0.0
+trafilatura>=2.0.0
 requests
 httpx
 brotli  # Enables brotli (br) Accept-Encoding for httpx and aiohttp response decompression

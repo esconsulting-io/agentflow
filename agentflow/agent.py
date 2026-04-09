@@ -826,7 +826,7 @@ class Agent:
             List of conversation data
         """
         response = await self._client.get(
-            "/conversations", params={"agent_id": self.id, "limit": limit, "offset": offset}
+            "/api/conversations", params={"agent_id": self.id, "limit": limit, "offset": offset}
         )
         return response.get("conversations", [])
 
@@ -840,7 +840,7 @@ class Agent:
         Returns:
             Conversation data with messages
         """
-        return await self._client.get(f"/conversations/{conversation_id}/full")
+        return await self._client.get(f"/agent/conversations/{conversation_id}")
 
     async def delete_conversation(self, conversation_id: str) -> bool:
         """
@@ -852,7 +852,7 @@ class Agent:
         Returns:
             True if deleted
         """
-        await self._client.delete(f"/conversations/{conversation_id}")
+        await self._client.delete(f"/api/conversations/{conversation_id}")
         return True
 
     # === Prompt Configuration ===

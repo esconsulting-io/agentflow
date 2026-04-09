@@ -351,7 +351,7 @@ class ConversationMemoryManager:
         force_refresh_summary: bool,
     ) -> str:
         if force_refresh_summary or not existing_checkpoint:
-            logger.info("Building fresh conversation summary over %d messages", len(old_msgs))
+            logger.info(f"Building fresh conversation summary over {len(old_msgs)} messages")
             return await self._summarize_messages(old_msgs)
 
         if not self._is_checkpoint_compatible(existing_checkpoint):
@@ -379,7 +379,7 @@ class ConversationMemoryManager:
 
         base_summary = existing_checkpoint.summary_text
         if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
-            logger.info("Compacting oversized summary (chars=%d)", len(base_summary))
+            logger.info(f"Compacting oversized summary (chars={len(base_summary)})")
             base_summary = await self._compact_summary_text(base_summary)
 
         if covered_count == target_covered_count:

@@ -15,7 +15,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import text
+
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -81,7 +84,7 @@ async def _upsert_system_agents(db: Any) -> int:
         agent_config = getattr(cls, "_agent_config", None)
         if agent_config is None:
             continue
-        config = agent_config.model_dump() if hasattr(agent_config, "model_dump") else agent_config
+        config = agent_config.model_dump()
 
         agent_data = _build_agent_data(cls, config)
         name = agent_data["name"]
@@ -97,21 +100,17 @@ async def _upsert_system_agents(db: Any) -> int:
 
 
 async def _sync_relationships(db: Any) -> int:
-    """Sync agent_subagents from _master_agent_names on decorated classes."""
-    from sqlalchemy import text
-
-    from framework.agents.sub_agent import SubAgent as SubAgentBase
-
+    """Sync agent_subagents from _parent_agent_names on decorated classes."""
     implementations = AgentFactory.list_implementations()
 
     parent_children: dict[str, list[str]] = {}
     for _name, cls in implementations.items():
         if not issubclass(cls, SubAgentBase):
             continue
-        master_names = getattr(cls, "_master_agent_names", [])
+        parent_agent_names = getattr(cls, "_parent_agent_names", [])
         agent_config = getattr(cls, "_agent_config", None)
         child_name = (agent_config.name if agent_config else None) or cls.__name__
-        for parent_name in master_names:
+        for parent_name in parent_agent_names:
             parent_children.setdefault(parent_name, []).append(child_name)
 
     # SubAgent mirrors MainAgent's children so it can delegate to specialists
@@ -122,29 +121,28 @@ async def _sync_relationships(db: Any) -> int:
     if not parent_children:
         return 0
 
+    all_names: set[str] = set()
+    for parent_name, child_names in parent_children.items():
+        all_names.add(parent_name)
+        all_names.update(child_names)
+
     created = 0
     async with db.async_session_factory() as session:
+        rows = await session.execute(
+            text(
+                "SELECT name, agent_id FROM agents "
+                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+            ),
+            {"names": list(all_names)},
+        )
+        name_to_id = {r.name: r.agent_id for r in rows}
+
         for parent_name, child_names in parent_children.items():
-            parent_id = await session.scalar(
-                text(
-                    "SELECT agent_id FROM agents "
-                    "WHERE name = :name AND implementation_type = 'system' AND is_active = true "
-                    "LIMIT 1"
-                ),
-                {"name": parent_name},
-            )
+            parent_id = name_to_id.get(parent_name)
             if not parent_id:
                 continue
-
             for child_name in child_names:
-                child_id = await session.scalar(
-                    text(
-                        "SELECT agent_id FROM agents "
-                        "WHERE name = :name AND implementation_type = 'system' AND is_active = true "
-                        "LIMIT 1"
-                    ),
-                    {"name": child_name},
-                )
+                child_id = name_to_id.get(child_name)
                 if not child_id:
                     continue
                 result = await session.execute(
@@ -163,31 +161,20 @@ async def _sync_relationships(db: Any) -> int:
 
 async def _sync_counts(db: Any) -> int:
     """Recompute denormalized tool_count and sub_agent_count on system agents."""
-    from sqlalchemy import text
-
-    updated = 0
     async with db.async_session_factory() as session:
-        tool_rows = await session.execute(
-            text("SELECT agent_id, COUNT(*) as count FROM agent_tools WHERE is_active = true GROUP BY agent_id")
-        )
-        tool_counts = {str(r.agent_id): r.count for r in tool_rows}
-
-        sub_rows = await session.execute(
-            text("SELECT parent_id, COUNT(*) as count FROM agent_subagents GROUP BY parent_id")
-        )
-        sub_counts = {str(r.parent_id): r.count for r in sub_rows}
-
-        agents_result = await session.execute(text("SELECT agent_id FROM agents WHERE implementation_type = 'system'"))
-        for row in agents_result:
-            aid = str(row.agent_id)
-            await session.execute(
-                text("UPDATE agents SET tool_count = :tc, sub_agent_count = :sc WHERE agent_id = :aid"),
-                {"tc": tool_counts.get(aid, 0), "sc": sub_counts.get(aid, 0), "aid": aid},
+        result = await session.execute(
+            text(
+                "UPDATE agents SET "
+                "tool_count = (SELECT COUNT(*) FROM agent_tools"
+                " WHERE agent_tools.agent_id = agents.agent_id"
+                " AND agent_tools.is_active = true), "
+                "sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
+                " WHERE agent_subagents.parent_id = agents.agent_id) "
+                "WHERE implementation_type = 'system'"
             )
-            updated += 1
-
+        )
         await session.commit()
-    return updated
+        return result.rowcount or 0
 
 
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
@@ -226,8 +213,10 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: count sync failed: {e}")
 
     logger.info(
-        f"Tenant bootstrap: {result.agents_upserted} agents, "
-        f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
+        "Tenant bootstrap: %d agents, %d relationships, %d KBs",
+        result.agents_upserted,
+        result.relationships_synced,
+        result.kbs_synced,
     )
 
     return result
