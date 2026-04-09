@@ -60,7 +60,7 @@ from framework.observability.llmobs import (
 from framework.observability.llmobs import (
     start_llm_span as _start_llmobs_span,
 )
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.services.tenant_llm_service import get_tenant_llm_service
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -747,7 +747,7 @@ class LiteLLMService:
         if tenant_id:
             # Lazy init tenant service instance (import is at top of file)
             if self._tenant_llm_service is None:
-                self._tenant_llm_service = TenantLLMService()
+                self._tenant_llm_service = get_tenant_llm_service()
 
             # Extract provider from model (e.g., "openai/gpt-4o" -> "openai")
             provider = target_model.split("/")[0] if "/" in target_model else "openai"
@@ -1568,7 +1568,7 @@ class LiteLLMService:
 
         if tenant_id:
             if self._tenant_llm_service is None:
-                self._tenant_llm_service = TenantLLMService()
+                self._tenant_llm_service = get_tenant_llm_service()
             provider = target_model.split("/")[0] if "/" in target_model else "openai"
             api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
             if api_key:

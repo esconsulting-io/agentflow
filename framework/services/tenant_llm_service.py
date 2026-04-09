@@ -309,3 +309,18 @@ class TenantLLMService:
 
             logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
             return True
+
+
+_instance: TenantLLMService | None = None
+
+
+def get_tenant_llm_service() -> TenantLLMService:
+    """Return the shared TenantLLMService singleton.
+
+    Uses module-level caching to ensure all callers share the same
+    instance and its internal caches (BYOK status, etc.).
+    """
+    global _instance
+    if _instance is None:
+        _instance = TenantLLMService()
+    return _instance

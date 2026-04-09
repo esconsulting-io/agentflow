@@ -29,7 +29,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response
 
@@ -625,7 +625,7 @@ async def save_llm_configuration(request: SaveLLMConfigRequest, current_user: Au
     Returns:
         LLMConfigResponse with configuration details
     """
-    tenant_service = TenantLLMService()
+    tenant_service = get_tenant_llm_service()
 
     try:
         # Check if config already exists
@@ -677,7 +677,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_u
     Returns:
         List of LLM configurations (API keys are not returned, only metadata)
     """
-    tenant_service = TenantLLMService()
+    tenant_service = get_tenant_llm_service()
 
     try:
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
@@ -750,7 +750,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     Returns:
         {"success": bool}
     """
-    tenant_service = TenantLLMService()
+    tenant_service = get_tenant_llm_service()
 
     try:
         success = await tenant_service.delete_tenant_key(
