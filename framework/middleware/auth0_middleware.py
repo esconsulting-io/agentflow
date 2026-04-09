@@ -23,6 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from config.settings import settings
+from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -365,8 +366,6 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
         dev_user = _get_dev_user()
         try:
-            from framework.database.connection import set_current_tenant
-
             set_current_tenant(dev_user.tenant_name)
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to set dev tenant context: %s", e)
@@ -449,6 +448,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is not associated with a tenant. Contact your administrator.",
         )
+    try:
+        tenant_name = validate_tenant_name(tenant_name)
+    except ValueError as e:
+        logger.warning("Rejecting invalid tenant claim for user %s: %s", email, e)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account has an invalid tenant mapping. Contact your administrator.",
+        ) from e
     auth0_tenant_id = syncly_data.get("tenant_id")
 
     user = Auth0User(
@@ -458,14 +465,16 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         name=name,
         auth0_tenant_id=auth0_tenant_id,
     )
-    # Set request/task-scoped tenant context so any `await get_database()` call
-    # transparently uses the correct tenant database.
+    # Fail closed: if tenant context cannot be established, do not proceed with
+    # request handling because downstream DB calls could fall back to TENANT env.
     try:
-        from framework.database.connection import set_current_tenant
-
         set_current_tenant(tenant_name)
-    except (ConnectionError, TimeoutError, ValueError) as e:
-        logger.warning("Failed to set tenant context for user %s: %s", user.email, e)
+    except (RuntimeError, ValueError) as e:
+        logger.error("Failed to set tenant context for user %s: %s", user.email, e)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to initialize tenant context for this request.",
+        ) from e
 
     return user
 
@@ -488,8 +497,6 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user()
         try:
-            from framework.database.connection import set_current_tenant
-
             set_current_tenant(dev_user.tenant_name)
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning("Failed to set dev tenant context (optional auth): %s", e)
