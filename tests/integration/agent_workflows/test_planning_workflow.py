@@ -239,5 +239,11 @@ def main():
     tester.run_full_workflow_test()
 
 
+def test_planning_workflow_integration_suite():
+    """Pytest entrypoint for the full planning workflow integration script."""
+    tester = PlanningIntegrationTest()
+    assert tester.run_full_workflow_test() is True
+
+
 if __name__ == "__main__":
     main()

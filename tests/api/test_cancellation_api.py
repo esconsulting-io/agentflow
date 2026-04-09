@@ -646,5 +646,11 @@ def main():
     exit(0 if success else 1)
 
 
+def test_cancellation_api_suite():
+    """Pytest entrypoint for the cancellation API suite."""
+    suite = CancellationAPITests()
+    assert suite.run_all_tests() is True
+
+
 if __name__ == "__main__":
     main()

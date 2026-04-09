@@ -317,3 +317,22 @@ class Validator:
                         errors.append(error)
 
         return errors
+
+
+def test_error_detector_detects_parameter_validation_errors():
+    detector = ErrorDetector()
+    errors = detector.analyze_log_content("Parameter validation failed for tool 'calculator'")
+    assert errors
+    assert errors[0].error_type == "parameter_validation"
+    assert errors[0].severity == ErrorSeverity.CRITICAL
+
+
+def test_validator_marks_critical_errors_as_failures():
+    validator = Validator()
+    result = validator.validate_test_execution(
+        test_name="critical_error_case",
+        events=[],
+        logs="AssertionError: expected value mismatch",
+    )
+    assert result["should_fail"] is True
+    assert result["critical_error_count"] >= 1

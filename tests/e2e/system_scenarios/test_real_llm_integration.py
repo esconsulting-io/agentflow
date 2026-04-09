@@ -488,6 +488,11 @@ async def main():
         return False
 
 
+def test_real_llm_integration_suite():
+    """Pytest entrypoint for the real LLM integration suite."""
+    assert asyncio.run(main()) is True
+
+
 if __name__ == "__main__":
     success = asyncio.run(main())
     sys.exit(0 if success else 1)

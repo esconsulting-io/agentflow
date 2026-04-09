@@ -1574,5 +1574,11 @@ def main():
     exit(0 if success else 1)
 
 
+def test_api_comprehensive_suite():
+    """Pytest entrypoint for the comprehensive API suite."""
+    suite = ComprehensiveAPITests()
+    assert suite.run_all_tests() is True
+
+
 if __name__ == "__main__":
     main()

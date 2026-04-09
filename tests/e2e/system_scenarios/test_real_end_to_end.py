@@ -748,3 +748,9 @@ async def main():
 if __name__ == "__main__":
     success = asyncio.run(main())
     sys.exit(0 if success else 1)
+
+
+@pytest.mark.asyncio
+async def test_real_end_to_end_suite():
+    """Pytest entrypoint for the real end-to-end suite."""
+    assert await main() is True
