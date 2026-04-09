@@ -13,10 +13,10 @@ from framework.observability._noop import NOOP_SPAN
 _tracer: Any = None
 
 try:
-    import ddtrace
+    from ddtrace.trace import tracer as _dd_tracer
 
     if os.environ.get("DD_TRACE_ENABLED", "").lower() == "true":
-        _tracer = ddtrace.tracer
+        _tracer = _dd_tracer
 except ImportError:
     pass
 

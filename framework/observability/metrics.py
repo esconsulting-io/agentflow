@@ -26,7 +26,7 @@ class MetricsClient:
         self._statsd: Any = None
         if self._enabled:
             try:
-                from datadog import DogStatsd
+                from datadog.dogstatsd.base import DogStatsd
 
                 host = os.environ.get("DD_AGENT_HOST", "localhost")
                 port = int(os.environ.get("DD_DOGSTATSD_PORT", "8125"))

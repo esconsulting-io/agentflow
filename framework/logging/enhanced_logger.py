@@ -136,8 +136,9 @@ class EnhancedJSONFormatter(logging.Formatter):
         # DataDog log-trace correlation fields
         try:
             import ddtrace
+            from ddtrace.trace import tracer
 
-            span = ddtrace.tracer.current_span()
+            span = tracer.current_span()
             if span:
                 log_data["dd.trace_id"] = str(span.trace_id)
                 log_data["dd.span_id"] = str(span.span_id)

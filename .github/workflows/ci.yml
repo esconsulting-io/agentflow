@@ -55,7 +55,13 @@ jobs:
     - name: Run pyright (regression gate)
       run: |
         BASELINE=0
-        OUTPUT=$(venv/bin/pyright --outputjson 2>/dev/null)
+        # || true: pyright exits non-zero when errors exist; without this,
+        # set -e kills the step before we can parse and print diagnostics.
+        OUTPUT=$(venv/bin/pyright --outputjson 2>/dev/null || true)
+        if [ -z "$OUTPUT" ]; then
+          echo "::error::Pyright produced no JSON output (possible crash)."
+          exit 1
+        fi
         ERRORS=$(echo "$OUTPUT" | python3 -c "
         import json, sys
         d = json.load(sys.stdin)
