@@ -97,6 +97,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
             patch("framework.agents.database_registry.AgentFactory") as mock_factory,
+            patch("core.tenant_bootstrap.bootstrap_tenant", new_callable=AsyncMock),
         ):
             mock_factory.create_from_db = AsyncMock(side_effect=fake_create_from_db)
 

@@ -49,7 +49,7 @@ def test_registry(monkeypatch):
     app.dependency_overrides[get_current_user] = _mock_user
 
     class _MockSettingsService:
-        async def get_settings(self, _user_id: str):
+        async def get_settings(self, user_id: str):  # noqa: ARG002
             return {}
 
     async def _mock_get_settings_service():
@@ -800,6 +800,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         "c_hist_integrity",
         parent_call_id=None,
         include_seq_map=True,
+        min_seq=None,
     )
     assert captured_history == []
 
@@ -916,6 +917,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         "c_hist_source",
         parent_call_id=None,
         include_seq_map=True,
+        min_seq=None,
     )
     assert captured_history == canonical_history
 
@@ -1036,6 +1038,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         "c_client_hist_passthrough",
         parent_call_id=None,
         include_seq_map=True,
+        min_seq=None,
     )
     assert captured_history == canonical_history
 

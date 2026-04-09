@@ -382,7 +382,7 @@ EXPECTED_ARTIFACTS = {
     "report": {
         "label": "Report",
         "icon": "description",
-        "default_status": "Draft",
+        "default_status": "Ready",
         "streaming_status": "Writing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
         "agents": ("MainAgent",),

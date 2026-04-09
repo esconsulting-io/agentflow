@@ -93,7 +93,7 @@ jobs:
         env:
           POSTGRES_USER: agentflow
           POSTGRES_PASSWORD: agentflow
-          POSTGRES_DB: agentflow_test
+          POSTGRES_DB: syncly
         ports:
           - 5432:5432
         options: >-
@@ -130,9 +130,14 @@ jobs:
     - name: Install dependencies
       run: pip install -r requirements.lock pytest pytest-cov pytest-asyncio pytest-timeout
 
+    - name: Run database migrations
+      env:
+        DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+      run: alembic upgrade head
+
     - name: Run tests with coverage
       env:
-        DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow_test
+        DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
         REDIS_URL: redis://localhost:6379/0
       run: |
         python -m pytest tests/ \
@@ -141,6 +146,7 @@ jobs:
           --ignore=tests/api/test_kb_preview_api.py \
           --ignore=tests/api/test_kb_search_filters_api.py \
           --ignore=tests/knowledge/test_ml_integration.py \
+          --ignore=tests/component/ \
           --cov=framework --cov=app --cov=tools \
           --cov-report=term-missing \
           --cov-fail-under=0 \

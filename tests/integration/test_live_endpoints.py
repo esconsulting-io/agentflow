@@ -27,6 +27,7 @@ BASE_URL = "http://localhost:8000"
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.live,
+    pytest.mark.skip(reason="Requires running server on localhost:8000"),
 ]
 
 

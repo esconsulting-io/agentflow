@@ -22,7 +22,7 @@ logger = get_logger()
 
 def _format_account_context(data: dict[str, Any]) -> str:
     """Format account data into a prompt-friendly string."""
-    name = data.get("accountName", "Unknown")
+    name = data.get("name") or data.get("accountName") or "Unknown"
     record_id = data.get("accountId", "")
     source = data.get("sourceRecord") or {}
 

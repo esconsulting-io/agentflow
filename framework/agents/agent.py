@@ -434,6 +434,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
     def get_tools(self) -> list:
         """Return all registered tool objects."""
+        self._ensure_initialized()
         return self.tool_manager.list_tools(format="objects")
 
     def register_sub_agent_id(self, agent_id: str) -> None:

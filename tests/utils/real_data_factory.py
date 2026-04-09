@@ -233,9 +233,7 @@ class RealTestDataFactory:
             name=kb_name,
             description=f"Real test knowledge base created at {datetime.now(timezone.utc)}",
             source_paths=document_paths,
-            search_type="semantic",
             chunk_size=200,
-            chunk_overlap=50,
         )
 
         # Initialize the knowledge base

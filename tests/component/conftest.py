@@ -92,22 +92,23 @@ async def _cleanup_test_kbs_after_each():
 
     set_current_tenant("syncly")
 
-    try:
-        db = await get_database()
-    except (RuntimeError, OSError):
-        yield
-        return
-
     import sqlalchemy as sa
 
     from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
 
-    async with db.async_session_factory() as session:
-        result = await session.execute(sa.select(KnowledgeBaseModel.id))
-        ids_before = {row[0] for row in result.all()}
+    ids_before: set | None = None
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(sa.select(KnowledgeBaseModel.id))
+            ids_before = {row[0] for row in result.all()}
+    except (RuntimeError, OSError, ConnectionError):
+        pass
 
     yield
 
+    if ids_before is None:
+        return
     try:
         set_current_tenant("syncly")
         db = await get_database()

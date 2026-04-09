@@ -85,7 +85,7 @@ async def test_postgresql_reader_omits_limit_clause_when_unbounded():
             connection_string="postgresql+asyncpg://example/db",
         )
     )
-    db.async_session_factory = _FakeSessionFactory(captured)
+    db._async_session_factory = _FakeSessionFactory(captured)
 
     parts = await db.get_conversation_parts("conv_test", limit=None)
 

@@ -172,7 +172,7 @@ class TestSubAgentJSONStreaming:
 
     @pytest.mark.asyncio
     async def test_soql_result_structure_validation(
-        self, master_agent, mock_salesforce_sub_agent, _mock_salesforce_response
+        self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response
     ):
         """Test that SOQL result structure is properly maintained."""
         logger.info("Testing SOQL result structure validation")
@@ -261,7 +261,7 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Mixed content streaming test passed")
 
     @pytest.mark.asyncio
-    async def test_backwards_compatibility(self, master_agent, _mock_salesforce_response):
+    async def test_backwards_compatibility(self, master_agent, mock_salesforce_response):
         """Test that text-only sub-agents still work correctly."""
         logger.info("Testing backwards compatibility")
 
