@@ -215,6 +215,71 @@ class InvalidPreviousResponseIdError(RuntimeError):
         )
 
 
+def _uses_openai_responses_content_schema(model_name: str) -> bool:
+    """Return True when the target model expects Responses API content part types."""
+    normalized = model_name.strip().lower()
+    if "/" in normalized:
+        provider, model = normalized.split("/", 1)
+        return provider == "openai" and model.startswith("gpt-5")
+    return normalized.startswith("gpt-5")
+
+
+def _normalize_content_part_for_openai_responses(part: Any) -> Any:
+    """Map legacy chat content parts to OpenAI Responses API shape."""
+    if not isinstance(part, dict):
+        return part
+
+    part_type = part.get("type")
+    if part_type == "text":
+        return {"type": "input_text", "text": part.get("text", "")}
+
+    if part_type == "image_url":
+        image_url = part.get("image_url")
+        detail = None
+        if isinstance(image_url, dict):
+            detail = image_url.get("detail")
+            image_url = image_url.get("url")
+
+        if not isinstance(image_url, str) or not image_url:
+            return part
+
+        normalized_part: dict[str, Any] = {"type": "input_image", "image_url": image_url}
+        if detail in {"low", "high", "auto"}:
+            normalized_part["detail"] = detail
+        return normalized_part
+
+    return part
+
+
+def _normalize_messages_for_model(messages: list[dict[str, Any]], model_name: str) -> list[dict[str, Any]]:
+    """Apply model-specific message shape fixes before sending provider requests."""
+    if not _uses_openai_responses_content_schema(model_name):
+        return messages
+
+    normalized: list[dict[str, Any]] = []
+    for message in messages:
+        next_message = dict(message)
+        role = str(next_message.get("role", ""))
+        content = next_message.get("content")
+
+        # OpenAI Responses expects user content to be structured input parts.
+        # Normalize any legacy user content shapes (string, dict, list).
+        if role == "user":
+            if isinstance(content, str):
+                next_message["content"] = [{"type": "input_text", "text": content}]
+            elif isinstance(content, dict):
+                next_message["content"] = [_normalize_content_part_for_openai_responses(content)]
+            elif isinstance(content, list):
+                next_message["content"] = [_normalize_content_part_for_openai_responses(part) for part in content]
+        normalized.append(next_message)
+    return normalized
+
+
+def _should_retry_as_responses_format(error: Exception) -> bool:
+    text = str(error)
+    return "Invalid value: 'text'" in text and "input_text" in text
+
+
 class LiteLLMService:
     """
     LiteLLM service implementation supporting 100+ LLM providers.
@@ -710,6 +775,34 @@ class LiteLLMService:
             f"{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
+        # GPT-5 may accept either legacy chat content (text/image_url) or Responses
+        # parts (input_text/input_image) depending on provider/runtime. We try legacy first
+        # and only retry once with Responses-shaped parts when the error indicates that
+        # shape is required (see _should_retry_as_responses_format). There is no third
+        # attempt: the "responses" entry is always last, so bidirectional retries are not used.
+        request_attempts: list[tuple[str, list[dict[str, Any]]]] = [("legacy", normalized_messages)]
+        if _uses_openai_responses_content_schema(target_model):
+            request_attempts.append(
+                ("responses", _normalize_messages_for_model(normalized_messages, target_model)),
+            )
+
+        async def _acompletion_with_format_retries() -> Any:
+            for idx, (format_name, attempt_messages) in enumerate(request_attempts):
+                litellm_params["messages"] = attempt_messages
+                try:
+                    return await litellm.acompletion(**litellm_params)
+                except Exception as e:
+                    is_last_attempt = idx == len(request_attempts) - 1
+                    if is_last_attempt:
+                        raise
+                    if format_name == "legacy" and _should_retry_as_responses_format(e):
+                        logger.warning(
+                            f"Retrying LiteLLM request with Responses content parts (from {format_name}) due to: {e}",
+                        )
+                        continue
+                    raise
+            raise RuntimeError("LiteLLM request produced no result")
+
         from framework.observability.metrics import MetricsClient as _ObsMetricsClient
         from framework.observability.tracing import start_span as _obs_start_span
 
@@ -772,7 +865,7 @@ class LiteLLMService:
                         tags=_cc_llmobs_tags,
                     )
                     async with self._llm_semaphore:
-                        result = await litellm.acompletion(**litellm_params)
+                        result = await _acompletion_with_format_retries()
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
@@ -836,7 +929,7 @@ class LiteLLMService:
                             tags=_cc_llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            result = await litellm.acompletion(**litellm_params)
+                            result = await _acompletion_with_format_retries()
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
