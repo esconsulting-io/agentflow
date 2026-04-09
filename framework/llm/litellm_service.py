@@ -644,6 +644,11 @@ class LiteLLMService:
 
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
+        if tenant_id is None:
+            from framework.context.tool_context import get_tenant_id
+
+            tenant_id = get_tenant_id()
+
         await check_tenant_budget(tenant_id)
 
         target_model = model or self.default_model
@@ -1474,6 +1479,11 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
         """
+        if tenant_id is None:
+            from framework.context.tool_context import get_tenant_id
+
+            tenant_id = get_tenant_id()
+
         await check_tenant_budget(tenant_id)
 
         target_model = model or self.default_model
