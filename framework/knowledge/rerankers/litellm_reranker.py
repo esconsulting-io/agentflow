@@ -14,7 +14,9 @@ Replaces the no-op reranker with actual learned reranking.
 
 import litellm
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
+from framework.llm.litellm_service import check_tenant_budget
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -80,6 +82,8 @@ class LiteLLMReranker:
         Returns:
             Reranked documents (top_n best matches)
         """
+        await check_tenant_budget(get_tenant_id())
+
         if not documents:
             return []
 
@@ -98,6 +102,12 @@ class LiteLLMReranker:
                 "custom_llm_provider": self.provider,
                 "return_documents": self.return_documents,
             }
+
+            from framework.services.tenant_llm_service import resolve_tenant_api_key
+
+            api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+            if api_key:
+                rerank_kwargs["api_key"] = api_key
 
             response = await litellm.arerank(**rerank_kwargs)
 
@@ -127,6 +137,8 @@ class LiteLLMReranker:
 
             return reranked_docs
 
+        except RuntimeError:
+            raise  # BYOK / budget errors must reach the caller
         except Exception as e:  # noqa: BLE001 — reranking is optional; degrade to unreranked results on API failure
             logger.error(f"LiteLLM reranking failed, returning unreranked results: {e}", exc_info=True)
             return documents[:top_n]

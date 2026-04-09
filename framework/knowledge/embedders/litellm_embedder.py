@@ -22,7 +22,9 @@ from collections import OrderedDict
 
 import litellm
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
+from framework.llm.litellm_service import check_tenant_budget
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -143,6 +145,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         Returns:
             List of embedding vectors
         """
+        await check_tenant_budget(get_tenant_id())
+
         if not documents:
             return []
 
@@ -170,6 +174,8 @@ class LiteLLMEmbedder(BaseEmbedder):
 
             return embeddings
 
+        except RuntimeError:
+            raise  # BYOK / budget errors must reach the caller
         except Exception as e:
             logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
@@ -192,6 +198,12 @@ class LiteLLMEmbedder(BaseEmbedder):
             elif "voyage" in self.model.lower():
                 kwargs["input_type"] = "document"
 
+        from framework.services.tenant_llm_service import resolve_tenant_api_key
+
+        tenant_api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+        if tenant_api_key:
+            kwargs["api_key"] = tenant_api_key
+
         response = await litellm.aembedding(**kwargs)
         return [item["embedding"] for item in response.data]
 
@@ -210,6 +222,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         Returns:
             Embedding vector
         """
+        await check_tenant_budget(get_tenant_id())
+
         if not query or not query.strip():
             return []
 
@@ -235,6 +249,12 @@ class LiteLLMEmbedder(BaseEmbedder):
                 elif "voyage" in self.model.lower():
                     kwargs["input_type"] = "query"
 
+            from framework.services.tenant_llm_service import resolve_tenant_api_key
+
+            tenant_api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+            if tenant_api_key:
+                kwargs["api_key"] = tenant_api_key
+
             response = await litellm.aembedding(**kwargs)
             embedding = response.data[0]["embedding"]
 
@@ -250,6 +270,8 @@ class LiteLLMEmbedder(BaseEmbedder):
 
             return embedding
 
+        except RuntimeError:
+            raise  # BYOK / budget errors must reach the caller
         except Exception as e:
             logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
             raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e

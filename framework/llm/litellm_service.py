@@ -61,7 +61,7 @@ from framework.observability.llmobs import (
 from framework.observability.llmobs import (
     start_llm_span as _start_llmobs_span,
 )
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.services.tenant_llm_service import resolve_tenant_api_key
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -333,10 +333,6 @@ class LiteLLMService:
         self.enable_token_counting = enable_token_counting
         self.enable_cost_tracking = enable_cost_tracking
         self.enable_overhead_monitoring = enable_overhead_monitoring
-
-        # Tenant LLM service for multi-tenant API key management
-        # Lazy initialization (only created when tenant_id is provided)
-        self._tenant_llm_service = None
 
         # Semantic caching — uses LiteLLM's built-in key generation.
         enable_semantic_cache = (
@@ -750,19 +746,9 @@ class LiteLLMService:
                     litellm_params["temperature"] = 1.0
 
         # Inject tenant-aware API key if tenant_id is provided
-        if tenant_id:
-            # Lazy init tenant service instance (import is at top of file)
-            if self._tenant_llm_service is None:
-                self._tenant_llm_service = get_tenant_llm_service()
-
-            # Extract provider from model (e.g., "openai/gpt-4o" -> "openai")
-            provider = extract_provider(target_model)
-
-            # Get API key for this tenant/provider
-            api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
-            if api_key:
-                litellm_params["api_key"] = api_key
-                logger.debug(f"Injected API key for tenant {tenant_id}, provider {provider}")
+        api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        if api_key:
+            litellm_params["api_key"] = api_key
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -1577,13 +1563,9 @@ class LiteLLMService:
                 params["reasoning"] = {"effort": mapped, "summary": effective_summary}
                 params["reasoning_effort"] = mapped
 
-        if tenant_id:
-            if self._tenant_llm_service is None:
-                self._tenant_llm_service = get_tenant_llm_service()
-            provider = extract_provider(target_model)
-            api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
-            if api_key:
-                params["api_key"] = api_key
+        api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        if api_key:
+            params["api_key"] = api_key
 
         params["drop_params"] = True
 

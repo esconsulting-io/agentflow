@@ -33,6 +33,7 @@ from framework.agents.conversation_memory import (
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
 from framework.cancellation import OperationCancelled
+from framework.context.tool_context import get_tenant_id
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.retry_manager import RetryManager
@@ -675,6 +676,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
             "response_metadata": response_metadata,
+            "tenant_id": get_tenant_id(),
         }
         try:
             stream_generator = await asyncio.wait_for(

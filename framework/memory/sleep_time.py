@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
+from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
@@ -117,6 +118,7 @@ def schedule_memory_creation(
                 temperature=0.0,
                 stream=False,
                 max_tokens=2000,
+                tenant_id=get_tenant_id(),
             )
 
             raw_content = response.choices[0].message.content

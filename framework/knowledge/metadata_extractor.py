@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
 
 # Core imports
@@ -174,6 +175,7 @@ class MetadataExtractor:
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
                 temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
+                tenant_id=get_tenant_id(),
             )
 
             if completion and hasattr(completion, "choices") and completion.choices:

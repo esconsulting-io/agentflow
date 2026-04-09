@@ -9,6 +9,7 @@ from config.settings import (
     DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE,
     DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
 )
+from framework.context.tool_context import get_tenant_id
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
@@ -143,7 +144,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             max_tokens=DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
             items=[OperationItem(id=meeting_id, payload={"content": truncated_transcript_text})],
         ),
-        tenant_id=None,
+        tenant_id=get_tenant_id(),
     )
 
     if not results:

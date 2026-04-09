@@ -4,6 +4,7 @@ Conversation title generation service with database integration.
 
 import asyncio
 
+from framework.context.tool_context import get_tenant_id
 from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
@@ -100,6 +101,7 @@ class ConversationTitleService:
                 stream=False,
                 tools=None,
                 tool_choice="auto",
+                tenant_id=get_tenant_id(),
             )
 
             # Extract title from response

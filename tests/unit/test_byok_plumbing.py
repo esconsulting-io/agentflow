@@ -1,0 +1,787 @@
+"""
+Unit tests for BYOK (Bring Your Own Key) tenant_id plumbing.
+
+Covers the full chain: extract_provider utility, TenantLLMService.resolve_api_key,
+module-level resolve_tenant_api_key, key caching with TTL and invalidation,
+auto-resolve tenant_id from ContextVar in LLM service methods, RuntimeError
+propagation through embedder/reranker, and budget gating.
+
+No database required -- all external dependencies are mocked.
+"""
+
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from framework.context.tool_context import clear_context, current_tenant_id
+from framework.llm.utils import extract_provider
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+# ============================================================================
+# A. extract_provider()
+# ============================================================================
+
+
+class TestExtractProvider:
+    """Verify extract_provider parses litellm model strings correctly."""
+
+    def test_with_provider_prefix(self):
+        assert extract_provider("openai/gpt-4o") == "openai"
+        assert extract_provider("anthropic/claude-sonnet-4-20250514") == "anthropic"
+        assert extract_provider("google/gemini-pro") == "google"
+        assert extract_provider("xai/grok-2") == "xai"
+
+    def test_without_prefix_returns_default(self):
+        assert extract_provider("gpt-4o") == "openai"
+
+    def test_custom_default(self):
+        assert extract_provider("gpt-4o", default="unknown") == "unknown"
+        assert extract_provider("gpt-4o", default=None) is None
+
+    def test_multiple_slashes(self):
+        assert extract_provider("bedrock/anthropic.claude-v2") == "bedrock"
+        assert extract_provider("azure/deployment/model-name") == "azure"
+
+    def test_empty_string(self):
+        assert extract_provider("") == "openai"
+
+    def test_slash_only(self):
+        # "/"  -> split("/", 1)[0] == ""
+        assert extract_provider("/model-name") == ""
+
+
+# ============================================================================
+# B. TenantLLMService.resolve_api_key()
+# ============================================================================
+
+
+class TestResolveApiKey:
+    """Test resolve_api_key on TenantLLMService."""
+
+    @pytest.fixture
+    def service(self):
+        from framework.services.tenant_llm_service import TenantLLMService
+
+        svc = TenantLLMService()
+        svc.secrets_manager = MagicMock()
+        return svc
+
+    async def test_none_tenant_returns_none(self, service):
+        result = await service.resolve_api_key(None, "openai/gpt-4o")
+        assert result is None
+
+    async def test_empty_tenant_returns_none(self, service):
+        result = await service.resolve_api_key("", "openai/gpt-4o")
+        assert result is None
+
+    async def test_non_byok_tenant_returns_syncly_key(self, service):
+        """Non-BYOK tenant (uses Syncly keys) -> returns the Syncly default key."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-syncly-key")
+
+        result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
+        assert result == "sk-syncly-key"
+
+    async def test_non_byok_tenant_no_syncly_key_returns_none(self, service):
+        """Non-BYOK tenant but no Syncly key available -> returns None."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+
+        result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
+        assert result is None
+
+    async def test_byok_tenant_with_key_returns_key(self, service):
+        """BYOK tenant with configured key -> returns the decrypted key."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_key = AsyncMock(return_value="sk-tenant-decrypted")
+
+        result = await service.resolve_api_key("tenant-byok", "anthropic/claude-sonnet-4-20250514")
+        assert result == "sk-tenant-decrypted"
+        service._get_tenant_key.assert_awaited_once_with("tenant-byok", "anthropic")
+
+    async def test_byok_tenant_missing_key_raises_runtime_error(self, service):
+        """BYOK tenant missing provider key -> raises RuntimeError."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_key = AsyncMock(return_value=None)
+
+        with pytest.raises(RuntimeError, match="no key was found for provider 'openai'"):
+            await service.resolve_api_key("tenant-byok", "openai/gpt-4o")
+
+    async def test_unsupported_provider_for_syncly_returns_none(self, service):
+        """Unsupported provider (ValueError from SecretsManager) -> returns None."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(side_effect=ValueError("Invalid provider"))
+
+        result = await service.resolve_api_key("tenant-abc", "cohere/rerank-english-v3.0")
+        assert result is None
+
+    async def test_provider_extracted_from_model_string(self, service):
+        """Provider is correctly extracted from model string."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_key = AsyncMock(return_value="sk-key")
+
+        await service.resolve_api_key("t1", "google/gemini-pro")
+        service._get_tenant_key.assert_awaited_with("t1", "google")
+
+    async def test_provider_defaults_to_openai_without_slash(self, service):
+        """Model without provider prefix defaults to 'openai'."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_key = AsyncMock(return_value="sk-key")
+
+        await service.resolve_api_key("t1", "gpt-4o")
+        service._get_tenant_key.assert_awaited_with("t1", "openai")
+
+
+# ============================================================================
+# C. resolve_tenant_api_key() module-level helper
+# ============================================================================
+
+
+class TestResolveTenantApiKeyModuleLevel:
+    """Test the module-level resolve_tenant_api_key() function."""
+
+    async def test_none_tenant_returns_none_without_singleton(self):
+        """None tenant_id -> returns None immediately, never touches the service."""
+        from framework.services.tenant_llm_service import resolve_tenant_api_key
+
+        result = await resolve_tenant_api_key(None, "openai/gpt-4o")
+        assert result is None
+
+    async def test_delegates_to_singleton(self):
+        """Non-None tenant_id delegates to get_tenant_llm_service().resolve_api_key()."""
+        from framework.services.tenant_llm_service import resolve_tenant_api_key
+
+        mock_service = MagicMock()
+        mock_service.resolve_api_key = AsyncMock(return_value="sk-resolved")
+
+        with patch("framework.services.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
+            result = await resolve_tenant_api_key("tenant-123", "anthropic/claude-sonnet-4-20250514")
+
+        assert result == "sk-resolved"
+        mock_service.resolve_api_key.assert_awaited_once_with("tenant-123", "anthropic/claude-sonnet-4-20250514")
+
+
+# ============================================================================
+# D. Key caching in TenantLLMService
+# ============================================================================
+
+
+class TestKeyCaching:
+    """Verify _get_tenant_key caching behaviour (TTL, invalidation, None caching)."""
+
+    @pytest.fixture
+    def service(self):
+        from framework.services.tenant_llm_service import TenantLLMService
+
+        svc = TenantLLMService()
+        svc.secrets_manager = MagicMock()
+        return svc
+
+    async def test_first_call_hits_db_second_returns_cached(self, service):
+        """First _get_tenant_key call delegates to DB; second call returns cache."""
+        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-decrypted")
+
+        first = await service._get_tenant_key("t1", "openai")
+        second = await service._get_tenant_key("t1", "openai")
+
+        assert first == "sk-decrypted"
+        assert second == "sk-decrypted"
+        # Only one DB call
+        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+
+    async def test_cache_expires_after_ttl(self, service):
+        """After TTL, _get_tenant_key re-fetches from DB."""
+        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-v1")
+
+        await service._get_tenant_key("t1", "openai")
+        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+
+        # Expire the cache by backdating the expiry timestamp
+        cache_key = ("t1", "openai")
+        value, _ = service._key_cache[cache_key]
+        service._key_cache[cache_key] = (value, time.monotonic() - 1)
+
+        service._fetch_and_decrypt_tenant_key.return_value = "sk-v2"
+        result = await service._get_tenant_key("t1", "openai")
+        assert result == "sk-v2"
+        assert service._fetch_and_decrypt_tenant_key.await_count == 2
+
+    async def test_save_tenant_key_invalidates_cache(self, service):
+        """save_tenant_key pops the cached entry for (tenant_id, provider)."""
+        # Pre-populate the cache
+        service._key_cache[("t1", "openai")] = ("sk-old", time.monotonic() + 999)
+        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
+
+        # Build an async context manager that yields mock_session
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = None  # No existing config
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.commit = AsyncMock()
+        mock_session.refresh = AsyncMock()
+
+        mock_db = MagicMock()
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=mock_session)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        mock_db.async_session_factory.return_value = ctx
+
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+
+        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+            await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
+
+        # Both caches should be invalidated
+        assert ("t1", "openai") not in service._key_cache
+        assert "t1" not in service._custom_keys_cache
+
+    async def test_delete_tenant_key_invalidates_cache(self, service):
+        """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""
+        service._key_cache[("t1", "openai")] = ("sk-cached", time.monotonic() + 999)
+        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
+
+        mock_config = MagicMock()
+        mock_config.provider = "openai"
+
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_config
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.commit = AsyncMock()
+
+        mock_db = MagicMock()
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=mock_session)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        mock_db.async_session_factory.return_value = ctx
+
+        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+            deleted = await service.delete_tenant_key("t1", "cfg-uuid", "user-1")
+
+        assert deleted is True
+        assert ("t1", "openai") not in service._key_cache
+        assert "t1" not in service._custom_keys_cache
+
+    async def test_none_result_is_cached(self, service):
+        """Unconfigured providers (None) are also cached to avoid repeated DB hits."""
+        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value=None)
+
+        first = await service._get_tenant_key("t1", "xai")
+        second = await service._get_tenant_key("t1", "xai")
+
+        assert first is None
+        assert second is None
+        # Only one DB call despite two _get_tenant_key calls
+        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+
+
+# ============================================================================
+# E. Auto-resolve tenant_id from ContextVar in LLM service
+# ============================================================================
+
+
+class _BudgetSentinel(RuntimeError):
+    """Sentinel exception to short-circuit after budget check, capturing the resolved tenant_id."""
+
+    def __init__(self, tenant_id):
+        self.resolved_tenant_id = tenant_id
+        super().__init__("sentinel")
+
+
+class TestAutoResolveTenantId:
+    """
+    Verify that create_chat_completion and create_response auto-resolve
+    tenant_id from the ContextVar when not explicitly provided.
+
+    Strategy: mock check_tenant_budget to raise a sentinel exception that
+    captures the tenant_id argument.  This lets us inspect the resolved
+    value without needing to mock the entire LLM call chain.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_ctx(self):
+        clear_context()
+        yield
+        clear_context()
+
+    @staticmethod
+    def _budget_spy(tenant_id):
+        raise _BudgetSentinel(tenant_id)
+
+    async def test_auto_resolve_from_context_var_chat(self):
+        """create_chat_completion auto-resolves tenant_id from ContextVar."""
+        from framework.llm.litellm_service import LiteLLMService
+
+        svc = LiteLLMService.__new__(LiteLLMService)
+        svc.default_model = "openai/gpt-4o"
+        current_tenant_id.set("ctx-tenant-42")
+
+        with (
+            patch(
+                "framework.llm.litellm_service.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=self._budget_spy,
+            ),
+            pytest.raises(_BudgetSentinel) as exc_info,
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-4o",
+                temperature=0.7,
+                stream=False,
+                tenant_id=None,
+            )
+
+        assert exc_info.value.resolved_tenant_id == "ctx-tenant-42"
+
+    async def test_auto_resolve_from_context_var_response(self):
+        """create_response auto-resolves tenant_id from ContextVar."""
+        from framework.llm.litellm_service import LiteLLMService
+
+        svc = LiteLLMService.__new__(LiteLLMService)
+        svc.default_model = "openai/gpt-4o"
+        current_tenant_id.set("ctx-tenant-99")
+
+        with (
+            patch(
+                "framework.llm.litellm_service.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=self._budget_spy,
+            ),
+            pytest.raises(_BudgetSentinel) as exc_info,
+        ):
+            await svc.create_response(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-4o",
+                temperature=0.7,
+                stream=False,
+                tenant_id=None,
+            )
+
+        assert exc_info.value.resolved_tenant_id == "ctx-tenant-99"
+
+    async def test_explicit_tenant_id_used_as_is(self):
+        """When tenant_id is explicitly provided, ContextVar is NOT consulted."""
+        from framework.llm.litellm_service import LiteLLMService
+
+        svc = LiteLLMService.__new__(LiteLLMService)
+        svc.default_model = "openai/gpt-4o"
+        current_tenant_id.set("ctx-should-be-ignored")
+
+        with (
+            patch(
+                "framework.llm.litellm_service.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=self._budget_spy,
+            ),
+            pytest.raises(_BudgetSentinel) as exc_info,
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-4o",
+                temperature=0.7,
+                stream=False,
+                tenant_id="explicit-tenant",
+            )
+
+        assert exc_info.value.resolved_tenant_id == "explicit-tenant"
+
+    async def test_no_tenant_context_resolves_none(self):
+        """When both tenant_id param and ContextVar are None, budget receives None."""
+        from framework.llm.litellm_service import LiteLLMService
+
+        svc = LiteLLMService.__new__(LiteLLMService)
+        svc.default_model = "openai/gpt-4o"
+        # ContextVar is None by default (cleared in fixture)
+
+        with (
+            patch(
+                "framework.llm.litellm_service.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=self._budget_spy,
+            ),
+            pytest.raises(_BudgetSentinel) as exc_info,
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-4o",
+                temperature=0.7,
+                stream=False,
+                tenant_id=None,
+            )
+
+        assert exc_info.value.resolved_tenant_id is None
+
+
+# ============================================================================
+# F. Error propagation in embedder and reranker
+# ============================================================================
+
+
+class TestEmbedderErrorPropagation:
+    """RuntimeError from resolve_tenant_api_key must propagate through the embedder."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_ctx(self):
+        clear_context()
+        yield
+        clear_context()
+
+    async def test_runtime_error_propagates_through_embed_documents(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("byok-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("No key for provider 'openai'"),
+            ),
+            pytest.raises(RuntimeError, match="No key for provider"),
+        ):
+            await embedder.embed_documents(["some text"])
+
+    async def test_runtime_error_propagates_through_embed_query(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("byok-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("No key for provider 'openai'"),
+            ),
+            pytest.raises(RuntimeError, match="No key for provider"),
+        ):
+            await embedder.embed_query("some query")
+
+    async def test_non_runtime_error_wrapped_in_embed_documents(self):
+        """Non-RuntimeError exceptions are caught and wrapped in RuntimeError."""
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("some-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
+            pytest.raises(RuntimeError, match="Failed to generate embeddings"),
+        ):
+            await embedder.embed_documents(["some text"])
+
+    async def test_non_runtime_error_wrapped_in_embed_query(self):
+        """Non-RuntimeError in embed_query is caught and wrapped."""
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("some-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
+            pytest.raises(RuntimeError, match="Failed to embed query"),
+        ):
+            await embedder.embed_query("some query")
+
+
+class TestRerankerErrorPropagation:
+    """RuntimeError from resolve_tenant_api_key must propagate through the reranker."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_ctx(self):
+        clear_context()
+        yield
+        clear_context()
+
+    def _make_documents(self, n: int = 3):
+        from framework.knowledge.base.document import Document
+
+        return [Document(content=f"Document {i} content") for i in range(n)]
+
+    async def test_runtime_error_propagates_through_rerank(self):
+        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+
+        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        docs = self._make_documents()
+        current_tenant_id.set("byok-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("No key for provider 'cohere'"),
+            ),
+            pytest.raises(RuntimeError, match="No key for provider"),
+        ):
+            await reranker.rerank("query", docs)
+
+    async def test_non_runtime_error_degrades_to_unreranked(self):
+        """Non-RuntimeError in reranker degrades to returning unreranked results."""
+        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+
+        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0", top_n=2)
+        docs = self._make_documents(5)
+        current_tenant_id.set("some-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
+        ):
+            # Should NOT raise -- degrades to unreranked top_n slice
+            result = await reranker.rerank("query", docs)
+            assert len(result) == 2
+            assert result[0].content == docs[0].content
+
+
+# ============================================================================
+# G. Budget gating in embedder and reranker
+# ============================================================================
+
+
+class TestBudgetGating:
+    """check_tenant_budget is called and budget-exceeded errors propagate."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_ctx(self):
+        clear_context()
+        yield
+        clear_context()
+
+    async def test_embed_documents_calls_budget_check(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("budget-tenant")
+
+        mock_embedding_response = MagicMock()
+        mock_embedding_response.data = [{"embedding": [0.1, 0.2, 0.3]}]
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ) as mock_budget,
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
+        ):
+            await embedder.embed_documents(["test doc"])
+            mock_budget.assert_awaited_once_with("budget-tenant")
+
+    async def test_embed_query_calls_budget_check(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("budget-tenant")
+
+        mock_embedding_response = MagicMock()
+        mock_embedding_response.data = [{"embedding": [0.1, 0.2, 0.3]}]
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+            ) as mock_budget,
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
+        ):
+            await embedder.embed_query("test query")
+            mock_budget.assert_awaited_once_with("budget-tenant")
+
+    async def test_rerank_calls_budget_check(self):
+        from framework.knowledge.base.document import Document
+        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+
+        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        docs = [Document(content="doc 1"), Document(content="doc 2")]
+        current_tenant_id.set("budget-tenant")
+
+        mock_rerank_response = MagicMock()
+        mock_rerank_response.results = [
+            SimpleNamespace(index=0, relevance_score=0.9),
+            SimpleNamespace(index=1, relevance_score=0.7),
+        ]
+
+        with (
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                new_callable=AsyncMock,
+            ) as mock_budget,
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch("litellm.arerank", new_callable=AsyncMock, return_value=mock_rerank_response),
+        ):
+            await reranker.rerank("query", docs)
+            mock_budget.assert_awaited_once_with("budget-tenant")
+
+    async def test_budget_exceeded_propagates_through_embed_documents(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("over-budget-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("budget exceeded"),
+            ),
+            pytest.raises(RuntimeError, match="budget exceeded"),
+        ):
+            await embedder.embed_documents(["test"])
+
+    async def test_budget_exceeded_propagates_through_embed_query(self):
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+        embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+        current_tenant_id.set("over-budget-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("budget exceeded"),
+            ),
+            pytest.raises(RuntimeError, match="budget exceeded"),
+        ):
+            await embedder.embed_query("test")
+
+    async def test_budget_exceeded_propagates_through_rerank(self):
+        from framework.knowledge.base.document import Document
+        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+
+        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        docs = [Document(content="doc")]
+        current_tenant_id.set("over-budget-tenant")
+
+        with (
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("budget exceeded"),
+            ),
+            pytest.raises(RuntimeError, match="budget exceeded"),
+        ):
+            await reranker.rerank("query", docs)
+
+
+# ============================================================================
+# H. TenantLLMService singleton
+# ============================================================================
+
+
+class TestSingleton:
+    """Verify get_tenant_llm_service returns the same instance."""
+
+    def test_singleton_returns_same_instance(self):
+        import framework.services.tenant_llm_service as mod
+
+        # Reset the module-level singleton so the test is hermetic
+        original = mod._instance
+        mod._instance = None
+        try:
+            first = mod.get_tenant_llm_service()
+            second = mod.get_tenant_llm_service()
+            assert first is second
+        finally:
+            mod._instance = original
+
+
+# ============================================================================
+# I. _tenant_uses_custom_keys caching
+# ============================================================================
+
+
+class TestCustomKeysFlagCaching:
+    """Verify _tenant_uses_custom_keys caches results per tenant."""
+
+    @pytest.fixture
+    def service(self):
+        from framework.services.tenant_llm_service import TenantLLMService
+
+        return TenantLLMService()
+
+    async def test_cached_result_avoids_db_call(self, service):
+        """Pre-populated cache hit prevents any DB interaction."""
+        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
+
+        # No DB mock needed -- if it tried to access DB it would fail
+        result = await service._tenant_uses_custom_keys("t1")
+        assert result is True
+
+    async def test_expired_cache_triggers_db_call(self, service):
+        """Expired cache causes a fresh DB lookup."""
+        service._custom_keys_cache["t1"] = (True, time.monotonic() - 1)
+
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = None  # No BYOK configs
+        mock_session.execute = AsyncMock(return_value=mock_result)
+
+        mock_db = MagicMock()
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=mock_session)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        mock_db.async_session_factory.return_value = ctx
+
+        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+            result = await service._tenant_uses_custom_keys("t1")
+
+        assert result is False
+        # Cache should be refreshed
+        assert service._custom_keys_cache["t1"][0] is False

@@ -5,6 +5,7 @@ Verified: Works with LiteLLM multi-provider interface
 
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseQueryRewriter
 from framework.logging.enhanced_logger import get_logger
 
@@ -37,6 +38,7 @@ class LLMQueryRewriter(BaseQueryRewriter):
                 temperature=0.0,
                 max_tokens=100,
                 stream=False,
+                tenant_id=get_tenant_id(),
             )
             rewritten = completion.choices[0].message.content.strip()
             return rewritten if rewritten else query

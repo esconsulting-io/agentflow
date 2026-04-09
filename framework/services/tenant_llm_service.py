@@ -8,6 +8,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from framework.database.connection import get_database
 from framework.database.migration_models import LLMConfigurationModel
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.services.secrets_manager import SecretsManagerService
 from framework.utils.datetime_utils import utc_now_naive
@@ -16,6 +17,7 @@ from framework.utils.encryption import get_encryption_service
 logger = get_logger()
 
 _CUSTOM_KEYS_CACHE_TTL = 60  # seconds
+_KEY_CACHE_TTL = 30  # seconds — short TTL for decrypted API keys (security-sensitive)
 
 
 class TenantLLMService:
@@ -25,6 +27,8 @@ class TenantLLMService:
         self.secrets_manager = SecretsManagerService()
         self._encryption = None
         self._custom_keys_cache: dict[str, tuple[bool, float]] = {}
+        # Cache for decrypted API keys: (tenant_id, provider) -> (key_value, timestamp)
+        self._key_cache: dict[tuple[str, str], tuple[str | None, float]] = {}
 
     def _get_encryption(self):
         """Lazy-load encryption service only when needed (for tenant keys)"""
@@ -72,13 +76,38 @@ class TenantLLMService:
                 return None
         else:
             # Tenant NOT opted in: ONLY use Syncly default key, skip database lookup
-            default_key = await self.secrets_manager.get_api_key(provider)
+            try:
+                default_key = await self.secrets_manager.get_api_key(provider)
+            except ValueError:
+                # Provider not in Syncly's managed set (e.g. cohere, voyage, bedrock) —
+                # not an error, just means litellm should use its own env-var lookup.
+                return None
             if default_key:
                 logger.debug(f"Using default Syncly key for {tenant_id}/{provider}")
                 return default_key
             else:
                 logger.warning(f"No default Syncly API key available for provider {provider}")
                 return None
+
+    async def resolve_api_key(self, tenant_id: str | None, model: str) -> str | None:
+        """
+        Resolve the API key for a tenant + model string.
+
+        Returns the key if found, None if no tenant or tenant uses Syncly keys.
+        Raises RuntimeError if tenant opted into BYOK but has no key for the provider.
+        """
+        if not tenant_id:
+            return None
+        provider = extract_provider(model)
+        api_key = await self.get_api_key(tenant_id, provider)
+        if api_key:
+            return api_key
+        if await self._tenant_uses_custom_keys(tenant_id):
+            raise RuntimeError(
+                f"Tenant '{tenant_id}' is configured to use custom API keys but no key was found "
+                f"for provider '{provider}'. Please configure your API key in Settings → LLM Configuration."
+            )
+        return None
 
     async def _tenant_uses_custom_keys(self, tenant_id: str) -> bool:
         """
@@ -132,7 +161,24 @@ class TenantLLMService:
         logger.debug(f"Ignoring explicit opt-in flag set for {tenant_id} (use_custom={use_custom})")
 
     async def _get_tenant_key(self, tenant_id: str, provider: str) -> str | None:
-        """Fetch and decrypt tenant API key from database"""
+        """Fetch and decrypt tenant API key from database.
+
+        Results are cached for _KEY_CACHE_TTL seconds per (tenant_id, provider)
+        to avoid redundant DB queries during multi-call agent chats.
+        """
+        cache_key = (tenant_id, provider)
+        cached = self._key_cache.get(cache_key)
+        if cached is not None:
+            value, expiry = cached
+            if time.monotonic() < expiry:
+                return value
+
+        key_value = await self._fetch_and_decrypt_tenant_key(tenant_id, provider)
+        self._key_cache[cache_key] = (key_value, time.monotonic() + _KEY_CACHE_TTL)
+        return key_value
+
+    async def _fetch_and_decrypt_tenant_key(self, tenant_id: str, provider: str) -> str | None:
+        """Fetch and decrypt tenant API key from database (uncached)."""
         db = await get_database()
 
         try:
@@ -248,6 +294,7 @@ class TenantLLMService:
             await session.commit()
             await session.refresh(existing)
             self._custom_keys_cache.pop(tenant_id, None)
+            self._key_cache.pop((tenant_id, provider), None)
             return existing
 
     async def get_tenant_configurations(self, _tenant_id: str) -> list[LLMConfigurationModel]:
@@ -306,6 +353,13 @@ class TenantLLMService:
             config.updated_by_user_id = user_id
             await session.commit()
             self._custom_keys_cache.pop(tenant_id, None)
+            # Invalidate cached key for this tenant+provider; fall back to clearing all
+            # entries for the tenant if the provider is unavailable on the model.
+            provider = getattr(config, "provider", None)
+            if provider:
+                self._key_cache.pop((tenant_id, provider), None)
+            else:
+                self._key_cache = {k: v for k, v in self._key_cache.items() if k[0] != tenant_id}
 
             logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
             return True
@@ -324,3 +378,15 @@ def get_tenant_llm_service() -> TenantLLMService:
     if _instance is None:
         _instance = TenantLLMService()
     return _instance
+
+
+async def resolve_tenant_api_key(tenant_id: str | None, model: str) -> str | None:
+    """Resolve the tenant-specific API key for a model, if applicable.
+
+    Returns None when no tenant-specific key applies (no tenant_id,
+    non-BYOK tenant, or unsupported provider).  Raises RuntimeError
+    when a BYOK tenant is missing a required provider key.
+    """
+    if not tenant_id:
+        return None
+    return await get_tenant_llm_service().resolve_api_key(tenant_id, model)

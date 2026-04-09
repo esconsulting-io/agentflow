@@ -18,6 +18,7 @@ Usage:
 import json
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.enrichment.models import EnrichmentSchema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
@@ -72,7 +73,7 @@ class EnrichmentProcessor:
 
         results = await execute_operation(
             config,
-            tenant_id=None,
+            tenant_id=get_tenant_id(),
             max_concurrent=self.max_concurrent,
         )
 

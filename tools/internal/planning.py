@@ -10,6 +10,7 @@ from typing import Any
 
 from config.settings import DEFAULT_PLANNING_LLM_CONFIG
 from framework import tool
+from framework.context.tool_context import get_tenant_id
 from framework.llm.llm_protocol import LLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -124,6 +125,7 @@ async def planning(
         response_format=params.response_format,
         stream=False,
         reasoning_effort=kwargs.get("reasoning_effort"),
+        tenant_id=get_tenant_id(),
     )
 
     response_content = ""

@@ -23,6 +23,7 @@ from config.settings import (
     DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG,
 )
 from framework import tool
+from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
@@ -73,6 +74,7 @@ async def _parse_llm_json_response(
             temperature=temperature,
             stream=False,
             response_format=response_format or {"type": "json_object"},
+            tenant_id=get_tenant_id(),
         )
 
         content = response.choices[0].message.content
@@ -830,6 +832,7 @@ Write in a professional, analytical tone suitable for business/research use."""
             model=model,
             temperature=temperature,
             stream=True,
+            tenant_id=get_tenant_id(),
         ):
             if chunk and hasattr(chunk, "choices") and chunk.choices:
                 delta = getattr(chunk.choices[0], "delta", None)

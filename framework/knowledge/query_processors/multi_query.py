@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
 
 from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
     QueryProcessorConfig,
@@ -134,6 +135,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     stream=False,
+                    tenant_id=get_tenant_id(),
                 ),
                 timeout=get_timeout("knowledge_embedding"),
             )

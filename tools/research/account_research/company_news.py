@@ -15,6 +15,7 @@ from typing import Any
 from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
 from framework import tool
 from framework.base_client import depends_on_client
+from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.field_writer import read_account_field, write_account_field
@@ -177,6 +178,7 @@ async def company_news(
         max_tokens=DEFAULT_TOOL_MAX_TOKENS,
         response_format={"type": "json_object"},
         stream=False,
+        tenant_id=get_tenant_id(),
     )
 
     content = ""

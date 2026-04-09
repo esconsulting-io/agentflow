@@ -12,7 +12,7 @@ from typing import Any
 
 from framework import tool
 from framework.batch.job_store import get_results, get_status, validate_async_job_access
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
@@ -245,6 +245,7 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
             model=_STATUS_CHECK_MODEL,
             temperature=_STATUS_CHECK_TEMPERATURE,
             stream=False,
+            tenant_id=get_tenant_id(),
         )
         summary = ""
         if completion and completion.choices:

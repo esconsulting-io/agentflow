@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.llm.llm_protocol import LLMService
 
@@ -111,6 +112,7 @@ class ContxtProcessor:
                 model=self.config.model,
                 temperature=self.config.temperature,
                 stream=False,
+                tenant_id=get_tenant_id(),
             )
             if hasattr(summary_resp, "choices") and summary_resp.choices:
                 summary = summary_resp.choices[0].message.content.strip()
@@ -182,6 +184,7 @@ document for search retrieval. Be specific and concise."""
             model=self.config.model,
             temperature=self.config.temperature,
             stream=False,
+            tenant_id=get_tenant_id(),
         )
 
         if hasattr(response, "choices") and response.choices:
