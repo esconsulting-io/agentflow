@@ -4,6 +4,7 @@ REAL End-to-End Integration Tests - Critical Production Validation
 
 These tests use REAL OpenAI services and REAL server endpoints to validate
 that the entire AgentFlow system works correctly in production conditions.
+Note: This is a manual/live probe suite, not a deterministic CI gate.
 
 🚨 CRITICAL TESTING PHILOSOPHY:
 The purpose of testing is to CATCH AND FIX REAL ERRORS, not to make tests pass.
@@ -51,8 +52,7 @@ load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
-    pytest.mark.critical,
-    pytest.mark.mock_only,
+    pytest.mark.live,
     pytest.mark.real_api,
     pytest.mark.streaming,
     pytest.mark.sub_agents,

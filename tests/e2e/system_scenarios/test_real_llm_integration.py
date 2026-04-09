@@ -4,6 +4,7 @@ REAL LLM Integration Tests - No Mocks Allowed!
 
 This test suite explicitly validates that the framework works with REAL OpenAI services.
 It bypasses all mock systems and requires an actual API key and server to be running.
+Note: This is a manual/live probe suite, not a deterministic CI gate.
 
 CRITICAL: This test MUST fail if:
 - OpenAI API key is missing
@@ -37,8 +38,8 @@ load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [
-    pytest.mark.critical,
     pytest.mark.integration,
+    pytest.mark.live,
     pytest.mark.real_api,
     pytest.mark.slow,
     pytest.mark.streaming,

@@ -7,7 +7,7 @@ upgrade from the basic text-only Document model.
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -208,7 +208,7 @@ class ProcessingInfo(BaseModel):
     """
 
     processing_version: str = Field(default="2.0", description="Version of processing pipeline")
-    processed_at: datetime = Field(default_factory=datetime.utcnow)
+    processed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     processing_time_ms: float | None = Field(None, description="Processing time in milliseconds")
 
     # Processing steps applied

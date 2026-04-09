@@ -20,6 +20,7 @@ Comprehensive API Endpoints Test Suite
 This test suite validates all API endpoints in the AgentFlow framework, providing
 comprehensive coverage similar to the agent_walkthrough tests but focused on
 REST API functionality.
+Note: This is a manual/live probe suite, not a deterministic CI gate.
 Key Features Tested:
 1. Management endpoints (agents, tools, sub-agents)
 2. Execution endpoints (run, chat, call operations)
@@ -42,8 +43,8 @@ load_dotenv()
 
 pytestmark = [
     pytest.mark.api,
-    pytest.mark.critical,
     pytest.mark.flaky,
+    pytest.mark.live,
     pytest.mark.real_api,
     pytest.mark.slow,
     pytest.mark.streaming,

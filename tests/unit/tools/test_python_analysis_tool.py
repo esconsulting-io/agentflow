@@ -1,29 +1,62 @@
+from types import SimpleNamespace
+
 import pytest
 
-from tools.data.python_analysis import python_analysis
+from tools.data import python_analysis as python_analysis_module
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.smoke, pytest.mark.unit]
 
 
-def test_python_analysis_simple_print_and_result():
-    code = """
-print("hello world")
-result = {"a": 1}
-"""
-    resp = python_analysis(code=code)
+class _FakeSecureExecutor:
+    def __init__(self, timeout, mode):
+        self.timeout = timeout
+        self.mode = mode
+
+    def execute_securely(self, code, function_name, args, kwargs):
+        return SimpleNamespace(
+            success=True,
+            output='analysis log\n{"result": {"a": 1}}',
+            error=None,
+            execution_time=0.123,
+        )
+
+
+class _FailingSecureExecutor:
+    def __init__(self, timeout, mode):
+        self.timeout = timeout
+        self.mode = mode
+
+    def execute_securely(self, code, function_name, args, kwargs):
+        return SimpleNamespace(
+            success=False,
+            output="partial output",
+            error="boom",
+            execution_time=0.456,
+        )
+
+
+def test_python_analysis_simple_result(monkeypatch):
+    monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FakeSecureExecutor)
+    monkeypatch.setattr(python_analysis_module, "get_duckdb_connection", lambda: object())
+
+    resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
+
     assert isinstance(resp, dict)
     assert resp.get("status") == "success"
-    # Final parsed result should be present
     assert resp.get("result") == {"result": {"a": 1}}
+    assert resp.get("output") == "analysis log\nAnalysis completed successfully!"
+    assert resp.get("stdout") == "analysis log"
 
 
-def test_python_analysis_reports_errors():
-    code = """
-raise ValueError("boom")
-"""
-    resp = python_analysis(code=code)
+def test_python_analysis_reports_executor_errors(monkeypatch):
+    monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FailingSecureExecutor)
+    monkeypatch.setattr(python_analysis_module, "get_duckdb_connection", lambda: object())
+
+    resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
+
     assert isinstance(resp, dict)
     assert resp.get("status") == "error"
-    # Should include message about failure
-    assert "failed" in resp.get("message", "").lower() or "error" in resp.get("message", "").lower()
+    assert resp.get("message") == "Python execution failed: boom"
+    assert resp.get("output") == "partial output"
+    assert resp.get("execution_time") == 0.456
