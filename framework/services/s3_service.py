@@ -9,6 +9,7 @@ API verified: boto3 v1.x
 
 import mimetypes
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -45,18 +46,26 @@ class S3Service:
         # Lazy validation flag
         self._bucket_validated = False
         self._bucket_exists = False
-
-        if self.aws_access_key_id and self.aws_secret_access_key:
-            self.s3_client = boto3.client(
-                "s3",
-                aws_access_key_id=self.aws_access_key_id,
-                aws_secret_access_key=self.aws_secret_access_key,
-                region_name=self.aws_region,
-            )
-        else:
-            self.s3_client = boto3.client("s3", region_name=self.aws_region)
+        self.s3_client = None
+        self._s3_client_lock = threading.Lock()
 
         logger.info(f"S3Service initialized for tenant '{tenant}': bucket={self.bucket_name}")
+
+    def _get_s3_client(self):
+        """Lazily initialize S3 client to avoid boto3 credential resolution during service construction."""
+        if self.s3_client is None:
+            with self._s3_client_lock:
+                if self.s3_client is None:
+                    if self.aws_access_key_id and self.aws_secret_access_key:
+                        self.s3_client = boto3.client(
+                            "s3",
+                            aws_access_key_id=self.aws_access_key_id,
+                            aws_secret_access_key=self.aws_secret_access_key,
+                            region_name=self.aws_region,
+                        )
+                    else:
+                        self.s3_client = boto3.client("s3", region_name=self.aws_region)
+        return self.s3_client
 
     def _ensure_bucket_validated(self) -> None:
         """
@@ -66,7 +75,7 @@ class S3Service:
             return
 
         try:
-            self.s3_client.head_bucket(Bucket=self.bucket_name)
+            self._get_s3_client().head_bucket(Bucket=self.bucket_name)
             self._bucket_exists = True
             logger.debug(f"S3 bucket '{self.bucket_name}' validated")
         except ClientError as e:
@@ -131,7 +140,7 @@ class S3Service:
 
         def upload_sync():
             with open(local_file_path, "rb") as file_obj:
-                self.s3_client.upload_fileobj(
+                self._get_s3_client().upload_fileobj(
                     file_obj,
                     self.bucket_name,
                     s3_key,
@@ -150,7 +159,7 @@ class S3Service:
         if return_content:
 
             def get_object_sync():
-                return self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
+                return self._get_s3_client().get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
 
             return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
@@ -163,7 +172,7 @@ class S3Service:
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
         def download_sync():
-            return self.s3_client.download_file(self.bucket_name, s3_key, local_file_path)
+            return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
 
         await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Downloaded from S3: {s3_key}")
@@ -175,7 +184,7 @@ class S3Service:
         try:
 
             def delete_sync():
-                return self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key)
+                return self._get_s3_client().delete_object(Bucket=self.bucket_name, Key=s3_key)
 
             await run_with_timeout(delete_sync, timeout_type="general", wrap_errors=False)
             logger.info(f"Deleted from S3: {s3_key}")
@@ -190,7 +199,7 @@ class S3Service:
         self._ensure_bucket_validated()
 
         def list_sync():
-            response = self.s3_client.list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
+            response = self._get_s3_client().list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
             return response.get("Contents", [])
 
         objects = await run_with_timeout(list_sync, timeout_type="general", wrap_errors=False)
@@ -210,7 +219,7 @@ class S3Service:
         try:
 
             def head_sync():
-                return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+                return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
             await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
@@ -222,7 +231,7 @@ class S3Service:
     def generate_presigned_url(self, s3_key: str, expiration: int = 3600, http_method: str = "GET") -> str:
         """Generate presigned URL for S3 file access."""
         self._ensure_bucket_validated()
-        return self.s3_client.generate_presigned_url(
+        return self._get_s3_client().generate_presigned_url(
             "get_object" if http_method == "GET" else "put_object",
             Params={"Bucket": self.bucket_name, "Key": s3_key},
             ExpiresIn=expiration,
@@ -233,7 +242,7 @@ class S3Service:
         self._ensure_bucket_validated()
 
         def head_sync():
-            return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+            return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
         response = await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
         return {

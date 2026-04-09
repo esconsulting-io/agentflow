@@ -8,6 +8,7 @@ Only litellm.acompletion is mocked; internal methods are exercised for real.
 
 from __future__ import annotations
 
+import asyncio
 from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -38,6 +39,7 @@ def service():
         svc.enable_cost_tracking = True
         svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
+        svc._llm_semaphore = asyncio.Semaphore(1)
         return svc
 
 
@@ -110,7 +112,6 @@ async def test_normalization_fast_path_skips_when_already_valid(service):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason="LiteLLMService missing _llm_semaphore attribute")
 @pytest.mark.asyncio
 async def test_normalization_converts_enum_roles():
     """Enum roles (e.g., from Pydantic models) are converted to string values."""
@@ -131,6 +132,7 @@ async def test_normalization_converts_enum_roles():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -184,6 +186,7 @@ async def test_normalization_strips_name_from_non_user_roles():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -253,7 +256,6 @@ async def test_missing_role_raises(service):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason="LiteLLMService missing _llm_semaphore attribute")
 @pytest.mark.asyncio
 async def test_json_response_format_prepends_guardrail():
     """When response_format is json_object, a guardrail system message is prepended."""
@@ -268,6 +270,7 @@ async def test_json_response_format_prepends_guardrail():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
@@ -321,6 +324,7 @@ async def test_temperature_normalization_applied():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -360,18 +364,18 @@ async def test_temperature_normalization_applied():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason="Budget config mock assertion mismatch")
-def test_budget_enforcement_configured():
-    """LiteLLMService __init__ sets litellm.max_budget and budget_duration."""
+@pytest.mark.asyncio
+async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit():
+    """Budget checks should reject requests before any provider call is attempted."""
+    from framework.llm.litellm_service import check_tenant_budget
 
-    mock_any = MagicMock()
-    with patch("framework.llm.litellm_service._litellm_any", mock_any):
-        from framework.llm.litellm_service import LiteLLMService
-
-        LiteLLMService(default_model="openai/gpt-5.4")
-
-    assert mock_any.max_budget == 100.0
-    assert mock_any.budget_duration == "30d"
+    with (
+        patch("framework.llm.litellm_service.LLM_BUDGET_PER_TENANT", 100.0),
+        patch("framework.llm.litellm_service._tenant_spend", {"budget:tenant-123:2026-04": 100.0}),
+        patch("framework.llm.litellm_service._budget_key", return_value="budget:tenant-123:2026-04"),
+        pytest.raises(RuntimeError, match="LLM budget exceeded"),
+    ):
+        await check_tenant_budget("tenant-123")
 
 
 # ---------------------------------------------------------------------------

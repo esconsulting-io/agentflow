@@ -36,7 +36,6 @@ class _FakeToolManager:
         return None
 
 
-@pytest.mark.skip(reason="Mock never awaited — stale test setup")
 @pytest.mark.asyncio
 async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
     executor = ToolExecutor(
@@ -77,6 +76,8 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass
+
+    await asyncio.sleep(0)
 
     complete_part.assert_awaited_once()
     kwargs = complete_part.await_args.kwargs

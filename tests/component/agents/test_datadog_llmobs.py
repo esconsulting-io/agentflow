@@ -239,6 +239,7 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
 
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
     annotate_calls: list[dict[str, object]] = []
+    background_tasks: list[asyncio.Task[object]] = []
 
     def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
         llmobs_calls.append((kind, dict(kwargs)))
@@ -247,16 +248,25 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
 
+    def fake_fire_and_forget(coro, **kwargs):  # noqa: ANN001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
     ):
         _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
+
+    if background_tasks:
+        await asyncio.gather(*background_tasks)
 
     assert llmobs_calls[0][0] == "tool"
     assert llmobs_calls[0][1]["session_id"] == "conv-789"
@@ -273,7 +283,6 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     assert len(output_data["result"]["nested"]["payload"]) < 5000
 
 
-@pytest.mark.skip(reason="Test references stale mock attribute")
 @pytest.mark.asyncio
 async def test_tool_executor_annotations_cancelled_tools_safely():
     executor = ToolExecutor(
@@ -301,6 +310,7 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
 
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
     annotate_calls: list[dict[str, object]] = []
+    background_tasks: list[asyncio.Task[object]] = []
 
     def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
         llmobs_calls.append((kind, dict(kwargs)))
@@ -309,19 +319,30 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
 
+    def fake_fire_and_forget(coro, **_kwargs):  # noqa: ANN001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()
+            "framework.services.execution_service.ExecutionService.complete_execution_part",
+            new=AsyncMock(),
         ) as complete_part,
     ):
         events = [
             event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
         ]
+
+    if background_tasks:
+        await asyncio.gather(*background_tasks)
 
     assert any(event.type == EventType.ERROR for event in events)
     assert llmobs_calls[0][0] == "tool"

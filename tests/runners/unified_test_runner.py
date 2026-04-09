@@ -43,6 +43,9 @@ from typing import Any
 
 import yaml
 
+# Prevent botocore from probing EC2 instance metadata during local/CI test runs.
+os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+
 
 class TestCategory(Enum):
     """Test categories for organization and filtering."""

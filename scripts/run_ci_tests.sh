@@ -6,6 +6,9 @@ cd "${ROOT_DIR}"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not component}"
+AWS_EC2_METADATA_DISABLED="${AWS_EC2_METADATA_DISABLED:-true}"
+
+export AWS_EC2_METADATA_DISABLED
 
 # Shared CI test command used by both GitHub Actions and local agents.
 # Keep this as the single source of truth for blocking CI test selection.

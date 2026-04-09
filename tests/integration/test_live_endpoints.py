@@ -15,19 +15,28 @@ Requirements:
 Run with: pytest tests/integration/test_live_endpoints.py -v
 """
 
+import os
 from typing import Any
 
 import pytest
 import requests
 
 # Base URL for the running server
-BASE_URL = "http://localhost:8000"
+BASE_URL = os.getenv("AGENTFLOW_BASE_URL", "http://localhost:8000")
+
+
+def _live_endpoints_enabled() -> bool:
+    return os.getenv("DEV_AUTH_BYPASS", "").lower() in {"1", "true", "yes"}
+
 
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.live,
-    pytest.mark.skip(reason="Requires running server on localhost:8000"),
+    pytest.mark.skipif(
+        not _live_endpoints_enabled(),
+        reason="Requires DEV_AUTH_BYPASS=true and a running local server",
+    ),
 ]
 
 

@@ -23,6 +23,9 @@ from dotenv import load_dotenv
 # Individual test files should NOT need their own load_dotenv() calls.
 load_dotenv()
 
+# Prevent botocore from probing EC2 instance metadata during tests.
+os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+
 # Fix __spec__ issue for packages that have problems with Python 3.13
 try:
     # List of packages that might have __spec__ issues

@@ -18,8 +18,18 @@ pytestmark = [
 ]
 
 
+def _has_database_tenant_context() -> bool:
+    return bool(os.getenv("DATABASE_URL")) and bool(os.getenv("TENANT"))
+
+
 class TestRealDataFactoryValidation:
     """Validate that our test data factory creates REAL data, not fake."""
+
+    @staticmethod
+    def _tool_result(content):
+        if isinstance(content, dict) and "result" in content:
+            return content["result"]
+        return content
 
     async def test_real_approval_request_creation(self):
         """Validate that approval requests contain real data."""
@@ -55,7 +65,10 @@ class TestRealDataFactoryValidation:
         # ✅ Validate using our own validator
         assert TestDataValidator.validate_agent(agent) is True
 
-    @pytest.mark.skip(reason="Requires tenant context and S3 bucket")
+    @pytest.mark.skipif(
+        not _has_database_tenant_context(),
+        reason="Requires DATABASE_URL and TENANT for knowledge base persistence",
+    )
     async def test_real_knowledge_base_creation(self):
         """Validate that knowledge bases contain real documents."""
 
@@ -103,7 +116,10 @@ class TestRealDataFactoryValidation:
             if os.path.exists(file_path):
                 os.remove(file_path)
 
-    @pytest.mark.skip(reason="Requires tenant context and S3 bucket")
+    @pytest.mark.skipif(
+        not _has_database_tenant_context(),
+        reason="Requires DATABASE_URL and TENANT for complete environment setup",
+    )
     async def test_complete_environment_setup(self):
         """Validate that complete environment has all real components."""
 
@@ -150,34 +166,42 @@ class TestRealDataFactoryValidation:
         with pytest.raises(ValueError, match="fake data"):
             TestDataValidator.validate_approval_request(fake_request)
 
-    @pytest.mark.skip(reason="Requires tenant context and real tool execution")
     async def test_agent_tools_actually_work(self):
         """Test that agent tools created by factory actually function."""
 
         agent = await RealTestDataFactory.create_real_agent_with_tools()
 
         # ✅ Test calculator tool works for real
-        result = await agent.call_tool("test_calculator", {"a": 5, "b": 3, "operation": "add"})
+        events = []
+        async for event in agent.call_tool("test_calculator", {"a": 5, "b": 3, "operation": "add"}):
+            events.append(event)
 
         # Should get real calculation result
-        assert result == 8, f"Calculator should return 8, got {result}"
+        assert len(events) > 0
+        assert self._tool_result(events[-1].content) == 8, f"Calculator should return 8, got {events[-1].content}"
 
         # ✅ Test with multiplication
-        result = await agent.call_tool("test_calculator", {"a": 4, "b": 7, "operation": "multiply"})
+        events = []
+        async for event in agent.call_tool("test_calculator", {"a": 4, "b": 7, "operation": "multiply"}):
+            events.append(event)
 
-        assert result == 28, f"Calculator should return 28, got {result}"
+        assert len(events) > 0
+        assert self._tool_result(events[-1].content) == 28, f"Calculator should return 28, got {events[-1].content}"
 
         # ✅ Test file reader with real file
         test_files = await RealTestDataFactory.create_test_files(count=1)
         test_file = test_files[0]
 
         try:
-            result = await agent.call_tool("test_file_reader", {"file_path": test_file})
+            events = []
+            async for event in agent.call_tool("test_file_reader", {"file_path": test_file}):
+                events.append(event)
 
             # Should read actual file content
-            assert isinstance(result, str)
-            assert "Test file" in result
-            assert "content" in result.lower()
+            assert len(events) > 0
+            result = self._tool_result(events[-1].content)
+            assert "Test file" in str(result)
+            assert "content" in str(result).lower()
 
         finally:
             # Cleanup

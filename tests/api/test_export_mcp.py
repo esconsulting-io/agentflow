@@ -16,12 +16,13 @@ pytestmark = [
 ]
 
 
-@pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
-def test_export_mcp_bundle_smoke(_monkeypatch):
+def test_export_mcp_bundle_smoke():
     client = TestClient(app)
 
     # Locate MasterAgent id
     agents_resp = client.get("/agents")
+    if agents_resp.status_code in {401, 403}:
+        pytest.skip("Auth enforced; skipping MCP export smoke test without DEV_AUTH_BYPASS")
     assert agents_resp.status_code == 200
     agents = agents_resp.json()
     if not agents:
@@ -37,7 +38,7 @@ def test_export_mcp_bundle_smoke(_monkeypatch):
 
     # If none, skip (CI safe)
     if not subagents:
-        return
+        pytest.skip("No sub-agents available to export")
 
     sub = subagents[0]
     sub_id = sub.get("id") or sub.get("name")

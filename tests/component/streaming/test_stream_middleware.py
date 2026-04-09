@@ -691,28 +691,29 @@ class TestStreamingArtifacts:
             assert updated_contents[0]["content"]["has_more"] is False
             assert updated_contents[0]["content"]["next_cursor"] is None
 
-    @pytest.mark.skip(reason="Artifact streaming format changed")
     @pytest.mark.asyncio
     async def test_draft_plan_emits_incremental_executing_markers(self, middleware, monkeypatch):
         updated_contents = []
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
             return SimpleNamespace(artifact_id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
 
-        async def fake_update_artifact_state(artifact_id: str, _state: dict):
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
             return SimpleNamespace(artifact_id=artifact_id)
 
         async def fake_update_artifact_content(
+            *,
             artifact_id: str,
             content: dict,
-            _updated_by_part_id: str,
+            updated_by_part_id: str,
         ):
             updated_contents.append(content)
             return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
@@ -785,10 +786,11 @@ class TestStreamingArtifacts:
         updated_states = []
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
@@ -801,9 +803,10 @@ class TestStreamingArtifacts:
             return SimpleNamespace(artifact_id=artifact_id)
 
         async def fake_update_artifact_content(
+            *,
             artifact_id: str,
             content: dict,
-            _updated_by_part_id: str,
+            updated_by_part_id: str,
         ):
             return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 
@@ -846,7 +849,6 @@ class TestStreamingArtifacts:
         )
         assert all(state_update["state"].get("stream_status") != "executing" for state_update in updated_states)
 
-    @pytest.mark.skip(reason="Artifact streaming format changed")
     @pytest.mark.asyncio
     async def test_streaming_artifact_flush_marks_error_on_incomplete_tag(
         self,
@@ -856,10 +858,11 @@ class TestStreamingArtifacts:
         updated_states = []
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
@@ -909,10 +912,11 @@ class TestStreamingArtifacts:
         updated_states = []
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
@@ -953,7 +957,6 @@ class TestStreamingArtifacts:
         assert middleware.in_tag is False
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 
-    @pytest.mark.skip(reason="Artifact streaming format changed")
     @pytest.mark.asyncio
     async def test_streaming_artifact_close_fallback_creates_complete_after_init_failure(
         self,
@@ -963,10 +966,11 @@ class TestStreamingArtifacts:
         created_states = []
 
         async def flaky_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
@@ -1005,22 +1009,24 @@ class TestStreamingArtifacts:
         updated_contents = []
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
+            created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
             return SimpleNamespace(artifact_id=artifact_id or "art_account_123", content=content, state=state or {})
 
-        async def fake_update_artifact_state(artifact_id: str, _state: dict):
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
             return SimpleNamespace(artifact_id=artifact_id)
 
         async def fake_update_artifact_content(
+            *,
             artifact_id: str,
             content: dict,
-            _updated_by_part_id: str,
+            updated_by_part_id: str,
         ):
             updated_contents.append(content)
             return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
@@ -1136,11 +1142,12 @@ class TestUnbufferedStreamingTags:
         _register_test_artifact("account_activity_timeline", supports_streaming=False)
 
         async def fake_create_artifact(
-            _conversation_id: str,
-            _artifact_type: str,
+            *,
+            conversation_id: str,
+            artifact_type: str,
             content: dict,
-            _created_by_part_id: str,
-            _artifact_id: str | None = None,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
             state: dict | None = None,
         ):
             return SimpleNamespace(artifact_id="art_timeline_123", content=content, state=state or {})
@@ -1198,10 +1205,11 @@ class TestChunkBoundaryInvariants:
             create_count = {"value": 0}
 
             async def fake_create_artifact(
-                _conversation_id: str,
-                _artifact_type: str,
+                *,
+                conversation_id: str,
+                artifact_type: str,
                 content: dict,
-                _created_by_part_id: str,
+                created_by_part_id: str,
                 artifact_id: str | None = None,
                 state: dict | None = None,
             ):
@@ -1209,13 +1217,14 @@ class TestChunkBoundaryInvariants:
                 resolved_id = artifact_id or f"art_stream_{create_count['value']}"
                 return SimpleNamespace(artifact_id=resolved_id, content=content, state=state or {})
 
-            async def fake_update_artifact_state(artifact_id: str, _state: dict):
+            async def fake_update_artifact_state(artifact_id: str, state: dict):
                 return SimpleNamespace(artifact_id=artifact_id)
 
             async def fake_update_artifact_content(
+                *,
                 artifact_id: str,
                 content: dict,
-                _updated_by_part_id: str,
+                updated_by_part_id: str,
             ):
                 return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
 

@@ -940,10 +940,9 @@ class TestCreateResponse:
             assert "tools" not in call_kwargs
             assert "tool_choice" not in call_kwargs
 
-    @pytest.mark.skip(reason="Reasoning params format changed")
     @pytest.mark.asyncio
     async def test_reasoning_params_passed_in_both_formats(self):
-        """Both reasoning (Responses API) and reasoning_effort (chat-completions) are passed."""
+        """OpenAI Responses calls carry both reasoning and reasoning_effort."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -962,7 +961,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "think about this"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="openai/gpt-5.2",
                 temperature=0.7,
                 stream=True,
                 reasoning_effort="low",

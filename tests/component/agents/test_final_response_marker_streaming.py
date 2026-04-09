@@ -25,7 +25,7 @@ class _MarkerOnlyAgent(Agent):
         )
         self._turn = 0
 
-    async def chat(self, _messages, context, **_kwargs):
+    async def chat(self, messages, context, **_kwargs):
         self._turn += 1
         if self._turn == 1:
             yield Event.delta(
@@ -97,7 +97,6 @@ async def _fake_tool_execute(_self, tool_calls, context, **_kwargs):
     )
 
 
-@pytest.mark.skip(reason="Assertion expects stale streaming format")
 @pytest.mark.asyncio
 async def test_marker_only_final_response_preserves_text_and_tool_order():
     agent = _MarkerOnlyAgent()

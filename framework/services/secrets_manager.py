@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 
 import boto3
@@ -28,9 +29,18 @@ class SecretsManagerService:
     def __init__(self):
         self.region = os.getenv("AWS_REGION", "us-east-1")
         self.environment = os.getenv("ENVIRONMENT", "dev")
-        self.client = boto3.client("secretsmanager", region_name=self.region)
+        self.client = None
+        self._client_lock = threading.Lock()
         self._cache: dict[str, str] = {}
         self._negative_cache: dict[str, float] = {}
+
+    def _get_client(self):
+        """Lazily initialize Secrets Manager client to avoid boto3 setup during service construction."""
+        if self.client is None:
+            with self._client_lock:
+                if self.client is None:
+                    self.client = boto3.client("secretsmanager", region_name=self.region)
+        return self.client
 
     async def get_api_key(self, provider: str) -> str | None:
         """
@@ -67,7 +77,7 @@ class SecretsManagerService:
         secret_name = f"syncly/{self.environment}/llm/{provider}"
 
         try:
-            response = self.client.get_secret_value(SecretId=secret_name)
+            response = self._get_client().get_secret_value(SecretId=secret_name)
             secret = json.loads(response["SecretString"])
             api_key = secret.get("api_key")
             if not api_key:
