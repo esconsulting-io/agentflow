@@ -13,6 +13,13 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
+
 
 @pytest.fixture(scope="module")
 def app():

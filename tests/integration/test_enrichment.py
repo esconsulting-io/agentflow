@@ -8,6 +8,12 @@ No mocks - these make real API calls and cost ~$0.002 total.
 import pytest
 from fastapi.testclient import TestClient
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
+
 
 @pytest.fixture(scope="module")
 def app():

@@ -15,6 +15,13 @@ import pytest
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.llm_integration,
+]
+
 
 def _skip_no_key(env_var: str):
     if not os.getenv(env_var):

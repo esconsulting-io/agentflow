@@ -11,6 +11,12 @@ import pytest
 
 from framework.knowledge import KnowledgeBase, kb_registry
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
+
 
 @pytest.fixture(scope="function", autouse=True)
 def setup_llm_service():

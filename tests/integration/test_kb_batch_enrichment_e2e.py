@@ -17,6 +17,12 @@ import pytest
 
 from framework.knowledge.search_models import SearchParams
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
+
 
 @pytest.fixture(scope="function", autouse=True)
 def setup_llm_service():

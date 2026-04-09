@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
+.PHONY: help start dev stop logs status build clean test test-ci-local format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
 
 # Default target
 .DEFAULT_GOAL := help
@@ -94,7 +94,11 @@ test-quick: ## Run quick tests for development feedback
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile ci || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev bash -lc "./scripts/run_ci_tests.sh" || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+
+test-ci-local: ## Run the same CI test command locally (requires venv + local services)
+	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
+	@PYTHON_BIN=venv/bin/python ./scripts/run_ci_tests.sh
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
