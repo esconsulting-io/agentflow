@@ -149,7 +149,7 @@ def approval_manager() -> ApprovalManager:
 
 
 @pytest.fixture
-async def api_client(monkeypatch, auth_user: Auth0User, approval_manager: ApprovalManager, _approval_artifact_store):
+async def api_client(monkeypatch, auth_user: Auth0User, approval_manager: ApprovalManager, approval_artifact_store):
     async def _mock_user():
         return auth_user
 
