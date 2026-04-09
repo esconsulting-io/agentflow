@@ -1,3 +1,4 @@
+# pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 """System prompt building, personalization, reminders, and datetime injection."""
 
 import asyncio

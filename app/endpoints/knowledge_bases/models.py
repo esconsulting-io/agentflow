@@ -25,7 +25,7 @@ class KBSearchRequest(BaseModel):
         description="Search query string",
     )
 
-    search_type: Literal["semantic", "keyword", "hybrid"] = Field(
+    search_type: Literal["semantic", "keyword", "hybrid"] = Field(  # type: ignore[assignment]
         default_factory=lambda: str(get_global_default("search_type", "hybrid")),
         description="Search type",
     )

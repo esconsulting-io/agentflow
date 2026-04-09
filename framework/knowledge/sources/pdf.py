@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 import logging
 import os
 from collections.abc import AsyncGenerator

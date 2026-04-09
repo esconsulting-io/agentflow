@@ -1,6 +1,7 @@
 """Knowledge Base Document Management Endpoints"""
 
 import uuid as _uuid
+from pathlib import Path as PathLib
 
 from fastapi import Depends, File, HTTPException, Path, UploadFile
 
@@ -15,15 +16,8 @@ async def list_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    """
-    List all documents in a knowledge base with their metadata.
-
-    For PGVector KBs, shows document_id, chunk count, file hash, S3 key, etc.
-    For FAISS KBs, returns empty list with warning.
-    """
+    """List all documents in a knowledge base with their metadata."""
     kb = await get_kb_from_database(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
     if kb.vector_db_type != "pgvector":
         return {
@@ -34,7 +28,9 @@ async def list_kb_documents(
             "message": "Document listing only supported for PGVector knowledge bases",
         }
 
-    # Get documents from PGVector
+    if not kb._initialized:
+        await kb.initialize()
+
     try:
         documents = await kb.vector_db.list_documents()
 
@@ -63,13 +59,13 @@ async def delete_kb_document(
     from S3 if possible.
     """
     kb = await get_kb_from_database(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(status_code=400, detail="Document deletion only supported for PGVector knowledge bases")
 
-    # Get document info
+    if not kb._initialized:
+        await kb.initialize()
+
     doc_info = await kb.vector_db.get_document_info(document_id)
     if not doc_info:
         raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
@@ -119,8 +115,6 @@ async def upload_kb_documents(
     s3_service = get_s3_service(current_user.tenant_name)
     s3_keys: list[str] = []
     for file_path in saved_files:
-        from pathlib import Path as PathLib
-
         s3_key, _etag = await s3_service.upload_kb_file(
             kb_id=kb.id, local_file_path=file_path, original_filename=PathLib(file_path).name
         )

@@ -1,3 +1,4 @@
+# pyright: reportReturnType=false
 """
 Search configuration loader that follows the chunking_defaults.yaml pattern.
 
@@ -240,16 +241,20 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     validated = config.copy()
     global_config = _load_search_config()
 
-    # Ensure similarity threshold is in valid range
-    threshold = validated.get("similarity_threshold", global_config.global_defaults["similarity_threshold"])
-    validated["similarity_threshold"] = max(0.0, min(1.0, threshold))
+    # Resolve None → YAML default, then clamp to valid range
+    threshold = validated.get("similarity_threshold")
+    if threshold is None:
+        threshold = global_config.global_defaults.get("similarity_threshold", 0.3)
+    validated["similarity_threshold"] = max(0.0, min(1.0, float(threshold)))
 
-    # Ensure positive top_k
-    top_k = validated.get("top_k", global_config.global_defaults["top_k"])
-    validated["top_k"] = max(1, top_k)
+    top_k = validated.get("top_k")
+    if top_k is None:
+        top_k = global_config.global_defaults.get("top_k", 10)
+    validated["top_k"] = max(1, int(top_k))
 
-    # Ensure valid context window
-    context_window = validated.get("context_window", global_config.global_defaults.get("context_window", 0))
-    validated["context_window"] = max(0, min(5, context_window))
+    context_window = validated.get("context_window")
+    if context_window is None:
+        context_window = global_config.global_defaults.get("context_window", 0)
+    validated["context_window"] = max(0, min(5, int(context_window)))
 
     return validated

@@ -62,6 +62,6 @@ class SentenceTransformerReranker(BaseReranker):
 
         # Reconstruct the list of Document objects in the new, reranked order
         # reranked_results is a list of dictionaries with 'id' field
-        reranked_docs = [documents[result["id"]] for result in reranked_results]
+        reranked_docs = [documents[int(result["id"])] for result in reranked_results]
 
         return reranked_docs

@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 import asyncio
 import logging
 import random

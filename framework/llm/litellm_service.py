@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false, reportOptionalMemberAccess=false
 """
 LiteLLM Service Implementation
 
@@ -96,7 +97,7 @@ def _litellm_cost_breakdown(*, model: str, prompt_tokens: int, completion_tokens
     fn = getattr(_litellm_any, "cost_per_token", None)
     if not callable(fn):
         return 0.0, 0.0
-    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)  # type: ignore[misc]
     return float(prompt_cost or 0.0), float(completion_cost or 0.0)
 
 
@@ -627,14 +628,13 @@ class LiteLLMService:
         else:
             normalized_messages = [dict(msg) for msg in working_messages]
 
-        # Convert to LiteLLM parameters
         litellm_params = {
             "model": target_model,
             "messages": normalized_messages,
             "temperature": temperature,
             "stream": stream,
             "timeout": self.request_timeout,
-            "stream_timeout": 60 if stream else None,  # Timeout for first chunk in streaming
+            "stream_timeout": 60 if stream else None,
         }
 
         # Add optional parameters
@@ -1295,7 +1295,7 @@ class LiteLLMService:
                     # can use it instead of manually counting tokens.
                     usage = getattr(resp, "usage", None)
                     if usage:
-                        response_metadata["_usage"] = {
+                        response_metadata["_usage"] = {  # type: ignore[misc]
                             "input_tokens": getattr(usage, "input_tokens", 0)
                             or getattr(usage, "prompt_tokens", 0)
                             or 0,

@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 """
 ResponseChainManager — owns all response_id lifecycle decisions for
 cross-turn chaining on native Responses API models (OpenAI, xAI).

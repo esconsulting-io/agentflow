@@ -322,6 +322,40 @@ jobs:
             --query 'tasks[0].{Status:lastStatus,Health:healthStatus,Containers:containers[*].{Name:name,Status:lastStatus,Health:healthStatus}}' \
             --output table
 
+      - name: Post-deploy smoke test
+        if: steps.target-check.outputs.exists == 'true' && matrix.service.name == 'API'
+        run: |
+          DEPLOY_URL="${{ needs.determine-context.outputs.environment == 'dev-next' && env.DEV_URL || env.PROD_NEXT_URL }}"
+          echo "Running smoke tests against $DEPLOY_URL"
+
+          # Health check — verify the service is responding
+          HTTP_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/health" || echo "000")
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "::error::Health check failed: $DEPLOY_URL/health returned HTTP $HTTP_STATUS"
+            exit 1
+          fi
+          echo "Health check passed (HTTP $HTTP_STATUS)"
+
+          # Verify response body is valid JSON with expected fields
+          HEALTH_BODY=$(curl -s --max-time 10 "$DEPLOY_URL/health")
+          echo "$HEALTH_BODY" | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get('status') in ('healthy', 'degraded'), f'Unexpected status: {d.get(\"status\")}'
+          assert 'checks' in d, 'Missing checks field'
+          print(f'Status: {d[\"status\"]}')
+          "
+
+          # Artifact types endpoint — verify API routing works
+          TYPES_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/artifacts/types" || echo "000")
+          if [ "$TYPES_STATUS" != "200" ]; then
+            echo "::warning::Artifact types endpoint returned HTTP $TYPES_STATUS (may require auth)"
+          else
+            echo "Artifact types endpoint passed (HTTP $TYPES_STATUS)"
+          fi
+
+          echo "Post-deploy smoke tests passed"
+
       - name: Deployment summary
         if: steps.target-check.outputs.exists == 'true'
         run: |

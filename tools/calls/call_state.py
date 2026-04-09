@@ -100,30 +100,31 @@ async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) ->
     if status:
         state.status = status
 
-    if not state.transcript_messages:
-        messages = vapi_data.get("messages")
-        if messages and isinstance(messages, list):
-            state.transcript_messages = [
-                {"role": m.get("role", "unknown"), "content": m.get("content") or m.get("message", "")}
-                for m in messages
-                if m.get("role") in ("assistant", "user")
-            ]
-        else:
-            transcript = vapi_data.get("transcript")
-            if transcript and isinstance(transcript, str) and transcript.strip():
-                parsed = []
-                for line in transcript.split("\n"):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    if line.startswith("AI: "):
-                        parsed.append({"role": "assistant", "content": line[4:]})
-                    elif line.startswith("User: "):
-                        parsed.append({"role": "user", "content": line[6:]})
-                    else:
-                        parsed.append({"role": "user", "content": line})
-                if parsed:
-                    state.transcript_messages = parsed
+    messages = vapi_data.get("messages")
+    if messages and isinstance(messages, list):
+        filtered = [
+            {"role": m.get("role", "unknown"), "content": m.get("content") or m.get("message", "")}
+            for m in messages
+            if m.get("role") in ("assistant", "user")
+        ]
+        if len(filtered) > len(state.transcript_messages):
+            state.transcript_messages = filtered
+    elif not state.transcript_messages:
+        transcript = vapi_data.get("transcript")
+        if transcript and isinstance(transcript, str) and transcript.strip():
+            parsed = []
+            for line in transcript.split("\n"):
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("AI: "):
+                    parsed.append({"role": "assistant", "content": line[4:]})
+                elif line.startswith("User: "):
+                    parsed.append({"role": "user", "content": line[6:]})
+                else:
+                    parsed.append({"role": "user", "content": line})
+            if parsed:
+                state.transcript_messages = parsed
 
     state.updated_at = time.monotonic()
 

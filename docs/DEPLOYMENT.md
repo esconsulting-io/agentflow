@@ -154,19 +154,19 @@ TENANT=$tenant python scripts/db_migrate.py
 
 # Option B: explicit two-step flow
 TENANT=$tenant alembic upgrade head
-TENANT=$tenant python scripts/sync_code_to_db.py
+TENANT=$tenant python scripts/seed_system_agents.py
 ```
 
-Direct calls to `seed_system_agents.py` and `seed_system_tools.py` are internal building blocks; use `sync_code_to_db.py` (or `db_migrate.py`) as the operational entry point.
+System data (agents, tools, KBs, relationships) is also bootstrapped automatically on every server startup and on first request per tenant.
 
 ## Troubleshooting
 
 ### Missing Sub-Agents or Tools
 
-If a tenant is missing data, re-run the sync:
+If a tenant is missing data, re-run the bootstrap:
 
 ```bash
-TENANT=problem-tenant python scripts/sync_code_to_db.py --rebuild-relationships
+TENANT=problem-tenant python scripts/seed_system_agents.py
 ```
 
 ### Migration Issues

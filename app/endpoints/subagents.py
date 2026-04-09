@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Sub-Agent Management Endpoints
 

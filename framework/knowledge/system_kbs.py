@@ -3,7 +3,7 @@ System knowledge base registry.
 
 ``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
 ``sync_system_kbs(db)`` upserts those specs into ``knowledge_bases`` and
-``agent_kbs`` — called automatically on startup and by seed scripts.
+``agent_kbs`` — called by ``bootstrap_tenant`` on startup and first tenant access.
 
 Usage:
     from framework.knowledge.system_kbs import system_kb
@@ -193,26 +193,19 @@ system_kb(
 # ---------------------------------------------------------------------------
 
 
-async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = False) -> dict[str, int]:
+async def sync_system_kbs(db: Any) -> dict[str, int]:
     """Sync ``SYSTEM_KB_SPECS`` into ``knowledge_bases`` and ``agent_kbs``.
 
-    Args:
-        overwrite: If True, update existing rows from code specs (seed scripts).
-            If False (default/startup), only insert missing rows.
+    Idempotent upsert — always converges DB to match code specs.
     """
     from sqlalchemy import text
 
-    kbs_created = 0
-    kbs_updated = 0
+    kbs_upserted = 0
     assignments_created = 0
     agent_id_cache: dict[str, str | None] = {}
 
     async with db.async_session_factory() as session:
         for spec in SYSTEM_KB_SPECS.values():
-            if dry_run:
-                logger.info(f"[dry-run] Would sync KB: {spec.name} ({spec.id})")
-                continue
-
             params = {
                 "id": spec.id,
                 "name": spec.name,
@@ -221,49 +214,22 @@ async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = F
                 "config": _json.dumps(spec.config),
             }
 
-            if overwrite:
-                existing = await session.scalar(
-                    text("SELECT id FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
-                    {"id": spec.id},
-                )
-                if existing:
-                    await session.execute(
-                        text("""
-                            UPDATE knowledge_bases
-                            SET name = :name, description = :description,
-                                is_public = :is_public, config = CAST(:config AS jsonb),
-                                is_active = true, updated_at = NOW()
-                            WHERE id = CAST(:id AS uuid)
-                        """),
-                        params,
-                    )
-                    kbs_updated += 1
-                else:
-                    await session.execute(
-                        text("""
-                            INSERT INTO knowledge_bases
-                                (id, name, description, is_public, config, is_active, created_at, updated_at)
-                            VALUES
-                                (CAST(:id AS uuid), :name, :description,
-                                 :is_public, CAST(:config AS jsonb), true, NOW(), NOW())
-                        """),
-                        params,
-                    )
-                    kbs_created += 1
-            else:
-                result = await session.execute(
-                    text("""
-                        INSERT INTO knowledge_bases
-                            (id, name, description, is_public, config, is_active, created_at, updated_at)
-                        VALUES
-                            (CAST(:id AS uuid), :name, :description,
-                             :is_public, CAST(:config AS jsonb), true, NOW(), NOW())
-                        ON CONFLICT (id) DO NOTHING
-                    """),
-                    params,
-                )
-                if result.rowcount:
-                    kbs_created += 1
+            result = await session.execute(
+                text("""
+                    INSERT INTO knowledge_bases
+                        (id, name, description, is_public, config, is_active, created_at, updated_at)
+                    VALUES
+                        (CAST(:id AS uuid), :name, :description,
+                         :is_public, CAST(:config AS jsonb), true, NOW(), NOW())
+                    ON CONFLICT (id) DO UPDATE SET
+                        name = EXCLUDED.name, description = EXCLUDED.description,
+                        is_public = EXCLUDED.is_public, config = EXCLUDED.config,
+                        is_active = true, updated_at = NOW()
+                """),
+                params,
+            )
+            if result.rowcount:
+                kbs_upserted += 1
 
             for agent_name in spec.agents:
                 if agent_name not in agent_id_cache:
@@ -281,42 +247,26 @@ async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = F
                     logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
                     continue
 
-                if overwrite:
-                    result = await session.execute(
-                        text("""
-                            INSERT INTO agent_kbs (agent_id, kb_id, is_active, created_at, updated_at)
-                            VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
-                            ON CONFLICT (agent_id, kb_id) DO UPDATE SET is_active = true, updated_at = NOW()
-                        """),
-                        {"agent_id": agent_id, "kb_id": spec.id},
-                    )
-                else:
-                    result = await session.execute(
-                        text("""
-                            INSERT INTO agent_kbs (agent_id, kb_id, is_active, created_at, updated_at)
-                            VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
-                            ON CONFLICT (agent_id, kb_id) DO NOTHING
-                        """),
-                        {"agent_id": agent_id, "kb_id": spec.id},
-                    )
+                result = await session.execute(
+                    text("""
+                        INSERT INTO agent_kbs (agent_id, kb_id, is_active, created_at, updated_at)
+                        VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
+                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET is_active = true, updated_at = NOW()
+                    """),
+                    {"agent_id": agent_id, "kb_id": spec.id},
+                )
                 assignments_created += result.rowcount or 0
 
-        if not dry_run:
-            await session.commit()
+        await session.commit()
 
-    total = kbs_created + kbs_updated
     spec_count = len(SYSTEM_KB_SPECS)
-    if total:
-        logger.info(
-            f"System KBs synced: {kbs_created} created, {kbs_updated} updated, {assignments_created} assignments"
-        )
+    if kbs_upserted:
+        logger.info(f"System KBs synced: {kbs_upserted}/{spec_count} upserted, {assignments_created} assignments")
     else:
-        logger.info(f"Loaded {spec_count} KBs")
+        logger.info(f"System KBs: {spec_count} verified")
 
-    # Auto-ingest source files for system KBs with zero documents.
-    # Only runs when real writes happened (not dry_run) and at least one spec has a source_path.
     specs_with_sources = [s for s in SYSTEM_KB_SPECS.values() if s.source_path]
-    if not dry_run and specs_with_sources:
+    if specs_with_sources:
         from pathlib import Path
 
         project_root = Path(__file__).resolve().parents[2]
@@ -325,7 +275,12 @@ async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = F
         spec_ids = [s.id for s in specs_with_sources]
         async with db.async_session_factory() as session:
             result = await session.execute(
-                text("SELECT kb_id::text, COUNT(*) FROM kb_documents WHERE kb_id = ANY(:ids::uuid[]) GROUP BY kb_id"),
+                text(
+                    "SELECT CAST(kb_id AS text), COUNT(*)"
+                    " FROM kb_documents"
+                    " WHERE kb_id = ANY(CAST(:ids AS uuid[]))"
+                    " GROUP BY kb_id"
+                ),
                 {"ids": spec_ids},
             )
             doc_counts = {row[0]: row[1] for row in result.all()}
@@ -335,6 +290,8 @@ async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = F
             if doc_counts.get(spec.id, 0) > 0:
                 continue
 
+            if not spec.source_path:
+                continue
             source_file = project_root / spec.source_path
             if not source_file.exists():
                 logger.debug(f"System KB source not found: {source_file}")
@@ -360,4 +317,4 @@ async def sync_system_kbs(db: Any, *, overwrite: bool = False, dry_run: bool = F
         if docs_ingested:
             logger.info(f"System KB auto-ingestion: {docs_ingested} documents indexed")
 
-    return {"kbs_created": kbs_created, "kbs_updated": kbs_updated, "kb_assignments_created": assignments_created}
+    return {"kbs_upserted": kbs_upserted, "kb_assignments_created": assignments_created}

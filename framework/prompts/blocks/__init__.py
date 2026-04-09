@@ -9,6 +9,10 @@ from typing import Any
 
 import sqlalchemy as sa
 
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
 # Capability blocks
 from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
@@ -95,7 +99,8 @@ async def get_knowledge_bases_context(
                     .limit(max_kbs + 1)
                 )
             rows = result.all()
-    except (ValueError, TypeError, RuntimeError):
+    except (ValueError, TypeError, RuntimeError) as e:
+        logger.debug(f"Could not load KB context: {e}")
         return ""
 
     if not rows:
@@ -109,9 +114,8 @@ async def get_knowledge_bases_context(
         else:
             lines.append(f"- {row.name} (id: {row.id})")
 
-    remaining = len(rows) - len(lines)
-    if remaining > 0:
-        lines.append(f"- (and {remaining} more)")
+    if len(rows) > max_kbs:
+        lines.append("- (and more...)")
 
     lines.append("Use retrieval/search to query these knowledge bases by name or id.")
     return "\n".join(lines).strip()

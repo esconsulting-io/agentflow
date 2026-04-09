@@ -112,111 +112,133 @@ async def update_plan(
             message=f"Plan with UUID {plan_uuid} not found for conversation {conversation_id}",
         )
 
-    content = plan_artifact.content if isinstance(plan_artifact.content, dict) else {}
-    version = int(content.get("version", 1))
-    steps = content.get("steps", [])
-    if not isinstance(steps, list):
-        raise ToolError(
-            tool_name="update_plan",
-            message=f"Plan artifact {plan_artifact.artifact_id} has invalid steps payload",
-        )
+    artifact_id = plan_artifact.artifact_id
 
-    normalized_steps: list[dict[str, Any]] = []
-    for idx, raw_step in enumerate(steps):
-        if isinstance(raw_step, dict):
-            raw_id = str(raw_step.get("id", "")).strip()
-            normalized_id = raw_id if raw_id else f"step_{idx + 1}"
-            normalized_steps.append(
-                {
-                    "id": normalized_id,
-                    "content": str(raw_step.get("content", "")).strip(),
-                    "status": str(raw_step.get("status", "pending")),
-                    "order": int(raw_step.get("order", idx)),
-                }
-            )
-
-    def _find_step(sid: str) -> dict[str, Any]:
-        target = next((step for step in normalized_steps if step["id"] == sid), None)
+    def _find_step(steps: list[dict[str, Any]], sid: str) -> dict[str, Any]:
+        target = next((step for step in steps if step["id"] == sid), None)
         if not target:
             raise ToolError(tool_name="update_plan", message=f"Step {sid} not found in plan")
         return target
 
-    if operation == PlanOperation.ADD_STEP.value:
-        if not step_content:
-            raise ToolError(tool_name="update_plan", message="step_content is required for add_step operation")
-        max_id = max(
-            (
-                int(sid.split("_", 1)[1])
-                for sid in (step.get("id", "") for step in normalized_steps)
-                if isinstance(sid, str) and sid.startswith("step_") and sid.split("_", 1)[1].isdigit()
-            ),
-            default=0,
-        )
-        normalized_steps.append(
-            {
-                "id": f"step_{max_id + 1}",
-                "content": step_content.strip(),
-                "status": "pending",
-                "order": len(normalized_steps),
-            }
-        )
+    _MAX_VERSION_RETRIES = 3
+    updated_artifact = None
+    for attempt in range(_MAX_VERSION_RETRIES + 1):
+        if attempt > 0:
+            plan_artifact = await ArtifactService.get_artifact(artifact_id)
+            if not plan_artifact:
+                raise ToolError(
+                    tool_name="update_plan",
+                    message=f"Plan artifact {artifact_id} disappeared during retry",
+                )
 
-    elif operation == PlanOperation.UPDATE_STEP.value:
-        if not step_id or not step_content:
+        content = plan_artifact.content if isinstance(plan_artifact.content, dict) else {}
+        version = int(content.get("version", 1))
+        steps = content.get("steps", [])
+        if not isinstance(steps, list):
             raise ToolError(
                 tool_name="update_plan",
-                message="step_id and step_content are required for update_step operation",
+                message=f"Plan artifact {artifact_id} has invalid steps payload",
             )
-        _find_step(step_id)["content"] = step_content.strip()
 
-    elif operation == PlanOperation.REMOVE_STEP.value:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for remove_step operation")
-        original_len = len(normalized_steps)
-        normalized_steps = [step for step in normalized_steps if step["id"] != step_id]
-        if len(normalized_steps) == original_len:
-            raise ToolError(tool_name="update_plan", message=f"Step {step_id} not found in plan")
-        for idx, step in enumerate(normalized_steps):
-            step["order"] = idx
+        normalized_steps: list[dict[str, Any]] = []
+        for idx, raw_step in enumerate(steps):
+            if isinstance(raw_step, dict):
+                raw_id = str(raw_step.get("id", "")).strip()
+                normalized_id = raw_id if raw_id else f"step_{idx + 1}"
+                normalized_steps.append(
+                    {
+                        "id": normalized_id,
+                        "content": str(raw_step.get("content", "")).strip(),
+                        "status": str(raw_step.get("status", "pending")),
+                        "order": int(raw_step.get("order", idx)),
+                    }
+                )
 
-    elif operation == "start_step":
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for start_step operation")
-        _find_step(step_id)["status"] = "in_progress"
+        if operation == PlanOperation.ADD_STEP.value:
+            if not step_content:
+                raise ToolError(tool_name="update_plan", message="step_content is required for add_step operation")
+            max_id = max(
+                (
+                    int(sid.split("_", 1)[1])
+                    for sid in (step.get("id", "") for step in normalized_steps)
+                    if isinstance(sid, str) and sid.startswith("step_") and sid.split("_", 1)[1].isdigit()
+                ),
+                default=0,
+            )
+            normalized_steps.append(
+                {
+                    "id": f"step_{max_id + 1}",
+                    "content": step_content.strip(),
+                    "status": "pending",
+                    "order": len(normalized_steps),
+                }
+            )
 
-    elif operation == PlanOperation.COMPLETE_STEP.value:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for complete_step operation")
-        _find_step(step_id)["status"] = "completed"
+        elif operation == PlanOperation.UPDATE_STEP.value:
+            if not step_id or not step_content:
+                raise ToolError(
+                    tool_name="update_plan",
+                    message="step_id and step_content are required for update_step operation",
+                )
+            _find_step(normalized_steps, step_id)["content"] = step_content.strip()
 
-    else:
-        raise ToolError(tool_name="update_plan", message=f"Unknown operation: {operation}")
+        elif operation == PlanOperation.REMOVE_STEP.value:
+            if not step_id:
+                raise ToolError(tool_name="update_plan", message="step_id is required for remove_step operation")
+            original_len = len(normalized_steps)
+            normalized_steps = [step for step in normalized_steps if step["id"] != step_id]
+            if len(normalized_steps) == original_len:
+                raise ToolError(tool_name="update_plan", message=f"Step {step_id} not found in plan")
+            for idx, step in enumerate(normalized_steps):
+                step["order"] = idx
 
-    next_version = version + 1
-    updated_content = {
-        **content,
-        "plan_uuid": plan_uuid,
-        "version": next_version,
-        "steps": normalized_steps,
-    }
+        elif operation == "start_step":
+            if not step_id:
+                raise ToolError(tool_name="update_plan", message="step_id is required for start_step operation")
+            _find_step(normalized_steps, step_id)["status"] = "in_progress"
 
-    try:
-        updated_artifact = await ArtifactService.update_artifact_content(
-            artifact_id=plan_artifact.artifact_id,
-            content=updated_content,
-            updated_by_part_id=message_id,
-            expected_version=version,
-        )
-    except ValueError as e:
-        raise ToolError(tool_name="update_plan", message=str(e)) from e
+        elif operation == PlanOperation.COMPLETE_STEP.value:
+            if not step_id:
+                raise ToolError(tool_name="update_plan", message="step_id is required for complete_step operation")
+            _find_step(normalized_steps, step_id)["status"] = "completed"
+
+        else:
+            raise ToolError(tool_name="update_plan", message=f"Unknown operation: {operation}")
+
+        next_version = version + 1
+        updated_content = {
+            **content,
+            "plan_uuid": plan_uuid,
+            "version": next_version,
+            "steps": normalized_steps,
+        }
+
+        try:
+            updated_artifact = await ArtifactService.update_artifact_content(
+                artifact_id=artifact_id,
+                content=updated_content,
+                updated_by_part_id=message_id,
+                expected_version=version,
+            )
+            break
+        except ValueError as e:
+            if attempt == _MAX_VERSION_RETRIES:
+                raise ToolError(tool_name="update_plan", message=str(e)) from e
+            logger.warning(
+                "update_plan optimistic lock conflict (attempt %d/%d): %s",
+                attempt + 1,
+                _MAX_VERSION_RETRIES,
+                e,
+            )
+
     if not updated_artifact:
         raise ToolError(
             tool_name="update_plan",
-            message=f"Failed to update plan artifact {plan_artifact.artifact_id}",
+            message=f"Failed to update plan artifact {artifact_id}",
         )
 
     yield {
-        "artifact_id": plan_artifact.artifact_id,
+        "artifact_id": artifact_id,
         "plan_uuid": plan_uuid,
         "version": next_version,
         "plan_steps": normalized_steps,

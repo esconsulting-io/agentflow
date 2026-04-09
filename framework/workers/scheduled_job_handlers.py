@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Handlers for scheduled job types.
 

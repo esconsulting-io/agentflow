@@ -381,7 +381,7 @@ class ConversationService:
         db = await get_database()
         cas_method = getattr(db, "compare_and_set_memory_checkpoint", None)
         if callable(cas_method):
-            return await cas_method(
+            return await cas_method(  # type: ignore[misc]
                 conversation_id=conversation_id,
                 checkpoint=checkpoint,
                 expected_updated_at=expected_updated_at,

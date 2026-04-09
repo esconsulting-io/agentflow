@@ -196,52 +196,69 @@ class ReciprocalRankFusion:
 
 def fuse_cross_kb_results(
     per_kb_results: list[tuple[str, list[Document]]],
-    k: int = 60,
 ) -> list[Document]:
     """
-    Apply Reciprocal Rank Fusion across multiple knowledge base result lists.
+    Merge results from multiple knowledge bases using actual relevance scores.
+
+    Cross-KB documents are disjoint (each exists in exactly one KB), so rank-based
+    RRF produces identical scores for every KB's top result. Instead, we use the
+    absolute relevance scores already computed during within-KB search:
+
+    - semantic_score (cosine similarity): directly comparable across KBs
+    - ts_rank_score (raw ts_rank_cd): comparable keyword relevance across KBs
+    - Falls back to within-KB RRF score for context chunks / edge cases
 
     Args:
         per_kb_results: List of (kb_name, documents) tuples from each KB search
-        k: RRF k parameter (default: 60)
 
     Returns:
-        Fused and ranked list of Documents with RRF scores in metadata
+        Score-ranked list of Documents with cross-KB scores in metadata
     """
-    rrf = ReciprocalRankFusion(k=k)
-
-    doc_scores: dict[str, float] = defaultdict(float)
-    doc_sources: dict[str, list[str]] = defaultdict(list)
-    doc_first_obj: dict[str, Document] = {}
+    all_docs: list[Document] = []
 
     for kb_name, docs in per_kb_results:
-        for rank, doc in enumerate(docs, 1):
-            doc_id = rrf._get_doc_id(doc)
+        for doc in docs:
+            cross_score = _extract_cross_kb_score(doc.metadata)
 
-            if doc_id not in doc_first_obj:
-                doc_first_obj[doc_id] = doc
+            doc.metadata = {
+                **doc.metadata,
+                "score": cross_score,
+                "rrf_score": cross_score,
+                "fusion_sources": [kb_name],
+                "kb_name": kb_name,
+            }
+            all_docs.append(doc)
 
-            doc_scores[doc_id] += 1.0 / (rrf.k + rank)
+    # Deterministic sort: score desc, document id asc
+    all_docs.sort(key=lambda d: (-float(d.metadata.get("score", 0)), str(getattr(d, "id", ""))))
+    return all_docs
 
-            if kb_name not in doc_sources[doc_id]:
-                doc_sources[doc_id].append(kb_name)
 
-    fused_results: list[tuple[Document, float]] = []
-    for doc_id, score in doc_scores.items():
-        doc = doc_first_obj[doc_id]
-        sources = doc_sources[doc_id]
+def _extract_cross_kb_score(metadata: dict) -> float:
+    """
+    Extract the best cross-KB-comparable relevance score from document metadata.
 
-        doc.metadata = {
-            **doc.metadata,
-            "score": float(score),
-            "rrf_score": float(score),
-            "fusion_sources": sources,
-            "kb_name": sources[0] if sources else None,
-        }
-        fused_results.append((doc, score))
+    semantic_score (cosine similarity) is the gold standard — it measures absolute
+    query-document similarity in the same vector space regardless of KB.
 
-    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-    return [doc for doc, _ in fused_results]
+    For keyword-only results, ts_rank_score (raw ts_rank_cd before per-KB
+    normalization) is used. These values are naturally smaller than the semantic
+    threshold (0.3+), so keyword-only results rank below semantic matches.
+    """
+    semantic = metadata.get("semantic_score")
+    if semantic is not None:
+        return float(semantic)
+
+    ts_rank = metadata.get("ts_rank_score")
+    if ts_rank is not None:
+        return float(ts_rank)
+
+    for key in ("original_score", "score", "rrf_score"):
+        val = metadata.get(key)
+        if val is not None:
+            return float(val)
+
+    return 0.0
 
 
 def fuse_multi_query_results(

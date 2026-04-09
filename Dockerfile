@@ -36,13 +36,13 @@ RUN groupadd --gid 1000 agentflow \
 # Set working directory
 WORKDIR /app
 
-# Copy requirements first for optimal layer caching
-# This layer will only rebuild if requirements change
-COPY requirements.txt .
+# Copy lockfile first for optimal layer caching
+# This layer will only rebuild if pinned dependencies change
+COPY requirements.lock .
 RUN pip install --upgrade pip setuptools wheel
 
-# Install all Python dependencies from requirements.txt
-RUN pip install -r requirements.txt
+# Install all Python dependencies from the lockfile (fully pinned)
+RUN pip install -r requirements.lock
 
 # =============================================================================
 # Production stage

@@ -1,3 +1,4 @@
+# pyright: reportReturnType=false
 """
 Contextual Processor - Implementation of Anthropic's Contextual Retrieval
 

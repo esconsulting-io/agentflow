@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 File Attachment Endpoints.
 

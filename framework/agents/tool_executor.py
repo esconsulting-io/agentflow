@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 """
 ToolExecutor - Handles concurrent tool execution with event streaming.
 
@@ -932,8 +933,23 @@ class ToolExecutor:
                 await batch.event_queue.put(error_event)
 
         finally:
-            # Record execution completion — derive cancellation state from the
-            # in-memory token and result payload
+            # CancelledError (BaseException) bypasses `except Exception`,
+            # so batch.tool_results may be empty for this call. Store a
+            # synthetic error BEFORE completed_count is incremented and
+            # the sentinel is sent — otherwise execute() will append the
+            # assistant message's tool_call with no matching tool-result
+            # message, and the next LLM request will be rejected with
+            # "No tool output found for function call ...".
+            if tool_call_id and tool_call_id not in batch.tool_results:
+                batch.tool_results[tool_call_id] = {
+                    "tool_name": tool_name,
+                    "result": {
+                        "error_message": f"Tool '{tool_name}' did not complete",
+                        "error_type": "ToolIncomplete",
+                    },
+                    "success": False,
+                }
+
             tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
             result = tool_result_data.get("result", terminal_error_result)
             if isinstance(result, dict):

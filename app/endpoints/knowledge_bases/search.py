@@ -129,18 +129,13 @@ async def search_knowledge_base(
 @router.post(
     "/search",
     summary="Search Multiple Knowledge Bases",
-    description="Search across multiple knowledge bases with RRF fusion for consistent ranking",
+    description="Search across multiple knowledge bases and return a single ranked result set",
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
     _current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """
-    Search across multiple knowledge bases and return fused results.
-
-    Uses Reciprocal Rank Fusion (RRF) to combine results from multiple KBs
-    into a single, consistently ranked result set.
-    """
+    """Search across multiple knowledge bases and return ranked results."""
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
@@ -168,7 +163,6 @@ async def search_multiple_knowledge_bases(
     per_kb_limit = search_request.per_kb_limit or search_request.limit
 
     try:
-        # Use shared multi-KB search utility with RRF fusion
         result = await search_multiple_kbs(
             query=search_request.query,
             knowledge_bases=knowledge_bases,
@@ -227,7 +221,7 @@ async def search_multiple_knowledge_bases(
             "per_kb_limit": per_kb_limit,
             "knowledge_bases_searched": result["search_metadata"].get("knowledge_bases_searched", []),
             "processing_time_ms": result["search_metadata"].get("processing_time_ms"),
-            "fusion_method": "rrf",
+            "fusion_method": "score_based",
         },
     }
 

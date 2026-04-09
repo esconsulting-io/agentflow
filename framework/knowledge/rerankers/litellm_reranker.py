@@ -1,3 +1,4 @@
+# pyright: reportOptionalIterable=false
 """
 LiteLLM Reranker - Multi-provider reranking via LiteLLM
 

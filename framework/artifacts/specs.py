@@ -80,6 +80,13 @@ def _summarize_draft_plan(content: dict[str, Any], _type: str) -> dict[str, Any]
     }
 
 
+def _summarize_report(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    return {
+        "title": content.get("title", "?"),
+        "content_preview": (content.get("content") or "")[:200],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Prompt blocks — LLM instructions for emitting artifact XML tags.
 # Stored alongside the artifact registration so everything is in one place.
@@ -156,6 +163,22 @@ task that wakes this conversation later.
 Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request \
 is for a future conversation follow-up, a specific future run time, or a \
 recurring cadence.
+To revise: add `id="art_xxx"` attribute."""
+
+REPORT_PROMPT = """\
+**Report:**
+`<report><title>...</title><content>...markdown...</content></report>`
+Required: title, content.
+The `content` field is full Markdown — use headings, lists, tables, \
+bold/italic, code blocks, and images via `![alt](url)`.
+Do NOT repeat the title as the first heading inside `content` — the \
+title is already displayed separately above the document body.
+For charts, embed a fenced code block with language `chart` containing \
+a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
+Use this when the user asks for a report, summary document, analysis, \
+or any structured document meant for reading or export.
+Do not use this for short inline answers — use it only when the user \
+wants a standalone document they can review, edit, and download.
 To revise: add `id="art_xxx"` attribute."""
 
 SLACK_CHANNEL_HISTORY_PROMPT = """\
@@ -247,6 +270,22 @@ artifact(
     summarizer=_summarize_draft_plan,
     default_status="Draft",
     streaming_status="Planning",
+)
+
+# ---------------------------------------------------------------------------
+# Reports
+# ---------------------------------------------------------------------------
+
+artifact(
+    type="report",
+    label="Report",
+    icon="description",
+    summarizer=_summarize_report,
+    default_status="Ready",
+    streaming_status="Writing",
+    actions={"viewed": "viewed_at", "downloaded": "downloaded_at"},
+    prompt=REPORT_PROMPT,
+    agent="MainAgent",
 )
 
 # ---------------------------------------------------------------------------

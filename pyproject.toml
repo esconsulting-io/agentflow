@@ -53,6 +53,8 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 # framework even when not referenced in the function body.
 "app/endpoints/**/*.py" = ["ARG001"]
 "app/asgi.py" = ["ARG001"]
+"framework/prompts/blocks/__init__.py" = ["E402"]
+"tests/**/*.py" = ["ARG001", "ARG002"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config", "core"]
@@ -65,7 +67,7 @@ ban-relative-imports = "all"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
-addopts = "-v --tb=short"
+addopts = "-v --tb=short --cov=framework --cov=app --cov=tools --cov-report=term-missing"
 markers = [
     # Test Categories - Primary classification by scope and complexity
     "unit: marks tests as unit tests (fast, isolated, single component)",
@@ -98,3 +100,12 @@ markers = [
     "regression: marks regression tests for specific bug fixes",
     "experimental: marks experimental or research tests",
 ]
+
+[tool.coverage.run]
+source = ["framework", "app", "tools"]
+omit = ["*/tests/*", "*/__pycache__/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+fail_under = 0

@@ -33,6 +33,7 @@ RESEARCH_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    agent_id="3f26857d-3c31-46ee-aabb-c48cc1738f95",
     master_agents=["MainAgent"],
     description="Handles web and account intelligence research tasks.",
     system_prompt=RESEARCH_PROMPT,

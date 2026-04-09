@@ -1,5 +1,5 @@
 """
-Multi-KB search utility with RRF fusion.
+Multi-KB search utility.
 
 This is the canonical implementation for searching across multiple knowledge bases.
 Both the retrieval tool and API endpoints should use this to ensure consistent behavior.
@@ -116,7 +116,7 @@ async def search_multiple_kbs(
     This function handles:
     - Parallel KB initialization and search (with concurrency limit)
     - Per-KB timeout handling
-    - Cross-KB RRF fusion for consistent ranking
+    - Cross-KB score-based merging for consistent ranking
     - Standardized response format
 
     Args:
@@ -148,7 +148,7 @@ async def search_multiple_kbs(
             },
         }
 
-    # Fetch 2x per KB to give cross-KB RRF fusion more candidates
+    # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or limit * 2
 
     # Build SearchParams for cleaner API
@@ -260,8 +260,8 @@ async def search_multiple_kbs(
             },
         }
 
-    # Apply cross-KB RRF fusion
-    fused_documents = fuse_cross_kb_results(fusion_input, k=rrf_k or 60)
+    # Merge cross-KB results using actual relevance scores (not rank-based RRF)
+    fused_documents = fuse_cross_kb_results(fusion_input)
 
     # Limit results
     final_documents = fused_documents[:limit]
@@ -278,9 +278,7 @@ async def search_multiple_kbs(
             "limit": limit,
             "per_kb_limit": effective_per_kb_limit,
             "similarity_threshold": similarity_threshold,
-            "explanation": (
-                f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search with RRF fusion"
-            ),
+            "explanation": (f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search"),
             "advanced_features": {
                 "query_rewrite": enable_query_rewrite,
                 "query_expansion": enable_query_expansion,
@@ -342,6 +340,6 @@ def _format_search_results(
             }
         )
 
-    # Deterministic sort: score desc, chunk id asc (matches RRF tiebreaker)
+    # Deterministic sort: score desc, chunk id asc
     formatted.sort(key=lambda x: (-x["score"], x["chunk"]["id"]))
     return formatted

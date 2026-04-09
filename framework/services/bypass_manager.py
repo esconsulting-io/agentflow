@@ -21,7 +21,7 @@ class BypassRule:
     """Rule for determining when to bypass approval."""
 
     name: str
-    condition: callable
+    condition: callable  # type: ignore[reportGeneralTypeIssues]
     reason: str
     priority: int = 100
 
@@ -77,7 +77,7 @@ class BypassManager:
             priority=20,
         )
 
-    def add_rule(self, name: str, condition: callable, reason: str, priority: int = 100):
+    def add_rule(self, name: str, condition: callable, reason: str, priority: int = 100):  # type: ignore[reportGeneralTypeIssues]
         """
         Add a custom bypass rule.
 

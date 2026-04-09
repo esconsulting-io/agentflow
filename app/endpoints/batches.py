@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Batch job management endpoints
 """

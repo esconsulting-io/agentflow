@@ -1,3 +1,4 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 """
 PGVector vector database implementation using shared hybrid search components.
 

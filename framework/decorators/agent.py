@@ -21,6 +21,7 @@ logger = get_logger()
 def agent(
     cls: type | None = None,
     *,
+    agent_id: str | None = None,
     name: str | None = None,
     description: str | None = None,
     system_prompt: str | None = None,
@@ -163,6 +164,9 @@ def agent(
                 if knowledge_bases
                 else None
             )
+
+        if agent_id is not None:
+            config_kwargs["agent_id"] = agent_id
 
         # Create AgentConfig instance (validates at decoration time)
         cls._agent_config = AgentConfig(**config_kwargs)

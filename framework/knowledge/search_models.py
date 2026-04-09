@@ -123,9 +123,9 @@ class SearchParams:
         if self.rrf_k <= 0:
             raise ValueError("rrf_k must be positive")
 
-        # Apply YAML config validation
+        # Apply YAML config validation (None → uses YAML default)
         config = {
-            "similarity_threshold": self.similarity_threshold or 0.5,
+            "similarity_threshold": self.similarity_threshold,
             "top_k": self.top_k,
             "context_window": self.neighboring_chunks_count,
         }

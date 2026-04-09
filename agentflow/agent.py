@@ -964,7 +964,7 @@ class Agent:
         Returns:
             List of context block metadata (name, agents)
         """
-        return await self._client.get(f"/agent/{self.id}/context/blocks")
+        return await self._client.get(f"/agent/{self.id}/context/blocks")  # type: ignore[return-value]
 
     async def build_context(self) -> dict[str, str]:
         """
@@ -1000,7 +1000,7 @@ class Agent:
         Returns:
             List of skill metadata (name, description, agents)
         """
-        return await self._client.get(f"/agent/{self.id}/skills")
+        return await self._client.get(f"/agent/{self.id}/skills")  # type: ignore[return-value]
 
     def __repr__(self) -> str:
         return f"Agent(id='{self.id}', name='{self.name}')"

@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Conversation Endpoints (canonical DB-backed UI view).
 

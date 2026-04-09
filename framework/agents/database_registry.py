@@ -51,6 +51,7 @@ class DatabaseBackedRegistry:
         self._name_to_id_cache: dict[str, dict[str, str]] = {}
         self._db = None
         self._llm_service = llm_service
+        self._bootstrapped_tenants: set[str] = set()
 
     def _tenant_key(self) -> str:
         """Get the current tenant key for cache scoping."""
@@ -60,8 +61,8 @@ class DatabaseBackedRegistry:
         """
         Lazily initialize name-to-id mappings for the current tenant.
 
-        Called on first access for a tenant. Queries the tenant's database
-        to populate the name->id mapping cache.
+        On first access for a tenant, runs the tenant bootstrap (idempotent
+        system data sync) then queries the DB to populate the name->id cache.
         """
         tenant_key = self._tenant_key()
         if tenant_key in self._name_to_id_cache:
@@ -70,6 +71,15 @@ class DatabaseBackedRegistry:
         db = await get_database()
         if not db:
             raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+
+        if tenant_key not in self._bootstrapped_tenants:
+            try:
+                from core.tenant_bootstrap import bootstrap_tenant
+
+                await bootstrap_tenant(db)
+                self._bootstrapped_tenants.add(tenant_key)
+            except (ImportError, RuntimeError, ValueError, OSError) as e:
+                logger.warning(f"Tenant bootstrap failed for '{tenant_key}': {e}")
 
         try:
             agents = await db.list_agents()
@@ -278,6 +288,7 @@ class DatabaseBackedRegistry:
         if global_invalidation:
             self._cache.clear()
             self._name_to_id_cache.clear()
+            self._bootstrapped_tenants.clear()
             logger.info("Invalidated entire agent cache (all tenants)")
             return
 

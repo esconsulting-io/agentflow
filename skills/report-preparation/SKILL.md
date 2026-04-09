@@ -1,0 +1,144 @@
+---
+name: report-preparation
+description: Use this skill when the user asks for a report, summary document, analysis, quarterly review, performance report, or any structured document intended for reading, review, or export. Activate for requests like "write a report", "prepare an analysis", "create a summary document", "generate a QBR", "put together a review", or "build a deck on".
+agents:
+  - MainAgent
+---
+
+# Report Preparation Playbook
+
+Create a well-structured, data-backed report the user can review, edit, and download as PDF or DOCX. Every claim must come from tools or provided context. Follow three stages in order: Gather, Plan, Draft.
+
+## When to Use a Report
+
+Use `<report>` when the user wants a **standalone document** — something they would download, share, print, or reference later. Do not use `<report>` for short answers, quick summaries in chat, or conversational responses. If the answer fits in a few paragraphs of chat, answer inline instead.
+
+Good triggers: "write me a report on", "prepare an analysis of", "create a QBR for", "put together a summary document", "build a review of".
+
+---
+
+## Stage 1: Gather Context
+
+Before writing anything, gather the data you need. Skip tool calls for context already available in the conversation.
+
+| If the report is about... | Call these tools |
+|---|---|
+| An account or customer | `get_account_information`, `get_contact_information`, `emails`, `search_meetings` |
+| Performance or metrics | `search_records`, `list_records` with relevant filters |
+| A deal or opportunity | `get_opportunity_information`, `get_account_information` |
+| Meeting outcomes | `get_transcript_summary`, `get_meeting_note` |
+| Product or process context | `retrieval` (knowledge base search) |
+| Industry or company intel | `search_web`, `get_company_news`, `get_sec_filings` |
+
+For comprehensive reports, gather from multiple sources. Cross-reference data points across tools. Do not start writing until you have enough data to support every section.
+
+## Stage 2: Plan the Report
+
+Before drafting, decide on the report's structure. Consider:
+
+1. **Audience** — Who will read this? An executive wants high-level findings and recommendations. A technical stakeholder wants methodology and data. Adjust depth, jargon, and emphasis accordingly.
+2. **Key findings** — What are the 2-3 most important takeaways? These drive the executive summary and section ordering.
+3. **Sections** — List the sections you plan to include and what data backs each one. Lead with the most important or most uncertain section.
+4. **Visual aids** — Decide where tables or charts would communicate a pattern more clearly than prose.
+
+Do not emit the `<report>` tag until you have a clear plan.
+
+## Stage 3: Draft and Emit
+
+### Report Structure
+
+Follow this structure unless the user specifies otherwise:
+
+1. **Executive Summary** — 2-4 sentences capturing the key findings and recommendation. A reader who reads only this should understand the takeaway.
+2. **Sections** — Organize by topic, each with a heading. Lead each section with its key finding, then supporting data.
+3. **Data & Evidence** — Use markdown tables for structured data. Reference specific numbers, dates, and sources.
+4. **Recommendations** — Concrete, actionable next steps based on the findings.
+
+Keep sections focused. Use headings (`##`, `###`) to create clear hierarchy. Prefer shorter paragraphs and bullet points over long prose blocks.
+
+### Embedding Rich Content
+
+**Tables** — Use standard markdown tables for structured data:
+```
+| Account | ARR | Health |
+|---|---|---|
+| Acme Corp | $120K | Green |
+```
+
+**Images** — Reference images by URL using standard markdown: `![description](url)`
+
+**Charts** — Embed interactive charts using a fenced code block with language `chart`:
+
+````
+```chart
+{"type": "bar", "series": [{"name": "Revenue", "data": [44, 55, 67]}], "categories": ["Q1", "Q2", "Q3"]}
+```
+````
+
+Supported chart types: `bar`, `line`, `area`, `pie`, `donut`, `radar`. The `series` and `categories` fields follow ApexCharts format.
+
+Use charts when they make a pattern clearer than a table would. Do not add charts just for decoration.
+
+### Writing Quality
+
+- Every sentence should carry weight. Cut filler, qualifiers, and generic observations that any reader could guess without the data.
+- Be specific over generic. "Revenue grew 14% to $2.1M" beats "Revenue showed positive trends."
+- Lead each section with its conclusion, then support it. Don't build to a reveal.
+- Check for redundancy across sections — if two sections say the same thing, consolidate.
+- Ensure the executive summary actually reflects the body. Write or revise it last.
+
+### Output Format
+
+Emit a single `<report>` XML tag:
+
+```
+<report>
+  <title>Report Title Here</title>
+  <output_type>pdf</output_type>
+  <content>
+## Executive Summary
+...full markdown content...
+  </content>
+</report>
+```
+
+- `title`: Clear, specific title reflecting the subject and scope
+- `output_type`: `pdf` or `docx` — use the format the user requested, default to `pdf`
+- `content`: Full report body in Markdown
+
+No preamble or meta-commentary ("Here's your report:") — emit the tag directly.
+
+---
+
+## Revising a Report
+
+When the user asks to edit or update an existing report, add the `id` attribute to update the artifact in place:
+
+```
+<report id="art_abc123">
+  <title>Updated Title</title>
+  <output_type>pdf</output_type>
+  <content>...revised markdown...</content>
+</report>
+```
+
+Read the current artifact content before revising. Apply only the requested changes — do not rewrite sections the user did not mention.
+
+## Hallucination Prevention
+
+- Every name, number, date, and claim must come from a tool result or user-provided context.
+- Never invent metrics, percentages, or trends.
+- Never leave placeholders like `[insert value]` or `TBD`. If data is unavailable, state that explicitly: "Data not available for this period."
+- If a tool returns no results, say so. Do not fabricate alternative data.
+
+## Quality Checks
+
+Before emitting the `<report>` tag, verify:
+- Executive summary reflects the actual findings in the body
+- Every data point traces to a tool result
+- Sections flow logically — each leads naturally to the next
+- No two sections repeat the same point
+- Recommendations are specific, actionable, and grounded in findings
+- Tables are well-formatted with aligned columns
+- No placeholders remain
+- No filler sentences that could be removed without losing information

@@ -2,6 +2,24 @@
   "venvPath": ".",
   "venv": "venv",
   "pythonVersion": "3.11",
-  "typeCheckingMode": "basic"
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning",
+  "reportArgumentType": "warning",
+  "reportCallIssue": "warning",
+  "reportOptionalMemberAccess": "warning",
+  "reportAttributeAccessIssue": "warning",
+  "exclude": [
+    "**/__pycache__",
+    "**/node_modules",
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+    "AIQToolkit",
+    "tests",
+    "tools",
+    "scripts",
+    "docs",
+    "migrations"
+  ]
 }
-

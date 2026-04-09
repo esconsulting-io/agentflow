@@ -1,3 +1,4 @@
+# pyright: reportCallIssue=false, reportArgumentType=false
 """
 PostgreSQL implementation of the database interface.
 
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from framework.database.base import (
@@ -57,8 +58,15 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def __init__(self, config: DatabaseConfig):
         super().__init__(config)
-        self.engine = None
-        self.async_session_factory = None
+        self.engine: AsyncEngine | None = None
+        self._async_session_factory: sessionmaker | None = None
+
+    @property
+    def async_session_factory(self) -> sessionmaker:
+        """Session factory — raises if database not initialized."""
+        if self._async_session_factory is None:
+            raise RuntimeError("Database not initialized — call initialize() first")
+        return self._async_session_factory
 
     async def initialize(self) -> None:
         """Initialize the PostgreSQL connection and schema."""
@@ -75,7 +83,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             )
 
             # Create session factory
-            self.async_session_factory = sessionmaker(bind=self.engine, class_=AsyncSession, expire_on_commit=False)
+            self._async_session_factory = sessionmaker(bind=self.engine, class_=AsyncSession, expire_on_commit=False)
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations

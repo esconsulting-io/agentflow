@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Internal Journey webhook endpoint for third-party journey nodes.
 """

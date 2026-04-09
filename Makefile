@@ -216,7 +216,7 @@ seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/
 
 sync-code: ## Sync code-defined agents/tools to current tenant DB
 	@echo -e "$(BLUE)Syncing code-defined agents/tools...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/sync_code_to_db.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"

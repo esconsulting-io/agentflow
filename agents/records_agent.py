@@ -86,6 +86,7 @@ RECORDS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
     master_agents=["MainAgent"],
     description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",

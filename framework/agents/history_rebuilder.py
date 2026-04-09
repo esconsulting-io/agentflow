@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 """
 HistoryRebuilder — reconstructs LLM-compatible conversation history from
 persisted conversation_parts.

@@ -153,7 +153,7 @@ class ConversationTitleService:
         ServiceRegistry.register("llm_service", llm_service)
         logger.info(f"Auto-initialized LiteLLM service for title generation with model: {DEFAULT_TITLE_LLM_MODEL}")
 
-        return llm_service
+        return llm_service  # type: ignore[return-value]
 
     async def _persist_title_to_database(self, conversation_id: str, title: str) -> None:
         """Persist conversation title to database."""

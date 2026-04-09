@@ -14,3 +14,4 @@ bandit>=1.7.0  # Security linter for Python code
 
 # Type checking
 mypy>=1.0.0  # Static type checker
+pyright>=1.1.0  # Fast static type checker (used in CI)

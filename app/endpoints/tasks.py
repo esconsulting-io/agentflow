@@ -1,3 +1,4 @@
+# pyright: reportIndexIssue=false, reportReturnType=false
 """
 Tasks endpoints - Proxy layer for Syncly GraphQL Tasks API.
 

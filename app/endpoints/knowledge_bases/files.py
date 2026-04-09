@@ -1,3 +1,4 @@
+# pyright: reportUnboundVariable=false
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router

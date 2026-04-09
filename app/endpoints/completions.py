@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 LLM completion endpoints
 

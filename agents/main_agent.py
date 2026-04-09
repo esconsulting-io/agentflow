@@ -55,6 +55,7 @@ _build_main_available_skills_block = partial(build_available_skills_runtime_bloc
 
 
 @agent(
+    agent_id="314c9222-262c-4110-822f-f81e34b7859f",
     description="""Primary AI assistant that coordinates with specialized sub-agents for:
 - Salesforce CRM operations (accounts, opportunities, contacts)
 - Meeting management (scheduling, calendar, Google Calendar)

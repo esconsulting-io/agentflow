@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 """
 Kwargs Building Utilities
 

@@ -824,14 +824,21 @@ Write in a professional, analytical tone suitable for business/research use."""
 
         logger.debug(f"Using model: {model}, temperature: {temperature}")
 
-        response = await llm_service.create_chat_completion(
+        content_parts: list[str] = []
+        async for chunk in await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=model,
             temperature=temperature,
-            stream=False,
-        )
+            stream=True,
+        ):
+            if chunk and hasattr(chunk, "choices") and chunk.choices:
+                delta = getattr(chunk.choices[0], "delta", None)
+                if delta is not None:
+                    text = getattr(delta, "content", None)
+                    if isinstance(text, str):
+                        content_parts.append(text)
 
-        result = response.choices[0].message.content
+        result = "".join(content_parts)
         logger.debug(f"Synthesis result length: {len(result) if result else 0}")
 
         if not result or result.strip() == "":

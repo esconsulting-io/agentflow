@@ -60,6 +60,7 @@ EMAILS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     master_agents=["MainAgent"],
     description="Handles email search, threads, drafting, and sending.",
     system_prompt=EMAILS_PROMPT,

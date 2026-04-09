@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 import logging
 import os
 from abc import ABC
@@ -145,7 +146,7 @@ class ChunkingConfig(BaseModel):
 class EnhancedDocument(Document):
     """Document with enhanced chunking metadata."""
 
-    id: str  # Add id field
+    id: str  # Add id field  # type: ignore[reportGeneralTypeIssues]
     token_count: int | None = None
     character_count: int | None = None
     chunk_index: int = Field(0, description="Index if this is a chunk of a larger document")

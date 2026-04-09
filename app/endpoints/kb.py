@@ -43,11 +43,13 @@ async def list_agent_knowledge_bases(
     kb_ids = await db.get_agent_kb_ids(agent_id)
     logger.debug(f"Agent {agent_id} has {len(kb_ids)} knowledge bases from junction table")
 
-    async def _load_kb(kb_id: str) -> dict:
-        kb = await get_kb_from_database(kb_id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
-        kb_stats = await kb.get_stats()
+    async def _load_kb(kb_id: str) -> dict | None:
+        try:
+            kb = await get_kb_from_database(kb_id)
+            kb_stats = await kb.get_stats()
+        except Exception:  # noqa: BLE001
+            logger.warning(f"Could not load KB '{kb_id}' for agent {agent_id}, skipping")
+            return None
         return {
             "id": kb.id,
             "name": kb.name,
@@ -70,11 +72,12 @@ async def list_agent_knowledge_bases(
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    async def _bounded_load_kb(kb_id: str) -> dict:
+    async def _bounded_load_kb(kb_id: str) -> dict | None:
         async with sem:
             return await _load_kb(kb_id)
 
-    knowledge_bases = list(await asyncio.gather(*(_bounded_load_kb(kb_id) for kb_id in kb_ids)))
+    results = await asyncio.gather(*(_bounded_load_kb(kb_id) for kb_id in kb_ids))
+    knowledge_bases = [r for r in results if r is not None]
 
     return {
         "agent_id": agent_id,

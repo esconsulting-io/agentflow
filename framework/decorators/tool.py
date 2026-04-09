@@ -34,6 +34,7 @@ import re
 from collections.abc import Callable
 from typing import (
     Any,
+    Generic,
     Optional,
     TypeVar,
     Union,
@@ -177,7 +178,7 @@ def _fallback_param_extraction(docstring: str) -> dict[str, str]:
     return param_descriptions
 
 
-class DecoratedToolFunction:
+class DecoratedToolFunction(Generic[P, R]):
     """
     A function wrapper that supports both direct calls and method binding.
 
@@ -278,7 +279,7 @@ class DecoratedToolFunction:
 
 
 @overload
-def tool(func: Callable[P, R]) -> "DecoratedToolFunction[P, R]": ...
+def tool(func: Callable[P, R]) -> DecoratedToolFunction[P, R]: ...
 
 
 @overload
@@ -303,7 +304,7 @@ def tool(
     show_in_panel: bool | None = None,
     cache_ref: bool = False,
     summarizer: Callable | None = None,
-) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
+) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
 def tool(
@@ -328,7 +329,7 @@ def tool(
     show_in_panel: bool | None = None,
     cache_ref: bool = False,
     summarizer: Callable | None = None,
-) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
+) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
 

@@ -1,0 +1,449 @@
+"""Tests for artifact type specs: summarizers and ARTIFACTS registry."""
+
+import pytest
+
+from framework.artifacts.artifact import ARTIFACTS, Artifact
+from framework.artifacts.specs import (
+    _summarize_calendar,
+    _summarize_draft_email,
+    _summarize_draft_meeting_invite,
+    _summarize_draft_plan,
+    _summarize_draft_scheduled_task,
+    _summarize_draft_slack_message,
+    _summarize_draft_task,
+    _summarize_report,
+)
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_email
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftEmail:
+    def test_full_content(self):
+        content = {
+            "to": "alice@example.com",
+            "cc": "bob@example.com",
+            "bcc": "eve@example.com",
+            "subject": "Q2 Report",
+            "body": "Please find attached the Q2 report." * 20,
+        }
+        result = _summarize_draft_email(content, "draft_email")
+        assert result["to"] == "alice@example.com"
+        assert result["cc"] == "bob@example.com"
+        assert result["bcc"] == "eve@example.com"
+        assert result["subject"] == "Q2 Report"
+        assert len(result["body_preview"]) <= 200
+
+    def test_minimal_content(self):
+        result = _summarize_draft_email({"to": "a@b.com", "subject": "Hi"}, "draft_email")
+        assert result["to"] == "a@b.com"
+        assert result["subject"] == "Hi"
+        assert result["cc"] is None
+        assert result["bcc"] is None
+        assert result["body_preview"] == ""
+
+    def test_empty_content(self):
+        result = _summarize_draft_email({}, "draft_email")
+        assert result["to"] == "?"
+        assert result["subject"] == "?"
+        assert result["cc"] is None
+        assert result["bcc"] is None
+        assert result["body_preview"] == ""
+
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_meeting_invite
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftMeetingInvite:
+    def test_full_content(self):
+        content = {
+            "name": "Sprint Planning",
+            "startDateTime": "2026-04-10T09:00:00Z",
+            "endDateTime": "2026-04-10T10:00:00Z",
+            "attendees": ["alice@example.com", "bob@example.com"],
+            "description": "Weekly sprint planning session" * 20,
+        }
+        result = _summarize_draft_meeting_invite(content, "draft_meeting_invite")
+        assert result["name"] == "Sprint Planning"
+        assert result["start"] == "2026-04-10T09:00:00Z"
+        assert result["end"] == "2026-04-10T10:00:00Z"
+        assert result["attendees"] == ["alice@example.com", "bob@example.com"]
+        assert len(result["description_preview"]) <= 200
+
+    def test_minimal_content(self):
+        result = _summarize_draft_meeting_invite(
+            {"name": "Standup", "startDateTime": "2026-04-10T09:00:00Z"}, "draft_meeting_invite"
+        )
+        assert result["name"] == "Standup"
+        assert result["start"] == "2026-04-10T09:00:00Z"
+        assert result["end"] is None
+        assert result["attendees"] is None
+        assert result["description_preview"] is None
+
+    def test_empty_content(self):
+        result = _summarize_draft_meeting_invite({}, "draft_meeting_invite")
+        assert result["name"] == "?"
+        assert result["start"] == "?"
+        assert result["end"] is None
+        assert result["description_preview"] is None
+
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_slack_message
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftSlackMessage:
+    def test_full_content(self):
+        content = {
+            "channel": "#general",
+            "thread_ts": "1712345678.000100",
+            "scheduled_at": "2026-04-10T14:30:00Z",
+            "text": "Hello team!" * 50,
+        }
+        result = _summarize_draft_slack_message(content, "draft_slack_message")
+        assert result["channel"] == "#general"
+        assert result["thread_ts"] == "1712345678.000100"
+        assert result["scheduled_at"] == "2026-04-10T14:30:00Z"
+        assert len(result["text_preview"]) <= 200
+
+    def test_minimal_content(self):
+        result = _summarize_draft_slack_message({"channel": "#dev", "text": "ping"}, "draft_slack_message")
+        assert result["channel"] == "#dev"
+        assert result["text_preview"] == "ping"
+        assert result["thread_ts"] is None
+        assert result["scheduled_at"] is None
+
+    def test_empty_content(self):
+        result = _summarize_draft_slack_message({}, "draft_slack_message")
+        assert result["channel"] == "?"
+        assert result["text_preview"] == ""
+        assert result["thread_ts"] is None
+        assert result["scheduled_at"] is None
+
+    def test_non_string_text(self):
+        result = _summarize_draft_slack_message({"channel": "#dev", "text": 12345}, "draft_slack_message")
+        assert result["text_preview"] == ""
+
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_task
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftTask:
+    def test_full_content(self):
+        content = {
+            "name": "Fix login bug",
+            "dueAt": "2026-04-15T00:00:00Z",
+            "assignees": [{"userId": "u1", "email": "alice@example.com"}, {"userId": "u2", "email": "bob@example.com"}],
+            "description": "The login page crashes on mobile" * 20,
+        }
+        result = _summarize_draft_task(content, "draft_task")
+        assert result["name"] == "Fix login bug"
+        assert result["due_at"] == "2026-04-15T00:00:00Z"
+        assert result["assignee_count"] == 2
+        assert len(result["description_preview"]) <= 200
+
+    def test_minimal_content(self):
+        result = _summarize_draft_task({"name": "Do thing"}, "draft_task")
+        assert result["name"] == "Do thing"
+        assert result["due_at"] is None
+        assert result["assignee_count"] == 0
+        assert result["description_preview"] is None
+
+    def test_empty_content(self):
+        result = _summarize_draft_task({}, "draft_task")
+        assert result["name"] == "?"
+        assert result["due_at"] is None
+        assert result["assignee_count"] == 0
+
+    def test_non_list_assignees(self):
+        result = _summarize_draft_task({"name": "X", "assignees": "not-a-list"}, "draft_task")
+        assert result["assignee_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_scheduled_task
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftScheduledTask:
+    def test_full_once(self):
+        content = {
+            "name": "Follow up with Acme",
+            "scheduleKind": "ONCE",
+            "runAt": "2026-04-15T09:00:00Z",
+            "schedule": None,
+            "timezone": "America/New_York",
+        }
+        result = _summarize_draft_scheduled_task(content, "draft_scheduled_task")
+        assert result["name"] == "Follow up with Acme"
+        assert result["schedule_kind"] == "ONCE"
+        assert result["run_at"] == "2026-04-15T09:00:00Z"
+        assert result["timezone"] == "America/New_York"
+
+    def test_full_recurring(self):
+        content = {
+            "name": "Daily standup reminder",
+            "scheduleKind": "RECURRING",
+            "schedule": "0 9 * * 1-5",
+            "timezone": "America/Chicago",
+        }
+        result = _summarize_draft_scheduled_task(content, "draft_scheduled_task")
+        assert result["schedule_kind"] == "RECURRING"
+        assert result["schedule"] == "0 9 * * 1-5"
+        assert result["run_at"] is None
+
+    def test_minimal_content(self):
+        result = _summarize_draft_scheduled_task({"name": "Remind", "scheduleKind": "ONCE"}, "draft_scheduled_task")
+        assert result["name"] == "Remind"
+        assert result["schedule_kind"] == "ONCE"
+        assert result["run_at"] is None
+        assert result["schedule"] is None
+        assert result["timezone"] is None
+
+    def test_empty_content(self):
+        result = _summarize_draft_scheduled_task({}, "draft_scheduled_task")
+        assert result["name"] == "?"
+        assert result["schedule_kind"] == "?"
+
+
+# ---------------------------------------------------------------------------
+# _summarize_draft_plan
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeDraftPlan:
+    def test_full_content(self):
+        steps = [{"content": f"Step {i}"} for i in range(1, 8)]
+        content = {"title": "Quarterly Review Plan", "steps": steps}
+        result = _summarize_draft_plan(content, "draft_plan")
+        assert result["title"] == "Quarterly Review Plan"
+        assert result["step_count"] == 7
+        assert len(result["step_names"]) == 5  # capped at 5
+
+    def test_falls_back_to_original_query(self):
+        result = _summarize_draft_plan({"original_query": "Help me plan", "steps": []}, "draft_plan")
+        assert result["title"] == "Help me plan"
+        assert result["step_count"] == 0
+        assert result["step_names"] == []
+
+    def test_minimal_content(self):
+        result = _summarize_draft_plan({"steps": [{"content": "Only step"}]}, "draft_plan")
+        assert result["title"] == "?"
+        assert result["step_count"] == 1
+        assert result["step_names"] == ["Only step"]
+
+    def test_empty_content(self):
+        result = _summarize_draft_plan({}, "draft_plan")
+        assert result["title"] == "?"
+        assert result["step_count"] == 0
+        assert result["step_names"] == []
+
+    def test_non_dict_steps_filtered(self):
+        content = {"steps": [{"content": "Good"}, "bad", 123, {"content": "Also good"}]}
+        result = _summarize_draft_plan(content, "draft_plan")
+        assert result["step_count"] == 4
+        assert result["step_names"] == ["Good", "Also good"]
+
+
+# ---------------------------------------------------------------------------
+# _summarize_report
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeReport:
+    def test_full_content(self):
+        content = {
+            "title": "Annual Review",
+            "content": "# Annual Review\n\nThis report covers..." * 30,
+        }
+        result = _summarize_report(content, "report")
+        assert result["title"] == "Annual Review"
+        assert len(result["content_preview"]) <= 200
+
+    def test_minimal_content(self):
+        result = _summarize_report({"title": "Brief"}, "report")
+        assert result["title"] == "Brief"
+        assert result["content_preview"] == ""
+
+    def test_empty_content(self):
+        result = _summarize_report({}, "report")
+        assert result["title"] == "?"
+        assert result["content_preview"] == ""
+
+
+# ---------------------------------------------------------------------------
+# _summarize_calendar
+# ---------------------------------------------------------------------------
+
+
+class TestSummarizeCalendar:
+    def test_full_content_meetings_key(self):
+        content = {
+            "meetings": [{"id": "m1"}, {"id": "m2"}],
+            "view": "week",
+            "start_date": "2026-04-06",
+            "end_date": "2026-04-12",
+        }
+        result = _summarize_calendar(content, "calendar")
+        assert result["meeting_count"] == 2
+        assert result["view"] == "week"
+        assert result["start_date"] == "2026-04-06"
+        assert result["end_date"] == "2026-04-12"
+
+    def test_full_content_items_key(self):
+        content = {"items": [{"id": "m1"}], "view": "day"}
+        result = _summarize_calendar(content, "calendar")
+        assert result["meeting_count"] == 1
+        assert result["view"] == "day"
+
+    def test_meetings_key_takes_precedence_over_items(self):
+        content = {"meetings": [{"id": "m1"}], "items": [{"id": "i1"}, {"id": "i2"}]}
+        result = _summarize_calendar(content, "calendar")
+        assert result["meeting_count"] == 1
+
+    def test_minimal_content(self):
+        result = _summarize_calendar({"view": "month"}, "calendar")
+        assert result["meeting_count"] == 0
+        assert result["view"] == "month"
+        assert result["start_date"] is None
+        assert result["end_date"] is None
+
+    def test_empty_content(self):
+        result = _summarize_calendar({}, "calendar")
+        assert result["meeting_count"] == 0
+        assert result["view"] is None
+
+    def test_non_list_meetings(self):
+        result = _summarize_calendar({"meetings": "not-a-list"}, "calendar")
+        assert result["meeting_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# ARTIFACTS registry
+# ---------------------------------------------------------------------------
+
+
+EXPECTED_ARTIFACTS = {
+    "draft_email": {
+        "label": "Email",
+        "icon": "email",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"sent": "sent_at"},
+        "agents": ("MainAgent",),
+        "display_mode": "panel",
+    },
+    "draft_meeting_invite": {
+        "label": "Meeting Invitation",
+        "icon": "calendar",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"scheduled": "scheduled_at"},
+        "agents": ("MainAgent",),
+    },
+    "draft_slack_message": {
+        "label": "Slack Message",
+        "icon": "chat",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"sent": "sent_at", "scheduled": "scheduled_at"},
+        "agents": ("MainAgent",),
+    },
+    "draft_task": {
+        "label": "Task",
+        "icon": "checklist",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"created": "created_at"},
+        "agents": ("MainAgent",),
+    },
+    "draft_scheduled_task": {
+        "label": "Scheduled Task",
+        "icon": "schedule",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"scheduled": None, "deleted": None},
+        "agents": ("MainAgent",),
+    },
+    "draft_plan": {
+        "label": "Plan",
+        "icon": "checklist",
+        "default_status": "Draft",
+        "streaming_status": "Planning",
+        "actions": {},
+        "agents": (),
+    },
+    "report": {
+        "label": "Report",
+        "icon": "description",
+        "default_status": "Draft",
+        "streaming_status": "Writing",
+        "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
+        "agents": ("MainAgent",),
+    },
+    "slack_channel_history": {
+        "label": "Slack Channel History",
+        "icon": "chat",
+        "default_status": "Loaded",
+        "streaming_status": "Loading",
+        "agents": ("MainAgent",),
+    },
+    "slack_thread_history": {
+        "label": "Slack Thread History",
+        "icon": "chat",
+        "default_status": "Loaded",
+        "streaming_status": "Loading",
+        "agents": ("MainAgent",),
+    },
+    "records_table": {
+        "label": "Records",
+        "icon": "table",
+        "default_status": "Loaded",
+        "streaming_status": "Loading",
+        "supports_streaming": False,
+        "agents": (),
+    },
+    "calendar": {
+        "label": "Calendar",
+        "icon": "calendar_month",
+        "display_mode": "inline",
+        "default_status": "Loaded",
+        "streaming_status": "Loading",
+        "supports_streaming": False,
+        "agents": (),
+    },
+}
+
+
+class TestArtifactsRegistry:
+    def test_all_expected_types_registered(self):
+        for type_name in EXPECTED_ARTIFACTS:
+            assert type_name in ARTIFACTS, f"Missing artifact type: {type_name}"
+
+    @pytest.mark.parametrize("type_name,expected", list(EXPECTED_ARTIFACTS.items()))
+    def test_artifact_fields(self, type_name: str, expected: dict):
+        spec = ARTIFACTS[type_name]
+        assert isinstance(spec, Artifact)
+        assert spec.type_name == type_name
+        for field, value in expected.items():
+            assert getattr(spec, field) == value, (
+                f"{type_name}.{field}: expected {value!r}, got {getattr(spec, field)!r}"
+            )
+
+    def test_all_summarizers_callable(self):
+        for type_name, spec in ARTIFACTS.items():
+            assert callable(spec.summarizer), f"{type_name} summarizer is not callable"
+
+    def test_draft_artifacts_have_prompts(self):
+        for type_name, spec in ARTIFACTS.items():
+            if type_name.startswith("draft_") and spec.agents:
+                assert spec.prompt is not None, f"{type_name} has agents but no prompt"
+
+    def test_report_has_prompt(self):
+        assert ARTIFACTS["report"].prompt is not None

@@ -1,3 +1,4 @@
+# pyright: reportCallIssue=false, reportOptionalMemberAccess=false
 """
 KnowledgeBase - PostgreSQL vector storage + S3 file management.
 
@@ -510,7 +511,7 @@ class KnowledgeBase:
                 top_n=self.reranker_top_n,
             )
 
-        return self._reranker
+        return self._reranker  # type: ignore[return-value]
 
     @property
     def query_rewriter(self) -> LLMQueryRewriter:

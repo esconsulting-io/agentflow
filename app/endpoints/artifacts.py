@@ -7,7 +7,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
+from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
@@ -531,6 +532,54 @@ async def update_artifact_content(
         logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
 
     return _artifact_to_response(updated)
+
+
+@router.get("/{artifact_id}/download")
+async def download_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    output_format: str = Query("docx", alias="format", description="Export format (currently: docx)"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> Response:
+    """Download a report artifact as DOCX.
+
+    Converts the report's Markdown content to the requested format.
+    Currently supports DOCX.
+    """
+    if output_format != "docx":
+        raise HTTPException(status_code=400, detail=f"Unsupported format: {output_format}. Supported: docx")
+
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if not artifact:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    if artifact.artifact_type != "report":
+        raise HTTPException(status_code=400, detail="Download is only supported for report artifacts")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    content = artifact.content if isinstance(artifact.content, dict) else {}
+    markdown = content.get("content", "")
+    title = content.get("title", "Report")
+
+    if not markdown:
+        raise HTTPException(status_code=400, detail="Report has no content")
+
+    try:
+        from framework.services.docx_export import markdown_to_docx
+
+        docx_bytes = markdown_to_docx(markdown, title=title)
+    except Exception as e:  # noqa: BLE001
+        logger.error("Failed to convert report %s to DOCX: %s", artifact_id, e)
+        raise HTTPException(status_code=500, detail="Failed to convert report to DOCX") from e
+
+    safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{safe_filename}.docx"'},
+    )
 
 
 @router.get("/conversation/{conversation_id}", response_model=list[ArtifactResponse])

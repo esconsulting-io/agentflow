@@ -19,9 +19,15 @@ import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from scripts.seed_system_agents import AGENT_IDS
+from agents import register_agent_implementations
+from framework.agents.agent_factory import AgentFactory
 
-DEFAULT_AGENT_IDS = AGENT_IDS
+register_agent_implementations()
+DEFAULT_AGENT_IDS = {
+    name: cls._agent_config.agent_id
+    for name, cls in AgentFactory.list_implementations().items()
+    if getattr(cls, "_agent_config", None) and cls._agent_config.agent_id
+}
 
 
 async def seed_database():

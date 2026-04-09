@@ -1,0 +1,169 @@
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.database.base import ArtifactData
+from framework.exceptions import ToolError
+from framework.services.artifact_service import ArtifactService
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_PLAN_UUID = "plan-uuid-001"
+_CONV_ID = "conv_test"
+_MSG_ID = "msg_test"
+_ART_ID = "art_test123"
+_KWARGS = {"conversation_id": _CONV_ID, "message_id": _MSG_ID}
+
+_patch_list = lambda rv: patch.object(  # noqa: E731
+    ArtifactService, "get_artifacts_by_conversation", new_callable=AsyncMock, return_value=rv
+)
+_patch_get = lambda rv: patch.object(  # noqa: E731
+    ArtifactService, "get_artifact", new_callable=AsyncMock, return_value=rv
+)
+_patch_update = lambda **kw: patch.object(  # noqa: E731
+    ArtifactService, "update_artifact_content", new_callable=AsyncMock, **kw
+)
+
+
+def _make_plan(version: int, steps: list[dict] | None = None) -> ArtifactData:
+    if steps is None:
+        steps = [
+            {"id": "step_1", "content": "First", "status": "pending", "order": 0},
+            {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
+            {"id": "step_3", "content": "Third", "status": "pending", "order": 2},
+        ]
+    return ArtifactData(
+        artifact_id=_ART_ID,
+        conversation_id=_CONV_ID,
+        artifact_type="draft_plan",
+        content={"plan_uuid": _PLAN_UUID, "version": version, "steps": steps},
+    )
+
+
+async def _run_update(**call_kwargs) -> list[dict]:
+    from tools.internal.plan_update import update_plan
+
+    results = []
+    async for item in update_plan(**call_kwargs):
+        results.append(item)
+    return results
+
+
+async def test_complete_step():
+    plan = _make_plan(version=3)
+    updated = _make_plan(version=4)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        results = await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_2", **_KWARGS)
+
+    assert len(results) == 1
+    assert results[0]["version"] == 4
+    step_2 = next(s for s in results[0]["plan_steps"] if s["id"] == "step_2")
+    assert step_2["status"] == "completed"
+
+    written_content = mock_update.call_args.kwargs["content"]
+    assert written_content["version"] == 4
+    assert mock_update.call_args.kwargs["expected_version"] == 3
+
+
+async def test_add_step_computes_next_id():
+    plan = _make_plan(version=1)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        results = await _run_update(plan_uuid=_PLAN_UUID, operation="add_step", step_content="New step", **_KWARGS)
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    new_step = written_steps[-1]
+    assert new_step["id"] == "step_4"
+    assert new_step["content"] == "New step"
+    assert new_step["status"] == "pending"
+    assert len(results) == 1
+
+
+async def test_remove_step_reindexes_order():
+    plan = _make_plan(version=2)
+    updated = _make_plan(version=3)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        results = await _run_update(plan_uuid=_PLAN_UUID, operation="remove_step", step_id="step_2", **_KWARGS)
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    assert len(written_steps) == 2
+    assert [s["id"] for s in written_steps] == ["step_1", "step_3"]
+    assert [s["order"] for s in written_steps] == [0, 1]
+    assert len(results) == 1
+
+
+async def test_version_conflict_retries_and_succeeds():
+    """First write hits optimistic lock; retry with fresh read succeeds."""
+    plan_v4 = _make_plan(version=4)
+    plan_v5 = _make_plan(version=5)
+    updated = _make_plan(version=6)
+
+    mock_update = AsyncMock(side_effect=[ValueError("version is 5, expected 4"), updated])
+
+    with (
+        _patch_list([plan_v4]),
+        _patch_get(plan_v5),
+        patch.object(ArtifactService, "update_artifact_content", mock_update),
+    ):
+        results = await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+
+    assert len(results) == 1
+    assert results[0]["version"] == 6
+    assert mock_update.call_count == 2
+
+    assert mock_update.call_args_list[0].kwargs["expected_version"] == 4
+    assert mock_update.call_args_list[1].kwargs["expected_version"] == 5
+
+
+async def test_version_conflict_exhausted_raises_tool_error():
+    """All retry attempts fail — surfaces ToolError."""
+    plan = _make_plan(version=1)
+    conflict = ValueError("version is 2, expected 1")
+
+    with (
+        _patch_list([plan]),
+        _patch_get(plan),
+        _patch_update(side_effect=conflict),
+        pytest.raises(ToolError, match="version is 2"),
+    ):
+        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+
+
+async def test_plan_not_found_raises_tool_error():
+    with (
+        _patch_list([]),
+        pytest.raises(ToolError, match="not found"),
+    ):
+        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_1", **_KWARGS)
+
+
+async def test_missing_step_id_raises_tool_error():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="step_id is required"),
+    ):
+        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", **_KWARGS)
+
+
+async def test_step_not_found_raises_tool_error():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="step_99 not found"),
+    ):
+        await _run_update(plan_uuid=_PLAN_UUID, operation="complete_step", step_id="step_99", **_KWARGS)

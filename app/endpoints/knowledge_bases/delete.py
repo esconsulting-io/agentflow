@@ -17,25 +17,21 @@ async def delete_knowledge_base(
 
     kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
 
-    try:
-        import sqlalchemy as sa
+    import sqlalchemy as sa
 
-        from framework.database.connection import get_database
-        from framework.database.migration_models import KnowledgeBaseModel
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KnowledgeBaseModel
 
-        db = await get_database()
+    db = await get_database()
 
-        async with db.async_session_factory() as session:
-            await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb.id})
-            await session.execute(sa.text("DELETE FROM agent_kbs WHERE kb_id = CAST(:kb_id AS uuid)"), {"kb_id": kb.id})
-            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
-            await session.commit()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb.id})
+        await session.execute(sa.text("DELETE FROM agent_kbs WHERE kb_id = CAST(:kb_id AS uuid)"), {"kb_id": kb.id})
+        await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
+        await session.commit()
 
-        logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Could not delete KB from database: {e}")
+    logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
 
-    # Delete S3 files under knowledge_bases/{kb_id}/
     try:
         from framework.database.connection import get_current_tenant
         from framework.services.s3_service import get_s3_service

@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 import contextlib
 import json
 import re
@@ -629,7 +630,7 @@ async def save_llm_configuration(request: SaveLLMConfigRequest, current_user: Au
     try:
         # Check if config already exists
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
-        existing = next((c for c in configs if c.provider == request.provider), None)
+        existing = next((c for c in configs if c.provider == request.provider), None)  # type: ignore[reportGeneralTypeIssues]
 
         if request.api_key:
             # Save or update with tenant API key

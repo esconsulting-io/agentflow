@@ -86,10 +86,7 @@ async def update_kb_files(
 ):
     try:
         kb = await get_kb_from_database(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
-        # Materialize uploads if provided
         new_paths: list[str] = []
         if files:
             from framework.utils.file_utils import save_uploaded_files
@@ -133,9 +130,8 @@ async def update_kb_files(
                 existing[_strip_random_prefix(fname)] = p
 
             for n in names:
-                key = n
-                if key in existing:
-                    targets.append(existing[key])
+                if n in existing:
+                    targets.append(existing[n])
             if not targets:
                 raise HTTPException(
                     status_code=400,
@@ -158,6 +154,8 @@ async def update_kb_files(
             "chunks": stats.get("total_chunks", 0),
             "status": "completed",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e
@@ -181,8 +179,6 @@ async def update_kb_files_json(
     """
     try:
         kb = await get_kb_from_database(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         action = str(request.get("action", "")).strip().lower()
 
@@ -269,6 +265,8 @@ async def update_kb_files_json(
             "chunks": stats.get("total_chunks", 0),
             "status": "completed",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e

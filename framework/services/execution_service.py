@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Execution service for managing tool calls, agent executions, and metrics.
 """

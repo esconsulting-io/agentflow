@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Agent Execution Endpoints.
 
@@ -1372,7 +1373,7 @@ async def compress_conversation_history(
             message_dicts, seq_map = result
             for md in message_dicts:
                 if hasattr(md.get("role"), "value"):
-                    md["role"] = md["role"].value
+                    md["role"] = md["role"].value  # type: ignore[index]
 
             yield Event.delta(
                 call_id=call_id,

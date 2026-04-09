@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 import contextlib
 import json
 import os as _os

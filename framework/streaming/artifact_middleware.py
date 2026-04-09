@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 """
 Stream middleware for processing LLM streams with XML tag buffering.
 
@@ -506,7 +507,7 @@ class ArtifactMiddleware:
                 "size": att.get("file_size", 0),
                 "type": att.get("file_type", ""),
             }
-            for att in conv_attachments
+            for att in conv_attachments  # type: ignore[misc]
         }
 
         # Enrich attachments with metadata

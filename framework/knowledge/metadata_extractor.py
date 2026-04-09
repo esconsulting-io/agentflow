@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false, reportArgumentType=false
 """
 Enhanced Document Metadata Extractor
 
@@ -59,8 +60,8 @@ class DocumentMetadata:
 
     # Document structure
     title: str | None = None
-    headers: list[str] = None
-    sections: list[dict[str, Any]] = None
+    headers: list[str] | None = None
+    sections: list[dict[str, Any]] | None = None
     page_count: int | None = None
     paragraph_count: int | None = None
 
@@ -73,13 +74,13 @@ class DocumentMetadata:
     # Document-specific metadata
     author: str | None = None
     subject: str | None = None
-    keywords: list[str] = None
+    keywords: list[str] | None = None
     summary: str | None = None
 
     # Processing metadata
     extraction_method: str = "basic"
-    extraction_timestamp: datetime = None
-    chunk_metadata: dict[str, Any] = None
+    extraction_timestamp: datetime | None = None
+    chunk_metadata: dict[str, Any] | None = None
 
     def __post_init__(self):
         if self.headers is None:

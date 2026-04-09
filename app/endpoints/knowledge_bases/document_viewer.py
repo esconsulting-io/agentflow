@@ -1,46 +1,30 @@
-"""Document viewer endpoint for fetching raw files from S3"""
+"""Document viewer endpoint for fetching raw file content."""
+
+from pathlib import Path
 
 from fastapi import Depends, HTTPException, Query
 
 from app.endpoints.knowledge_bases import doc_router, logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.services.s3_service import get_s3_service
 
 
 @doc_router.get("/document")
 async def get_document(
     current_user: Auth0User = Depends(get_current_user),
-    file_path: str = Query(..., description="File path or S3 key"),
+    file_path: str = Query(..., description="S3 key or filename"),
     kb_id: str = Query(None, description="Optional KB ID for scoped lookup"),
 ):
-    """
-    Fetch a document's raw content from S3 (tenant-scoped).
+    """Fetch a document's raw content for the viewer modal."""
+    filename = Path(file_path).name
 
-    This endpoint retrieves the original file content for viewing/downloading.
-    Files are stored in S3, so we fetch from there rather than local filesystem.
-
-    Args:
-        file_path: Original file path (will be converted to S3 key)
-        kb_id: Optional KB ID to scope the lookup
-
-    Returns:
-        Raw file content with appropriate content type
-    """
     try:
+        from framework.services.s3_service import get_s3_service
+
         s3_service = get_s3_service(current_user.tenant_name)
 
-        # Convert file_path to S3 key
-        # File path format: /Users/.../agentflow/knowledge_bases/filename.txt
-        # S3 key format: knowledge_bases/{kb_id}/filename.txt
-        from pathlib import Path
-
-        filename = Path(file_path).name
-
-        # Try to find the S3 key - if kb_id provided, use it directly
         if kb_id:
             s3_key = f"knowledge_bases/{kb_id}/{filename}"
         else:
-            # Search for the file in database to get proper S3 key
             import sqlalchemy as sa
 
             from framework.database.connection import get_database
@@ -52,57 +36,39 @@ async def get_document(
                     {"pattern": f"%{filename}"},
                 )
                 row = result.first()
-                if row:
-                    s3_key = row[0]
-                else:
+                if not row:
                     raise HTTPException(status_code=404, detail=f"Document not found: {filename}")
+                s3_key = row[0]
 
-        logger.info(f"Fetching document from S3: {s3_key}")
+        content_bytes = await s3_service.download_file(s3_key, return_content=True)
 
-        # Fetch from S3
-        try:
-            content_bytes = await s3_service.download_file(s3_key, return_content=True)
-        except Exception as e:
-            logger.error(f"Failed to fetch {s3_key} from S3: {e}")
-            raise HTTPException(status_code=404, detail=f"Document not found in S3: {filename}") from e
-
-        # Get file metadata
-        try:
-            s3_metadata = await s3_service.get_file_metadata(s3_key)
-            size = s3_metadata.get("size", len(content_bytes))
-            last_modified = s3_metadata.get("last_modified")
-        except OSError:
-            size = len(content_bytes)
-            last_modified = None
-
-        # Decode content (assuming text files)
         try:
             content_text = content_bytes.decode("utf-8")
         except UnicodeDecodeError:
-            # Binary file - return as base64 or error for now
-            raise HTTPException(
-                status_code=400, detail="Binary files not yet supported in viewer. Please download instead."
-            ) from None
+            raise HTTPException(status_code=400, detail="Binary files not supported in viewer") from None
 
-        # Extract file type
+        size = len(content_bytes)
+        last_modified = None
+        try:
+            s3_metadata = await s3_service.get_file_metadata(s3_key)
+            size = s3_metadata.get("size", size)
+            last_modified = s3_metadata.get("last_modified")
+        except OSError:
+            pass
+
         suffix = Path(filename).suffix.lstrip(".")
-        file_type = suffix.upper() if suffix else "UNKNOWN"
-
-        logger.info(f"Returning document {filename} ({len(content_bytes)} bytes)")
-
-        # Return JSON format matching DocumentViewerModal expectations
         return {
             "filename": filename,
             "file_path": file_path,
             "content": content_text,
             "size": size,
             "last_modified": last_modified,
-            "file_type": file_type,
+            "file_type": suffix.upper() if suffix else "UNKNOWN",
             "encoding": "utf-8",
         }
 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error fetching document: {e}", exc_info=True)
+        logger.error(f"Error fetching document '{filename}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error fetching document: {str(e)}") from e

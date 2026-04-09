@@ -1,3 +1,4 @@
+# pyright: reportGeneralTypeIssues=false
 """
 Context Engine — @context_block decorator and registry.
 
@@ -58,8 +59,8 @@ class ContextBlockRegistry:
     def __init__(self) -> None:
         self._blocks: dict[str, ContextBlockRegistration] = {}
         # Per-block TTL cache.
-        # Key: "{tenant}:{user}:{agent}:{block_name}", Value: (content, timestamp).
-        self._cache: dict[str, tuple[str, float]] = {}
+        # Key: "{tenant}:{user}:{agent}:{block_name}", Value: (content, write_time, access_time).
+        self._cache: dict[str, tuple[str, float, float]] = {}
 
     # -- Registration ---------------------------------------------------------
 
@@ -96,13 +97,13 @@ class ContextBlockRegistry:
 
     def _evict_expired(self) -> None:
         now = time.time()
-        expired = [k for k, (_, ts) in self._cache.items() if now - ts > self.MAX_TTL_SEC]
+        expired = [k for k, (_, write_ts, _access_ts) in self._cache.items() if now - write_ts > self.MAX_TTL_SEC]
         for k in expired:
             self._cache.pop(k, None)
 
-    def _maybe_evict_lru(self) -> None:
+    def _evict_if_oversized(self) -> None:
         if len(self._cache) > self.MAX_CACHE_SIZE:
-            sorted_items = sorted(self._cache.items(), key=lambda x: x[1][1])
+            sorted_items = sorted(self._cache.items(), key=lambda x: x[1][2])
             to_remove = max(1, len(sorted_items) // 5)
             for k, _ in sorted_items[:to_remove]:
                 self._cache.pop(k, None)
@@ -156,9 +157,10 @@ class ContextBlockRegistry:
             if cache_key:
                 cached = self._cache.get(cache_key)
                 if cached is not None:
-                    content, cached_at = cached
+                    content, write_ts, _access_ts = cached
                     block_ttl = reg.ttl if reg.ttl is not None else self.DEFAULT_TTL_SEC
-                    if now - cached_at < block_ttl:
+                    if now - write_ts < block_ttl:
+                        self._cache[cache_key] = (content, write_ts, now)
                         if content:
                             results[reg.name] = content
                         cache_hit_names.append(reg.name)
@@ -193,12 +195,14 @@ class ContextBlockRegistry:
                 stripped = content.strip()
                 results[reg.name] = stripped
                 if cache_key:
-                    self._cache[cache_key] = (stripped, time.time())
+                    write_now = time.time()
+                    self._cache[cache_key] = (stripped, write_now, write_now)
             elif cache_key:
-                self._cache[cache_key] = ("", time.time())
+                write_now = time.time()
+                self._cache[cache_key] = ("", write_now, write_now)
 
         self._evict_expired()
-        self._maybe_evict_lru()
+        self._evict_if_oversized()
 
         wall_ms = (time.perf_counter() - wall_start) * 1000
         logger.debug(

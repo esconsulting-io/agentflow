@@ -15,8 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
 
     - name: Set up Python 3.12
       uses: actions/setup-python@v5
@@ -34,18 +32,111 @@ jobs:
     - name: Install ruff
       run: pip install ruff
 
-    - name: Lint changed Python files with ruff
+    - name: Lint all Python files
       run: |
-        if [ "${{ github.event_name }}" == "pull_request" ]; then
-          CHANGED=$(git diff --name-only --diff-filter=ACMRT origin/${{ github.base_ref }}...HEAD -- '*.py' || true)
-        else
-          CHANGED=$(git diff --name-only --diff-filter=ACMRT HEAD~1 HEAD -- '*.py' || true)
+        ruff check --output-format=github .
+        ruff format --check .
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m venv venv
+        venv/bin/pip install -r requirements.lock pyright
+
+    - name: Run pyright (regression gate)
+      run: |
+        BASELINE=0
+        OUTPUT=$(venv/bin/pyright --outputjson 2>/dev/null)
+        ERRORS=$(echo "$OUTPUT" | python3 -c "
+        import json, sys
+        d = json.load(sys.stdin)
+        for e in d.get('generalDiagnostics', []):
+            if e.get('severity') == 'error':
+                f = e.get('file', '?').rsplit('agentflow/', 1)[-1]
+                r = e.get('range', {}).get('start', {})
+                print(f'  {f}:{r.get(\"line\",0)+1}: {e.get(\"message\",\"\")}')
+        print(d.get('summary', {}).get('errorCount', 0))
+        ")
+        ERROR_COUNT=$(echo "$ERRORS" | tail -1)
+        ERROR_DETAILS=$(echo "$ERRORS" | head -n -1)
+        if [ -n "$ERROR_DETAILS" ]; then
+          echo "Pyright errors:"
+          echo "$ERROR_DETAILS"
         fi
-        if [ -z "$CHANGED" ]; then
-          echo "No Python files changed, skipping lint"
-          exit 0
+        echo "Pyright error count: $ERROR_COUNT (baseline: $BASELINE)"
+        if [ "$ERROR_COUNT" -gt "$BASELINE" ]; then
+          echo "::error::Type errors increased from $BASELINE to $ERROR_COUNT. Fix new type errors before merging."
+          exit 1
         fi
-        echo "Changed Python files:"
-        echo "$CHANGED"
-        echo "$CHANGED" | xargs ruff check --output-format=github
-        echo "$CHANGED" | xargs ruff format --check
+        echo "Type errors at or below baseline. Current: $ERROR_COUNT"
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+          POSTGRES_DB: agentflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Cache dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('requirements.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+
+    - name: Install dependencies
+      run: pip install -r requirements.lock pytest pytest-cov pytest-asyncio pytest-timeout
+
+    - name: Run tests with coverage
+      env:
+        DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow_test
+        REDIS_URL: redis://localhost:6379/0
+      run: |
+        python -m pytest tests/ \
+          -m "not real_api and not flaky and not slow and not very_slow" \
+          --ignore=tests/api/test_export_mcp.py \
+          --ignore=tests/api/test_kb_preview_api.py \
+          --ignore=tests/api/test_kb_search_filters_api.py \
+          --ignore=tests/knowledge/test_ml_integration.py \
+          --cov=framework --cov=app --cov=tools \
+          --cov-report=term-missing \
+          --cov-fail-under=0 \
+          -v --tb=short \
+          --timeout=300

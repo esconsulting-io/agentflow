@@ -96,7 +96,7 @@ def run_code_sync() -> bool:
 
         logger.info(f"Syncing code-defined agents/tools (tenant: {tenant_name})...")
         subprocess.check_call(
-            [sys.executable, "scripts/sync_code_to_db.py"],
+            [sys.executable, "scripts/seed_system_agents.py"],
             cwd=str(project_root),
             env=seed_env,
         )

@@ -36,6 +36,7 @@ SUB_AGENT_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    agent_id="b4c7e2a1-5f38-4d91-9e6b-8a2c3d7f1e50",
     name="SubAgent",
     master_agents=["MainAgent"],
     description=(

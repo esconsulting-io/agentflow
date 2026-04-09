@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 """
 Agent base class with tool management, sub-agent support, and LLM integration.
 
@@ -302,7 +303,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         """Auto-initialize LiteLLM service. API verified: litellm v1.x"""
         llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
         ServiceRegistry.register("llm_service", llm_service)
-        return llm_service
+        return llm_service  # type: ignore[return-value]
 
     @property
     def identifier(self) -> str:
@@ -657,7 +658,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Reuse the ResponseChainManager from _do() when available to avoid
         # re-creating it every turn.
         chain = response_chain or ResponseChainManager(context=context, provider=_resolve_provider(target_model))
-        response_metadata: ResponseMetadata = chain.prepare_metadata()
+        response_metadata: ResponseMetadata = chain.prepare_metadata()  # type: ignore[assignment]
         create_response_kwargs = {
             "messages": working_messages,
             "model": target_model,

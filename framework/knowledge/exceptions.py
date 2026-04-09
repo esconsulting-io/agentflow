@@ -1,3 +1,4 @@
+# pyright: reportOptionalSubscript=false
 """
 Standardized exception handling for the knowledge base system.
 

@@ -61,7 +61,7 @@ async def _load_capability_history(
 
     await require_conversation_access(conversation_id, user_id)
     try:
-        return await Agent._rebuild_llm_history_from_parts(
+        return await Agent._rebuild_llm_history_from_parts(  # type: ignore[return-value]
             conversation_id,
             parent_call_id=None,
         )

@@ -27,23 +27,28 @@ logger = get_logger()
 router = APIRouter(tags=["vapi"])
 
 
-_VAPI_SECRET_WARNED = False
+_VAPI_SECRET_LOGGED = False
 
 
 def _verify_vapi_secret(request: Request) -> bool:
     """Verify the x-vapi-secret header matches the configured webhook secret.
 
-    When VAPI_WEBHOOK_SECRET is not configured, verification is skipped so
-    the webhook remains functional during development. Set the env var AND
-    the matching serverSecret in the Vapi assistant config for production.
+    In development (ENVIRONMENT=dev), verification is skipped when
+    VAPI_WEBHOOK_SECRET is not configured. In all other environments,
+    a missing secret causes rejection so misconfiguration cannot silently
+    disable authentication.
     """
-    global _VAPI_SECRET_WARNED  # noqa: PLW0603
+    global _VAPI_SECRET_LOGGED  # noqa: PLW0603
     secret = os.getenv("VAPI_WEBHOOK_SECRET")
     if not secret:
-        if not _VAPI_SECRET_WARNED:
-            logger.warning("VAPI_WEBHOOK_SECRET not set — webhook accepts all requests")
-            _VAPI_SECRET_WARNED = True
-        return True
+        is_dev = os.getenv("ENVIRONMENT", "dev") == "dev"
+        if not _VAPI_SECRET_LOGGED:
+            if is_dev:
+                logger.warning("VAPI_WEBHOOK_SECRET not set — webhook accepts all requests (dev only)")
+            else:
+                logger.error("VAPI_WEBHOOK_SECRET not set — rejecting all webhook requests")
+            _VAPI_SECRET_LOGGED = True
+        return is_dev
     return hmac.compare_digest(
         request.headers.get("x-vapi-secret", ""),
         secret,

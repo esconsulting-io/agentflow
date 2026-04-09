@@ -134,7 +134,9 @@ class TenantToolState:
         Sync code-based tool definitions and agent assignments to the DB.
 
         Decorators (@tool) are the source of truth for system tools. This:
-        1. Upserts tool metadata (description, tags, icons) into the tools table
+        1. Inserts new system tools and updates system-owned fields
+           (description, configuration, is_active) on existing system tools.
+           User-created tools with the same name are never overwritten.
         2. Upserts tool-agent assignments into the agent_tools table
         3. Deactivates system tools removed from code (is_system_tool=true only)
 

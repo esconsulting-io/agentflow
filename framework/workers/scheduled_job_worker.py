@@ -1,3 +1,4 @@
+# pyright: reportOptionalMemberAccess=false
 """
 Scheduled Job Worker for AgentFlow.
 

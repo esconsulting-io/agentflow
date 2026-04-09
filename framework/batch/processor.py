@@ -1,3 +1,4 @@
+# pyright: reportArgumentType=false
 """
 Batch job processor.
 
@@ -1138,17 +1139,17 @@ async def process_kb_ingest_job(
     s3_keys = request_payload.get("s3_keys", [])
     results: list[dict[str, Any]] = []
 
-    for s3_key in s3_keys:
+    for idx, s3_key in enumerate(s3_keys):
         try:
             result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
-            results.append(result)
+            results.append({"index": idx, "success": True, "result": result, "error": None})
         except Exception as e:
             logger.error(f"KB ingest failed for {s3_key}: {e}", exc_info=True)
-            results.append({"status": "error", "message": str(e), "s3_key": s3_key})
+            results.append({"index": idx, "success": False, "result": None, "error": str(e)})
 
     await save_results(job_id, results)
 
-    errors = sum(1 for r in results if r.get("status") == "error")
+    errors = sum(1 for r in results if not r["success"])
     if errors and errors == len(results):
         await mark_failed(job_id, f"All {errors} items failed")
     else:

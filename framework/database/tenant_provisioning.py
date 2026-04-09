@@ -157,56 +157,47 @@ class TenantProvisioner:
 
     async def seed_default_data(self, tenant: str) -> None:
         """
-        Seed default data (system agents, tools, and relationships) into the tenant's database.
+        Bootstrap system data (agents, tools, KBs, relationships) into the tenant's database.
 
-        This calls the seed scripts that:
-        1. Create system agents (MainAgent, RecordsAgent, etc.)
-        2. Create agent_subagents relationships
-        3. Create tools and agent_tools assignments
+        Uses the single idempotent bootstrap_tenant function that converges
+        DB state to match code-defined system configuration.
 
         Args:
             tenant: The tenant name (database name)
         """
         import os
 
-        # Ensure both env and context tenant are set for DB resolution.
         original_tenant = os.environ.get("TENANT")
         original_context_tenant = get_current_tenant()
         os.environ["TENANT"] = tenant
         set_current_tenant(tenant)
 
         try:
-            # Import seed functions from scripts
-            from scripts.seed_system_agents import seed_agents
-            from scripts.seed_system_tools import seed_tools
+            from core.tenant_bootstrap import bootstrap_tenant
+            from framework.database.connection import get_database
 
-            # Step 1: Seed system agents and their relationships
-            logger.info(f"Seeding system agents for tenant '{tenant}'...")
-            agent_result = await seed_agents(
-                dry_run=False,
-                sync_relationships=True,
-                rebuild_relationships=False,
-            )
+            db = await get_database()
+            if not db:
+                raise RuntimeError(f"Could not connect to database for tenant '{tenant}'")
+
+            logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
+            result = await bootstrap_tenant(db)
+
             logger.info(
-                f"Agent seeding result: {agent_result.get('agents_seeded', 0)} agents, "
-                f"{agent_result.get('relationships_created', 0)} relationships"
+                f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
+                f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
             )
-
-            # Step 2: Seed system tools and assign to agents
-            logger.info(f"Seeding system tools for tenant '{tenant}'...")
-            tool_result = await seed_tools()
-            logger.info(f"Tool seeding result: {tool_result.get('tools_seeded', 0)} tools created")
-
-            logger.info(f"Successfully seeded default data for tenant '{tenant}'")
+            if result.errors:
+                for err in result.errors:
+                    logger.warning(f"Bootstrap warning for '{tenant}': {err}")
 
         except ImportError as e:
-            logger.warning(f"Seed scripts not available for tenant '{tenant}': {e}")
+            logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
             raise
         except Exception as e:
-            logger.error(f"Failed to seed default data for tenant '{tenant}': {e}")
+            logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
         finally:
-            # Restore original TENANT value
             if original_tenant is not None:
                 os.environ["TENANT"] = original_tenant
             elif "TENANT" in os.environ:
