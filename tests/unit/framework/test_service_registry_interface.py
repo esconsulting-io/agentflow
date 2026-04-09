@@ -15,7 +15,6 @@ from framework.services.service_registry import ServiceRegistry
 pytestmark = [
     pytest.mark.critical,
     pytest.mark.mock_only,
-    pytest.mark.slow,
     pytest.mark.smoke,
     pytest.mark.unit,
 ]

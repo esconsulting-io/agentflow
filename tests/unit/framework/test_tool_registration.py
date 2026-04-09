@@ -50,8 +50,13 @@ class TestToolDecorator:
         assert tool_instance.args_schema is not None
 
         # Check if parameters are in the schema by inspecting the model fields
-        if hasattr(tool_instance.args_schema, "__fields__"):
-            fields = tool_instance.args_schema.__fields__
+        schema_model = (
+            tool_instance.args_schema
+            if isinstance(tool_instance.args_schema, type)
+            else tool_instance.args_schema.__class__
+        )
+        if hasattr(schema_model, "model_fields"):
+            fields = schema_model.model_fields
             assert "text" in fields
             assert "count" in fields
             assert "flag" in fields

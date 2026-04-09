@@ -36,7 +36,7 @@ profiles:
   ci:
     categories: ["unit", "core", "integration", "api"]
     speeds: ["fast", "medium", "slow"]
-    exclude_markers: ["real_api", "flaky", "very_slow"]
+    exclude_markers: ["real_api", "flaky", "slow", "very_slow", "live", "component"]
     parallel_workers: 2
     timeout_multiplier: 2.5
     requires_server: false

@@ -30,7 +30,6 @@ from app.endpoints.shared import (
 
 pytestmark = [
     pytest.mark.mock_only,
-    pytest.mark.slow,
     pytest.mark.smoke,
     pytest.mark.sub_agents,
     pytest.mark.unit,

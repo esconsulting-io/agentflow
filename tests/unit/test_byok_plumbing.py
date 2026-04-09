@@ -217,7 +217,7 @@ class TestKeyCaching:
         service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
 
         # Build an async context manager that yields mock_session
-        mock_session = AsyncMock()
+        mock_session = MagicMock()
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = None  # No existing config
         mock_session.execute = AsyncMock(return_value=mock_result)
@@ -225,7 +225,7 @@ class TestKeyCaching:
         mock_session.refresh = AsyncMock()
 
         mock_db = MagicMock()
-        ctx = AsyncMock()
+        ctx = MagicMock()
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
@@ -248,14 +248,14 @@ class TestKeyCaching:
         mock_config = MagicMock()
         mock_config.provider = "openai"
 
-        mock_session = AsyncMock()
+        mock_session = MagicMock()
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = mock_config
         mock_session.execute = AsyncMock(return_value=mock_result)
         mock_session.commit = AsyncMock()
 
         mock_db = MagicMock()
-        ctx = AsyncMock()
+        ctx = MagicMock()
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
@@ -768,13 +768,13 @@ class TestCustomKeysFlagCaching:
         """Expired cache causes a fresh DB lookup."""
         service._custom_keys_cache["t1"] = (True, time.monotonic() - 1)
 
-        mock_session = AsyncMock()
+        mock_session = MagicMock()
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = None  # No BYOK configs
         mock_session.execute = AsyncMock(return_value=mock_result)
 
         mock_db = MagicMock()
-        ctx = AsyncMock()
+        ctx = MagicMock()
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx

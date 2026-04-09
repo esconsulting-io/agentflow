@@ -820,10 +820,6 @@ def pytest_collection_modifyitems(config, items):  # noqa: ARG001
         if "tests" in path_parts and "component" in path_parts:
             item.add_marker(pytest.mark.component)
 
-        # Auto-mark slow tests based on patterns
-        if any(pattern in item.name.lower() for pattern in ["comprehensive", "full", "end_to_end"]):
-            item.add_marker(pytest.mark.slow)
-
 
 # Avoid overriding real aiohttp if installed; only stub when missing
 try:

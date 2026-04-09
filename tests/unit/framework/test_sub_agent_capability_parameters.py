@@ -29,7 +29,7 @@ pytestmark = [
     enable_planning=False,
     enable_retrieval=False,
 )
-class TestCapabilitySubAgent(SubAgent):
+class CapabilitySubAgentForTest(SubAgent):
     """Test sub-agent that should accept capability parameters."""
 
     pass
@@ -41,7 +41,7 @@ class TestCapabilitySubAgent(SubAgent):
     parent_agents=["MasterAgent"],
     require_approval=True,
 )
-class TestApprovalSubAgent(SubAgent):
+class ApprovalSubAgentForTest(SubAgent):
     """Test sub-agent that requires approval when exposed as a tool."""
 
     pass
@@ -52,14 +52,14 @@ class TestSubAgentCapabilityParameters:
 
     def test_sub_agent_can_be_created(self):
         """Test that sub-agents can be instantiated with capability config."""
-        sub = TestCapabilitySubAgent()
+        sub = CapabilitySubAgentForTest()
         assert sub.name == "TestCapabilitySubAgent"
         assert sub.config.enable_retrieval is False
         assert sub.config.enable_planning is False
 
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
-        sub = TestCapabilitySubAgent()
+        sub = CapabilitySubAgentForTest()
 
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
@@ -69,7 +69,7 @@ class TestSubAgentCapabilityParameters:
     def test_sub_agent_tool_registration_preserves_approval_config(self):
         """Test that sub-agent tool registration reads class-level approval config."""
         parent = Agent(name="ParentAgent")
-        sub = TestApprovalSubAgent()
+        sub = ApprovalSubAgentForTest()
 
         parent.register_sub_agent(sub)
 

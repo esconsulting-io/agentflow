@@ -381,7 +381,7 @@ class TestDataValidator:
         # Check that IDs are not fake hardcoded values
         fake_patterns = ["test-123", "fake-", "mock-", "dummy-"]
         for fake_pattern in fake_patterns:
-            if any(fake_pattern in str(getattr(request, field, "")) for field in request.model_fields):
+            if any(fake_pattern in str(getattr(request, field, "")) for field in request.__class__.model_fields):
                 raise ValueError(f"Approval request contains fake data with pattern '{fake_pattern}'")
 
         # Check that timestamps are recent (within last hour)

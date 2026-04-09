@@ -1,0 +1,652 @@
+from __future__ import annotations
+
+import io
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.asgi import app
+from app.endpoints.knowledge_bases import create_from_files as create_from_files_endpoints
+from app.endpoints.knowledge_bases import list_get as list_get_endpoints
+from framework.knowledge.base import Document as KBDocument
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_current_user, get_optional_user
+
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:datetime.datetime.utcnow\\(\\) is deprecated and scheduled for removal in a future version.*:"
+        "DeprecationWarning"
+    ),
+]
+
+
+@dataclass(slots=True)
+class FakeKnowledgeBaseRecord:
+    id: str
+    name: str
+    is_public: bool
+
+
+class FakeQueryResult:
+    def __init__(
+        self, *, records: list[FakeKnowledgeBaseRecord] | None = None, rows: list[tuple[str, str]] | None = None
+    ):
+        self._records = records or []
+        self._rows = rows or []
+
+    def scalars(self) -> FakeQueryResult:
+        return self
+
+    def all(self) -> list[Any]:
+        if self._records:
+            return list(self._records)
+        return list(self._rows)
+
+
+class FakeSession:
+    def __init__(
+        self,
+        *,
+        records: list[FakeKnowledgeBaseRecord],
+        agent_rows: list[tuple[str, str]],
+    ) -> None:
+        self._records = records
+        self._agent_rows = agent_rows
+        self.statements: list[str] = []
+
+    async def execute(self, statement, params: dict[str, Any] | None = None) -> FakeQueryResult:
+        statement_text = str(statement)
+        self.statements.append(statement_text)
+
+        lower_text = statement_text.lower()
+        if "agent_kbs" in lower_text:
+            requested_ids = {str(kb_id) for kb_id in (params or {}).get("kb_ids", [])}
+            rows = [row for row in self._agent_rows if row[0] in requested_ids]
+            return FakeQueryResult(rows=rows)
+
+        where_criteria = getattr(statement, "_where_criteria", ())
+        if where_criteria:
+            return FakeQueryResult(records=[record for record in self._records if record.is_public])
+
+        return FakeQueryResult(records=list(self._records))
+
+
+class FakeSessionContext:
+    def __init__(self, session: FakeSession) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> FakeSession:
+        return self._session
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+
+class FakeDatabase:
+    def __init__(
+        self,
+        *,
+        records: list[FakeKnowledgeBaseRecord],
+        agent_rows: list[tuple[str, str]],
+    ) -> None:
+        self.session = FakeSession(records=records, agent_rows=agent_rows)
+
+    def async_session_factory(self) -> FakeSessionContext:
+        return FakeSessionContext(self.session)
+
+
+class FakePgVectorDB:
+    def __init__(
+        self,
+        *,
+        listing_documents: list[dict[str, Any]],
+        doc_map_documents: list[KBDocument],
+    ) -> None:
+        self._listing_documents = listing_documents
+        self.doc_map = {doc.id: doc for doc in doc_map_documents}
+
+    async def list_documents(self) -> list[dict[str, Any]]:
+        return list(self._listing_documents)
+
+
+class FakeSearchOnlyVectorDB:
+    pass
+
+
+def _build_test_kb(
+    *,
+    kb_id: str,
+    name: str,
+    description: str,
+    is_public: bool,
+    vector_db_type: str,
+    source_paths: list[str],
+    vector_db: Any,
+    stats: dict[str, Any],
+    search_documents: list[KBDocument] | None = None,
+) -> KnowledgeBase:
+    kb = KnowledgeBase(
+        name=name,
+        description=description,
+        source_paths=source_paths,
+        source_type="file",
+        vector_db_type=vector_db_type,
+        is_public=is_public,
+        created_by_user_id="auth0|kb-test-user",
+        tenant="test-tenant",
+    )
+    kb._id = kb_id
+    kb._vector_db = vector_db
+    kb._initialized = False
+    kb.initialize_calls = 0
+    kb.search_calls = 0
+
+    async def _initialize() -> None:
+        kb.initialize_calls += 1
+        kb._initialized = True
+
+    async def _get_stats() -> dict[str, Any]:
+        return dict(stats)
+
+    def _to_dict() -> dict[str, Any]:
+        return {
+            "name": kb.name,
+            "description": kb.description,
+            "vector_db_type": kb.vector_db_type,
+            "source_type": kb.source_type,
+            "chunk_size": kb.chunk_size,
+            "overlap_percentage": kb.overlap_percentage,
+            "capabilities": {
+                "search_types": ["semantic", "keyword", "hybrid"],
+            },
+            "multi_vector": {
+                "enabled": False,
+                "fields": [],
+                "default_title_alpha": 0.1,
+                "default_field_alphas": {},
+            },
+            "defaults": {"legacy": True},
+        }
+
+    async def _search(*, query: str, params: Any) -> list[KBDocument]:  # noqa: ARG001
+        kb.search_calls += 1
+        return list(search_documents or [])
+
+    kb.initialize = _initialize  # type: ignore[method-assign]
+    kb.get_stats = _get_stats  # type: ignore[method-assign]
+    kb.to_dict = _to_dict  # type: ignore[method-assign]
+    kb.search = _search  # type: ignore[method-assign]
+    return kb
+
+
+@pytest.fixture
+def auth_user() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|test-user",
+        email="test@example.com",
+        tenant_name="test-tenant",
+    )
+
+
+@pytest.fixture
+def kb_catalog(monkeypatch):
+    public_listing_docs = [
+        {
+            "document_id": "public-alpha-doc",
+            "source_file": "docs/alpha.txt",
+            "chunk_count": 2,
+            "file_hash": "hash-alpha",
+            "s3_key": "knowledge_bases/public/alpha.txt",
+            "created_at": datetime(2025, 1, 1, 9, 0, tzinfo=timezone.utc),
+            "updated_at": datetime(2025, 1, 1, 10, 0, tzinfo=timezone.utc),
+        },
+        {
+            "document_id": "public-beta-doc",
+            "source_file": "docs/beta.txt",
+            "chunk_count": 3,
+            "file_hash": "hash-beta",
+            "s3_key": "knowledge_bases/public/beta.txt",
+            "created_at": datetime(2025, 1, 2, 9, 0, tzinfo=timezone.utc),
+            "updated_at": datetime(2025, 1, 2, 10, 0, tzinfo=timezone.utc),
+        },
+    ]
+    public_doc_map_docs = [
+        KBDocument(
+            id="public-alpha-chunk",
+            content="Alpha chunk body",
+            metadata={
+                "source_file": "docs/alpha.txt",
+                "chunk_number": 1,
+                "llm_summary": "Alpha summary",
+                "chunk_quality": {"token_count": 11},
+                "language": "en",
+            },
+        ),
+        KBDocument(
+            id="public-beta-chunk",
+            content="Beta chunk body",
+            metadata={
+                "source_file": "docs/beta.txt",
+                "chunk_number": 2,
+                "description": "Beta description",
+                "chunk_quality": {"token_count": 13},
+                "language": "fr",
+            },
+        ),
+    ]
+    public_kb = _build_test_kb(
+        kb_id="11111111-1111-1111-1111-111111111111",
+        name="PublicKB",
+        description="Public KB",
+        is_public=True,
+        vector_db_type="pgvector",
+        source_paths=["/virtual/public/alpha.txt", "/virtual/public/beta.txt"],
+        vector_db=FakePgVectorDB(listing_documents=public_listing_docs, doc_map_documents=public_doc_map_docs),
+        stats={
+            "total_chunks": 6,
+            "created_at": "2025-01-01T00:00:00Z",
+            "updated_at": "2025-01-01T12:00:00Z",
+            "avg_chunk_size": 500,
+        },
+    )
+
+    private_listing_docs = [
+        {
+            "document_id": "private-gamma-doc",
+            "source_file": "docs/gamma.txt",
+            "chunk_count": 4,
+            "file_hash": "hash-gamma",
+            "s3_key": "knowledge_bases/private/gamma.txt",
+            "created_at": datetime(2025, 2, 1, 9, 0, tzinfo=timezone.utc),
+            "updated_at": datetime(2025, 2, 1, 10, 0, tzinfo=timezone.utc),
+        }
+    ]
+    private_doc_map_docs = [
+        KBDocument(
+            id="private-gamma-chunk",
+            content="Gamma chunk body",
+            metadata={
+                "source_file": "docs/gamma.txt",
+                "chunk_number": 3,
+                "description": "Gamma description",
+                "chunk_quality": {"token_count": 17},
+                "language": "es",
+            },
+        )
+    ]
+    private_kb = _build_test_kb(
+        kb_id="22222222-2222-2222-2222-222222222222",
+        name="PrivateKB",
+        description="Private KB",
+        is_public=False,
+        vector_db_type="pgvector",
+        source_paths=["/virtual/private/gamma.txt"],
+        vector_db=FakePgVectorDB(listing_documents=private_listing_docs, doc_map_documents=private_doc_map_docs),
+        stats={
+            "total_chunks": 4,
+            "created_at": "2025-02-01T00:00:00Z",
+            "updated_at": "2025-02-01T12:00:00Z",
+            "avg_chunk_size": 700,
+        },
+    )
+
+    fallback_documents = [
+        KBDocument(
+            id="fallback-search-chunk",
+            content="Search fallback chunk body",
+            metadata={
+                "source_file": "reports/fallback.txt",
+                "chunk_number": 7,
+                "llm_summary": "Fallback summary",
+                "chunk_quality": {"token_count": 19},
+                "language": "de",
+            },
+        )
+    ]
+    fallback_kb = _build_test_kb(
+        kb_id="33333333-3333-3333-3333-333333333333",
+        name="FallbackKB",
+        description="Fallback KB",
+        is_public=True,
+        vector_db_type="faiss",
+        source_paths=["/virtual/fallback/report.txt"],
+        vector_db=FakeSearchOnlyVectorDB(),
+        stats={
+            "total_chunks": 1,
+            "created_at": "2025-03-01T00:00:00Z",
+            "updated_at": "2025-03-01T12:00:00Z",
+            "avg_chunk_size": 256,
+        },
+        search_documents=fallback_documents,
+    )
+
+    kbs_by_id = {
+        public_kb.id: public_kb,
+        private_kb.id: private_kb,
+        fallback_kb.id: fallback_kb,
+    }
+
+    async def _load_from_database(kb_id: str) -> KnowledgeBase | None:
+        load_calls.append(kb_id)
+        return kbs_by_id.get(kb_id)
+
+    load_calls: list[str] = []
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", _load_from_database)
+
+    fake_db = FakeDatabase(
+        records=[
+            FakeKnowledgeBaseRecord(id=public_kb.id, name=public_kb.name, is_public=True),
+            FakeKnowledgeBaseRecord(id=private_kb.id, name=private_kb.name, is_public=False),
+        ],
+        agent_rows=[
+            (public_kb.id, "Public Agent"),
+            (private_kb.id, "Private Agent"),
+        ],
+    )
+
+    async def _fake_get_database():
+        return fake_db
+
+    monkeypatch.setattr(list_get_endpoints, "get_database", _fake_get_database)
+
+    return {
+        "public": public_kb,
+        "private": private_kb,
+        "fallback": fallback_kb,
+        "fake_db": fake_db,
+        "load_calls": load_calls,
+    }
+
+
+def _set_dependency_override(dep, value) -> None:
+    async def _override():
+        return value
+
+    app.dependency_overrides[dep] = _override
+
+
+@pytest.mark.parametrize(
+    ("authenticated", "expected_ids", "expected_agents", "expected_statement_fragment"),
+    [
+        (False, ["11111111-1111-1111-1111-111111111111"], [["Public Agent"]], "where"),
+        (
+            True,
+            ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"],
+            [["Public Agent"], ["Private Agent"]],
+            "select",
+        ),
+    ],
+)
+async def test_list_knowledge_bases_filters_by_access_and_enriches_results(
+    monkeypatch,
+    kb_catalog,
+    auth_user: Auth0User,
+    authenticated: bool,
+    expected_ids: list[str],
+    expected_agents: list[list[str]],
+    expected_statement_fragment: str,
+):
+    try:
+        if authenticated:
+            _set_dependency_override(get_optional_user, auth_user)
+        else:
+            _set_dependency_override(get_optional_user, None)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get("/api/knowledge-bases")
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [item["id"] for item in payload] == expected_ids
+        assert [item["agents"] for item in payload] == expected_agents
+        assert all("defaults" not in item for item in payload)
+        assert all(item["file_count"] > 0 for item in payload)
+        assert all(item["chunk_count"] > 0 for item in payload)
+        assert kb_catalog["load_calls"] == expected_ids
+        if authenticated:
+            assert any("agent_kbs" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+        else:
+            assert any("where" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+        assert any(expected_statement_fragment in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+    finally:
+        app.dependency_overrides.pop(get_optional_user, None)
+
+
+@pytest.mark.parametrize(
+    ("kb_key", "authenticated", "expected_status", "expected_file_count", "expected_chunk_count"),
+    [
+        ("public", False, 200, 2, 6),
+        ("private", False, 401, None, 4),
+        ("private", True, 200, 1, 4),
+    ],
+)
+async def test_get_knowledge_base_respects_public_access_and_returns_summary(
+    monkeypatch,
+    kb_catalog,
+    auth_user: Auth0User,
+    kb_key: str,
+    authenticated: bool,
+    expected_status: int,
+    expected_file_count: int | None,
+    expected_chunk_count: int,
+):
+    kb = kb_catalog[kb_key]
+
+    try:
+        _set_dependency_override(get_optional_user, auth_user if authenticated else None)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/knowledge-bases/{kb.id}")
+
+        assert response.status_code == expected_status, response.text
+        if expected_status == 401:
+            assert response.json() == {"detail": "Authentication required for private knowledge bases"}
+            assert kb.initialize_calls == 0
+            return
+
+        payload = response.json()
+        assert payload["id"] == kb.id
+        assert payload["name"] == kb.name
+        assert payload["is_public"] is kb.is_public
+        assert payload["created_by_user_id"] == kb.created_by_user_id
+        assert "defaults" not in payload
+        assert payload["file_count"] == expected_file_count
+        assert payload["chunk_count"] == expected_chunk_count
+        assert payload["files"]
+        assert payload["processing_stats"]["total_files"] == expected_file_count
+        assert payload["processing_stats"]["total_chunks"] == payload["chunk_count"]
+        assert kb.initialize_calls == 1
+        if kb_key == "public":
+            assert [file_info["filename"] for file_info in payload["files"]] == ["alpha.txt", "beta.txt"]
+            assert payload["processing_stats"]["total_characters"] == 2500
+            assert payload["processing_stats"]["total_words"] == 500
+        else:
+            assert payload["files"][0]["filename"] == "gamma.txt"
+            assert payload["processing_stats"]["total_characters"] == 2000
+            assert payload["processing_stats"]["total_words"] == 400
+    finally:
+        app.dependency_overrides.pop(get_optional_user, None)
+
+
+async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: Auth0User):
+    kb = kb_catalog["public"]
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/knowledge-bases/{kb.id}/content", params={"page_size": 10})
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["filter"] == {"source_file": None}
+        assert payload["total_chunks"] == 2
+        assert payload["page"] == 1
+        assert payload["page_size"] == 10
+        assert payload["has_next"] is False
+        assert payload["has_previous"] is False
+        assert [chunk["source_file"] for chunk in payload["chunks"]] == ["docs/alpha.txt", "docs/beta.txt"]
+        assert [chunk["chunk_index"] for chunk in payload["chunks"]] == [1, 2]
+        assert payload["chunks"][0]["content"] == "Alpha chunk body"
+        assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")
+        assert payload["chunks"][0]["word_count"] == 3
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb_catalog, auth_user: Auth0User):
+    kb = kb_catalog["fallback"]
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/knowledge-bases/{kb.id}/content", params={"flatten": "true"})
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["filter"] == {"source_file": None}
+        assert payload["pagination"]["total_chunks"] == 1
+        assert payload["pagination"]["page"] == 1
+        assert payload["pagination"]["page_size"] == 20
+        assert payload["rows"][0]["source_file"] == "reports/fallback.txt"
+        assert payload["rows"][0]["chunk_index"] == 7
+        assert payload["rows"][0]["description"] == "Fallback summary"
+        assert payload["rows"][0]["token_count"] == 19
+        assert payload["rows"][0]["language"] == "de"
+        assert payload["columns"] == [
+            "source_file",
+            "chunk_id",
+            "chunk_index",
+            "description",
+            "token_count",
+            "language",
+            "keywords",
+            "created_date",
+            "modified_date",
+        ]
+        assert kb.search_calls == 1
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_user: Auth0User):
+    async def _noop_validate_kb_config(**_kwargs):
+        return None
+
+    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/knowledge-bases/create-from-files",
+                files=[("files", ("empty.zip", b"", "application/zip"))],
+                data={
+                    "name": "empty-payload-kb",
+                    "description": "empty upload test",
+                    "vector_db_type": "pgvector",
+                },
+            )
+
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "No files provided. Upload at least one file or archive."}
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_create_from_files_processes_only_supported_files_from_zip(monkeypatch, auth_user: Auth0User):
+    async def _noop_validate_kb_config(**_kwargs):
+        return None
+
+    async def _noop_validate_uploaded_files(_files):
+        return None
+
+    saved_filenames: list[str] = []
+
+    async def _fake_save_uploaded_files(files, _name: str):
+        saved_filenames.extend([f.filename for f in files])
+        return [f"/tmp/{f.filename}" for f in files]
+
+    async def _fake_generate_description_if_missing(description: str, _has_schema: bool, _saved_files: list[str]):
+        return description or "Generated test description"
+
+    def _fake_apply_adaptive_chunking_defaults(
+        *,
+        source_type: str,
+        file_paths: list[str],
+        chunk_size: int,
+        overlap_percentage: float,
+        chunking_strategy: str | None,
+    ):
+        return chunk_size, overlap_percentage, chunking_strategy
+
+    class _FakeCreatedKB:
+        def __init__(self):
+            self.id = "33333333-3333-3333-3333-333333333333"
+            self.name = "zip-kb"
+
+        def to_dict(self) -> dict[str, Any]:
+            return {"name": self.name, "source_type": "file"}
+
+    async def _fake_process_and_index_kb(_kb, _saved_files, _vector_db_type, _tenant_name):
+        return {"files_uploaded": len(_saved_files), "status": "ready"}
+
+    async def _noop_async(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+    monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _fake_save_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "determine_source_type", lambda _paths: "file")
+    monkeypatch.setattr(
+        create_from_files_endpoints, "apply_adaptive_chunking_defaults", _fake_apply_adaptive_chunking_defaults
+    )
+    monkeypatch.setattr(create_from_files_endpoints, "parse_json_field", lambda _v, _f: None)
+    monkeypatch.setattr(create_from_files_endpoints, "parse_multi_vector_fields", lambda _v: [])
+    monkeypatch.setattr(create_from_files_endpoints, "parse_field_alphas", lambda _v: {})
+    monkeypatch.setattr(
+        create_from_files_endpoints, "generate_kb_description_if_missing", _fake_generate_description_if_missing
+    )
+    monkeypatch.setattr(create_from_files_endpoints, "create_kb_instance", lambda **_kwargs: _FakeCreatedKB())
+    monkeypatch.setattr(create_from_files_endpoints, "process_and_index_kb", _fake_process_and_index_kb)
+    monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(create_from_files_endpoints, "assign_kb_to_main_agent", _noop_async)
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w") as zip_file:
+        zip_file.writestr("keep.txt", "supported content")
+        zip_file.writestr("ignore.exe", "unsupported content")
+    zip_payload = zip_buffer.getvalue()
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/knowledge-bases/create-from-files",
+                files=[("files", ("bundle.zip", zip_payload, "application/zip"))],
+                data={"name": "zip-kb", "description": "zip upload test", "vector_db_type": "pgvector"},
+            )
+
+        assert response.status_code == 201, response.text
+        payload = response.json()
+        assert payload["id"] == "33333333-3333-3333-3333-333333333333"
+        assert payload["files_uploaded"] == 1
+        assert payload["status"] == "ready"
+        assert saved_filenames == ["keep.txt"]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

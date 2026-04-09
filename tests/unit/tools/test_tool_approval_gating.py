@@ -10,7 +10,6 @@ from framework.tools.tool import Tool
 
 # Mark all tests in this module
 pytestmark = [
-    pytest.mark.slow,
     pytest.mark.smoke,
     pytest.mark.streaming,
     pytest.mark.unit,

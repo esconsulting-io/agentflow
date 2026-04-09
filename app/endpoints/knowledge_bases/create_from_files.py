@@ -270,6 +270,8 @@ async def create_kb_from_files(
             "source_type": source_type,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
 
