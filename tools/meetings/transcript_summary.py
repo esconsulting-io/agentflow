@@ -15,7 +15,7 @@ from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
 
-TRANSCRIPT_INPUT_CAP = 15_000
+TRANSCRIPT_INPUT_CAP = 250_000
 
 GET_MEETING_WITH_TRANSCRIPT_QUERY = """
 query MeetingWithTranscript($uuid: ID!) {
@@ -117,6 +117,19 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     transcript_text = _extract_transcript_text(transcripts)
     if not transcript_text or not transcript_text.strip():
         return None
+    transcript_char_count = len(transcript_text)
+    truncated_transcript_text = transcript_text[:TRANSCRIPT_INPUT_CAP]
+    if transcript_char_count > TRANSCRIPT_INPUT_CAP:
+        logger.info(
+            (
+                "Transcript input truncated before summarization for meeting %s "
+                "(original_chars=%d, cap=%d, dropped_chars=%d)"
+            ),
+            meeting_id,
+            transcript_char_count,
+            TRANSCRIPT_INPUT_CAP,
+            transcript_char_count - TRANSCRIPT_INPUT_CAP,
+        )
 
     results = await execute_operation(
         OperationConfig(
@@ -128,7 +141,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             model=DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
             temperature=DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE,
             max_tokens=DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
-            items=[OperationItem(id=meeting_id, payload={"content": transcript_text[:TRANSCRIPT_INPUT_CAP]})],
+            items=[OperationItem(id=meeting_id, payload={"content": truncated_transcript_text})],
         ),
         tenant_id=None,
     )
