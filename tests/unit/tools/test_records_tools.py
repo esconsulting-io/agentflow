@@ -426,7 +426,7 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
                 "accountId": "001xx000003DHP0",
                 "accountName": "Acme",
                 "website": "acme.example",
-                "ownerUserId": "user-1",
+                "ownerUserIds": ["user-1"],
                 "sourceRecord": {"accountName": "Acme", "renewal_status": "At Risk"},
                 "customFields": {
                     "renewal_status": {

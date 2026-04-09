@@ -7,7 +7,11 @@ and readability.  The public interface is the module-level ``rebuild()``
 coroutine which Agent delegates to.
 """
 
+import copy
 import json
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
 from framework.database.base import (
@@ -24,6 +28,44 @@ from framework.services.conversation_service import ConversationService
 from framework.utils.serialization import serialize_tool_result
 
 logger = get_logger()
+
+# ---------------------------------------------------------------------------
+# History snapshot cache — avoids redundant DB queries + rebuilds when
+# conversation history hasn't changed (e.g., during tool-call loops).
+# ---------------------------------------------------------------------------
+
+_HISTORY_CACHE_MAX_SIZE = 500
+_HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
+
+
+@dataclass(slots=True)
+class _HistorySnapshot:
+    history: list[dict[str, Any]]
+    seq_map: list[int | None]
+    max_seq: int
+    cached_at: float
+
+
+_history_cache: OrderedDict[str, _HistorySnapshot] = OrderedDict()
+
+
+def _evict_history_cache() -> None:
+    now = time.time()
+    expired = [k for k, v in _history_cache.items() if now - v.cached_at > _HISTORY_CACHE_TTL_SEC]
+    for k in expired:
+        _history_cache.pop(k, None)
+    while len(_history_cache) > _HISTORY_CACHE_MAX_SIZE:
+        _history_cache.popitem(last=False)
+
+
+def _compute_max_seq(parts: list[Any]) -> int | None:
+    max_val = None
+    for p in parts:
+        s = p.seq
+        if isinstance(s, int) and (max_val is None or s > max_val):
+            max_val = s
+    return max_val
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -44,7 +86,31 @@ async def rebuild(
 
     If min_seq is provided, only parts with seq > min_seq are loaded —
     used when a memory checkpoint already covers older messages.
+
+    Root-level rebuilds are cached per-conversation so that repeated calls
+    within the same agent turn (e.g., tool-call loops) avoid redundant DB
+    queries when no new parts have been appended.
     """
+    use_cache = parent_call_id is None and min_seq is None
+
+    if use_cache:
+        snapshot = _history_cache.get(conversation_id)
+        if snapshot is not None and time.time() - snapshot.cached_at < _HISTORY_CACHE_TTL_SEC:
+            new_parts = await ConversationService.get_conversation_parts(
+                conversation_id,
+                limit=None,
+                min_seq=snapshot.max_seq,
+            )
+            if not new_parts:
+                if conversation_id in _history_cache:
+                    _history_cache.move_to_end(conversation_id)
+                if include_seq_map:
+                    return copy.deepcopy(snapshot.history), list(snapshot.seq_map)
+                return copy.deepcopy(snapshot.history)
+        else:
+            _history_cache.pop(conversation_id, None)
+
+    # Full rebuild (cache miss, expired, or new parts found)
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
@@ -55,6 +121,18 @@ async def rebuild(
 
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts)
     history, seq_map = rebuilder.run()
+
+    if use_cache and history:
+        max_seq_val = _compute_max_seq(all_parts)
+        if max_seq_val is not None:
+            _history_cache[conversation_id] = _HistorySnapshot(
+                history=copy.deepcopy(history),
+                seq_map=list(seq_map),
+                max_seq=max_seq_val,
+                cached_at=time.time(),
+            )
+            _history_cache.move_to_end(conversation_id)
+            _evict_history_cache()
 
     if include_seq_map:
         return history, seq_map

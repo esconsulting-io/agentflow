@@ -1,111 +1,21 @@
 """
-UI prompt block - UI components and artifacts.
+UI prompt block — general rendering instructions.
 
-UI_CORE contains the universally needed rendering instructions (tables, charts,
-meetings, activity timelines, code formatting, citations).  Individual artifact
-constants are exported separately so sub-agents can include only their
-domain-specific blocks.
+UI_CORE contains universally needed rendering instructions (tables, charts,
+meetings, code formatting, citations, calendar, artifact passthrough).
 
-The legacy ``UI`` constant concatenates everything for backward compatibility
-but should not be used in new block registrations — prefer ``ui_core`` plus
-only the artifact blocks the agent actually needs.
+Artifact-specific prompt blocks (draft emails, tasks, Slack history, etc.)
+are now co-located with their artifact registrations in
+``framework/artifacts/specs.py`` and auto-wired into agent prompts via
+``artifact(..., prompt=..., agent=[...])``.
 """
 
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
 # ---------------------------------------------------------------------------
-# Artifact sub-blocks (importable by sub-agents)
+# Blocks that stay in UI_CORE (not artifact-specific)
 # ---------------------------------------------------------------------------
-
-ARTIFACT_DRAFT_EMAIL = """**Email Draft:**
-`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, \
-in_reply_to, references.
-For replies in an existing thread, include threading fields so the draft \
-lands in the correct thread:
-- `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from \
-email_threads or get_email)
-- `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` \
-(messageId from get_email)
-- `<references>space-separated Message-IDs</references>` (from email headers)
-When attachments are relevant, include attachment filenames from user-uploaded \
-conversation files.
-Preferred attachments format: \
-`<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: \
-comma-separated names.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_DRAFT_MEETING_INVITE = """**Meeting Scheduler:**
-`<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime>\
-<endDateTime>ISO</endDateTime><attendees>email1,email2</attendees>\
-<description>...</description></draft_meeting_invite>`
-Required: name, startDateTime, endDateTime. Optional: attendees, description.
-To revise: add `id="art_xxx"` attribute.
-Use this when proposing a *new* meeting the user can edit + save + schedule. \
-Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the \
-live sidebar for latest details)."""
-
-ARTIFACT_DRAFT_SLACK_MESSAGE = """**Slack Draft:**
-`<draft_slack_message><channel>...</channel><text>...</text>\
-<thread_ts>...</thread_ts>\
-<scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at>\
-</draft_slack_message>`
-Required: channel, text. Optional: thread_ts, scheduled_at.
-Use `scheduled_at` only for scheduled Slack delivery and provide it as an \
-absolute ISO 8601 datetime with `Z` or an explicit timezone offset.
-Use this when drafting a Slack message for user review/edit before sending \
-or scheduling.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_SLACK_CHANNEL_HISTORY = """**Slack Channel History:**
-`<slack_channel_history ref="CACHE_ID" />` — use this after fetching channel \
-history. When the tool result includes a `cache_id`, emit the self-closing ref \
-tag. The system resolves the full payload automatically.
-For small uncached results, wrap the full JSON payload: \
-`<slack_channel_history>{...}</slack_channel_history>`
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_SLACK_THREAD_HISTORY = """**Slack Thread History:**
-`<slack_thread_history ref="CACHE_ID" />` — use this after fetching thread \
-replies. When the tool result includes a `cache_id`, emit the self-closing ref \
-tag. The system resolves the full payload automatically.
-For small uncached results, wrap the full JSON payload: \
-`<slack_thread_history>{...}</slack_thread_history>`
-To revise: add `id="art_xxx"` attribute."""
-
-# ---------------------------------------------------------------------------
-# Main Agent only: passthrough instructions for sub-agent artifacts
-# ---------------------------------------------------------------------------
-
-ARTIFACT_DRAFT_TASK = """**Task Draft:**
-`<draft_task>{"name":"...","description":"...","dueAt":"ISO",\
-"assignees":[{"userId":"...","email":"..."}],\
-"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
-Required: name. Optional: description, dueAt, assignees, record.
-If `record` is included, `record.id` is required.
-The user can review, edit, and save the task.
-Use this only for a normal task the user or team should track.
-Do not use `<draft_task>` when the request is for the agent to wake this \
-conversation later, follow up at a specific time, or run on a recurring \
-cadence; use `<draft_scheduled_task>` instead.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_DRAFT_SCHEDULED_TASK = """**Scheduled Task Draft:**
-`<draft_scheduled_task>{"name":"...","instructions":"...",\
-"scheduleKind":"ONCE","runAt":"ISO",\
-"schedule":"0 9 * * 1-5","timezone":"America/New_York"}\
-</draft_scheduled_task>`
-Required: name, instructions, scheduleKind.
-If `scheduleKind` is `ONCE`, include `runAt`.
-If `scheduleKind` is `RECURRING`, include `schedule` and `timezone`.
-Use this when the user should review, edit, and save an agent scheduled \
-task that wakes this conversation later.
-Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request \
-is for a future conversation follow-up, a specific future run time, or a \
-recurring cadence.
-To revise: add `id="art_xxx"` attribute."""
-
 
 ARTIFACT_CALENDAR = """**Calendar View:**
 When search_meetings results include a `cache_id`, use the self-closing ref \
@@ -175,12 +85,6 @@ known, for example:
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for \
 multi-day schedule views or availability
-- Account activity timeline artifact → After calling the activity timeline \
-tool, emit `<account_activity_timeline ref="CACHE_ID" />` for \
-account-scoped activity (email, meeting, or both)
-- Contact activity timeline artifact → After calling the activity timeline \
-tool, emit `<contact_activity_timeline ref="CACHE_ID" />` for individual \
-contact-scoped activity
 
 **Syntax:**
 
@@ -199,19 +103,14 @@ labels="Inbound,Outbound,Referral" values="45,30,25" />`
 comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...",\
 "startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
-Calendar: `<calendar start_date="..." end_date="..." view="week" \
-ref="CACHE_ID" />` when search results have a cache_id; otherwise \
-`<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
-Account Activity Timeline artifact: \
-`<account_activity_timeline ref="CACHE_ID" />` — cache-ref artifact for \
-account activity. Do not inline JSON payloads manually.
-Contact Activity Timeline artifact: \
-`<contact_activity_timeline ref="CACHE_ID" />` — cache-ref artifact for \
-contact activity. Do not inline JSON payloads manually.
-Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, \
-`endDateTime`
-Optional meeting fields in `<meetings>`: `timezone`, `attendees`, \
+Optional meeting fields: `timezone`, `attendees`, \
 `internalOnly` (`true` means internal-only meeting)
+YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." \
+thumbnail="URL" />`
+The UI renders this as an embedded video player the user can watch directly \
+in the chat — always use this tag instead of pasting YouTube URLs. \
+Required: videoId. Optional: title, channel, thumbnail. \
+Wrap multiple in `<gallery>` for a grid layout.
 
 **Layout:**
 Wrap components in layout tags to control spatial arrangement.
@@ -238,10 +137,6 @@ Split example:
 
 """
     + ARTIFACT_CALENDAR
-    + "\n\n"
-    + ARTIFACT_DRAFT_SCHEDULED_TASK
-    + "\n\n"
-    + ARTIFACT_DRAFT_TASK
     + "\n\n"
     + ARTIFACT_PASSTHROUGH
     + "\n\n"
@@ -273,9 +168,7 @@ Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
 - For deep analysis beyond what the summary provides: call \
-`get_cached_result`
-  with either the `cache_id` from the tool result or the `artifact_id` \
-from the summary.
+`get_cached_result` with the `artifact_id` from the summary.
 - Do not emit `<system_context>`, `<artifact_summary>`, or \
 `<artifact_action>` tags.
   These are runtime-provided only.

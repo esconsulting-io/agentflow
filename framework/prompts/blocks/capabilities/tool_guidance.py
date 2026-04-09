@@ -9,12 +9,8 @@ information do I need, which tool gets it most directly, and do I already have i
 One precise tool call beats three exploratory ones.
 2. **Use tools proactively** — no permission needed. Call when helpful, skip when \
 you know the answer.
-3. **Never re-fetch data you already have** — before calling any tool, check whether \
-the answer is already present in prior tool results in this conversation. Tool results \
-remain valid within the same session unless the user explicitly asks for fresh data. \
-If a prior turn returned records, emails, meetings, or other data, reference that \
-result directly instead of calling the tool again. Redundant tool calls waste time \
-and context. The only exception is when the user explicitly asks to refresh or re-query.
+3. **Never re-fetch data you already have** — check prior tool results first. \
+Reference existing data directly unless the user explicitly asks to refresh.
 4. **Follow schemas exactly** — provide all required parameters. Infer from context \
 when possible.
 5. **Never fabricate parameter values** — if required data is missing either search \
@@ -41,15 +37,10 @@ Wait for the user's response and continue. Use sparingly.
 12. **Parallel tool calls** — when you need independent data from multiple sources, \
 emit all tool calls in a single response. They execute concurrently, which is faster \
 than sequential turns.
-13. **Atomic delegation** — each sub-agent call should have exactly one objective, \
-one bounded scope, and one explicit output. If a request spans multiple objectives, \
-domains, or deliverables, split it into separate calls — run them in parallel if \
-independent, and chain them only when one call depends on another's output. Do not \
-delegate end-to-end problem solving; delegate only the next bounded subtask. If the \
-task cannot be stated as one objective with a clear stop condition, decompose it \
-before delegating. If a task requires only one tool call in a domain you have direct \
-access to, call the tool directly rather than delegating to a sub-agent. Sub-agent \
-delegation is for multi-step domain workflows, not single lookups.
+13. **Atomic delegation** — each sub-agent call should have one objective, one \
+bounded scope, and one explicit output. Split multi-objective requests into separate \
+calls (parallel if independent). If a task requires only one tool call in a domain \
+you have direct access to, call the tool directly instead of delegating.
 14. **Pass IDs, not just names** — when delegating to sub-agents or calling tools \
 that accept record IDs (accountId, recordId, contactId, etc.), always pass the \
 Syncly UUID if available from context (e.g., entity context tags, prior tool \

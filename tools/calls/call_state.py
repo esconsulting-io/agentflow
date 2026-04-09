@@ -85,6 +85,49 @@ async def update_status(vapi_call_id: str, status: str) -> None:
     state.updated_at = time.monotonic()
 
 
+async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) -> None:
+    """Update call state from a Vapi REST API poll response.
+
+    The polling loop fetches the full call object every cycle. This pushes
+    status and transcript into the in-memory state so the frontend sees
+    live progress regardless of whether webhooks are reachable.
+    """
+    state = _store.get(vapi_call_id)
+    if not state:
+        return
+
+    status = vapi_data.get("status")
+    if status:
+        state.status = status
+
+    if not state.transcript_messages:
+        messages = vapi_data.get("messages")
+        if messages and isinstance(messages, list):
+            state.transcript_messages = [
+                {"role": m.get("role", "unknown"), "content": m.get("content") or m.get("message", "")}
+                for m in messages
+                if m.get("role") in ("assistant", "user")
+            ]
+        else:
+            transcript = vapi_data.get("transcript")
+            if transcript and isinstance(transcript, str) and transcript.strip():
+                parsed = []
+                for line in transcript.split("\n"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if line.startswith("AI: "):
+                        parsed.append({"role": "assistant", "content": line[4:]})
+                    elif line.startswith("User: "):
+                        parsed.append({"role": "user", "content": line[6:]})
+                    else:
+                        parsed.append({"role": "user", "content": line})
+                if parsed:
+                    state.transcript_messages = parsed
+
+    state.updated_at = time.monotonic()
+
+
 async def append_transcript(vapi_call_id: str, *, role: str, text: str, is_final: bool) -> None:
     state = _store.get(vapi_call_id)
     if not state:

@@ -685,6 +685,12 @@ class ToolExecutor:
                     except (ValueError, TypeError, RuntimeError) as e:
                         _record_context_error(context, "sub-agent DB setup gather", e)
 
+                sa_model_override = (
+                    tool_args.get("model")
+                    or (self._request_context or {}).get("sub_agent_model")
+                    or self._model_override
+                )
+
                 if not tool_blocking:
                     logger.info(
                         "Dispatching non-blocking sub-agent '%s' (call_id=%s, depth=%d)",
@@ -705,12 +711,11 @@ class ToolExecutor:
                         extra_config={
                             "scoped_history": scoped_history,
                             "initial_seq": context.seq_counter,
+                            "model_override": sa_model_override,
                         },
                     )
                     return
                 else:
-                    # Prefer sub-agent-specific overrides from tool_args if the LLM specified them
-                    sa_model_override = tool_args.get("model") or self._model_override
                     sa_temperature = tool_args.get("temperature")
                     sa_temperature_override = (
                         sa_temperature if sa_temperature is not None else self._temperature_override

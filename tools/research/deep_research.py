@@ -586,7 +586,7 @@ async def deep_research(
 
 
 # Set custom timeout for deep research (30 minutes)
-deep_research.timeout = 1800.0
+deep_research.get().timeout = 1800.0
 
 
 # HELPER FUNCTIONS

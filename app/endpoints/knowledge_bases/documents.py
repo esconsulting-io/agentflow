@@ -1,6 +1,8 @@
 """Knowledge Base Document Management Endpoints"""
 
-from fastapi import Depends, HTTPException, Path
+import uuid as _uuid
+
+from fastapi import Depends, File, HTTPException, Path, UploadFile
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
@@ -93,4 +95,58 @@ async def delete_kb_document(
         "chunks_deleted": deleted_count,
         "s3_deleted": s3_deleted,
         "s3_key": s3_key,
+    }
+
+
+@router.post("/{id}/documents", status_code=202)
+async def upload_kb_documents(
+    id: str = Path(..., description="Knowledge base ID"),
+    files: list[UploadFile] = File(...),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Upload documents to an existing knowledge base.
+
+    Files are saved to S3 and a background ingestion job is created.
+    Poll GET /api/batches/{job_id} for progress.
+    """
+    kb = await get_kb_from_database(id)
+
+    from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
+
+    await validate_uploaded_files(files)
+    saved_files = await save_uploaded_files(files, kb.name)
+
+    s3_service = get_s3_service(current_user.tenant_name)
+    s3_keys: list[str] = []
+    for file_path in saved_files:
+        from pathlib import Path as PathLib
+
+        s3_key, _etag = await s3_service.upload_kb_file(
+            kb_id=kb.id, local_file_path=file_path, original_filename=PathLib(file_path).name
+        )
+        s3_keys.append(s3_key)
+
+    job_id = f"kb_ingest_{_uuid.uuid4().hex[:12]}"
+
+    from framework.batch.job_store import JobMetadata, create_job
+    from framework.database.connection import get_current_tenant
+
+    await create_job(
+        job_id=job_id,
+        user_id=current_user.auth0_user_id,
+        items=[{"s3_key": key} for key in s3_keys],
+        metadata=JobMetadata(
+            operation="kb_ingest",
+            config={"kb_id": kb.id, "s3_keys": s3_keys},
+            tenant_id=get_current_tenant(),
+        ),
+    )
+
+    logger.info(f"Created KB ingest job {job_id} for KB '{kb.name}' with {len(s3_keys)} files")
+
+    return {
+        "kb_id": kb.id,
+        "job_id": job_id,
+        "files_queued": len(s3_keys),
+        "status": "processing",
     }

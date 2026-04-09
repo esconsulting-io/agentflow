@@ -173,6 +173,7 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 @context_block(
     agent=[MAIN_AGENT_NAME, "RecordsAgent"],
     name="crm_context",
+    ttl=1800,
 )
 async def build_crm_context_block() -> str:
     """User's CRM profile, owned account count, rep hierarchy, fiscal quarters."""
@@ -194,6 +195,7 @@ async def build_crm_context_block() -> str:
 @context_block(
     agent="RecordsAgent",
     name="crm_field_mappings",
+    ttl=3600,
 )
 async def build_crm_field_mappings_block() -> str:
     """CRM field schema and object-to-field mappings."""

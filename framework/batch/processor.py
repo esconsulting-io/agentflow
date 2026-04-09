@@ -833,6 +833,10 @@ async def _finalize_background_job(
     if conversation_id and not is_cancelled:
         try:
             normalized_role = role.replace("-", "_")
+            db = await get_database()
+            parts = await db.get_parts_by_call_id(tool_call_id)
+            request_part = next((p for p in parts if p.part_id == tool_call_id), None)
+            display_label = (request_part.display_metadata or {}).get("label") if request_part else None
             await _trigger_agent_background_followup(
                 job_id=job_id,
                 conversation_id=conversation_id,
@@ -842,7 +846,7 @@ async def _finalize_background_job(
                 success=success,
                 result=background_result,
                 trigger_type=f"background_{normalized_role}",
-                trigger_display=f"Background {role} completed",
+                trigger_display=f"{display_label} completed" if display_label else f"Background {role} completed",
             )
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
@@ -1102,10 +1106,62 @@ async def process_tool_job(
     )
 
 
+async def process_kb_ingest_job(
+    job_id: str,
+    request_payload: dict[str, Any],
+    tenant_id: str,
+) -> None:
+    """Process a KB document ingestion batch job.
+
+    Each batch_job_item contains an s3_key to ingest into a KB.
+    Downloads from S3, chunks, embeds, and stores in pgvector.
+    """
+    from framework.database.connection import set_current_tenant
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    set_current_tenant(tenant_id)
+    await mark_processing(job_id)
+
+    kb_id = request_payload.get("kb_id")
+    if not kb_id:
+        await mark_failed(job_id, "Missing kb_id in job payload")
+        return
+
+    kb = await KnowledgeBase.load_from_database(kb_id)
+    if not kb:
+        await mark_failed(job_id, f"Knowledge base '{kb_id}' not found")
+        return
+
+    if not kb._initialized:
+        await kb.initialize()
+
+    s3_keys = request_payload.get("s3_keys", [])
+    results: list[dict[str, Any]] = []
+
+    for s3_key in s3_keys:
+        try:
+            result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
+            results.append(result)
+        except Exception as e:
+            logger.error(f"KB ingest failed for {s3_key}: {e}", exc_info=True)
+            results.append({"status": "error", "message": str(e), "s3_key": s3_key})
+
+    await save_results(job_id, results)
+
+    errors = sum(1 for r in results if r.get("status") == "error")
+    if errors and errors == len(results):
+        await mark_failed(job_id, f"All {errors} items failed")
+    else:
+        await mark_completed(job_id)
+
+    logger.info(f"KB ingest job {job_id}: {len(results) - errors} ingested, {errors} errors")
+
+
 __all__ = [
     "process_batch_job",
     "process_async_job",
     "process_sub_agent_job",
     "process_tool_job",
+    "process_kb_ingest_job",
     "_trigger_scheduled_sleep_followup",
 ]

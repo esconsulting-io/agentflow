@@ -400,6 +400,8 @@ class TimelineBuilder:
         for p in turn_parts:
             if p.part_type == "system_context":
                 sc_extra = getattr(p, "extra_metadata", None) or {}
+                if sc_extra.get("show_in_timeline") is False:
+                    continue
                 sc_events.append(
                     {
                         "type": "event",

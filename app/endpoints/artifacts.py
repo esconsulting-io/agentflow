@@ -432,7 +432,7 @@ async def list_artifact_types() -> list[dict]:
         {
             "type": spec.type_name,
             "label": spec.label,
-            "inlineTitle": spec.inline_title,
+            "inlineTitle": spec.inline_title,  # derived property
             "icon": spec.icon,
             "streamingStatus": spec.streaming_status,
             "defaultStatus": spec.default_status,

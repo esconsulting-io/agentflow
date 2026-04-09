@@ -57,7 +57,7 @@ RECORDS_ROLE = (
     "You can use them directly in filters, sorts, and writes "
     "without calling `get_record_fields` first.\n"
     "- accounts: accountName, website, revenue, healthFlag, "
-    "customerStartDate, renewalDate, ownerUserId\n"
+    "customerStartDate, renewalDate, ownerUserIds\n"
     "- contacts: firstName, lastName, email, title, phone, "
     "accountId\n"
     "- opportunities: name, stageName, amount, closeDate, isClosed, "

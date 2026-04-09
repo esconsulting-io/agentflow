@@ -22,16 +22,16 @@ logger = get_logger()
 
 def _format_account_context(data: dict[str, Any]) -> str:
     """Format account data into a prompt-friendly string."""
-    name = data.get("name", "Unknown")
-    record_id = data.get("id") or data.get("uuid", "")
+    name = data.get("accountName", "Unknown")
+    record_id = data.get("accountId", "")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<account_context id="{record_id}" name="{name}">']
 
     if source.get("Industry"):
         lines.append(f"- Industry: {source['Industry']}")
-    if source.get("Website") or data.get("domain"):
-        lines.append(f"- Website: {source.get('Website') or data.get('domain')}")
+    if source.get("Website") or data.get("website"):
+        lines.append(f"- Website: {source.get('Website') or data.get('website')}")
     if source.get("Type"):
         lines.append(f"- Type: {source['Type']}")
     if source.get("AnnualRevenue"):
@@ -67,8 +67,8 @@ def _format_account_context(data: dict[str, Any]) -> str:
 
 
 def _format_contact_context(data: dict[str, Any]) -> str:
-    name = data.get("name", "Unknown")
-    record_id = data.get("id") or data.get("uuid", "")
+    name = f"{data.get('firstName', '')} {data.get('lastName', '')}".strip() or "Unknown"
+    record_id = data.get("id", "")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<contact_context id="{record_id}" name="{name}">']
@@ -97,7 +97,7 @@ def _format_contact_context(data: dict[str, Any]) -> str:
 
 def _format_opportunity_context(data: dict[str, Any]) -> str:
     name = data.get("name", "Unknown")
-    record_id = data.get("id") or data.get("uuid", "")
+    record_id = data.get("id", "")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<opportunity_context id="{record_id}" name="{name}">']
@@ -162,11 +162,19 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             return None
 
         content = formatter(record)
+        record_name = ref.get("name", "")
+        if not record_name:
+            if record_type == "account":
+                record_name = record.get("accountName", "")
+            elif record_type == "contact":
+                record_name = f"{record.get('firstName', '')} {record.get('lastName', '')}".strip()
+            else:
+                record_name = record.get("name", "")
         return {
             "system": "crm",
             "type": record_type,
             "id": record_id,
-            "name": ref.get("name", "") or record.get("name", ""),
+            "name": record_name,
             "content": content,
         }
     except (ValueError, TypeError, RuntimeError) as e:

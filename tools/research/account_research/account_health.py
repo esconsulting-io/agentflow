@@ -53,7 +53,7 @@ def _summarize_account_health(result: dict, _tool_name: str) -> dict:
     label="Get Account Health",
     tags=["account", "health", "intelligence", "artifact"],
     group="Account Intelligence",
-    icon="trending_up",
+    icon="presentation_chart_bar",
     cache_ref=True,
     summarizer=_summarize_account_health,
 )

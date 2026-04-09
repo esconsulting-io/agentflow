@@ -443,6 +443,29 @@ async def generate_kb_description_if_missing(
     return description or ""
 
 
+async def assign_kb_to_main_agent(kb_id: str) -> None:
+    """Assign a newly created KB to the MainAgent via agent_kbs junction table."""
+    from sqlalchemy import text
+
+    from framework.database.connection import get_database
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        main_agent_id = await session.scalar(
+            text(
+                "SELECT agent_id FROM agents "
+                "WHERE name = 'MainAgent' AND implementation_type = 'system' AND is_active = true "
+                "LIMIT 1"
+            )
+        )
+        if not main_agent_id:
+            logger.warning("MainAgent not found in database, skipping KB assignment")
+            return
+
+    await db.assign_kb_to_agent(main_agent_id, kb_id)
+    logger.info(f"Assigned KB {kb_id} to MainAgent ({main_agent_id})")
+
+
 async def register_kb_in_registry(kb: KnowledgeBase) -> None:
     """
     Register KB in in-process registry for immediate availability.
@@ -466,5 +489,6 @@ __all__ = [
     "parse_multi_vector_fields",
     "parse_field_alphas",
     "generate_kb_description_if_missing",
+    "assign_kb_to_main_agent",
     "register_kb_in_registry",
 ]

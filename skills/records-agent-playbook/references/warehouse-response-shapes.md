@@ -160,7 +160,7 @@ Detail tools such as `get_record(object_type=..., record_id=...)` return:
     "id": "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5",
     "name": "Adams Group",
     "domain": "www.syncly.us",
-    "owner_user_id": "google-oauth2|105167488969946505758",
+    "owner_user_ids": ["google-oauth2|105167488969946505758"],
     "source_record": {
       "accountId": "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5",
       "accountName": "Adams Group",

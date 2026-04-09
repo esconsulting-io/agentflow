@@ -120,7 +120,22 @@ class BatchJobWorker(PollingWorker):
 
         try:
             request_payload = job.get("request_payload", {})
-            if operation in {"sub_agent_async", "tool_async"}:
+            if operation == "kb_ingest":
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                from framework.batch.processor import process_kb_ingest_job
+
+                task = asyncio.create_task(
+                    process_kb_ingest_job(
+                        job_id=job_id,
+                        request_payload=request_payload if isinstance(request_payload, dict) else {},
+                        tenant_id=self.tenant,
+                    ),
+                    name=f"kb_ingest_{job_id}",
+                )
+                self._async_job_tasks[job_id] = task
+                logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation in {"sub_agent_async", "tool_async"}:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
                 async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}

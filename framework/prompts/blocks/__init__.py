@@ -23,13 +23,6 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
-    ARTIFACT_DRAFT_EMAIL,
-    ARTIFACT_DRAFT_MEETING_INVITE,
-    ARTIFACT_DRAFT_SCHEDULED_TASK,
-    ARTIFACT_DRAFT_SLACK_MESSAGE,
-    ARTIFACT_DRAFT_TASK,
-    ARTIFACT_SLACK_CHANNEL_HISTORY,
-    ARTIFACT_SLACK_THREAD_HISTORY,
     UI,
     UI_CORE,
 )
@@ -62,32 +55,51 @@ async def get_knowledge_bases_context(
     max_desc_chars: int = 180,
 ) -> str:
     """
-    Render a compact catalog of available knowledge bases from the database.
+    Render a compact catalog of knowledge bases the current agent can search.
 
-    Always reads from PostgreSQL — the database is the single source of truth.
+    Scoped by agent_kbs when an agent_id is set in context, so the prompt
+    only advertises KBs the retrieval tool can actually access.
     """
+    from sqlalchemy import text as sa_text
+
+    from framework.context.tool_context import get_agent_id
     from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
 
     try:
         db = await get_database()
+        agent_id = get_agent_id()
+
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(
-                    KnowledgeBaseModel.id,
-                    KnowledgeBaseModel.name,
-                    KnowledgeBaseModel.description,
+            if agent_id:
+                result = await session.execute(
+                    sa_text(
+                        "SELECT kb.id::text, kb.name, kb.description "
+                        "FROM knowledge_bases kb "
+                        "JOIN agent_kbs ak ON kb.id = ak.kb_id "
+                        "WHERE ak.agent_id = :agent_id AND ak.is_active = true AND kb.is_active = true "
+                        "ORDER BY kb.name LIMIT :lim"
+                    ),
+                    {"agent_id": agent_id, "lim": max_kbs + 1},
                 )
-                .where(KnowledgeBaseModel.is_active)
-                .order_by(KnowledgeBaseModel.name)
-                .limit(max_kbs + 1)
-            )
+            else:
+                from framework.database.migration_models import KnowledgeBaseModel
+
+                result = await session.execute(
+                    sa.select(
+                        KnowledgeBaseModel.id,
+                        KnowledgeBaseModel.name,
+                        KnowledgeBaseModel.description,
+                    )
+                    .where(KnowledgeBaseModel.is_active)
+                    .order_by(KnowledgeBaseModel.name)
+                    .limit(max_kbs + 1)
+                )
             rows = result.all()
     except (ValueError, TypeError, RuntimeError):
         return ""
 
     if not rows:
-        return "No knowledge bases are currently registered."
+        return "No knowledge bases are currently available."
 
     lines: list[str] = []
     for row in rows[:max_kbs]:
@@ -146,13 +158,6 @@ BLOCKS: dict[str, str] = {
     "ui_core": UI_CORE,
     "citations": CITATIONS,
     "mentions": MENTIONS,
-    "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
-    "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
-    "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
-    "artifact_draft_task": ARTIFACT_DRAFT_TASK,
-    "artifact_draft_slack_message": ARTIFACT_DRAFT_SLACK_MESSAGE,
-    "artifact_slack_channel_history": ARTIFACT_SLACK_CHANNEL_HISTORY,
-    "artifact_slack_thread_history": ARTIFACT_SLACK_THREAD_HISTORY,
     "crm_operations": CRM_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -209,13 +214,6 @@ __all__ = [
     "UI_CORE",
     "CITATIONS",
     "MENTIONS",
-    "ARTIFACT_DRAFT_EMAIL",
-    "ARTIFACT_DRAFT_MEETING_INVITE",
-    "ARTIFACT_DRAFT_SCHEDULED_TASK",
-    "ARTIFACT_DRAFT_SLACK_MESSAGE",
-    "ARTIFACT_DRAFT_TASK",
-    "ARTIFACT_SLACK_CHANNEL_HISTORY",
-    "ARTIFACT_SLACK_THREAD_HISTORY",
     "CRM_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",

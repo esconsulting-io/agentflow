@@ -270,6 +270,19 @@ class S3Service:
         """List all files for a knowledge base."""
         return await self.list_files(self._get_s3_key("knowledge_bases", kb_id, ""))
 
+    async def download_kb_file(self, s3_key: str, local_file_path: str | None = None) -> str:
+        """Download a KB file by its full S3 key. Returns local file path."""
+        return await self.download_file(s3_key, local_file_path=local_file_path)  # type: ignore[return-value]
+
+    async def delete_kb_files(self, kb_id: str) -> int:
+        """Delete all S3 files for a knowledge base. Returns count deleted."""
+        files = await self.list_kb_files(kb_id)
+        deleted = 0
+        for file_meta in files:
+            if await self.delete_file(file_meta["key"]):
+                deleted += 1
+        return deleted
+
 
 # Tenant-scoped service cache
 _tenant_s3_services: dict[str, S3Service] = {}

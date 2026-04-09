@@ -554,7 +554,7 @@ class LiteLLMService:
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: dict[str, Any] | None = None,
         max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
@@ -1354,7 +1354,7 @@ class LiteLLMService:
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,  # noqa: ARG002
+        response_format: dict[str, Any] | None = None,  # noqa: ARG002
         max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
@@ -1611,7 +1611,7 @@ class LiteLLMService:
         stream: bool = False,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: dict[str, Any] | None = None,
         max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,

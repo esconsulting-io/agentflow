@@ -75,6 +75,56 @@ async def clean_test_kbs():
     kb_registry.clear()
 
 
+@pytest.fixture(autouse=True)
+async def _cleanup_test_kbs_after_each():
+    """Auto-cleanup: delete any KBs created during this test.
+
+    Snapshots KB IDs before the test, then deletes any new ones after.
+    This catches test KBs that weren't explicitly cleaned up.
+    """
+    import os
+
+    if not os.environ.get("DATABASE_URL"):
+        yield
+        return
+
+    from framework.database.connection import get_database, set_current_tenant
+
+    set_current_tenant("syncly")
+
+    try:
+        db = await get_database()
+    except (RuntimeError, OSError):
+        yield
+        return
+
+    import sqlalchemy as sa
+
+    from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
+
+    async with db.async_session_factory() as session:
+        result = await session.execute(sa.select(KnowledgeBaseModel.id))
+        ids_before = {row[0] for row in result.all()}
+
+    yield
+
+    try:
+        set_current_tenant("syncly")
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(sa.select(KnowledgeBaseModel.id))
+            ids_after = {row[0] for row in result.all()}
+
+            new_ids = ids_after - ids_before
+            if new_ids:
+                for kb_id in new_ids:
+                    await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == kb_id))
+                    await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+                await session.commit()
+    except (RuntimeError, OSError, ConnectionError):
+        pass
+
+
 @pytest.fixture(scope="session")
 def component_test_config():
     """Configuration for component tests."""

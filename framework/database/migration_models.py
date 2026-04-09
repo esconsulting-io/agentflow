@@ -353,6 +353,7 @@ class KBDocumentModel(Base):
     file_hash = Column(String(64))
     file_modified_at = Column(DateTime(timezone=True))
     s3_etag = Column(String(255))
+    uploaded_by_user_id = Column(String(255), nullable=True)
 
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)

@@ -24,7 +24,6 @@ import os
 import pkgutil
 from typing import Any
 
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -63,69 +62,6 @@ DEFAULT_ICONS = {
     "SubAgent": "cpu-chip",
 }
 
-# System knowledge bases with stable UUIDs.
-# These are seeded into the knowledge_bases table and assigned to MainAgent via agent_kbs.
-_DEFAULT_KB_CONFIG = {
-    "source_type": "file",
-    "chunk_size": DEFAULT_CHUNK_SIZE,
-    "overlap_percentage": 0.15,
-    "chunking_strategy": None,
-    "vector_db_type": "pgvector",
-    "group": "Knowledge Bases",
-    "icon_variant": "outline",
-    "animation_type": "none",
-    # Contextual retrieval defaults
-    "contextual_model": None,
-    "contextual_mode": "field",
-    "contextual_batch_size": 10,
-    "context_max_chars": 320,
-    # Multi-vector / reranking
-    "enrichment_schema": None,
-    "reranker_model": None,
-    "reranker_top_n": 10,
-    "multi_vector_fields": None,
-    "default_title_alpha": None,
-    "default_field_alphas": None,
-    # Query processing
-    "query_processor_config": None,
-    # Website crawling
-    "max_crawl_depth": 3,
-    "max_crawl_pages": 20,
-    "crawl_delay": 1.0,
-    "exclude_patterns": None,
-    "include_patterns": None,
-}
-
-SYSTEM_KBS = {
-    "Customer Success Playbook": {
-        "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-        "description": "Internal playbook for customer success best practices and workflows",
-        "is_public": True,
-        "config": {
-            **_DEFAULT_KB_CONFIG,
-            "tags": ["customer-success", "playbook"],
-            "icon": "book-open",
-            "icon_color": "green",
-        },
-    },
-    "Mariana Tek Product Guide": {
-        "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-        "description": "Complete guide to Mariana Tek fitness studio management software",
-        "is_public": True,
-        "config": {
-            **_DEFAULT_KB_CONFIG,
-            "tags": ["mariana-tek", "product-guide"],
-            "icon": "document-text",
-            "icon_color": "blue",
-        },
-    },
-}
-
-# Which agents get system KBs assigned via agent_kbs
-SYSTEM_KB_AGENT_ASSIGNMENTS = {
-    "MainAgent": list(SYSTEM_KBS.keys()),
-}
-
 
 def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
     """
@@ -158,10 +94,10 @@ def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
                     continue
                 if hasattr(config, "model_dump"):
                     discovered.append((module_name, obj, config.model_dump()))
-                    logger.info(f"Discovered agent: {name} from {module_name}")
+                    logger.debug(f"Discovered agent: {name} from {module_name}")
                 elif isinstance(config, dict):
                     discovered.append((module_name, obj, config))
-                    logger.info(f"Discovered agent: {name} from {module_name}")
+                    logger.debug(f"Discovered agent: {name} from {module_name}")
 
         except (ImportError, AttributeError, TypeError) as e:
             logger.warning(f"Failed to import agents.{module_name}: {e}")
@@ -393,136 +329,9 @@ async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
 
         if not dry_run:
             await session.commit()
-            logger.info(f"✓ Updated counts for {updated} agents")
+            logger.debug(f"Updated counts for {updated} agents")
 
     return {"counts_updated": updated}
-
-
-async def _seed_system_knowledge_bases(
-    *,
-    db: Any,
-    dry_run: bool,
-) -> dict[str, int]:
-    """
-    Ensure system knowledge bases exist in the knowledge_bases table
-    and are assigned to the correct agents via agent_kbs.
-    """
-    if not hasattr(db, "async_session_factory"):
-        raise RuntimeError("Database does not support async_session_factory")
-
-    from sqlalchemy import text
-
-    kbs_created = 0
-    kbs_updated = 0
-    assignments_created = 0
-
-    async with db.async_session_factory() as session:
-        # Upsert each system KB
-        for kb_name, kb_def in SYSTEM_KBS.items():
-            kb_id = kb_def["id"]
-
-            if dry_run:
-                logger.info(f"[dry-run] Would upsert KB: {kb_name} ({kb_id})")
-                continue
-
-            # Check if it exists
-            existing = await session.scalar(
-                text("SELECT id FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
-                {"id": kb_id},
-            )
-
-            if existing:
-                # Update mutable fields
-                await session.execute(
-                    text("""
-                        UPDATE knowledge_bases
-                        SET name = :name,
-                            description = :description,
-                            is_public = :is_public,
-                            config = CAST(:config AS jsonb),
-                            is_active = true,
-                            updated_at = NOW()
-                        WHERE id = CAST(:id AS uuid)
-                    """),
-                    {
-                        "id": kb_id,
-                        "name": kb_name,
-                        "description": kb_def["description"],
-                        "is_public": kb_def["is_public"],
-                        "config": __import__("json").dumps(kb_def["config"]),
-                    },
-                )
-                kbs_updated += 1
-                logger.info(f"✓ Updated KB: {kb_name}")
-            else:
-                await session.execute(
-                    text("""
-                        INSERT INTO knowledge_bases
-                            (id, name, description, is_public,
-                             config, is_active, created_at, updated_at)
-                        VALUES
-                            (CAST(:id AS uuid), :name, :description,
-                             :is_public, CAST(:config AS jsonb),
-                             true, NOW(), NOW())
-                    """),
-                    {
-                        "id": kb_id,
-                        "name": kb_name,
-                        "description": kb_def["description"],
-                        "is_public": kb_def["is_public"],
-                        "config": __import__("json").dumps(kb_def["config"]),
-                    },
-                )
-                kbs_created += 1
-                logger.info(f"✓ Created KB: {kb_name}")
-
-        # Assign KBs to agents via agent_kbs
-        for agent_name, kb_names in SYSTEM_KB_AGENT_ASSIGNMENTS.items():
-            agent_id = await session.scalar(
-                text("""
-                    SELECT agent_id FROM agents
-                    WHERE name = :name AND implementation_type = 'system' AND is_active = true
-                    LIMIT 1
-                """),
-                {"name": agent_name},
-            )
-            if not agent_id:
-                logger.warning(f"Agent '{agent_name}' not found, skipping KB assignments")
-                continue
-
-            for kb_name in kb_names:
-                kb_def = SYSTEM_KBS.get(kb_name)
-                if not kb_def:
-                    continue
-
-                if dry_run:
-                    logger.info(f"[dry-run] Would assign KB '{kb_name}' to {agent_name}")
-                    continue
-
-                result = await session.execute(
-                    text("""
-                        INSERT INTO agent_kbs (agent_id, kb_id, is_active, created_at, updated_at)
-                        VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
-                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET is_active = true, updated_at = NOW()
-                    """),
-                    {"agent_id": str(agent_id), "kb_id": kb_def["id"]},
-                )
-                assignments_created += result.rowcount or 0
-
-        if not dry_run:
-            await session.commit()
-
-    total = kbs_created + kbs_updated
-    if total:
-        logger.info(
-            f"✓ KBs seeded: {kbs_created} created, {kbs_updated} updated, {assignments_created} agent_kbs assignments"
-        )
-
-    return {
-        "kbs_created": kbs_created,
-        "kbs_updated": kbs_updated,
-        "kb_assignments_created": assignments_created,
-    }
 
 
 async def seed_agents(
@@ -588,10 +397,10 @@ async def seed_agents(
 
             if existing:
                 results["updated"] += 1
-                logger.info(f"✓ Updated agent: {agent_name}")
+                logger.debug(f"Updated agent: {agent_name}")
             else:
                 results["seeded"] += 1
-                logger.info(f"✓ Created agent: {agent_name}")
+                logger.debug(f"Created agent: {agent_name}")
 
         except (RuntimeError, ValueError, OSError) as e:
             error_msg = f"Failed to seed {cls.__name__}: {e}"
@@ -631,13 +440,14 @@ async def seed_agents(
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
 
-    # Seed system knowledge bases and agent_kbs assignments
     if sync_relationships:
         try:
-            kb_stats = await _seed_system_knowledge_bases(db=db, dry_run=dry_run)
+            from framework.knowledge.system_kbs import sync_system_kbs
+
+            kb_stats = await sync_system_kbs(db, overwrite=True, dry_run=dry_run)
             results.update(kb_stats)
         except (RuntimeError, ValueError, OSError) as e:
-            error_msg = f"Failed to seed knowledge bases: {e}"
+            error_msg = f"Failed to sync system knowledge bases: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
 

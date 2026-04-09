@@ -94,14 +94,14 @@ async def _initiate_call(
 
 
 async def _poll_call_status(call_id: str) -> dict[str, Any]:
-    """Poll Vapi until the call reaches a terminal state.
+    """Poll Vapi REST API until the call reaches a terminal state.
 
-    Uses the in-memory call state (populated by webhooks) as primary source when
-    available, falling back to the Vapi REST API. The webhook path receives
-    end-of-call-report with full transcript/summary, so it produces richer data
-    than the REST endpoint alone.
+    Each poll cycle updates the in-memory call state (status + transcript)
+    so the frontend sees live progress via GET /api/calls/{id}. Webhooks
+    enrich the same state when reachable; this loop ensures it stays current
+    regardless.
     """
-    from tools.calls.call_state import get_call, update_status
+    from tools.calls.call_state import get_call, update_from_rest_poll
 
     elapsed = 0
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -109,12 +109,9 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
             elapsed += POLL_INTERVAL_SECONDS
 
-            # Check in-memory state first — webhook finalizes with full
-            # transcript/summary data which the REST endpoint may lack.
             local_state = await get_call(call_id)
             if local_state and local_state.status == "ended":
                 logger.info("Call %s ended (detected via webhook state)", call_id)
-                # Fetch final REST data to merge any fields webhooks didn't cover
                 try:
                     response = await client.get(
                         f"{VAPI_BASE_URL}/call/{call_id}",
@@ -124,7 +121,6 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                         return response.json()
                 except httpx.HTTPError:
                     pass
-                # Webhook data is authoritative — build result from it
                 return _call_state_to_vapi_data(local_state)
 
             try:
@@ -145,10 +141,8 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                 logger.warning("Vapi poll JSON decode failed for call %s: %s", call_id, exc)
                 continue
 
-            status = data.get("status")
-            if status:
-                await update_status(call_id, status)
-            if status == "ended":
+            await update_from_rest_poll(call_id, data)
+            if data.get("status") == "ended":
                 return data
 
     raise TimeoutError(f"Call {call_id} did not complete within {POLL_TIMEOUT_SECONDS}s")

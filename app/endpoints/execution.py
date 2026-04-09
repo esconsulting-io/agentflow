@@ -249,23 +249,6 @@ def _render_page_context(data: dict[str, Any]) -> str | None:
     return "\n".join(lines)
 
 
-_SESSION_CONTEXT_RENDERERS: dict[str, Any] = {
-    "page": _render_page_context,
-}
-
-
-def _render_session_context_blocks(session_context: dict[str, Any]) -> dict[str, str]:
-    """Render known session_context keys into runtime_prompt_blocks entries."""
-    blocks: dict[str, str] = {}
-    for key, renderer in _SESSION_CONTEXT_RENDERERS.items():
-        data = session_context.get(key)
-        if isinstance(data, dict):
-            rendered = renderer(data)
-            if isinstance(rendered, str) and rendered.strip():
-                blocks[key] = rendered.strip()
-    return blocks
-
-
 def _build_request_context(
     *,
     current_user: Auth0User,
@@ -298,14 +281,20 @@ def _build_request_context(
     if personalization_data is not None:
         request_context["personalization"] = personalization_data
 
+    sub_agent_model = user_settings.get("model", {}).get("subAgentModel")
+    if sub_agent_model:
+        request_context["sub_agent_model"] = sub_agent_model
+
     prompt_configurations = user_settings.get("prompt_configurations")
     if isinstance(prompt_configurations, dict):
         request_context["prompt_configurations"] = prompt_configurations
 
     if isinstance(session_context, dict) and session_context:
-        blocks = _render_session_context_blocks(session_context)
-        if blocks:
-            request_context.setdefault("runtime_prompt_blocks", {}).update(blocks)
+        page_data = session_context.get("page")
+        if isinstance(page_data, dict):
+            rendered = _render_page_context(page_data)
+            if rendered:
+                request_context.setdefault("runtime_prompt_blocks", {})["page"] = rendered
 
     return request_context
 

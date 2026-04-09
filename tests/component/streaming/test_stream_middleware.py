@@ -53,7 +53,6 @@ def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) 
         ARTIFACTS[type_name] = Artifact(
             type_name=type_name,
             label=type_name,
-            inline_title=type_name,
             icon="article",
             summarizer=_noop_summarizer,
             default_status="Done",

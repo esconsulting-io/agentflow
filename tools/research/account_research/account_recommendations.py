@@ -56,7 +56,7 @@ def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
     label="Get Account Recommendations",
     tags=["account", "recommendations", "intelligence", "artifact"],
     group="Account Intelligence",
-    icon="lightbulb",
+    icon="sparkles",
     cache_ref=True,
     summarizer=_summarize_account_recommendations,
 )

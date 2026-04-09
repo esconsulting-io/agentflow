@@ -81,68 +81,168 @@ def _summarize_draft_plan(content: dict[str, Any], _type: str) -> dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
+# Prompt blocks — LLM instructions for emitting artifact XML tags.
+# Stored alongside the artifact registration so everything is in one place.
+# ---------------------------------------------------------------------------
+
+DRAFT_EMAIL_PROMPT = """\
+**Email Draft:**
+`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
+Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, \
+in_reply_to, references.
+For replies in an existing thread, include threading fields so the draft \
+lands in the correct thread:
+- `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from \
+email_threads or get_email)
+- `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` \
+(messageId from get_email)
+- `<references>space-separated Message-IDs</references>` (from email headers)
+When attachments are relevant, include attachment filenames from user-uploaded \
+conversation files.
+Preferred attachments format: \
+`<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: \
+comma-separated names.
+To revise: add `id="art_xxx"` attribute."""
+
+DRAFT_MEETING_INVITE_PROMPT = """\
+**Meeting Scheduler:**
+`<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime>\
+<endDateTime>ISO</endDateTime><attendees>email1,email2</attendees>\
+<description>...</description></draft_meeting_invite>`
+Required: name, startDateTime, endDateTime. Optional: attendees, description.
+To revise: add `id="art_xxx"` attribute.
+Use this when proposing a *new* meeting the user can edit + save + schedule. \
+Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the \
+live sidebar for latest details)."""
+
+DRAFT_SLACK_MESSAGE_PROMPT = """\
+**Slack Draft:**
+`<draft_slack_message><channel>...</channel><text>...</text>\
+<thread_ts>...</thread_ts>\
+<scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at>\
+</draft_slack_message>`
+Required: channel, text. Optional: thread_ts, scheduled_at.
+Use `scheduled_at` only for scheduled Slack delivery and provide it as an \
+absolute ISO 8601 datetime with `Z` or an explicit timezone offset.
+Use this when drafting a Slack message for user review/edit before sending \
+or scheduling.
+To revise: add `id="art_xxx"` attribute."""
+
+DRAFT_TASK_PROMPT = """\
+**Task Draft:**
+`<draft_task>{"name":"...","description":"...","dueAt":"ISO",\
+"assignees":[{"userId":"...","email":"..."}],\
+"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
+Required: name. Optional: description, dueAt, assignees, record.
+If `record` is included, `record.id` is required.
+The user can review, edit, and save the task.
+Use this only for a normal task the user or team should track.
+Do not use `<draft_task>` when the request is for the agent to wake this \
+conversation later, follow up at a specific time, or run on a recurring \
+cadence; use `<draft_scheduled_task>` instead.
+To revise: add `id="art_xxx"` attribute."""
+
+DRAFT_SCHEDULED_TASK_PROMPT = """\
+**Scheduled Task Draft:**
+`<draft_scheduled_task>{"name":"...","instructions":"...",\
+"scheduleKind":"ONCE","runAt":"ISO",\
+"schedule":"0 9 * * 1-5","timezone":"America/New_York"}\
+</draft_scheduled_task>`
+Required: name, instructions, scheduleKind.
+If `scheduleKind` is `ONCE`, include `runAt`.
+If `scheduleKind` is `RECURRING`, include `schedule` and `timezone`.
+Use this when the user should review, edit, and save an agent scheduled \
+task that wakes this conversation later.
+Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request \
+is for a future conversation follow-up, a specific future run time, or a \
+recurring cadence.
+To revise: add `id="art_xxx"` attribute."""
+
+SLACK_CHANNEL_HISTORY_PROMPT = """\
+**Slack Channel History:**
+`<slack_channel_history ref="CACHE_ID" />` — use this after fetching channel \
+history. When the tool result includes a `cache_id`, emit the self-closing ref \
+tag. The system resolves the full payload automatically.
+For small uncached results, wrap the full JSON payload: \
+`<slack_channel_history>{...}</slack_channel_history>`
+To revise: add `id="art_xxx"` attribute."""
+
+SLACK_THREAD_HISTORY_PROMPT = """\
+**Slack Thread History:**
+`<slack_thread_history ref="CACHE_ID" />` — use this after fetching thread \
+replies. When the tool result includes a `cache_id`, emit the self-closing ref \
+tag. The system resolves the full payload automatically.
+For small uncached results, wrap the full JSON payload: \
+`<slack_thread_history>{...}</slack_thread_history>`
+To revise: add `id="art_xxx"` attribute."""
+
+# ---------------------------------------------------------------------------
 # Action artifacts (user-editable drafts with state transitions)
 # ---------------------------------------------------------------------------
 
 artifact(
     type="draft_email",
     label="Email",
-    inline_title="Email draft",
     icon="email",
     summarizer=_summarize_draft_email,
     default_status="Draft",
     streaming_status="Composing",
     actions={"sent": "sent_at"},
+    prompt=DRAFT_EMAIL_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="draft_meeting_invite",
     label="Meeting Invitation",
-    inline_title="Meeting draft",
     icon="calendar",
     summarizer=_summarize_draft_meeting_invite,
     default_status="Draft",
     streaming_status="Composing",
     actions={"scheduled": "scheduled_at"},
+    prompt=DRAFT_MEETING_INVITE_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="draft_slack_message",
     label="Slack Message",
-    inline_title="Slack draft",
     icon="chat",
     summarizer=_summarize_draft_slack_message,
     default_status="Draft",
     streaming_status="Composing",
     actions={"sent": "sent_at", "scheduled": "scheduled_at"},
+    prompt=DRAFT_SLACK_MESSAGE_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="draft_task",
     label="Task",
-    inline_title="Task draft",
     icon="checklist",
     summarizer=_summarize_draft_task,
     default_status="Draft",
     streaming_status="Composing",
     actions={"created": "created_at"},
+    prompt=DRAFT_TASK_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="draft_scheduled_task",
     label="Scheduled Task",
-    inline_title="Scheduled task draft",
     icon="schedule",
     summarizer=_summarize_draft_scheduled_task,
     default_status="Draft",
     streaming_status="Composing",
     actions={"scheduled": None, "deleted": None},
+    prompt=DRAFT_SCHEDULED_TASK_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="draft_plan",
     label="Plan",
-    inline_title="Plan",
     icon="checklist",
     summarizer=_summarize_draft_plan,
     default_status="Draft",
@@ -156,21 +256,23 @@ artifact(
 artifact(
     type="slack_channel_history",
     label="Slack Channel History",
-    inline_title="Slack channel history",
     icon="chat",
     summarizer=_summarize_slack_messages,
     default_status="Loaded",
     streaming_status="Loading",
+    prompt=SLACK_CHANNEL_HISTORY_PROMPT,
+    agent="MainAgent",
 )
 
 artifact(
     type="slack_thread_history",
     label="Slack Thread History",
-    inline_title="Slack thread history",
     icon="chat",
     summarizer=_summarize_slack_messages,
     default_status="Loaded",
     streaming_status="Loading",
+    prompt=SLACK_THREAD_HISTORY_PROMPT,
+    agent="MainAgent",
 )
 
 # ---------------------------------------------------------------------------
@@ -181,7 +283,6 @@ artifact(
 artifact(
     type="records_table",
     label="Records",
-    inline_title="Records table",
     icon="table",
     summarizer=_summarize_records,
     default_status="Loaded",
@@ -207,7 +308,6 @@ def _summarize_calendar(content: dict[str, Any], _type: str) -> dict[str, Any]:
 artifact(
     type="calendar",
     label="Calendar",
-    inline_title="Calendar",
     icon="calendar_month",
     summarizer=_summarize_calendar,
     display_mode="inline",

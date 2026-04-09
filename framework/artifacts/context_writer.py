@@ -75,6 +75,7 @@ async def write_artifact_summary_part(
         extra_metadata={
             "trigger_type": "artifact_summary",
             "trigger_display": f"{label} rendered",
+            "show_in_timeline": False,
         },
     )
 

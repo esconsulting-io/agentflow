@@ -277,7 +277,7 @@ class PromptMixin:
         if isinstance(runtime_prompt_blocks, dict):
             for block in runtime_prompt_blocks.values():
                 if isinstance(block, str) and block.strip():
-                    parts.append(block.strip())
+                    parts.append(block)
 
         if not parts:
             return None

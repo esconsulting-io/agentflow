@@ -25,11 +25,6 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "cached_results",
         "error_handling",
         "ui_core",
-        "artifact_draft_email",
-        "artifact_draft_meeting_invite",
-        "artifact_draft_slack_message",
-        "artifact_slack_channel_history",
-        "artifact_slack_thread_history",
     ],
     "MeetingsAgent": [
         "role",
@@ -37,9 +32,10 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "instructions",
         "answer_format",
         "tool_guidance",
-        "artifact_draft_meeting_invite",
         "available_skills",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
     ],
     "EmailsAgent": [
@@ -48,9 +44,10 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "instructions",
         "answer_format",
         "tool_guidance",
-        "artifact_draft_email",
         "available_skills",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
     ],
     "RecordsAgent": [
@@ -61,6 +58,8 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "available_skills",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
     ],
     "TasksAgent": [
@@ -70,9 +69,9 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "answer_format",
         "tool_guidance",
         "available_skills",
-        "artifact_draft_scheduled_task",
-        "artifact_draft_task",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
     ],
     "ResearchAgent": [
@@ -83,6 +82,8 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "available_skills",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
     ],
     "SubAgent": [
@@ -93,27 +94,40 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "available_skills",
         "cached_results",
+        "mentions",
+        "citations",
         "error_handling",
         "ui_core",
-        "artifact_draft_email",
-        "artifact_draft_meeting_invite",
-        "artifact_draft_slack_message",
-        "artifact_slack_channel_history",
-        "artifact_slack_thread_history",
     ],
 }
 
 
 def get_agent_blocks(agent_name: str) -> list[str]:
-    """Get default block list for an agent."""
+    """Get default block list for an agent.
+
+    Static blocks from AGENT_BLOCKS are returned first, then any artifact
+    types that declare this agent in their ``agent`` parameter are appended
+    automatically (see ``artifact(..., agent=[...])``).
+    """
     if agent_name in AGENT_BLOCKS:
-        return AGENT_BLOCKS[agent_name].copy()
+        blocks = AGENT_BLOCKS[agent_name].copy()
+    else:
+        matched = None
+        for key, static_blocks in AGENT_BLOCKS.items():
+            if key.lower() == agent_name.lower():
+                matched = static_blocks
+                break
+        blocks = (matched or AGENT_BLOCKS["default"]).copy()
 
-    for key, blocks in AGENT_BLOCKS.items():
-        if key.lower() == agent_name.lower():
-            return blocks.copy()
+    from framework.artifacts.artifact import ARTIFACTS
 
-    return AGENT_BLOCKS["default"].copy()
+    for type_name, spec in ARTIFACTS.items():
+        if spec.agents and agent_name in spec.agents:
+            block_id = f"artifact_{type_name}"
+            if block_id not in blocks:
+                blocks.append(block_id)
+
+    return blocks
 
 
 def list_agents() -> list[str]:

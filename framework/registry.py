@@ -177,12 +177,7 @@ class TenantToolState:
                         text("""
                             INSERT INTO tools (tool_id, name, description, configuration, is_system_tool, is_active)
                             VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
-                            ON CONFLICT (name) DO UPDATE SET
-                                description = EXCLUDED.description,
-                                configuration = EXCLUDED.configuration,
-                                is_active = true,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE tools.is_system_tool = true
+                            ON CONFLICT (name) DO NOTHING
                         """),
                         {
                             "name": tool_name,

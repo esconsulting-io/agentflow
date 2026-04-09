@@ -119,6 +119,8 @@ async def list_all_conversations(
     agent_id: str | None = Query(None, description="Filter by agent ID"),
     all_users: bool = Query(False, description="Include conversations from all users in the tenant"),
     source_ref_id: str | None = Query(None, description="Filter by source_ref.playbookUuid in metadata"),
+    source: str | None = Query(None, description="Filter by metadata.source (e.g. 'playground', 'sidebar')"),
+    exclude_source: str | None = Query(None, description="Exclude conversations with this metadata.source"),
 ):
     """
     List all conversations with pagination (tenant-scoped).
@@ -127,6 +129,8 @@ async def list_all_conversations(
     Pass ``all_users=true`` to list all tenant conversations (e.g. for playbook views where
     conversations are created under account-owner identity, not the browsing user).
     Pass ``source_ref_id`` to filter to conversations created by a specific playbook.
+    Pass ``source`` to include only conversations from a specific source.
+    Pass ``exclude_source`` to exclude conversations from a specific source.
 
     Requires authentication.
     """
@@ -138,7 +142,13 @@ async def list_all_conversations(
             )
         user_filter = None if all_users else current_user.auth0_user_id
         conversations = await ConversationService.list_conversations(
-            user_id=user_filter, limit=limit, offset=offset, agent_id=agent_id, source_ref_id=source_ref_id
+            user_id=user_filter,
+            limit=limit,
+            offset=offset,
+            agent_id=agent_id,
+            source_ref_id=source_ref_id,
+            source=source,
+            exclude_source=exclude_source,
         )
 
         return {

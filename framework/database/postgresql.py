@@ -278,6 +278,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         offset: int = 0,
         agent_id: str | None = None,
         source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
         try:
@@ -293,6 +295,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if source_ref_id:
                     stmt = stmt.where(
                         Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id
+                    )
+
+                if source:
+                    stmt = stmt.where(Conversation.extra_metadata["source"].as_string() == source)
+
+                if exclude_source:
+                    stmt = stmt.where(
+                        or_(
+                            Conversation.extra_metadata["source"].is_(None),
+                            Conversation.extra_metadata["source"].as_string() != exclude_source,
+                        )
                     )
 
                 stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
@@ -429,13 +442,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 If a string, return parts with that specific parent_call_id.
             limit: Max number of parts to return. `None` returns all parts.
             offset: Offset for pagination.
-            min_seq: If provided, only return parts with seq > min_seq.
+            min_seq: If provided, only return parts with seq >= min_seq.
         """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
                 if min_seq is not None:
-                    stmt = stmt.where(ConversationPart.seq > min_seq)
+                    stmt = stmt.where(ConversationPart.seq >= min_seq)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
@@ -1302,7 +1315,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         skip_none=True,
                     )
                     db_agent.updated_at = now
-                    logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                    logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
                 else:
                     # Create new agent
 
@@ -1338,7 +1351,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         is_active=agent_data.get("is_active", True),
                     )
                     session.add(db_agent)
-                    logger.info(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                    logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
 
                 await session.commit()
                 await session.refresh(db_agent)

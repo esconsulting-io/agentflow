@@ -45,7 +45,7 @@ query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
       healthFlag
       customerStartDate
       renewalDate
-      ownerUserId
+      ownerUserIds
       externalIds
       customFields
       metrics
@@ -174,7 +174,7 @@ query GetSynclyAccount($accountId: String!) {
     accountId
     accountName
     website
-    ownerUserId
+    ownerUserIds
     sourceRecord
     customFields
     metrics
@@ -189,8 +189,6 @@ GET_CONTACT_QUERY = """
 query GetSynclyContact($contactId: String!) {
   synclyContact(contactId: $contactId) {
     id
-    uuid
-    name
     firstName
     lastName
     email
@@ -211,7 +209,6 @@ GET_OPPORTUNITY_QUERY = """
 query GetSynclyOpportunity($opportunityId: String!) {
   synclyOpportunity(opportunityId: $opportunityId) {
     id
-    uuid
     name
     stageName
     amount
@@ -335,7 +332,7 @@ query FieldByName($name: String!, $objectType: String!) {
     metadata
     fieldOptions {
       id
-      name
+      value
       label
     }
   }
@@ -803,7 +800,7 @@ _SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
         ("health_flag", "healthFlag"),
         ("customer_start_date", "customerStartDate"),
         ("renewal_date", "renewalDate"),
-        ("owner_user_id", "ownerUserId"),
+        ("owner_user_ids", "ownerUserIds"),
     ],
     "contacts": [
         ("id", "contactId"),
@@ -1164,7 +1161,7 @@ _DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
         ("id", "accountId"),
         ("name", "accountName"),
         ("domain", "website"),
-        ("owner_user_id", "ownerUserId"),
+        ("owner_user_ids", "ownerUserIds"),
     ],
     "contacts": [
         ("id", "id"),
@@ -1767,7 +1764,7 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     ),
     tags=["records", "detail", "graphql"],
     group="Records",
-    icon="eye",
+    icon="circle_stack",
     icon_type="heroicon",
     source_type="records",
 )
@@ -2358,8 +2355,8 @@ async def describe_picklist(
         "type": field.get("type"),
         "values": [
             {
-                "label": o.get("label") or o.get("name"),
-                "value": o.get("name") or o.get("id"),
+                "label": o.get("label"),
+                "value": o.get("value"),
             }
             for o in options
             if isinstance(o, dict)

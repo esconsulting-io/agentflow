@@ -739,8 +739,6 @@ class KnowledgeBase:
             with open(local_path, "rb") as f:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
 
-            await s3_service.get_kb_file_metadata(s3_key)
-
             if not force_reprocess:
                 existing_info = await self.vector_db.get_document_info(document_id)
 

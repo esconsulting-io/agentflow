@@ -12,6 +12,7 @@ from fastapi import Depends, Form, HTTPException
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
+    assign_kb_to_main_agent,
     create_kb_instance,
     parse_field_alphas,
     parse_json_field,
@@ -150,7 +151,7 @@ async def create_kb_from_url(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
-            # Tenant for S3 bucket scoping
+            created_by_user_id=current_user.auth0_user_id,
             tenant=current_user.tenant_name,
             # Website-specific parameters
             max_crawl_depth=max_crawl_depth,
@@ -165,8 +166,9 @@ async def create_kb_from_url(
         await kb.save_to_database()
         await kb.initialize()
 
-        # Register in runtime registry
+        # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
+        await assign_kb_to_main_agent(kb.id)
 
         logger.info(f"Created KB '{name}' from website: {website_url}")
 

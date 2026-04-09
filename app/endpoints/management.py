@@ -86,21 +86,32 @@ async def _apply_agent_config_updates(
     """
     db = await get_database()
 
-    # Build updates dict (only non-None fields)
     updates = config_update.model_dump(exclude_none=True)
     updates["updated_at"] = utc_now_naive()
 
-    # Update in database
+    # Handle knowledge_bases via agent_kbs junction table (not an agents column)
+    new_kb_ids: list[str] | None = updates.pop("knowledge_bases", None)
+
     updated = await db.update_agent(agent_id, updates)
 
     if not updated:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    # Invalidate cache
+    if new_kb_ids is not None:
+        current_kb_ids = await db.get_agent_kb_ids(agent_id)
+        current_set = set(current_kb_ids)
+        new_set = set(new_kb_ids)
+        to_add = new_set - current_set
+        to_remove = current_set - new_set
+        if to_add or to_remove:
+            await asyncio.gather(
+                *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
+                *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
+            )
+
     registry = get_agent_registry()
     await registry.invalidate_cache(agent_id)
 
-    # Return updated config
     agent = await get_agent_by_id(agent_id)
     kb_ids = await db.get_agent_kb_ids(agent_id)
 

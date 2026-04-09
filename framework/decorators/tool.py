@@ -183,7 +183,21 @@ class DecoratedToolFunction:
 
     This class implements the descriptor protocol to properly handle method binding
     when the decorated function is used as a class method.
+
+    Attribute access is transparently forwarded to the underlying Tool instance:
+    ``my_tool.timeout = 1800`` sets ``timeout`` on the Tool, not the wrapper.
     """
+
+    _OWN_ATTRS: frozenset[str] = frozenset(
+        {
+            "func",
+            "tool_instance",
+            "target_agent",
+            "retry_config",
+            "inject_context_on_error",
+            "_tool",
+        }
+    )
 
     def __init__(
         self,
@@ -208,6 +222,16 @@ class DecoratedToolFunction:
 
         # Store tool reference for easy access
         self._tool = tool_instance
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("__") or name in self._OWN_ATTRS:
+            super().__setattr__(name, value)
+            return
+        tool_inst = self.__dict__.get("tool_instance")
+        if tool_inst is not None and hasattr(tool_inst, name):
+            setattr(tool_inst, name, value)
+        else:
+            super().__setattr__(name, value)
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
         """Call the original function directly."""
@@ -239,9 +263,14 @@ class DecoratedToolFunction:
         """Register this tool with an agent."""
         self.tool_instance.register_with_agent(agent)
 
-    # Preserve original function attributes for introspection
     def __getattr__(self, name: str) -> Any:
-        """Delegate attribute access to the original function."""
+        """Delegate attribute access to tool instance first, then original function."""
+        tool_inst = self.__dict__.get("tool_instance")
+        if tool_inst is not None:
+            try:
+                return getattr(tool_inst, name)
+            except AttributeError:
+                pass
         return getattr(self.func, name)
 
 
@@ -543,16 +572,14 @@ def _register_cache_ref_artifact(
 ) -> None:
     """Auto-register a cache-ref artifact in both _REGISTRY and ARTIFACTS.
 
-    Derives the artifact type from the tool name (strip ``get_`` prefix),
-    the artifact label from the tool label (strip ``Get `` prefix), and
-    the inline title from the artifact label (sentence-case).
+    Derives the artifact type from the tool name (strip ``get_`` prefix)
+    and the artifact label from the tool label (strip ``Get `` prefix).
     """
     from framework.artifacts.artifact import ARTIFACTS, Artifact
     from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig
 
     artifact_type = tool_name.removeprefix("get_")
     artifact_label = tool_label.removeprefix("Get ").strip()
-    inline_title = artifact_label[0] + artifact_label[1:].lower() if len(artifact_label) > 1 else artifact_label
 
     if tool_name not in _REGISTRY:
         _REGISTRY[tool_name] = _CacheConfig(
@@ -566,7 +593,6 @@ def _register_cache_ref_artifact(
         ARTIFACTS[artifact_type] = Artifact(
             type_name=artifact_type,
             label=artifact_label,
-            inline_title=inline_title,
             icon=tool_icon or "article",
             summarizer=summarizer_fn,
             default_status="Done",

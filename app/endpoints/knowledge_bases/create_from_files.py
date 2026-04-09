@@ -18,6 +18,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
     apply_adaptive_chunking_defaults,
+    assign_kb_to_main_agent,
     create_kb_instance,
     generate_kb_description_if_missing,
     parse_field_alphas,
@@ -245,7 +246,7 @@ async def create_kb_from_files(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
-            # Tenant for S3 bucket scoping
+            created_by_user_id=current_user.auth0_user_id,
             tenant=current_user.tenant_name,
         )
 
@@ -253,8 +254,9 @@ async def create_kb_from_files(
         # Enrichment happens during chunking if enabled (cached, async)
         result = await process_and_index_kb(kb, saved_files, vector_db_type, current_user.tenant_name)
 
-        # Register in runtime registry
+        # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
+        await assign_kb_to_main_agent(kb.id)
 
         logger.info(f"Created KB '{name}' from {len(saved_files)} files")
 

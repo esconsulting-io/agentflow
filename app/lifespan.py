@@ -45,12 +45,8 @@ async def lifespan(app: FastAPI):
 
     set_agent_registry(application.registry)
 
-    if application.main_agent:
-        logger.info(f"Application initialized with main agent: {application.main_agent.name}")
-        logger.info(f"Database-backed registry contains {await application.registry.get_agent_count()} agents")
-    else:
+    if not application.main_agent:
         logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
-    logger.info("Database-backed registry connected to endpoints")
 
     # WORKER_MODE controls which background tasks run in this process:
     #   "both"   (default) — HTTP serving + background workers
@@ -72,9 +68,9 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
     else:
-        logger.info("Background workers disabled (WORKER_MODE=%s)", worker_mode)
+        logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
-    logger.info("Application startup complete (WORKER_MODE=%s).", worker_mode)
+    logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
     try:
         yield

@@ -61,6 +61,7 @@ DEFAULT_SETTINGS = {
         "selectedModel": "openai/gpt-5.4",
         "pinnedDefaultModel": None,
         "backgroundModel": "openai/gpt-5.4",
+        "subAgentModel": None,
     },
     "tools": {"selectedTools": []},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},

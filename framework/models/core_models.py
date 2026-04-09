@@ -99,7 +99,7 @@ class LLMParams(BaseModel):
     stream: bool = Field(default=False, description="Whether to stream the response")
     tools: list[dict] | None = Field(default=None, description="List of tool definitions available to the model")
     tool_choice: str = Field(default="auto", description="How the model should handle tool calls")
-    response_format: dict[str, str] | None = Field(default=None, description="Format specification for the response")
+    response_format: dict[str, Any] | None = Field(default=None, description="Format specification for the response")
 
     # Pydantic v2 config (replaces class Config)
     model_config = ConfigDict(extra="allow")

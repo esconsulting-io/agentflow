@@ -13,6 +13,7 @@ from framework.context.engine import context_block
 @context_block(
     agent=MAIN_AGENT_NAME,
     name="knowledge_bases",
+    ttl=600,
 )
 async def build_kb_context_block() -> str:
     """Available knowledge bases and their descriptions."""

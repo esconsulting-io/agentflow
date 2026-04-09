@@ -104,7 +104,13 @@ def _render_block(block_id: str, context: dict[str, Any], override: dict[str, An
             logger.warning(f"Failed to render dynamic block '{block_id}': {e}")
             return ""
 
-    # Block not found - log for debugging
+    if block_id.startswith("artifact_"):
+        from framework.artifacts.artifact import ARTIFACTS
+
+        spec = ARTIFACTS.get(block_id.removeprefix("artifact_"))
+        if spec:
+            return spec.prompt or spec.default_prompt
+
     logger.debug(f"Block '{block_id}' not found in BLOCKS or DYNAMIC_BLOCKS")
     return ""
 
@@ -144,6 +150,26 @@ def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
                 content="",
                 block_type="dynamic",
                 generator_function=generator.__name__,
+            )
+        )
+
+    from framework.artifacts.artifact import ARTIFACTS
+
+    seen = {b.id for b in result}
+    for type_name, spec in ARTIFACTS.items():
+        if not spec.agents:
+            continue
+        block_id = f"artifact_{type_name}"
+        if block_id in seen:
+            continue
+        result.append(
+            PromptBlock(
+                id=block_id,
+                name=spec.label,
+                description=f"{spec.label} artifact prompt block",
+                category=get_block_category(block_id),
+                content=spec.prompt or spec.default_prompt,
+                block_type="static",
             )
         )
 

@@ -147,3 +147,38 @@ async def search_agent_knowledge_base(
         "total_results": len(documents),
         "search_params": {"limit": request.limit, "similarity_threshold": request.similarity_threshold},
     }
+
+
+@router.post("/{agent_id}/kb/{kb_id}", status_code=201)
+async def assign_kb_to_agent(
+    agent_id: str = Path(..., description="The agent ID"),
+    kb_id: str = Path(..., description="The knowledge base ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Assign a knowledge base to an agent."""
+    await get_agent_by_id(agent_id)
+    await get_kb_from_database(kb_id)
+
+    from framework.database.connection import get_database
+
+    db = await get_database()
+    await db.assign_kb_to_agent(agent_id, kb_id)
+
+    return {"agent_id": agent_id, "kb_id": kb_id, "assigned": True}
+
+
+@router.delete("/{agent_id}/kb/{kb_id}")
+async def unassign_kb_from_agent(
+    agent_id: str = Path(..., description="The agent ID"),
+    kb_id: str = Path(..., description="The knowledge base ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Remove a knowledge base assignment from an agent."""
+    await get_agent_by_id(agent_id)
+
+    from framework.database.connection import get_database
+
+    db = await get_database()
+    await db.unassign_kb_from_agent(agent_id, kb_id)
+
+    return {"agent_id": agent_id, "kb_id": kb_id, "assigned": False}

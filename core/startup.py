@@ -64,12 +64,8 @@ class Application:
             logger.warning("Application already initialized, skipping startup")
             return
 
-        logger.info("Starting AgentFlow with database-driven architecture")
-
         # ===== Phase 1: Tenant-agnostic initialization =====
 
-        # Step 1: Register agent implementations (global, code-based)
-        logger.info("Registering agent implementations...")
         from agents import register_agent_implementations
 
         register_agent_implementations()
@@ -77,19 +73,11 @@ class Application:
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
-        # Step 2: Create LLM service (global)
-        logger.info("Initializing LiteLLM service...")
         await self._create_litellm_service()
-
-        # Step 3: Load code-based tools (global, from decorators)
-        logger.info("Loading application tools...")
         await self._load_application_tools()
-        logger.info("Application tools loaded")
 
         # Step 3b: Discover filesystem skills (global)
-        logger.info("Discovering agent skills...")
         await self._discover_skills()
-        logger.info("Agent skills discovery complete")
 
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
@@ -129,8 +117,6 @@ class Application:
                 logger.error("Database health check failed during pre-warming — continuing with lazy loading")
                 return
 
-            logger.info("Database connection established")
-
             # Auto-sync system agents from decorators BEFORE registry caches them
             await self._sync_system_agents()
 
@@ -150,8 +136,6 @@ class Application:
             except (ImportError, RuntimeError, ValueError) as e:
                 logger.warning(f"Error pre-warming tenant tool state: {e}")
 
-            # Load main agent
-            logger.info("Loading main agent from database...")
             self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
             if self.main_agent:
@@ -195,8 +179,6 @@ class Application:
         # Only load code-based tools. Tenant-specific tool assignments and
         # user-created tools are loaded lazily via TenantToolState.
         try:
-            logger.info("Loading code-based tools...")
-
             from framework.tools.discovery import (
                 import_internal_capability_modules,
                 import_tool_modules,
@@ -235,14 +217,13 @@ class Application:
 
     async def _sync_system_agents(self) -> None:
         """
-        Auto-sync system agent records and relationships from decorators to DB.
+        Ensure system agents, relationships, and KBs exist in the DB.
 
-        Makes @agent/@sub_agent decorators the source of truth for system agents.
-        Upserts agent records (system_prompt, description, icon, etc.), syncs
-        agent_subagents relationships, and updates denormalized counts.
+        Insert-only: creates missing system agents but does not overwrite
+        existing ones (preserving tenant customizations). Use seed_agents /
+        sync_code_to_db to push code changes explicitly.
 
-        Runs during pre-warming so code changes take effect on restart without
-        manual seed_system_agents.py runs.
+        Relationships use ON CONFLICT DO NOTHING. Counts are always recomputed.
         """
         try:
             from framework.agents.sub_agent import SubAgent as SubAgentBase
@@ -294,7 +275,12 @@ class Application:
                     agent_data["agent_id"] = agent_id
 
                 existing = await db.get_agent_by_name(agent_name)
-                if existing and getattr(existing, "implementation_type", "user") != "system":
+                if existing:
+                    if getattr(existing, "implementation_type", "user") != "system":
+                        continue
+                    # Startup: skip existing system agents to preserve tenant customizations.
+                    # Use seed_agents / sync_code_to_db to push code changes explicitly.
+                    agents_synced += 1
                     continue
 
                 await db.upsert_agent(agent_data)
@@ -329,7 +315,11 @@ class Application:
             # Update denormalized counts
             await _sync_agent_counts(db=db, dry_run=False)
 
-            logger.info(f"Auto-synced {agents_synced} system agents to DB from decorators")
+            from framework.knowledge.system_kbs import sync_system_kbs
+
+            await sync_system_kbs(db)
+
+            logger.info(f"Startup sync: {agents_synced} system agents ensured")
         except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Failed to auto-sync system agents: {e}")
 

@@ -98,7 +98,8 @@ async def update_kb_files(
             new_paths.extend(saved)
 
         if action == "append":
-            await kb.append_files(new_paths)
+            for path in new_paths:
+                await kb.add_content(path=path, skip_if_exists=True)
         elif action == "replace":
             await kb.replace_files(new_paths)
         elif action == "remove":
@@ -243,7 +244,8 @@ async def update_kb_files_json(
                 sanitized.append(str(sp))
 
             if action == "append":
-                await kb.append_files(sanitized)
+                for path in sanitized:
+                    await kb.add_content(path=path, skip_if_exists=True)
             else:
                 await kb.replace_files(sanitized)
         else:

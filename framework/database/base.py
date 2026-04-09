@@ -259,6 +259,8 @@ class DatabaseInterface(ABC):
         offset: int = 0,
         agent_id: str | None = None,
         source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
         pass

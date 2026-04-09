@@ -18,6 +18,8 @@ Advantages over SentenceTransformers:
 - Cost tracking built-in
 """
 
+from collections import OrderedDict
+
 import litellm
 
 from framework.knowledge.base import BaseEmbedder
@@ -41,6 +43,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         embedder = LiteLLMEmbedder(model="bedrock/amazon.titan-embed-text-v1")
     """
 
+    _QUERY_CACHE_MAX_SIZE = 2048
+
     def __init__(
         self,
         model: str = "openai/text-embedding-3-small",
@@ -62,6 +66,9 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
+
+        # LRU cache for query embeddings (deterministic per model config)
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
 
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
@@ -192,8 +199,10 @@ class LiteLLMEmbedder(BaseEmbedder):
         """
         Embed a single query using LiteLLM.
 
+        Results are cached in an instance-level LRU cache so repeated queries
+        (e.g., multi-KB searches, follow-up messages) avoid redundant API calls.
+
         Uses input_type="search_query" for asymmetric embedding models (Cohere, Voyage).
-        This optimizes for query embedding vs passage embedding.
 
         Args:
             query: Query text to embed
@@ -204,30 +213,35 @@ class LiteLLMEmbedder(BaseEmbedder):
         if not query or not query.strip():
             return []
 
+        cached = self._query_cache.get(query)
+        if cached is not None:
+            self._query_cache.move_to_end(query)
+            return list(cached)
+
         try:
-            # Prepare kwargs
             kwargs = {
                 "model": self.model,
                 "input": [query],
                 "encoding_format": self.encoding_format,
             }
 
-            # Add dimensions if specified
             if self.dimensions:
                 kwargs["dimensions"] = self.dimensions
 
             # Add input_type for asymmetric models (critical for recall!)
             if self.supports_input_type:
-                # Use appropriate input_type for queries
                 if "cohere" in self.model.lower():
                     kwargs["input_type"] = "search_query"
                 elif "voyage" in self.model.lower():
                     kwargs["input_type"] = "query"
 
             response = await litellm.aembedding(**kwargs)
-
-            # Extract embedding from response
             embedding = response.data[0]["embedding"]
+
+            # Store in LRU cache
+            self._query_cache[query] = list(embedding)
+            if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                self._query_cache.popitem(last=False)
 
             logger.debug(
                 f"Embedded query via LiteLLM ({self.model})"

@@ -1,0 +1,22 @@
+"""Add uploaded_by_user_id to kb_documents for per-document attribution.
+
+Revision ID: 0018_kb_documents_uploaded_by
+Revises: 0017_add_memory_blocks
+Create Date: 2026-04-08
+"""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0018_kb_documents_uploaded_by"
+down_revision = "0017_add_memory_blocks"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.add_column("kb_documents", sa.Column("uploaded_by_user_id", sa.String(255), nullable=True))
+
+
+def downgrade() -> None:
+    op.drop_column("kb_documents", "uploaded_by_user_id")

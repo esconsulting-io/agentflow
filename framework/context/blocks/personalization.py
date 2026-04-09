@@ -21,6 +21,7 @@ from framework.context.engine import context_block
         "EmailsAgent",
     ],
     name="personalization",
+    ttl=600,
 )
 async def build_personalization_block() -> str:
     """User profile, custom instructions, and style preferences."""

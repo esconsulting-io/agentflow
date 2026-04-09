@@ -24,6 +24,9 @@ logger = get_logger()
 KB_SOURCE_FILES = {
     "Customer Success Playbook": "knowledge_bases/customer_success_playbook.txt",
     "Mariana Tek Product Guide": "knowledge_bases/mariana_tek_product_guide.txt",
+    "Palantir Equity Research": "knowledge_bases/palantir_equity_research.md",
+    "Palantir Competitive Landscape": "knowledge_bases/palantir_competitive_landscape.md",
+    "Palantir Expert Call Transcript": "knowledge_bases/palantir_expert_call_transcript.md",
 }
 
 

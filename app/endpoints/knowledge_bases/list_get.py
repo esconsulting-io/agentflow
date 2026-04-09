@@ -1,34 +1,39 @@
 import asyncio
+import uuid as _uuid
 
 import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Path  # type: ignore
+from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.shared import get_agent_registry
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 
 
-def _agents_using_kb(kb_name: str, loaded_agents: list) -> list[str]:
-    """Return names of agents that have a given KB assigned."""
-    names = []
-    for agent in loaded_agents:
-        kb_list = getattr(agent, "knowledge_bases", None)
-        if kb_list and kb_name in kb_list:
-            names.append(agent.name)
-    return names
+async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
+    """Return {kb_id: [agent_name, ...]} from agent_kbs + agents tables."""
+    if not kb_ids:
+        return {}
 
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text(
+                "SELECT ak.kb_id::text, a.name "
+                "FROM agent_kbs ak JOIN agents a ON ak.agent_id = a.agent_id "
+                "WHERE ak.is_active = true AND a.is_active = true "
+                "AND ak.kb_id = ANY(:kb_ids)"
+            ),
+            {"kb_ids": [_uuid.UUID(kid) for kid in kb_ids]},
+        )
+        rows = result.all()
 
-async def _load_agents_for_kb_usage() -> list:
-    """Load lightweight agent configs for KB-usage lookups."""
-    try:
-        registry = get_agent_registry()
-        return await registry.list_active_agents()
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Could not load agents for KB usage lookup: {e}")
-        return []
+    mapping: dict[str, list[str]] = {}
+    for kb_id_str, agent_name in rows:
+        mapping.setdefault(kb_id_str, []).append(agent_name)
+    return mapping
 
 
 @router.get("")
@@ -62,9 +67,9 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
         loaded = await asyncio.gather(*(_load_kb(r.id) for r in kb_records), return_exceptions=True)
         all_kbs = [kb for kb in loaded if isinstance(kb, KnowledgeBase)]
 
-        # Load agents + all KB stats concurrently
-        all_agents, all_stats = await asyncio.gather(
-            _load_agents_for_kb_usage(),
+        # Load agent assignments + all KB stats concurrently
+        agents_map, all_stats = await asyncio.gather(
+            _get_agents_by_kb([kb.id for kb in all_kbs]),
             asyncio.gather(*(kb.get_stats() for kb in all_kbs), return_exceptions=True),
         )
 
@@ -96,7 +101,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                     "chunk_count": kb_stats.get("total_chunks", 0),
                     "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                    "agents_using": _agents_using_kb(kb.name, all_agents),
+                    "agents": agents_map.get(kb.id, []),
                     "is_public": kb.is_public,
                     "created_by_user_id": kb.created_by_user_id,
                 }
@@ -186,7 +191,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
                     total_size += file_result.get("size_bytes", 0)
 
         total_chunks = kb_stats.get("total_chunks", 0)
-        agents_using = _agents_using_kb(kb.name, await _load_agents_for_kb_usage())
+        agents_map = await _get_agents_by_kb([kb.id])
 
         kb_info.update(
             {
@@ -195,7 +200,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
                 "chunk_count": total_chunks,
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                "agents_using": agents_using,
+                "agents": agents_map.get(kb.id, []),
                 "files": files_data,
                 "processing_stats": {
                     "total_files": len(files_data),
