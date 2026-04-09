@@ -332,7 +332,7 @@ class UnifiedTestRunner:
     def _discover_tests(self) -> list[TestFile]:
         """Discover all available test files and categorize them."""
         test_files = []
-        Path("tests")
+        tests_root = Path("tests")
 
         # Define test file mappings with metadata
         test_definitions = [
@@ -421,20 +421,20 @@ class UnifiedTestRunner:
             ),
             # Knowledge Base Tests
             TestFile(
-                "tests/component/knowledge/test_search_features.py",
+                "tests/integration/knowledge_integration/test_advanced_search_features.py",
                 "Search Features",
                 TestCategory.KNOWLEDGE,
                 TestSpeed.SLOW,
-                "python tests/component/knowledge/test_search_features.py",
-                60,
+                "python -m pytest tests/integration/knowledge_integration/test_advanced_search_features.py -v",
+                150,
                 description="Advanced search functionality",
             ),
             TestFile(
-                "tests/component/knowledge/test_multi_kb_retrieval.py",
+                "tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
                 "Multi-KB Retrieval",
                 TestCategory.KNOWLEDGE,
                 TestSpeed.SLOW,
-                "python -m pytest tests/component/knowledge/test_multi_kb_retrieval.py -v",
+                "python -m pytest tests/integration/knowledge_integration/test_knowledge_base_search_integration.py -v",
                 150,
                 description="Multi-knowledge base retrieval",
             ),
@@ -450,13 +450,13 @@ class UnifiedTestRunner:
                 description="Complete framework integration with mocks",
             ),
             TestFile(
-                "tests/e2e/user_journeys/test_salesforce_integration.py",
+                "tests/integration/agent_workflows/test_crm_context_integration.py",
                 "Salesforce Integration",
-                TestCategory.E2E,
+                TestCategory.INTEGRATION,
                 TestSpeed.MEDIUM,
-                "python -m pytest tests/e2e/user_journeys/test_salesforce_integration.py -v",
-                60,
-                description="Salesforce tools integration",
+                "python -m pytest tests/integration/agent_workflows/test_crm_context_integration.py -v",
+                90,
+                description="CRM/Salesforce integration workflows",
             ),
             TestFile(
                 "tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
@@ -538,7 +538,7 @@ class UnifiedTestRunner:
 
         # Filter to only include tests that exist
         for test_def in test_definitions:
-            if Path(test_def.path).exists():
+            if tests_root.joinpath(Path(test_def.path).relative_to("tests")).exists():
                 test_files.append(test_def)
             else:
                 print(f"⚠️  Test file not found: {test_def.path}")
