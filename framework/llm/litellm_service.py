@@ -32,6 +32,7 @@ from framework.llm.model_registry import (
     map_reasoning_effort_for_model,
     normalize_temperature_for_model,
 )
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
@@ -755,7 +756,7 @@ class LiteLLMService:
                 self._tenant_llm_service = get_tenant_llm_service()
 
             # Extract provider from model (e.g., "openai/gpt-4o" -> "openai")
-            provider = target_model.split("/")[0] if "/" in target_model else "openai"
+            provider = extract_provider(target_model)
 
             # Get API key for this tenant/provider
             api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
@@ -818,7 +819,7 @@ class LiteLLMService:
         }
 
         # --- LLMObs instrumentation (mirrors create_response pattern) ---
-        _cc_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
+        _cc_model_provider = extract_provider(target_model)
         _cc_llmobs_prompt = _build_llmobs_prompt_metadata(
             messages=normalized_messages,
             model=target_model,
@@ -1115,7 +1116,7 @@ class LiteLLMService:
     @staticmethod
     def _supports_previous_response_id(model: str) -> bool:
         """Check if provider manages conversation state server-side via previous_response_id."""
-        provider = model.split("/")[0] if "/" in model else "openai"
+        provider = extract_provider(model)
         return provider in ("openai", "xai")
 
     @staticmethod
@@ -1206,7 +1207,7 @@ class LiteLLMService:
         if not isinstance(reasoning_content, str) or not reasoning_content.strip():
             return content
 
-        provider = model.split("/")[0] if isinstance(model, str) and "/" in model else None
+        provider = extract_provider(model, default=None) if isinstance(model, str) else None
         if provider != "anthropic":
             return content
 
@@ -1579,7 +1580,7 @@ class LiteLLMService:
         if tenant_id:
             if self._tenant_llm_service is None:
                 self._tenant_llm_service = get_tenant_llm_service()
-            provider = target_model.split("/")[0] if "/" in target_model else "openai"
+            provider = extract_provider(target_model)
             api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
             if api_key:
                 params["api_key"] = api_key
@@ -1588,7 +1589,7 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
-        llmobs_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
+        llmobs_model_provider = extract_provider(target_model)
         llmobs_prompt = _build_llmobs_prompt_metadata(
             messages=normalized_messages,
             model=target_model,

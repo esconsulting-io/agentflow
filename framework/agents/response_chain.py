@@ -9,6 +9,7 @@ focused on its own concerns.
 
 from typing import Any
 
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
@@ -26,7 +27,7 @@ def _resolve_provider(model: str | None) -> str | None:
     """
     if not isinstance(model, str):
         return None
-    provider = model.split("/")[0] if "/" in model else "openai"
+    provider = extract_provider(model)
     return provider if provider in _CHAINABLE_PROVIDERS else None
 
 

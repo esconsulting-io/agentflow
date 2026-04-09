@@ -48,6 +48,7 @@ from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
 from app.lifespan import lifespan
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.middleware.tracing_middleware import TracingMiddleware
@@ -287,7 +288,7 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
         available_models = []
 
         for model_str in get_supported_model_ids():
-            provider = model_str.split("/")[0] if "/" in model_str else "unknown"
+            provider = extract_provider(model_str, default="unknown")
 
             spec = get_model_spec(model_str)
             if not spec:
