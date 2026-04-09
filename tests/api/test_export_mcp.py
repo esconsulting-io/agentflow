@@ -3,8 +3,9 @@ import json
 import zipfile
 
 import pytest
-from agentflow.main import app  # import FastAPI app
 from fastapi.testclient import TestClient
+
+from app.asgi import app
 
 # Mark all tests in this module
 pytestmark = [

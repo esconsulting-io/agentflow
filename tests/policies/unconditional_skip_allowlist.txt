@@ -1,0 +1,25 @@
+# Allowlisted unconditional @pytest.mark.skip decorators.
+# Format: <relative_path>:<normalized_skip_marker>
+# Keep duplicate lines when the same skip marker appears multiple times.
+# Policy: new entries require explicit acknowledgement in code review.
+
+tests/api/test_export_mcp.py:pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
+tests/component/agents/test_datadog_llmobs.py:pytest.mark.skip(reason="Test references stale mock attribute")
+tests/component/agents/test_final_response_marker_streaming.py:pytest.mark.skip(reason="Assertion expects stale streaming format")
+tests/component/agents/test_tool_executor_cancellation_status.py:pytest.mark.skip(reason="Mock never awaited — stale test setup")
+tests/component/llm/test_litellm_responses_api.py:pytest.mark.skip(reason="Reasoning params format changed")
+tests/component/llm/test_litellm_service_core.py:pytest.mark.skip(reason="LiteLLMService missing _llm_semaphore attribute")
+tests/component/llm/test_litellm_service_core.py:pytest.mark.skip(reason="LiteLLMService missing _llm_semaphore attribute")
+tests/component/llm/test_litellm_service_core.py:pytest.mark.skip(reason="Budget config mock assertion mismatch")
+tests/component/streaming/test_stream_middleware.py:pytest.mark.skip(reason="Artifact streaming format changed")
+tests/component/streaming/test_stream_middleware.py:pytest.mark.skip(reason="Artifact streaming format changed")
+tests/component/streaming/test_stream_middleware.py:pytest.mark.skip(reason="Artifact streaming format changed")
+tests/e2e/test_kb_create_and_search.py:pytest.mark.skip(reason="Requires running server, S3, and PostgreSQL")
+tests/integration/test_data_factory_validation.py:pytest.mark.skip(reason="Requires tenant context and S3 bucket")
+tests/integration/test_data_factory_validation.py:pytest.mark.skip(reason="Requires tenant context and S3 bucket")
+tests/integration/test_data_factory_validation.py:pytest.mark.skip(reason="Requires tenant context and real tool execution")
+tests/integration/test_email_tools.py:pytest.mark.skip(reason="Requires tenant context and RealTestDataFactory infrastructure")
+tests/integration/test_live_endpoints.py:pytest.mark.skip(reason="Requires running server on localhost:8000")
+tests/integration/test_tool_selection_workflow.py:pytest.mark.skip(reason="References removed LLMServiceManager class")
+tests/integration/test_tool_selection_workflow.py:pytest.mark.skip(reason="References removed LLMServiceManager class")
+tests/unit/framework/test_tool_registration.py:pytest.mark.skip(reason="Retrieval tool registration depends on environment-specific imports")

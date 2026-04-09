@@ -2,8 +2,9 @@ import uuid
 from typing import Any
 
 import pytest
-from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
+
+from app.asgi import app
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]

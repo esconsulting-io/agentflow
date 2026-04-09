@@ -20,7 +20,11 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-pytestmark = [pytest.mark.e2e, pytest.mark.skip(reason="Requires running server, S3, and PostgreSQL")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.live,
+    pytest.mark.skip(reason="Requires running server, S3, and PostgreSQL"),
+]
 
 
 class TestKBCreateAndSearch:

@@ -806,9 +806,16 @@ async def kb_search(sample_files):
 def pytest_collection_modifyitems(config, items):  # noqa: ARG001
     """Modify test collection to add markers automatically."""
     for item in items:
+        item_path = str(item.fspath)
+
         # Auto-mark integration tests
-        if "integration" in str(item.fspath):
+        if "integration" in item_path:
             item.add_marker(pytest.mark.integration)
+
+        # Auto-mark component tests based on directory so marker filtering is reliable.
+        path_parts = Path(item_path).parts
+        if "tests" in path_parts and "component" in path_parts:
+            item.add_marker(pytest.mark.component)
 
         # Auto-mark slow tests based on patterns
         if any(pattern in item.name.lower() for pattern in ["comprehensive", "full", "end_to_end"]):

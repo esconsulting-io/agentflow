@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test test-ci-local format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
+.PHONY: help start dev stop logs status build clean test test-ci-local test-skip-policy format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
 
 # Default target
 .DEFAULT_GOAL := help
@@ -99,6 +99,10 @@ test-ci: ## Run CI-safe comprehensive tests
 test-ci-local: ## Run the same CI test command locally (requires venv + local services)
 	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
 	@PYTHON_BIN=venv/bin/python ./scripts/run_ci_tests.sh
+
+test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
+	@echo -e "$(BLUE)Checking skip policy...$(NC)"
+	@venv/bin/python scripts/check_unconditional_test_skips.py
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"

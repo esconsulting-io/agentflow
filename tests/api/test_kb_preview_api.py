@@ -2,8 +2,9 @@ import io
 import zipfile
 
 import pytest
-from agentflow.main import app  # FastAPI app
 from fastapi.testclient import TestClient  # type: ignore
+
+from app.asgi import app
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
