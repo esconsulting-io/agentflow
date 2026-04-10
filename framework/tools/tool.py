@@ -795,7 +795,6 @@ class Tool(Executable):
         args = parse_tool_input_to_args(
             tool_name=self.name,
             raw_input=input,
-            args_model=self.args_schema,
         )
         # `blocking` is an execution control flag handled by the orchestrator.
         # Never pass it into tool business-argument validation/execution.

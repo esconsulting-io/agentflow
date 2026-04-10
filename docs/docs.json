@@ -1,94 +1,131 @@
 {
   "$schema": "https://mintlify.com/docs.json",
+  "theme": "sequoia",
   "name": "AgentFlow",
   "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
+    "light": "/logo/light.png",
+    "dark": "/logo/dark.png",
+    "href": "https://esconsulting.io"
   },
-  "favicon": "/logo/light.svg",
+  "favicon": "/logo/light.png",
   "colors": {
-    "primary": "#067DFF",
-    "light": "#3D9AFF",
-    "dark": "#0562CC",
-    "anchors": {
-      "from": "#067DFF",
-      "to": "#6366F1"
+    "primary": "#18181B",
+    "light": "#FAFAFA",
+    "dark": "#09090B"
+  },
+  "appearance": {
+    "default": "system"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "ES Consulting",
+        "href": "https://esconsulting.io"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Book a Call",
+      "href": "https://esconsulting.io"
     }
   },
-  "topbarLinks": [
-    {
-      "name": "API Status",
-      "url": "https://status.agentflow.ai"
-    }
-  ],
-  "topbarCtaButton": {
-    "name": "Get Started",
-    "url": "/quickstart"
+  "banner": {
+    "content": "AgentFlow is built by [ES Consulting](https://esconsulting.io) — production AI systems, delivered.",
+    "dismissible": true
   },
-  "anchors": [
-    {
-      "name": "API Reference",
-      "icon": "rectangle-terminal",
-      "url": "/api-reference"
-    },
-    {
-      "name": "SDK",
-      "icon": "python",
-      "url": "/sdk"
-    }
-  ],
-  "navigation": [
-    {
-      "group": "Getting Started",
-      "pages": [
-        "introduction",
-        "quickstart",
-        "architecture"
+  "navigation": {
+    "global": {
+      "anchors": [
+        {
+          "anchor": "API Reference",
+          "icon": "rectangle-terminal",
+          "href": "/api-reference"
+        },
+        {
+          "anchor": "SDK",
+          "icon": "python",
+          "href": "/sdk"
+        }
       ]
     },
-    {
-      "group": "Core Concepts",
-      "pages": [
-        "concepts/agents",
-        "concepts/tools",
-        "concepts/knowledge-bases",
-        "concepts/artifacts",
-        "concepts/streaming",
-        "concepts/approvals",
-        "concepts/conversations",
-        "concepts/prompt-system",
-        "concepts/context-blocks",
-        "concepts/skills",
-        "concepts/models",
-        "concepts/personalization",
-        "concepts/batch-processing",
-        "concepts/activity"
-      ]
+    "groups": [
+      {
+        "group": "Getting Started",
+        "pages": [
+          "introduction",
+          "quickstart",
+          "architecture"
+        ]
+      },
+      {
+        "group": "Core Concepts",
+        "pages": [
+          "concepts/agents",
+          "concepts/tools",
+          "concepts/knowledge-bases",
+          "concepts/artifacts",
+          "concepts/streaming",
+          "concepts/approvals",
+          "concepts/conversations",
+          "concepts/prompt-system",
+          "concepts/context-blocks",
+          "concepts/skills",
+          "concepts/models",
+          "concepts/personalization",
+          "concepts/batch-processing",
+          "concepts/activity"
+        ]
+      },
+      {
+        "group": "Python SDK",
+        "pages": [
+          "sdk/overview",
+          "sdk/agents",
+          "sdk/tools",
+          "sdk/knowledge-bases",
+          "sdk/artifacts",
+          "sdk/approvals",
+          "sdk/batches",
+          "sdk/settings",
+          "sdk/skills",
+          "sdk/conversations"
+        ]
+      },
+      {
+        "group": "API Reference",
+        "pages": [
+          "api-reference/overview"
+        ]
+      }
+    ]
+  },
+  "api": {
+    "openapi": "openapi.json"
+  },
+  "footer": {
+    "socials": {
+      "website": "https://esconsulting.io",
+      "linkedin": "https://linkedin.com/company/es-consulting"
     },
-    {
-      "group": "Python SDK",
-      "pages": [
-        "sdk/overview",
-        "sdk/agents",
-        "sdk/tools",
-        "sdk/knowledge-bases",
-        "sdk/artifacts",
-        "sdk/approvals",
-        "sdk/batches",
-        "sdk/settings",
-        "sdk/skills",
-        "sdk/conversations"
-      ]
-    },
-    {
-      "group": "API Reference",
-      "pages": [
-        "api-reference/overview"
-      ]
-    }
-  ],
-  "openapi": "openapi.json",
-  "footerSocials": {
-    "website": "https://agentflow.ai"
+    "links": [
+      {
+        "header": "Product",
+        "items": [
+          { "label": "Documentation", "href": "/" },
+          { "label": "API Reference", "href": "/api-reference" },
+          { "label": "Python SDK", "href": "/sdk/overview" },
+          { "label": "Quickstart", "href": "/quickstart" }
+        ]
+      },
+      {
+        "header": "Company",
+        "items": [
+          { "label": "ES Consulting", "href": "https://esconsulting.io" },
+          { "label": "How We Work", "href": "https://esconsulting.io" },
+          { "label": "Use Cases", "href": "https://esconsulting.io" },
+          { "label": "Book a Discovery Call", "href": "https://esconsulting.io" }
+        ]
+      }
+    ]
   }
 }

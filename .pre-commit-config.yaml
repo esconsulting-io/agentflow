@@ -58,7 +58,7 @@ repos:
     rev: v1.3.3
     hooks:
       - id: python-safety-dependencies-check
-        files: config/requirements.txt
+        files: ^requirements\.txt$
 
   # Markdown linting (optional but recommended)
   - repo: https://github.com/igorshubovych/markdownlint-cli
@@ -123,7 +123,7 @@ default_language_version:
   python: python3
 
 ci:
-  skip: [python-safety-dependencies-check]
+  skip: []
   autofix_commit_msg: |
     [pre-commit.ci] auto fixes from pre-commit hooks
   autofix_prs: true

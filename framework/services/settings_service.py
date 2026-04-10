@@ -39,7 +39,7 @@ DEFAULT_SETTINGS = {
     "general": {
         "streamingEnabled": True,
         "verboseEnabled": True,
-        "reasoningEffort": "low",
+        "reasoningEffort": "minimal",
         "reasoningSummary": "auto",
         "followUpEnabled": True,
         "titleRegenerationInterval": 10,
@@ -60,8 +60,9 @@ DEFAULT_SETTINGS = {
     "model": {
         "selectedModel": "openai/gpt-5.4",
         "pinnedDefaultModel": None,
-        "backgroundModel": "openai/gpt-5.4",
-        "subAgentModel": None,
+        "backgroundModel": "openai/gpt-5.4-mini",
+        "subAgentModel": "openai/gpt-5.4-mini",
+        "subAgentReasoningEffort": "none",
     },
     "tools": {"selectedTools": []},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},

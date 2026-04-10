@@ -58,7 +58,7 @@ async def main():
     print("ALL AGENTS")
     print("=" * 60)
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     print(f"Found {len(agents)} agents:\n")
 
     for agent in agents[:10]:

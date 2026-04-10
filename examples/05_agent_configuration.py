@@ -39,7 +39,7 @@ async def main():
         r.raise_for_status()
         return r.json()
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )

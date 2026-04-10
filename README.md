@@ -551,16 +551,10 @@ results = await kb.search(
 AgentFlow provides real-time streaming for responsive user experiences:
 
 ```python
-# Stream agent responses
+# Stream agent responses — Agent.run(stream=True) yields text chunks
 async def stream_agent_response(agent, user_input):
-    async for event in agent.run(user_input, stream=True):
-        # Process streaming events
-        if event.type == "content":
-            print(f"Agent: {event.content}")
-        elif event.type == "progress":
-            print(f"Progress: {event.content}")
-        elif event.type == "tool_call":
-            print(f"Using tool: {event.content}")
+    async for chunk in await agent.run(user_input, stream=True):
+        print(chunk, end="", flush=True)
 ```
 
 ## 🔧 **Configuration**
@@ -752,18 +746,22 @@ python tests/runners/unified_test_runner.py --profile ci
 ### Core Endpoints
 
 - `GET /health` - Health check
-- `GET /agents` - List all agents
-- `POST /agents/{agent_id}/run` - Run agent with streaming
-- `POST /agents/{agent_id}/chat` - Chat with agent
-- `GET /agents/{agent_id}/tools` - List agent tools
-- `POST /agents/{agent_id}/tools/{tool_name}/run` - Run specific tool
+- `GET /agent/` - List all agents
+- `GET /agent/{agent_id}` - Get one agent
+- `POST /agent/{agent_id}/chat` - Chat with agent (supports `stream=true`)
+- `GET /agent/{agent_id}/tools` - List agent tools
+- `POST /agent/{agent_id}/tools/{tool_id}/run` - Run a specific tool
+- `POST /agent/{parent_id}/subagents` - Create a sub-agent
+  (the server has no top-level `POST /agent/` for creation)
 
 ### Knowledge Base Endpoints
 
-- `GET /knowledge-bases` - List knowledge bases
-- `POST /knowledge-bases` - Create knowledge base
-- `POST /knowledge-bases/{kb_id}/documents` - Add document
-- `POST /knowledge-bases/{kb_id}/search` - Search knowledge base
+- `GET /api/knowledge-bases` - List knowledge bases
+- `GET /api/knowledge-bases/{kb_id}` - Get one knowledge base
+- `POST /api/knowledge-bases/create-from-url` - Create KB from a URL
+- `POST /api/knowledge-bases/create-from-files` - Create KB from uploaded files
+- `POST /api/knowledge-bases/{kb_id}/documents` - Add a document
+- `POST /api/knowledge-bases/{kb_id}/search` - Search a knowledge base
 
 ### Cancellation Endpoints
 

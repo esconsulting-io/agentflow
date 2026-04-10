@@ -257,7 +257,7 @@ class KnowledgeBase:
             if chunking_strategy:
                 payload["chunking_strategy"] = chunking_strategy
 
-            response = await client.post("/knowledge-bases/create-from-url", payload)
+            response = await client.post("/api/knowledge-bases/create-from-url", payload)
         else:
             # Create from files
             # Note: File upload requires multipart form data
@@ -337,19 +337,17 @@ class KnowledgeBase:
 
         # Try to get by ID first
         try:
-            response = await client.get(f"/knowledge-bases/{kb_id_or_name}")
-            config = KBConfig.from_api_response(response)
-            return cls(config, client)
-        except (KeyError, ValueError, TypeError, httpx.HTTPStatusError):
-            pass
+            response = await client.get(f"/api/knowledge-bases/{kb_id_or_name}")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+        else:
+            return cls(KBConfig.from_api_response(response), client)
 
-        # Try to find by name in KB list
-        kbs = await client.get("/knowledge-bases")
-
-        for kb_data in kbs:
+        # Name search via the list endpoint.
+        for kb_data in await client.get("/api/knowledge-bases"):
             if kb_data.get("name") == kb_id_or_name:
-                config = KBConfig.from_api_response(kb_data)
-                return cls(config, client)
+                return cls(KBConfig.from_api_response(kb_data), client)
 
         raise ValueError(f"Knowledge base not found: {kb_id_or_name}")
 
@@ -369,11 +367,8 @@ class KnowledgeBase:
         """
         client = client or Client.get_instance()
 
-        response = await client.get("/knowledge-bases")
-
-        # Response is a list directly
-        kbs = response if isinstance(response, list) else response.get("knowledge_bases", [])
-
+        # Server returns a list directly.
+        kbs = await client.get("/api/knowledge-bases")
         return [cls(KBConfig.from_api_response(kb), client) for kb in kbs]
 
     # === Instance Methods ===
@@ -448,7 +443,7 @@ class KnowledgeBase:
         # Add any additional kwargs
         payload.update(kwargs)
 
-        response = await self._client.post(f"/knowledge-bases/{self.id}/search", payload)
+        response = await self._client.post(f"/api/knowledge-bases/{self.id}/search", payload)
 
         documents = response.get("documents", [])
         return [SearchResult.from_api_response(d) for d in documents]
@@ -499,7 +494,7 @@ class KnowledgeBase:
             logger.warning("No fields provided for update")
             return self
 
-        await self._client.put(f"/knowledge-bases/{self.id}", payload)
+        await self._client.put(f"/api/knowledge-bases/{self.id}", payload)
 
         # Update local config
         if description is not None:
@@ -529,7 +524,7 @@ class KnowledgeBase:
         Returns:
             Refresh status information
         """
-        response = await self._client.post(f"/knowledge-bases/{self.id}/refresh", {})
+        response = await self._client.post(f"/api/knowledge-bases/{self.id}/refresh", {})
         logger.info(f"Refreshed knowledge base '{self.name}'")
         return response
 
@@ -540,7 +535,7 @@ class KnowledgeBase:
         Returns:
             List of file information dictionaries
         """
-        response = await self._client.get(f"/knowledge-bases/{self.id}/files")
+        response = await self._client.get(f"/api/knowledge-bases/{self.id}/files")
         return response.get("files", response) if isinstance(response, dict) else response
 
     async def get_documents(self) -> list[dict[str, Any]]:
@@ -550,7 +545,7 @@ class KnowledgeBase:
         Returns:
             List of document information dictionaries
         """
-        response = await self._client.get(f"/knowledge-bases/{self.id}/documents")
+        response = await self._client.get(f"/api/knowledge-bases/{self.id}/documents")
         return response.get("documents", response) if isinstance(response, dict) else response
 
     async def get_summary(self) -> dict[str, Any]:
@@ -560,7 +555,7 @@ class KnowledgeBase:
         Returns:
             Summary information including stats and metadata
         """
-        return await self._client.get(f"/knowledge-bases/{self.id}/summary")
+        return await self._client.get(f"/api/knowledge-bases/{self.id}/summary")
 
     async def get_stats(self) -> dict[str, Any]:
         """
@@ -570,7 +565,7 @@ class KnowledgeBase:
             Statistics including file count, chunk count, etc.
         """
         # Get full KB info which includes stats
-        response = await self._client.get(f"/knowledge-bases/{self.id}")
+        response = await self._client.get(f"/api/knowledge-bases/{self.id}")
         return {
             "file_count": response.get("file_count", 0),
             "chunk_count": response.get("chunk_count", 0),
@@ -587,7 +582,7 @@ class KnowledgeBase:
         Returns:
             True if deleted successfully
         """
-        await self._client.delete(f"/knowledge-bases/{self.id}")
+        await self._client.delete(f"/api/knowledge-bases/{self.id}")
         logger.info(f"Deleted knowledge base '{self.name}' (ID: {self.id})")
         return True
 
@@ -601,7 +596,7 @@ class KnowledgeBase:
         Returns:
             True if deleted successfully
         """
-        await self._client.delete(f"/knowledge-bases/{self.id}/documents/{document_id}")
+        await self._client.delete(f"/api/knowledge-bases/{self.id}/documents/{document_id}")
         logger.info(f"Deleted document '{document_id}' from KB '{self.name}'")
         return True
 

@@ -2,7 +2,7 @@
 AgentFlow SDK - Quick Start
 
 The simplest possible example using the REAL REST routes:
-- Resolve an existing agent via GET /agents
+- Resolve an existing agent via GET /agent/
 - Chat via POST /agent/{agent_id}/chat (requires conversation_id + message_id)
 """
 
@@ -21,7 +21,7 @@ async def main():
         headers["Authorization"] = f"Bearer {token}"
 
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120.0) as client:
-        agents = (await client.get("/agents")).json()
+        agents = (await client.get("/agent/")).json()
         master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
             (a for a in agents if a.get("id")), None
         )
@@ -44,7 +44,7 @@ async def main():
         ).json()
     events = result.get("events", [])
     content = "".join(
-        e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+        e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
     )
 
     print(f"Agent: {master.get('name')} ({agent_id})")

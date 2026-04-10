@@ -150,6 +150,42 @@ def _is_duplicate_part_error(exc: Exception) -> bool:
     return False
 
 
+def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, Any]:
+    """Build request_context from the journey payload so the agent knows its operating context.
+
+    Equivalent of _build_request_context in the interactive chat path: the agent's
+    system prompt will include this as a structured context block alongside its
+    instructions.  Any data the API enriches into primary_object.properties
+    (account identity, object fields from earlier nodes) flows through automatically.
+    """
+    primary_object = payload.context.get("primary_object") or {}
+    primary_properties = primary_object.get("properties") or {}
+    object_type = primary_object.get("type", "")
+    object_id = primary_object.get("id", "")
+
+    lines: list[str] = ["<context>"]
+    if object_type:
+        lines.append(f"  object_type: {object_type}")
+    if object_id:
+        lines.append(f"  object_id: {object_id}")
+    for key, value in primary_properties.items():
+        if key.startswith("_"):
+            continue
+        if value is not None and str(value).strip():
+            lines.append(f"  {key}: {value}")
+    lines.append("</context>")
+
+    if len(lines) <= 2:
+        return {}
+
+    return {
+        "user_company": payload.tenantName,
+        "runtime_prompt_blocks": {
+            "context": "\n".join(lines),
+        },
+    }
+
+
 def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
     lines = [
         "A scheduled task is due.",
@@ -322,6 +358,8 @@ async def execute_journey_agentflow_chat(
             if not _is_duplicate_part_error(exc):
                 raise
 
+        request_context = _build_journey_request_context(payload)
+
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(
             collect_events_to_json(
@@ -334,6 +372,7 @@ async def execute_journey_agentflow_chat(
                     message_id=message_id,
                     conversation_history=[],
                     initial_seq=initial_seq + 1,
+                    request_context=request_context,
                 )
             ),
             timeout=timeout,

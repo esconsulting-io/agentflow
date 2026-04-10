@@ -239,7 +239,10 @@ class Conversation:
         Returns:
             Generated title
         """
-        response = await self._client.post(f"/agent/{self.agent_id}/conversations/{self.id}/title/generate")
+        # Server route is POST /agent/conversations/{id}/title/generate
+        # (execution router with /agent prefix). The previous SDK call used
+        # an extra {agent_id} segment that the server does not expose.
+        response = await self._client.post(f"/agent/conversations/{self.id}/title/generate")
         title = response.get("title", "")
         self.info.title = title
         return title

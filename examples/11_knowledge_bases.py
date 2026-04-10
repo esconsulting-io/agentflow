@@ -106,8 +106,8 @@ async def main():
     print("REGISTERING KB WITH AGENT")
     print("=" * 70)
 
-    # This server does not expose POST /agents. Create a demo agent as a sub-agent.
-    agents = await api_get("/agents")
+    # The server has no top-level agent creation endpoint — create a demo agent as a sub-agent.
+    agents = await api_get("/agent/")
     master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )
@@ -141,7 +141,7 @@ async def main():
         )
         events = r.get("events", [])
         content = "".join(
-            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
         )
         print(f"\nKB-backed chat response (preview): {content[:300]}...")
 

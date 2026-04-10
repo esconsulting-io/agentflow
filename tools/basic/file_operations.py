@@ -357,7 +357,7 @@ async def list_directory(
     description="Write or edit files with support for creating new files and targeted edits",
     tags=["file", "filesystem", "write", "edit"],
     group="File Operations",
-    icon="document-text",
+    icon="document_text",
 )
 async def write_file(
     path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = ""

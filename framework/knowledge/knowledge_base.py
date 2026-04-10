@@ -296,7 +296,7 @@ class KnowledgeBase:
         self._s3_bucket = None
         self._s3_prefix = None
 
-        # Track last update time
+        self.created_at = datetime.now(timezone.utc)
         self.updated_at = datetime.now(timezone.utc)
 
     @classmethod
@@ -1412,6 +1412,7 @@ class KnowledgeBase:
             "total_chunks": total_chunks,
             "status": status,
             "initialized": self._initialized,
+            "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
 
@@ -1528,6 +1529,10 @@ class KnowledgeBase:
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
+            if record.created_at:
+                kb.created_at = record.created_at
+            if record.updated_at:
+                kb.updated_at = record.updated_at
 
             return kb
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import uuid
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
@@ -73,14 +74,19 @@ class Agent:
     and instance methods for updating and running agents.
 
     Example:
-        # Create a new agent
-        agent = await Agent.create(
-            name="MyAgent",
-            system_prompt="You are a helpful assistant...",
-        )
-
         # Get an existing agent
         agent = await Agent.get("MeetingsAgent")
+
+        # Create a new sub-agent under an existing parent (the server has no
+        # top-level POST /agents endpoint, so every Agent.create() is a
+        # sub-agent of an existing agent — typically MainAgent)
+        main = await Agent.get("MainAgent")
+        agent = await Agent.create(
+            name="MyAgent",
+            parent_agent_id=main.id,
+            description="A helpful assistant",
+            system_prompt="You are a helpful assistant...",
+        )
 
         # Update the agent
         await agent.update(system_prompt="New prompt...")
@@ -131,9 +137,9 @@ class Agent:
     async def create(
         cls,
         name: str,
+        parent_agent_id: str,
+        description: str,
         system_prompt: str | None = None,
-        description: str | None = None,
-        parent_agent_id: str | None = None,
         icon: str | None = None,
         enable_planning: bool = False,
         enable_reflection: bool = False,
@@ -143,13 +149,19 @@ class Agent:
         client: Client | None = None,
     ) -> Agent:
         """
-        Create a new agent.
+        Create a new sub-agent under an existing parent agent.
+
+        The server does not expose a top-level agent creation endpoint; every
+        agent created via the SDK is a sub-agent of an existing one
+        (typically ``MainAgent``). Resolve the parent's id with
+        ``Agent.get("MainAgent")`` and pass ``parent.id`` here.
 
         Args:
             name: Agent name
+            parent_agent_id: Parent agent ID — required, since the server only
+                exposes ``POST /agent/{parent_id}/subagents`` for creation.
+            description: Sub-agent description (server requires non-empty).
             system_prompt: System prompt for the agent
-            description: Agent description
-            parent_agent_id: Parent agent ID (for sub-agents)
             icon: Icon identifier
             enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
@@ -163,26 +175,21 @@ class Agent:
         """
         client = client or Client.get_instance()
 
-        # Build request payload
-        payload = {
+        payload: dict[str, Any] = {
             "name": name,
-            "description": description or f"Agent: {name}",
+            "description": description,
             "system_prompt": system_prompt,
             "icon": icon,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
         }
-
         if llm_config:
             payload["llm_config"] = llm_config
         if knowledge_bases:
             payload["knowledge_bases"] = knowledge_bases
 
-        # Use sub-agent endpoint if parent specified, otherwise create top-level agent
-        path = f"/agent/{parent_agent_id}/subagents" if parent_agent_id else "/agents"
-
-        response = await client.post(path, payload)
+        response = await client.post(f"/agent/{parent_agent_id}/subagents", payload)
         config = AgentConfig.from_api_response(response)
 
         logger.info(f"Created agent '{name}' (ID: {config.id})")
@@ -206,22 +213,22 @@ class Agent:
         """
         client = client or Client.get_instance()
 
-        # Try to get by ID first
+        # Try lookup by ID first. Only a 404 falls through to a name search;
+        # everything else (auth, server error, malformed payload) propagates
+        # so the caller sees the real failure instead of a misleading
+        # "not found".
         try:
             response = await client.get(f"/agent/{agent_id_or_name}")
-            config = AgentConfig.from_api_response(response)
-            return cls(config, client)
-        except (KeyError, ValueError, TypeError, httpx.HTTPStatusError):
-            pass
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+        else:
+            return cls(AgentConfig.from_api_response(response), client)
 
-        # Try to find by name in agent list
-        agents_response = await client.get("/agents")
-        agents = agents_response.get("agents", [])
-
-        for agent_data in agents:
+        # Name search via the list endpoint (singular /agent/ prefix).
+        for agent_data in await client.get("/agent/"):
             if agent_data.get("name") == agent_id_or_name:
-                config = AgentConfig.from_api_response(agent_data)
-                return cls(config, client)
+                return cls(AgentConfig.from_api_response(agent_data), client)
 
         raise ValueError(f"Agent not found: {agent_id_or_name}")
 
@@ -245,10 +252,11 @@ class Agent:
         """
         client = client or Client.get_instance()
 
-        response = await client.get("/agents", params={"limit": limit, "offset": offset})
-        agents = response.get("agents", [])
+        # Server route is GET /agent/ (singular prefix), returns a list of
+        # AgentInfo objects directly. Pagination is currently client-side.
+        agents_list = await client.get("/agent/", params={"limit": limit, "offset": offset})
 
-        return [cls(AgentConfig.from_api_response(a), client) for a in agents]
+        return [cls(AgentConfig.from_api_response(a), client) for a in agents_list]
 
     # === Instance Methods ===
 
@@ -307,7 +315,9 @@ class Agent:
             logger.warning("No fields provided for update")
             return self
 
-        response = await self._client.patch(f"/agents/{self.id}/config", payload)
+        # Server route is PATCH /agent/{id}/config (singular prefix from
+        # management router); the SDK previously sent /agents/ which 404s.
+        response = await self._client.patch(f"/agent/{self.id}/config", payload)
         self.config = AgentConfig.from_api_response(response)
 
         logger.info(f"Updated agent '{self.name}' (ID: {self.id})")
@@ -475,8 +485,8 @@ class Agent:
     async def create_sub_agent(
         self,
         name: str,
+        description: str,
         system_prompt: str | None = None,
-        description: str | None = None,
         icon: str | None = None,
         enable_planning: bool = False,
         enable_reflection: bool = False,
@@ -489,8 +499,8 @@ class Agent:
 
         Args:
             name: Sub-agent name
+            description: Description (server requires non-empty)
             system_prompt: System prompt
-            description: Description
             icon: Icon identifier
             enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
@@ -503,9 +513,9 @@ class Agent:
         """
         return await Agent.create(
             name=name,
-            system_prompt=system_prompt,
-            description=description,
             parent_agent_id=self.id,
+            description=description,
+            system_prompt=system_prompt,
             icon=icon,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
@@ -692,35 +702,41 @@ class Agent:
             )
             print(result.sentiment)  # "positive"
         """
-        payload = {
-            "message": message,
-            "stream": stream,
-            **kwargs,
-        }
-
-        if conversation_id:
-            payload["conversation_id"] = conversation_id
-
-        # Add response format instructions if model provided
+        # The server's BaseAgentRequest requires both conversation_id and
+        # message_id. Auto-generate them when the caller doesn't pass one
+        # — a fresh conversation_id starts a new conversation, and message_id
+        # is per-call by definition.
+        message_text = message
         if response_model is not None:
             schema = self._get_json_schema(response_model)
-            payload["message"] = (
+            message_text = (
                 f"{message}\n\n"
                 f"Respond with valid JSON matching this schema:\n"
                 f"```json\n{json.dumps(schema, indent=2)}\n```"
             )
 
+        payload: dict[str, Any] = {
+            "message": message_text,
+            "conversation_id": conversation_id or str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
+            "stream": stream,
+            **kwargs,
+        }
+
         if stream:
             return self._stream_run(payload)
-        else:
-            response = await self._client.post(f"/agent/{self.id}/chat", payload)
-            response_text = response.get("response", "")
 
-            # Parse into model if provided
-            if response_model is not None:
-                return self._parse_response(response_text, response_model)
+        response = await self._client.post(f"/agent/{self.id}/chat", payload)
+        # Server returns {"events": [...]}; concatenate text from delta events.
+        response_text = "".join(
+            event.get("content", "")
+            for event in response.get("events", [])
+            if event.get("type") == "delta" and isinstance(event.get("content"), str)
+        )
 
-            return response_text
+        if response_model is not None:
+            return self._parse_response(response_text, response_model)
+        return response_text
 
     def _get_json_schema(self, model: type) -> dict[str, Any]:
         """Get JSON schema from a Pydantic model."""
@@ -776,14 +792,44 @@ class Agent:
             return model.parse_obj(data)
 
     async def _stream_run(self, payload: dict[str, Any]) -> AsyncGenerator[str, None]:
-        """Stream agent response."""
+        """Stream agent response, yielding text chunks as they arrive.
+
+        The server emits SSE events with shapes like::
+
+            {"type": "delta", "content": "hello "}
+            {"type": "delta", "content": {"final_response": "...", ...}}
+            {"type": "tool_call_started", ...}
+            {"type": "approval_required", ...}
+            {"type": "error", "error_message": "..."}
+
+        Previously this consumer filtered for ``type == "content"``, which the
+        server never emits, so it silently dropped every chunk. We now yield
+        the text content from delta events, drop the duplicate ``final_response``
+        wrap-up event, and raise on error events.
+        """
         async for chunk in self._client.stream_post(f"/agent/{self.id}/chat", payload):
             try:
                 data = json.loads(chunk)
-                if data.get("type") == "content":
-                    yield data.get("content", "")
             except json.JSONDecodeError:
                 continue
+
+            event_type = data.get("type")
+
+            if event_type == "error":
+                err_msg = data.get("error_message")
+                if not err_msg:
+                    raise RuntimeError(f"Agent emitted error event without error_message: {data}")
+                raise RuntimeError(f"Agent stream error: {err_msg}")
+
+            # Only yield text from delta events. start/end events also carry
+            # string content (the input/result respectively); yielding those
+            # would echo the user's message and the final result dict back.
+            if event_type == "delta":
+                content = data.get("content")
+                if isinstance(content, str) and content:
+                    yield content
+                # Dict content on a delta is the final_response wrap-up
+                # marker; its text was already streamed via prior deltas.
 
     async def chat(
         self,
@@ -964,7 +1010,7 @@ class Agent:
         Returns:
             List of context block metadata (name, agents)
         """
-        return await self._client.get(f"/agent/{self.id}/context/blocks")  # type: ignore[return-value]
+        return await self._client.get(f"/agent/{self.id}/context/blocks")
 
     async def build_context(self) -> dict[str, str]:
         """
@@ -1000,7 +1046,7 @@ class Agent:
         Returns:
             List of skill metadata (name, description, agents)
         """
-        return await self._client.get(f"/agent/{self.id}/skills")  # type: ignore[return-value]
+        return await self._client.get(f"/agent/{self.id}/skills")
 
     def __repr__(self) -> str:
         return f"Agent(id='{self.id}', name='{self.name}')"

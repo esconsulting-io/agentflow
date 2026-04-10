@@ -539,7 +539,6 @@ class ToolExecutor:
             tool_args = parse_tool_input_to_args(
                 tool_name=tool_name,
                 raw_input=raw_args,
-                args_model=getattr(tool_obj, "args_schema", None) if tool_obj else None,
             )
             tool_blocking = tool_args.get("blocking", True)
             if not isinstance(tool_blocking, bool):
@@ -691,6 +690,11 @@ class ToolExecutor:
                     or (self._request_context or {}).get("sub_agent_model")
                     or self._model_override
                 )
+                sa_reasoning_effort = (self._request_context or {}).get("sub_agent_reasoning_effort")
+                if sa_reasoning_effort is None:
+                    sa_reasoning_effort = self._reasoning_effort
+                sa_temperature = tool_args.get("temperature")
+                sa_temperature_override = sa_temperature if sa_temperature is not None else self._temperature_override
 
                 if not tool_blocking:
                     logger.info(
@@ -713,15 +717,12 @@ class ToolExecutor:
                             "scoped_history": scoped_history,
                             "initial_seq": context.seq_counter,
                             "model_override": sa_model_override,
+                            "temperature_override": sa_temperature_override,
+                            "reasoning_effort": sa_reasoning_effort,
                         },
                     )
                     return
                 else:
-                    sa_temperature = tool_args.get("temperature")
-                    sa_temperature_override = (
-                        sa_temperature if sa_temperature is not None else self._temperature_override
-                    )
-
                     runner = sub_agent.run(
                         input=raw_args,
                         call_id=tool_call_id,
@@ -739,7 +740,7 @@ class ToolExecutor:
                         top_p_override=self._top_p_override,
                         frequency_penalty_override=self._frequency_penalty_override,
                         presence_penalty_override=self._presence_penalty_override,
-                        reasoning_effort=self._reasoning_effort,
+                        reasoning_effort=sa_reasoning_effort,
                         request_context=self._request_context,
                         cancellation_token=context.cancellation_token,
                         depth=context.depth + 1,

@@ -1,5 +1,7 @@
 """Helper functions for knowledge base endpoints."""
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 
@@ -10,6 +12,51 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+async def ensure_kb_initialized(kb: KnowledgeBase) -> None:
+    """Initialize a KB's vector DB connection if not already initialized."""
+    if not kb._initialized:
+        try:
+            await kb.initialize()
+        except (RuntimeError, OSError) as e:
+            logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+
+
+async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
+    """
+    Produce a standard KB metadata dict with live stats for API list responses.
+
+    Handles initialization, PGVector-aware file counting, and chunk counting.
+    Callers can merge additional fields (e.g. ``agents``) onto the result.
+    """
+    await ensure_kb_initialized(kb)
+    stats = await kb.get_stats()
+
+    file_count = 0
+    try:
+        if kb.vector_db_type == "pgvector" and kb._initialized:
+            documents = await kb.vector_db.list_documents()
+            file_count = len(documents)
+        else:
+            file_count = len(kb.source_paths) if kb.source_paths else 0
+    except (RuntimeError, OSError):
+        file_count = len(kb.source_paths) if kb.source_paths else 0
+
+    entry = kb.to_dict()
+    entry.pop("defaults", None)
+    entry.update(
+        {
+            "id": kb.id,
+            "file_count": file_count,
+            "chunk_count": stats["total_chunks"],
+            "created_at": stats["created_at"],
+            "updated_at": stats["updated_at"],
+            "is_public": kb.is_public,
+            "created_by_user_id": kb.created_by_user_id,
+        }
+    )
+    return entry
 
 
 async def get_kb_from_database(kb_id: str) -> KnowledgeBase:

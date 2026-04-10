@@ -128,7 +128,7 @@ async def _sync_relationships(db: Any) -> int:
         all_names.add(parent_name)
         all_names.update(child_names)
 
-    created = 0
+    synced = 0
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
@@ -147,7 +147,7 @@ async def _sync_relationships(db: Any) -> int:
                 child_id = name_to_id.get(child_name)
                 if not child_id:
                     continue
-                result = await session.execute(
+                await session.execute(
                     text(
                         "INSERT INTO agent_subagents (parent_id, child_id) "
                         "VALUES (:parent_id, :child_id) "
@@ -155,10 +155,10 @@ async def _sync_relationships(db: Any) -> int:
                     ),
                     {"parent_id": parent_id, "child_id": child_id},
                 )
-                created += result.rowcount or 0
+                synced += 1
 
         await session.commit()
-    return created
+    return synced
 
 
 async def _sync_counts(db: Any) -> int:
@@ -215,10 +215,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: count sync failed: {e}")
 
     logger.info(
-        "Tenant bootstrap: %d agents, %d relationships, %d KBs",
-        result.agents_upserted,
-        result.relationships_synced,
-        result.kbs_synced,
+        f"Tenant bootstrap: {result.agents_upserted} agents, "
+        f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
     )
 
     return result

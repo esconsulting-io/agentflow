@@ -83,4 +83,4 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     assert cleanup_seen_tenants == ["tenant-a", "tenant-b", "tenant-c"]
     assert tenant_context_calls == ["tenant-a", None, "tenant-b", None, "tenant-c", None]
     assert logger_error.call_count == 1
-    assert logger_error.call_args.args[:2] == ("Expired cache cleanup error for tenant %s", "tenant-b")
+    assert logger_error.call_args.args == ("Expired cache cleanup error for tenant tenant-b",)

@@ -119,28 +119,34 @@ class Client:
             await self._http_client.aclose()
             self._http_client = None
 
-    async def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    # The HTTP verb wrappers return whatever shape the server emits — usually
+    # a dict, but several endpoints return a list (e.g. /agent/, /skills) and
+    # a few return a primitive. Annotating these as ``dict[str, Any]`` was a
+    # type lie that callers had to silence with ``# type: ignore[return-value]``
+    # at every list-returning site. ``Any`` is the honest annotation.
+
+    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """Make a GET request."""
         client = await self._get_client()
         response = await client.get(path, params=params)
         response.raise_for_status()
         return response.json()
 
-    async def post(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def post(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """Make a POST request."""
         client = await self._get_client()
         response = await client.post(path, json=data)
         response.raise_for_status()
         return response.json()
 
-    async def put(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def put(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """Make a PUT request."""
         client = await self._get_client()
         response = await client.put(path, json=data)
         response.raise_for_status()
         return response.json()
 
-    async def patch(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def patch(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """Make a PATCH request."""
         client = await self._get_client()
         response = await client.patch(path, json=data)

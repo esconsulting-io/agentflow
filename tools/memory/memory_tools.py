@@ -15,6 +15,7 @@ from framework.memory.sleep_time import suppress_memory_creation
     ),
     tags=["memory", "internal"],
     group="Memory",
+    icon="brain",
 )
 async def update_memory(content: str, **kwargs) -> str:
     """
@@ -39,6 +40,7 @@ async def update_memory(content: str, **kwargs) -> str:
     description="Clear your memory about the current user. This permanently removes all stored memory for this user.",
     tags=["memory", "internal"],
     group="Memory",
+    icon="brain",
 )
 async def delete_memory() -> str:
     user_id = get_user_id()

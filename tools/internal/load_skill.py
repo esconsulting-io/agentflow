@@ -11,7 +11,7 @@ from framework.skills import global_skill_registry
     label="Load Skill",
     tags=["skill", "capability"],
     group="Agent Capabilities",
-    icon="book-open",
+    icon="book",
     description=(
         "Load detailed instructions from an available skill. "
         "Use when a task matches a skill listed in the available skills catalog."

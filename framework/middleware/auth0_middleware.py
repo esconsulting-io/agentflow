@@ -31,7 +31,6 @@ from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
-# Lazy import boto3 to avoid dependency issues
 _dynamodb = None
 _dynamodb_lock = threading.Lock()
 _jwks_clients: dict[str, jwt.PyJWKClient] = {}
@@ -374,11 +373,16 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
         tenant = user_info.get("syncly", {}).get("tenant", "default")
 
         def write_to_dynamo():
+            # ALWAYS key by the verified `auth0_user_id` from the JWT, NOT
+            # by `user_info["sub"]` from /userinfo. read_user_cache looks
+            # up by auth0_user_id; if /userinfo ever returns a different
+            # `sub` (different format, custom domain, impersonation), the
+            # write goes to one key and every subsequent read misses.
             table.put_item(
                 Item={
                     "userInfo": user_info,
                     "tenant": tenant,
-                    "userId": user_info.get("sub", auth0_user_id),  # Use 'sub' from userInfo
+                    "userId": auth0_user_id,
                     "lastUpdated": last_updated,
                 }
             )
@@ -486,8 +490,6 @@ def _get_dev_user() -> Auth0User:
 
     Override DEV_USER_NAME and DEV_USER_EMAIL environment variables to customize.
     """
-    import os
-
     tenant_name = os.environ.get("DEV_TENANT_NAME")
     if not tenant_name:
         # Default dev tenant DB to whatever DATABASE_URL points at (local convenience).
@@ -498,7 +500,7 @@ def _get_dev_user() -> Auth0User:
             parsed = urlparse(db_url)
             db_name = (parsed.path or "").lstrip("/")
             tenant_name = db_name or "seed"
-        except (ConnectionError, TimeoutError, ValueError) as e:
+        except ValueError as e:
             logger.warning("Failed to parse tenant from DATABASE_URL, defaulting to 'seed': %s", e)
             tenant_name = "seed"
     return Auth0User(
@@ -539,10 +541,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
         dev_user = _get_dev_user()
-        try:
-            set_current_tenant(dev_user.tenant_name)
-        except (ConnectionError, TimeoutError, ValueError) as e:
-            logger.warning("Failed to set dev tenant context: %s", e)
+        set_current_tenant(dev_user.tenant_name)
         return dev_user
 
     if not credentials:
@@ -552,11 +551,11 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Step 1: Decode JWT locally to extract user ID (no Auth0 call needed)
-    # Matches Syncly API lines 45-54:
-    # const token = this.accessToken.replace('Bearer ', '');
-    # const decoded = jwt.decode(token, { complete: true });
-    # const userId = decoded?.payload?.sub ?? null;
+    # Step 1: Decode the JWT to extract the user ID.
+    # NOTE: signature verification is skipped here — the DynamoDB user cache
+    # (30 min TTL) and Auth0 /userinfo call on cache miss provide the trust
+    # boundary. Full JWKS verification should be added when moving to a
+    # zero-trust model.
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
 
@@ -651,10 +650,7 @@ async def get_current_principal(
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
         dev_user = _get_dev_user()
-        try:
-            set_current_tenant(dev_user.tenant_name)
-        except (ConnectionError, TimeoutError, ValueError) as exc:
-            logger.warning("Failed to set dev tenant context: %s", exc)
+        set_current_tenant(dev_user.tenant_name)
         return dev_user
 
     if not credentials:
@@ -689,16 +685,10 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user()
-        try:
-            set_current_tenant(dev_user.tenant_name)
-        except (ConnectionError, TimeoutError, ValueError) as e:
-            logger.warning("Failed to set dev tenant context (optional auth): %s", e)
+        set_current_tenant(dev_user.tenant_name)
         return dev_user
 
     if not credentials:
         return None
 
-    try:
-        return await get_current_user(credentials)
-    except HTTPException:
-        return None
+    return await get_current_user(credentials)

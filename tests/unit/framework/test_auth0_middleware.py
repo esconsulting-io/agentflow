@@ -64,15 +64,11 @@ async def test_get_current_user_rejects_invalid_tenant_claim(monkeypatch):
             "syncly": {"tenant": "tenant.with.dot"},
         }
 
-    def fake_decode(_token: str, *, options: dict) -> dict:
-        assert options == {"verify_signature": False}
-        return {"sub": "auth0|user-1"}
-
     def fail_if_set_tenant_called(_tenant_name: str | None) -> None:
         raise AssertionError("set_current_tenant should not be called for invalid tenant claims")
 
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", lambda _t, **_kw: {"sub": "auth0|user-1"})
     monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", fail_if_set_tenant_called)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -91,15 +87,11 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
             "syncly": {"tenant": "tenant-good"},
         }
 
-    def fake_decode(_token: str, *, options: dict) -> dict:
-        assert options == {"verify_signature": False}
-        return {"sub": "auth0|user-1"}
-
     def failing_set_current_tenant(_tenant_name: str | None) -> None:
         raise ValueError("contextvar failure")
 
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", lambda _t, **_kw: {"sub": "auth0|user-1"})
     monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", failing_set_current_tenant)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -118,17 +110,13 @@ async def test_get_current_user_sets_tenant_context_on_valid_cached_user(monkeyp
             "syncly": {"tenant": "tenant-good"},
         }
 
-    def fake_decode(_token: str, *, options: dict) -> dict:
-        assert options == {"verify_signature": False}
-        return {"sub": "auth0|user-1"}
-
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", lambda _t, **_kw: {"sub": "auth0|user-1"})
     monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_credentials())

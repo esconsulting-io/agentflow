@@ -47,7 +47,7 @@ async def main():
                 if line.startswith("data: "):
                     yield line[6:]
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     parent = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )
@@ -88,7 +88,7 @@ async def main():
             if event.get("type") == "start" and event.get("call_id") and not state["call_id"]:
                 state["call_id"] = str(event["call_id"])
                 print(f"Observed call_id: {state['call_id']}")
-            if event.get("type") == "content" and isinstance(event.get("content"), str):
+            if event.get("type") == "delta" and isinstance(event.get("content"), str):
                 state["content_chunks"] = int(state["content_chunks"] or 0) + 1
         return "stream_complete"
 

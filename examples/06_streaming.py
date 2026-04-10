@@ -38,7 +38,7 @@ async def main():
                 if line.startswith("data: "):
                     yield line[6:]
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )
@@ -80,7 +80,7 @@ async def main():
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "content" and isinstance(event.get("content"), str):
+        if event.get("type") == "delta" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
 
     print("\n")  # Newline after streaming completes
@@ -110,7 +110,7 @@ async def main():
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "content" and isinstance(event.get("content"), str):
+        if event.get("type") == "delta" and isinstance(event.get("content"), str):
             chunk = event["content"]
             char_count += len(chunk)
             word_count += len(chunk.split())
@@ -141,7 +141,7 @@ async def main():
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "content" and isinstance(event.get("content"), str):
+        if event.get("type") == "delta" and isinstance(event.get("content"), str):
             buffer.append(event["content"])
             print(".", end="", flush=True)  # Progress indicator
 
@@ -171,7 +171,7 @@ async def main():
     )
     events = result.get("events", [])
     content = "".join(
-        e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+        e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
     )
     print(f"Response: {content}")
 

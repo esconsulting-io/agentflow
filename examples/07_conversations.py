@@ -45,10 +45,10 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
         )
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )
@@ -254,7 +254,7 @@ Remember details from earlier in the conversation and reference them when releva
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "content" and isinstance(event.get("content"), str):
+        if event.get("type") == "delta" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
 
     print("\n\nUser: What was the robot's name?\n")
@@ -271,7 +271,7 @@ Remember details from earlier in the conversation and reference them when releva
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "content" and isinstance(event.get("content"), str):
+        if event.get("type") == "delta" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
 
     print("\n")

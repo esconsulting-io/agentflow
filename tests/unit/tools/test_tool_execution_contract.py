@@ -47,7 +47,7 @@ async def test_openai_schema_dict_is_converted_and_validated():
 
 def test_parse_tool_input_invalid_json_raises_tool_validation_error():
     with pytest.raises(ToolValidationError):
-        parse_tool_input_to_args(tool_name="t", raw_input="{not-json", args_model=None)
+        parse_tool_input_to_args(tool_name="t", raw_input="{not-json")
 
 
 @pytest.mark.asyncio

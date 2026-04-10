@@ -142,17 +142,11 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
     if not fields:
         return None
 
-    # Keep behavior strict: reject extra fields by default.
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     return create_model(model_name, __config__=model_config, **fields)
 
 
-def parse_tool_input_to_args(
-    *,
-    tool_name: str,
-    raw_input: Any,
-    args_model: type[BaseModel] | None,  # noqa: ARG001
-) -> dict[str, Any]:
+def parse_tool_input_to_args(*, tool_name: str, raw_input: Any) -> dict[str, Any]:
     """
     Parse tool input into an args dict with strict JSON handling.
 
@@ -160,8 +154,10 @@ def parse_tool_input_to_args(
     - string inputs MUST be valid JSON objects
     - All other input types raise ToolValidationError
 
-    No silent fallbacks - if input is malformed, we fail fast so the issue
-    is immediately visible rather than masked.
+    Schema validation against the tool's Pydantic model happens later in
+    ``validate_parameters_clean`` (called by ``Tool._parse_and_validate_input``
+    after the ``blocking`` control flag is stripped). Doing it here would
+    reject the ``blocking`` flag and double-validate on the ``Tool.run`` path.
     """
     if isinstance(raw_input, dict):
         return raw_input
@@ -170,22 +166,19 @@ def parse_tool_input_to_args(
         try:
             parsed = json.loads(raw_input)
         except json.JSONDecodeError as e:
-            # Truncate raw_input for error message if too long
-            truncated = raw_input[:500] if len(raw_input) > 500 else raw_input
             raise ToolValidationError(
                 message=f"Invalid JSON input for tool '{tool_name}': {e}",
                 tool_name=tool_name,
-                details={"raw_input": truncated},
+                details={"raw_input": raw_input[:500]},
             ) from e
 
-        if isinstance(parsed, dict):
-            return parsed
-
-        raise ToolValidationError(
-            message=(f"Tool '{tool_name}' expected a JSON object. Got {type(parsed).__name__}: {parsed}"),
-            tool_name=tool_name,
-            details={"parsed_type": type(parsed).__name__, "parsed_value": parsed},
-        )
+        if not isinstance(parsed, dict):
+            raise ToolValidationError(
+                message=f"Tool '{tool_name}' expected a JSON object. Got {type(parsed).__name__}: {parsed}",
+                tool_name=tool_name,
+                details={"parsed_type": type(parsed).__name__, "parsed_value": parsed},
+            )
+        return parsed
 
     raise ToolValidationError(
         message=f"Unsupported input type for tool '{tool_name}': {type(raw_input).__name__}",
@@ -272,7 +265,7 @@ def create_model_from_signature(
     model_name = f"{func_name}Parameters"
     has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=has_aliases)
+    model_config = ConfigDict(extra="ignore", populate_by_name=has_aliases)
     try:
         return create_model(model_name, __config__=model_config, **fields)
     except (ValueError, TypeError, RuntimeError) as e:
@@ -336,8 +329,6 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
         for detail in error_details:
             if detail["error_type"] == "missing":
                 error_messages.append(f"Missing required parameter '{detail['field']}'")
-            elif detail["error_type"] == "extra_forbidden":
-                error_messages.append(f"Unexpected parameter '{detail['field']}'")
             elif detail["error_type"] == "type_error":
                 error_messages.append(f"Parameter '{detail['field']}' has wrong type: {detail['message']}")
             else:

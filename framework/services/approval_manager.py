@@ -273,33 +273,65 @@ class ApprovalManager:
         timeout_seconds: int,
         escalate_on_timeout: bool = False,
     ):
-        """Handle timeout for an approval request."""
+        """Handle timeout for an approval request.
+
+        Once the timeout has fired, the awaiting tool MUST observe a resolved
+        future or it will hang forever. The body below can fail in many ways
+        (DB blip during get_approval_request, escalate_timeout raising,
+        Redis/db error inside _resolve_request) — the finally block is the
+        guarantee that the future is set no matter what.
+        """
         try:
             await asyncio.sleep(timeout_seconds)
+        except asyncio.CancelledError:
+            # Request was resolved normally before the timeout fired.
+            return
+
+        try:
             request = await self.get_approval_request(request_id)
             future = self.response_futures.get(request_id)
-            if request and request.status == ApprovalStatus.PENDING and future and not future.done():
-                escalated = False
-                if escalate_on_timeout:
-                    escalate_timeout = getattr(self, "escalate_timeout", None)
-                    if callable(escalate_timeout):
-                        result = escalate_timeout(request_id)
-                        if inspect.isawaitable(result):
-                            await result
-                        escalated = True
-                await self._resolve_request(
-                    request,
+            if not request or request.status != ApprovalStatus.PENDING:
+                return
+            if future is None or future.done():
+                return
+            escalated = False
+            if escalate_on_timeout:
+                escalate_timeout = getattr(self, "escalate_timeout", None)
+                if callable(escalate_timeout):
+                    result = escalate_timeout(request_id)
+                    if inspect.isawaitable(result):
+                        await result
+                    escalated = True
+            await self._resolve_request(
+                request,
+                ApprovalResponse(
+                    request_id=request_id,
+                    status=ApprovalStatus.TIMEOUT,
+                    approver="system",
+                    reason=f"Request timed out after {timeout_seconds} seconds",
+                    escalated=escalated,
+                ),
+            )
+            logger.warning(f"Approval {request_id} timed out")
+        except Exception:
+            logger.error(
+                "Approval timeout handler for %s raised; future will be set in finally",
+                request_id,
+                exc_info=True,
+            )
+        finally:
+            # Backstop: even if the body above raised before _resolve_request
+            # completed, the awaiter must not hang. Set the future directly.
+            future = self.response_futures.get(request_id)
+            if future is not None and not future.done():
+                future.set_result(
                     ApprovalResponse(
                         request_id=request_id,
                         status=ApprovalStatus.TIMEOUT,
                         approver="system",
-                        reason=f"Request timed out after {timeout_seconds} seconds",
-                        escalated=escalated,
-                    ),
+                        reason=f"Request timed out after {timeout_seconds} seconds (handler failed)",
+                    )
                 )
-                logger.warning(f"Approval {request_id} timed out")
-        except asyncio.CancelledError:
-            pass
 
     async def _store_request_in_redis(self, request: ApprovalRequest):
         """Store approval request in Redis."""

@@ -42,11 +42,11 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
         )
 
     async def _resolve_agent_id(name: str) -> str:
-        agents = await api_get("/agents")
+        agents = await api_get("/agent/")
         match = next((a for a in agents if a.get("name") == name), None) or next(
             (a for a in agents if a.get("id")), None
         )
@@ -64,7 +64,7 @@ async def main():
     print("CREATING AGENTS")
     print("=" * 60)
 
-    # NOTE: This server does not expose POST /agents (top-level agent create).
+    # NOTE: The server does not expose a top-level agent creation endpoint.
     # Instead, create dynamic agents via POST /agent/{agent_id}/subagents.
     created = await api_post(
         f"/agent/{parent_agent_id}/subagents",
@@ -102,7 +102,7 @@ async def main():
     print(f"Fetched by ID: {fetched.get('name')} ({fetched.get('id')})")
 
     # List all agents
-    all_agents = await api_get("/agents")
+    all_agents = await api_get("/agent/")
     print(f"Total agents: {len(all_agents)}")
     for a in all_agents[:3]:
         print(f"  - {a.get('name')} ({a.get('id')})")

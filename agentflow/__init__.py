@@ -15,14 +15,18 @@ Usage:
     # Or use environment variable:
     # export AGENTFLOW_ENDPOINT=http://localhost:8000
 
-    # Create a new agent
-    agent = await af.Agent.create(
-        name="MyAgent",
-        system_prompt="You are a helpful assistant...",
-    )
-
     # Get an existing agent
     agent = await af.Agent.get("MeetingsAgent")
+
+    # Create a new sub-agent under MainAgent (the server only exposes
+    # sub-agent creation; there is no top-level POST /agents endpoint)
+    main = await af.Agent.get("MainAgent")
+    agent = await af.Agent.create(
+        name="MyAgent",
+        parent_agent_id=main.id,
+        description="A helpful assistant",
+        system_prompt="You are a helpful assistant...",
+    )
 
     # Register a tool from a function
     async def calculate(x: int, y: int) -> int:

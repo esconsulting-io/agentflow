@@ -282,9 +282,13 @@ def _build_request_context(
     if personalization_data is not None:
         request_context["personalization"] = personalization_data
 
-    sub_agent_model = user_settings.get("model", {}).get("subAgentModel")
-    if sub_agent_model:
+    model_settings = user_settings.get("model", {})
+    sub_agent_model = model_settings.get("subAgentModel")
+    if sub_agent_model is not None:
         request_context["sub_agent_model"] = sub_agent_model
+    sub_agent_reasoning_effort = model_settings.get("subAgentReasoningEffort")
+    if sub_agent_reasoning_effort is not None:
+        request_context["sub_agent_reasoning_effort"] = sub_agent_reasoning_effort
 
     prompt_configurations = user_settings.get("prompt_configurations")
     if isinstance(prompt_configurations, dict):
@@ -635,9 +639,18 @@ async def chat_with_agent(
             agent_id=agent_id,
         )
 
-        # Apply user's default model from DB settings (only if not overridden)
+        # Apply user defaults from DB settings (only when request doesn't override)
         if not request.model_override and (selected_model := user_settings.get("model", {}).get("selectedModel")):
             request.model_override = selected_model
+        general_settings = user_settings.get("general", {})
+        if request.reasoning_effort is None:
+            settings_effort = general_settings.get("reasoningEffort")
+            if settings_effort is not None:
+                request.reasoning_effort = settings_effort
+        if request.reasoning_summary is None:
+            settings_summary = general_settings.get("reasoningSummary")
+            if settings_summary is not None:
+                request.reasoning_summary = settings_summary
         conversation_id, message_id = extract_client_ids(request)
 
         # Set personalization contextvar early so context blocks can read it
@@ -1027,6 +1040,16 @@ async def run_sub_agent_directly(
                 "sub_agent_id": subagent_id,
             },
         )
+
+        general_settings = user_settings.get("general", {})
+        if request.reasoning_effort is None:
+            settings_effort = general_settings.get("reasoningEffort")
+            if settings_effort is not None:
+                request.reasoning_effort = settings_effort
+        if request.reasoning_summary is None:
+            settings_summary = general_settings.get("reasoningSummary")
+            if settings_summary is not None:
+                request.reasoning_summary = settings_summary
 
         kwargs = _build_runtime_kwargs(
             request,

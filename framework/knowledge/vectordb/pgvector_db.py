@@ -47,24 +47,25 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         additional_vector_fields: list[str] | None = None,
     ):
         super().__init__()
-        # Use tenant-aware DSN building when tenant context exists
-        # Falls back to DATABASE_URL for backwards compatibility
+        # Resolve the DSN. Either the caller provides one explicitly (tests,
+        # admin scripts) or we build a tenant-scoped DSN from the current
+        # tenant context. There is no fallback to DATABASE_URL — that path
+        # could silently downgrade tenant isolation to a shared store and
+        # any subsequent query would read/write data the caller is not
+        # entitled to. Fix the missing tenant context, don't paper over it.
         if dsn:
             self._dsn = dsn
         else:
             tenant = get_current_tenant()
-            if tenant:
-                # Build tenant-scoped DSN; asyncpg requires postgresql:// (not postgresql+asyncpg://)
-                tenant_dsn = _build_tenant_database_url(tenant)
-                self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
-            else:
-                self._dsn = os.getenv("DATABASE_URL")
-
-        if not self._dsn:
-            raise ValueError(
-                "DATABASE_URL is required but not configured. "
-                "Please set DATABASE_URL environment variable to a valid PostgreSQL connection string."
-            )
+            if not tenant:
+                raise ValueError(
+                    "PGVectorDB requires a tenant context (call set_current_tenant) "
+                    "or an explicit dsn. Silent fallback to DATABASE_URL has been "
+                    "removed because it can leak data across tenants."
+                )
+            # asyncpg requires postgresql:// (not postgresql+asyncpg://)
+            tenant_dsn = _build_tenant_database_url(tenant)
+            self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
 
         self._pool: asyncpg.Pool | None = None
         self.table_name = table_name

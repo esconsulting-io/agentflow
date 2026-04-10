@@ -48,10 +48,10 @@ async def main():
 
     def _extract_content(events: list[dict]) -> str:
         return "".join(
-            e.get("content", "") for e in events if e.get("type") == "content" and isinstance(e.get("content"), str)
+            e.get("content", "") for e in events if e.get("type") == "delta" and isinstance(e.get("content"), str)
         )
 
-    agents = await api_get("/agents")
+    agents = await api_get("/agent/")
     parent = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
         (a for a in agents if a.get("id")), None
     )

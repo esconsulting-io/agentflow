@@ -21,7 +21,7 @@ def _enable_llmobs() -> None:
 
         ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
         LLMObs.enable(ml_app=ml_app)
-        logger.info("Datadog LLM Observability enabled (ml_app=%s)", ml_app)
+        logger.info(f"Datadog LLM Observability enabled (ml_app={ml_app})")
     except (ImportError, RuntimeError, OSError):
         logger.warning("Failed to enable Datadog LLM Observability", exc_info=True)
 
@@ -84,7 +84,7 @@ async def lifespan(app: FastAPI):
                 with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                     await asyncio.wait_for(task, timeout=SHUTDOWN_TASK_TIMEOUT)
         if app.state.worker_tasks:
-            logger.info("All %d worker tasks stopped", len(app.state.worker_tasks))
+            logger.info(f"All {len(app.state.worker_tasks)} worker tasks stopped")
 
         try:
             await application.shutdown()
@@ -175,7 +175,7 @@ async def _run_batch_worker() -> None:
                                 workers[name] = worker
                             await worker.poll()
                         except Exception:
-                            logger.error("Batch worker poll failed for tenant %s", name, exc_info=True)
+                            logger.error(f"Batch worker poll failed for tenant {name}", exc_info=True)
                         finally:
                             set_current_tenant(None)
 
@@ -224,7 +224,7 @@ async def _run_expired_cache_cleanup() -> None:
                 try:
                     await cache.cleanup_expired()
                 except Exception:
-                    logger.error("Expired cache cleanup error for tenant %s", tenant_name, exc_info=True)
+                    logger.error(f"Expired cache cleanup error for tenant {tenant_name}", exc_info=True)
                 finally:
                     set_current_tenant(None)
         except asyncio.CancelledError:
@@ -253,9 +253,9 @@ async def _run_scheduled_job_worker() -> None:
                     try:
                         await asyncio.wait_for(poll_tenant(name), timeout=120)
                     except asyncio.TimeoutError:
-                        logger.warning("Scheduled job worker poll timed out for tenant %s", name)
+                        logger.warning(f"Scheduled job worker poll timed out for tenant {name}")
                     except Exception:
-                        logger.error("Scheduled job worker poll failed for tenant %s", name, exc_info=True)
+                        logger.error(f"Scheduled job worker poll failed for tenant {name}", exc_info=True)
                     finally:
                         set_current_tenant(None)
 

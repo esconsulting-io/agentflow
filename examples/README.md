@@ -2,7 +2,7 @@
 
 This directory contains runnable examples that call the **actual REST routes that exist** in this repo using `httpx` directly.
 
-Important: the current server does **not** expose `POST /agents` (top-level agent creation). Where an example needs an “agent lifecycle”, it creates a **dynamic sub-agent** via `POST /agent/{agent_id}/subagents` and then treats that sub-agent like a normal agent for chat/config/tools/delete.
+Important: the current server does **not** expose a top-level agent creation endpoint. Where an example needs an “agent lifecycle”, it creates a **dynamic sub-agent** via `POST /agent/{agent_id}/subagents` and then treats that sub-agent like a normal agent for chat/config/tools/delete.
 
 ## Prerequisites
 
@@ -41,7 +41,7 @@ Important: the current server does **not** expose `POST /agents` (top-level agen
 - **[08_complete_workflow.py](08_complete_workflow.py)** - Full customer support system with tools and sub-agents
 
 ### Discovery and System
-- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health + `/agents` + per-agent tools + conversations
+- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health + `/agent/` + per-agent tools + conversations
 
 ### Advanced Features
 - **[10_advanced_features.py](10_advanced_features.py)** - Quick chat, tool registration, typed responses (parsing events)

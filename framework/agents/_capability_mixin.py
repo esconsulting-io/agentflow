@@ -93,7 +93,7 @@ class CapabilityMixin:
         try:
             async for event in self._run_capability(
                 "planning",
-                {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+                {"query": query, "conversation_history": conversation_history or []},
                 call_id=call_id,
                 verbose=verbose,
                 parent_call_id=parent_call_id,
@@ -135,7 +135,7 @@ class CapabilityMixin:
         try:
             async for event in self._run_capability(
                 "retrieval",
-                {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+                {"query": query, "conversation_history": conversation_history or []},
                 call_id=call_id,
                 verbose=verbose,
                 parent_call_id=parent_call_id,
@@ -182,7 +182,6 @@ class CapabilityMixin:
                     "response": response,
                     "original_query": original_query,
                     "conversation_history": conversation_history or [],
-                    "agent_name": self.name,
                 },
                 call_id=call_id,
                 verbose=verbose,

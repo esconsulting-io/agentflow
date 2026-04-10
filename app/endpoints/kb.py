@@ -10,11 +10,13 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database, serialize_kb_summary
 from app.endpoints.knowledge_bases.models import KBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import get_agent_by_id, logger
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.database.connection import get_database
+from framework.knowledge.search_models import SearchParams
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 # Router with authentication required for all routes
@@ -36,9 +38,6 @@ async def list_agent_knowledge_bases(
     # Verify agent exists
     await get_agent_by_id(agent_id)
 
-    # Get KB IDs from agent_kbs junction table
-    from framework.database.connection import get_database
-
     db = await get_database()
     kb_ids = await db.get_agent_kb_ids(agent_id)
     logger.debug(f"Agent {agent_id} has {len(kb_ids)} knowledge bases from junction table")
@@ -46,29 +45,10 @@ async def list_agent_knowledge_bases(
     async def _load_kb(kb_id: str) -> dict | None:
         try:
             kb = await get_kb_from_database(kb_id)
-            kb_stats = await kb.get_stats()
+            return await serialize_kb_summary(kb)
         except Exception:  # noqa: BLE001
             logger.warning(f"Could not load KB '{kb_id}' for agent {agent_id}, skipping")
             return None
-        return {
-            "id": kb.id,
-            "name": kb.name,
-            "description": getattr(kb, "description", None),
-            "document_count": getattr(kb, "document_count", 0),
-            "status": getattr(kb, "status", "active"),
-            "search_type": getattr(kb, "search_type", "semantic"),
-            "file_count": (len(kb.source_paths) if kb.source_paths else 0),
-            "chunk_count": kb_stats.get("total_chunks", 0),
-            "tags": getattr(kb, "tags", []),
-            "group": getattr(kb, "group", "Knowledge Bases"),
-            "icon": getattr(kb, "icon", "circle-stack"),
-            "icon_variant": getattr(kb, "icon_variant", "outline"),
-            "icon_color": getattr(kb, "icon_color", "blue"),
-            "top_k": getattr(kb, "top_k", 5),
-            "similarity_threshold": getattr(kb, "similarity_threshold", 0.3),
-            "created_at": kb_stats.get("created_at", ""),
-            "updated_at": kb_stats.get("updated_at", ""),
-        }
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
@@ -97,9 +77,6 @@ async def search_agent_knowledge_base(
     # Verify agent exists
     await get_agent_by_id(agent_id)
 
-    # Check if agent has access to this KB via junction table
-    from framework.database.connection import get_database
-
     db = await get_database()
     agent_kb_ids = await db.get_agent_kb_ids(agent_id)
 
@@ -113,9 +90,6 @@ async def search_agent_knowledge_base(
         )
 
     kb = await get_kb_from_database(kb_id)
-
-    # Build SearchParams and perform search
-    from framework.knowledge.search_models import SearchParams
 
     params = SearchParams(
         limit=request.limit,
@@ -162,8 +136,6 @@ async def assign_kb_to_agent(
     await get_agent_by_id(agent_id)
     await get_kb_from_database(kb_id)
 
-    from framework.database.connection import get_database
-
     db = await get_database()
     await db.assign_kb_to_agent(agent_id, kb_id)
 
@@ -178,8 +150,6 @@ async def unassign_kb_from_agent(
 ):
     """Remove a knowledge base assignment from an agent."""
     await get_agent_by_id(agent_id)
-
-    from framework.database.connection import get_database
 
     db = await get_database()
     await db.unassign_kb_from_agent(agent_id, kb_id)
