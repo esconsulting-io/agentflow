@@ -35,6 +35,8 @@ _dynamodb = None
 _dynamodb_lock = threading.Lock()
 _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 _jwks_clients_lock = threading.Lock()
+MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
+MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
 
 
 def _now_ms() -> int:
@@ -151,8 +153,30 @@ def _get_required_m2m_audience() -> str:
     return audience
 
 
-def _get_jwks_client() -> jwt.PyJWKClient:
-    issuer = _get_required_m2m_issuer().rstrip("/")
+def _get_required_user_issuer() -> str:
+    issuer = settings.AUTH0_ISSUER
+    if not issuer and settings.AUTH0_DOMAIN:
+        issuer = f"https://{settings.AUTH0_DOMAIN}/"
+    if not issuer:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User token verification is not configured. Set AUTH0_ISSUER or AUTH0_DOMAIN.",
+        )
+    return issuer
+
+
+def _get_required_user_audience() -> str:
+    audience = settings.AUTH0_AUDIENCE or settings.AUTH0_M2M_AUDIENCE
+    if not audience:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User token verification is not configured. Set AUTH0_AUDIENCE.",
+        )
+    return audience
+
+
+def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
+    issuer = issuer.rstrip("/")
     cached = _jwks_clients.get(issuer)
     if cached is not None:
         return cached
@@ -165,14 +189,8 @@ def _get_jwks_client() -> jwt.PyJWKClient:
     return cached
 
 
-def _decode_token_without_verification(token: str) -> dict:
-    try:
-        decoded = jwt.decode(token, options={"verify_signature": False})
-    except (jwt.DecodeError, jwt.InvalidTokenError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token format") from None
-    if not isinstance(decoded, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
-    return decoded
+def _get_jwks_client() -> jwt.PyJWKClient:
+    return _get_jwks_client_for_issuer(_get_required_m2m_issuer())
 
 
 def _is_machine_token_payload(payload: dict) -> bool:
@@ -183,7 +201,9 @@ def _is_machine_token_payload(payload: dict) -> bool:
 
 async def _verify_machine_token(token: str) -> dict:
     try:
-        jwks_client = _get_jwks_client()
+        issuer = _get_required_m2m_issuer()
+        audience = _get_required_m2m_audience()
+        jwks_client = _get_jwks_client_for_issuer(issuer)
         signing_key = await run_with_timeout(
             lambda: jwks_client.get_signing_key_from_jwt(token),
             timeout=15,
@@ -194,8 +214,8 @@ async def _verify_machine_token(token: str) -> dict:
             token,
             signing_key.key,
             algorithms=settings.AUTH0_ALGORITHMS,
-            audience=_get_required_m2m_audience(),
-            issuer=_get_required_m2m_issuer(),
+            audience=audience,
+            issuer=issuer,
         )
     except HTTPException:
         raise
@@ -215,7 +235,7 @@ async def _verify_machine_token(token: str) -> dict:
     if not _is_machine_token_payload(claims):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Bearer token is not a client-credentials machine token.",
+            detail=MACHINE_TOKEN_CLASSIFICATION_DETAIL,
         )
 
     required_scope = (settings.AUTH0_M2M_REQUIRED_SCOPE or "").strip()
@@ -224,6 +244,47 @@ async def _verify_machine_token(token: str) -> dict:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Machine token is missing required scope: {required_scope}",
+        )
+    return claims
+
+
+async def _verify_user_token(token: str) -> dict:
+    try:
+        issuer = _get_required_user_issuer()
+        audience = _get_required_user_audience()
+        jwks_client = _get_jwks_client_for_issuer(issuer)
+        signing_key = await run_with_timeout(
+            lambda: jwks_client.get_signing_key_from_jwt(token),
+            timeout=15,
+            timeout_type="general",
+            wrap_errors=False,
+        )
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=settings.AUTH0_ALGORITHMS,
+            audience=audience,
+            issuer=issuer,
+        )
+    except HTTPException:
+        raise
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User token has expired") from None
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token") from exc
+    except Exception as exc:
+        logger.error("User token verification failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify user token at this time.",
+        ) from exc
+
+    if not isinstance(claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token payload")
+    if _is_machine_token_payload(claims):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=MACHINE_TOKEN_ON_USER_PATH_DETAIL,
         )
     return claims
 
@@ -237,6 +298,25 @@ def _extract_token_scopes(claims: dict) -> list[str]:
     if isinstance(raw_permissions, list):
         scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
     return list(dict.fromkeys(scopes))
+
+
+def _extract_machine_token_tenant(claims: dict) -> str | None:
+    raw_claim_keys = (
+        f"{AUTH0_KEY_PREFIX}tenant",
+        "tenant",
+    )
+    for claim_key in raw_claim_keys:
+        claim_value = claims.get(claim_key)
+        if isinstance(claim_value, str) and claim_value.strip():
+            return claim_value.strip()
+
+    syncly_claims = claims.get("syncly")
+    if isinstance(syncly_claims, dict):
+        tenant_value = syncly_claims.get("tenant")
+        if isinstance(tenant_value, str) and tenant_value.strip():
+            return tenant_value.strip()
+
+    return None
 
 
 def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
@@ -256,11 +336,17 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     return tenant_name
 
 
-async def _get_machine_principal(request: Request, token: str) -> Auth0User:
-    claims = await _verify_machine_token(token)
+async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> Auth0User:
+    claims = claims or await _verify_machine_token(token)
 
     tenant_name = _normalize_non_empty_header(request.headers.get(SNC_TENANT_HEADER), header_name=SNC_TENANT_HEADER)
     user_id = _normalize_non_empty_header(request.headers.get(SNC_USERID_HEADER), header_name=SNC_USERID_HEADER)
+    token_tenant = _extract_machine_token_tenant(claims)
+    if token_tenant and token_tenant != tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Machine token tenant claim does not match {SNC_TENANT_HEADER} header.",
+        )
     tenant_name = _apply_tenant_context(
         tenant_name,
         invalid_detail="Machine token request provided an invalid tenant header.",
@@ -280,6 +366,80 @@ async def _get_machine_principal(request: Request, token: str) -> Auth0User:
         auth0_client_id=client_id,
         token_subject=subject,
         token_scopes=_extract_token_scopes(claims),
+    )
+
+
+async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0User:
+    # Step 2: Check database cache (30 minute TTL)
+    cached_user_info = await read_user_cache(auth0_user_id)
+
+    # Step 3: Only call Auth0 if cache miss or expired
+    if cached_user_info:
+        user_info = cached_user_info
+        logger.debug(f"Using cached user info for {auth0_user_id[:16]}...")
+    else:
+        # Cache miss - call Auth0 to validate and get user info
+        logger.debug(f"Cache miss - calling Auth0 for {auth0_user_id[:16]}...")
+
+        # Pass full access_token with "Bearer " prefix (matches Syncly API)
+        user_info = await get_user_info_from_auth0(access_token)
+
+        # Parse special keys (https://syncly.us/tenant -> syncly.tenant)
+        # Matches Syncly API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
+        user_info = parse_special_keys(user_info)
+
+        # Step 4: Cache the result for future requests
+        # Matches Syncly API lines 79-80: if (userInfo?.syncly?.tenant) { await this.writeUserData(userInfo); }
+        if user_info.get("syncly", {}).get("tenant"):
+            await write_user_cache(auth0_user_id, user_info)
+        else:
+            logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
+
+    # Extract user information (strict: email must be present; no guessing/fallbacks).
+    email = user_info.get("email")
+    if not isinstance(email, str) or not email.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token is missing required 'email' claim from Auth0 /userinfo",
+        )
+    email = email.strip()
+    name = (
+        user_info.get("name")
+        or " ".join(
+            [
+                (user_info.get("given_name") or "").strip(),
+                (user_info.get("family_name") or "").strip(),
+            ]
+        ).strip()
+        or user_info.get("nickname")
+        or None
+    )
+
+    # Extract tenant from syncly custom claims (matches Syncly API)
+    syncly_data = user_info.get("syncly", {})
+    tenant_name = syncly_data.get("tenant")
+    if not tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is not associated with a tenant. Contact your administrator.",
+        )
+    try:
+        tenant_name = _apply_tenant_context(
+            tenant_name,
+            invalid_detail="User account has an invalid tenant mapping. Contact your administrator.",
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            logger.warning("Rejecting invalid tenant claim for user %s", email)
+        raise
+    auth0_tenant_id = syncly_data.get("tenant_id")
+
+    return Auth0User(
+        auth0_user_id=auth0_user_id,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        auth0_tenant_id=auth0_tenant_id,
     )
 
 
@@ -551,92 +711,16 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Step 1: Decode the JWT to extract the user ID.
-    # NOTE: signature verification is skipped here — the DynamoDB user cache
-    # (30 min TTL) and Auth0 /userinfo call on cache miss provide the trust
-    # boundary. Full JWKS verification should be added when moving to a
-    # zero-trust model.
+    # Step 1: Verify token signature and extract the user ID.
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
 
-    decoded = _decode_token_without_verification(token)
-    auth0_user_id = decoded.get("sub")
+    verified_claims = await _verify_user_token(token)
+    auth0_user_id = str(verified_claims.get("sub") or "").strip()
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
 
-    # Step 2: Check database cache (30 minute TTL)
-    cached_user_info = await read_user_cache(auth0_user_id)
-
-    # Step 3: Only call Auth0 if cache miss or expired
-    if cached_user_info:
-        user_info = cached_user_info
-        logger.debug(f"Using cached user info for {auth0_user_id[:16]}...")
-    else:
-        # Cache miss - call Auth0 to validate and get user info
-        logger.debug(f"Cache miss - calling Auth0 for {auth0_user_id[:16]}...")
-
-        # Pass full access_token with "Bearer " prefix (matches Syncly API)
-        user_info = await get_user_info_from_auth0(access_token)
-
-        # Parse special keys (https://syncly.us/tenant -> syncly.tenant)
-        # Matches Syncly API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
-        user_info = parse_special_keys(user_info)
-
-        # Step 4: Cache the result for future requests
-        # Matches Syncly API lines 79-80: if (userInfo?.syncly?.tenant) { await this.writeUserData(userInfo); }
-        if user_info.get("syncly", {}).get("tenant"):
-            await write_user_cache(auth0_user_id, user_info)
-        else:
-            logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
-
-    # Extract user information (strict: email must be present; no guessing/fallbacks).
-    email = user_info.get("email")
-    if not isinstance(email, str) or not email.strip():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token is missing required 'email' claim from Auth0 /userinfo",
-        )
-    email = email.strip()
-    name = (
-        user_info.get("name")
-        or " ".join(
-            [
-                (user_info.get("given_name") or "").strip(),
-                (user_info.get("family_name") or "").strip(),
-            ]
-        ).strip()
-        or user_info.get("nickname")
-        or None
-    )
-
-    # Extract tenant from syncly custom claims (matches Syncly API)
-    syncly_data = user_info.get("syncly", {})
-    tenant_name = syncly_data.get("tenant")
-    if not tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is not associated with a tenant. Contact your administrator.",
-        )
-    try:
-        tenant_name = _apply_tenant_context(
-            tenant_name,
-            invalid_detail="User account has an invalid tenant mapping. Contact your administrator.",
-        )
-    except HTTPException as exc:
-        if exc.status_code == status.HTTP_403_FORBIDDEN:
-            logger.warning("Rejecting invalid tenant claim for user %s", email)
-        raise
-    auth0_tenant_id = syncly_data.get("tenant_id")
-
-    user = Auth0User(
-        auth0_user_id=auth0_user_id,
-        email=email,
-        tenant_name=tenant_name,
-        name=name,
-        auth0_tenant_id=auth0_tenant_id,
-    )
-
-    return user
+    return await _build_user_principal(access_token, auth0_user_id)
 
 
 async def get_current_principal(
@@ -646,6 +730,9 @@ async def get_current_principal(
     """
     FastAPI dependency that accepts either a normal Auth0 user token or a
     verified Auth0 client-credentials machine token with explicit tenant headers.
+
+    Machine principals are tenant-contextual and require `snc-tenant` + `snc-userid`.
+    If a machine token carries a tenant claim, it must match the requested tenant header.
     """
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
@@ -662,10 +749,25 @@ async def get_current_principal(
 
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
-    decoded = _decode_token_without_verification(token)
-    if _is_machine_token_payload(decoded):
-        return await _get_machine_principal(request, token)
-    return await get_current_user(credentials)
+
+    try:
+        user_claims = await _verify_user_token(token)
+    except HTTPException as user_exc:
+        try:
+            machine_claims = await _verify_machine_token(token)
+        except HTTPException as machine_exc:
+            if (
+                machine_exc.status_code == status.HTTP_403_FORBIDDEN
+                and machine_exc.detail == MACHINE_TOKEN_CLASSIFICATION_DETAIL
+            ):
+                raise user_exc from machine_exc
+            raise machine_exc from user_exc
+        return await _get_machine_principal(request, token, claims=machine_claims)
+
+    auth0_user_id = str(user_claims.get("sub") or "").strip()
+    if not auth0_user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
+    return await _build_user_principal(access_token, auth0_user_id)
 
 
 async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> Auth0User | None:

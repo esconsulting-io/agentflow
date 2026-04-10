@@ -17,6 +17,20 @@ curl -H "Authorization: Bearer YOUR_TOKEN" \
   https://your-instance.agentflow.ai/agents
 ```
 
+### Machine-to-machine authentication
+
+AgentFlow also accepts Auth0 `client_credentials` tokens for service-to-service calls.
+Machine-authenticated requests must include:
+
+- `Authorization: Bearer <M2M token>`
+- `snc-tenant: <tenant-name>`
+- `snc-userid: <service-principal-id>`
+
+Tenant context for machine principals is caller-provided via `snc-tenant`.
+If the token contains a tenant claim (`https://syncly.us/tenant`, `tenant`, or `syncly.tenant`),
+AgentFlow enforces an exact match with the `snc-tenant` header.
+If no tenant claim is present, header-based tenant routing is used by design for trusted internal callers.
+
 ## Interactive documentation
 
 Interactive API documentation is available on every AgentFlow deployment:
