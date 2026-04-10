@@ -393,6 +393,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             temperature=temperature,
             stream=False,
             max_tokens=max_tokens,
+            tenant_id=current_user.tenant_name,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -543,6 +544,7 @@ Rules:
             temperature=temperature,
             stream=False,
             max_tokens=max_tokens,
+            tenant_id=current_user.tenant_name,
         )
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
