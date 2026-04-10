@@ -1306,12 +1306,21 @@ async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
             error_type="VALIDATION_ERROR",
         )
 
-    from tools.meetings.transcript_summary import summarize_transcript
+    from tools.meetings.transcript_summary import (
+        TranscriptSummaryExecutionError,
+        TranscriptSummaryValidationError,
+        summarize_transcript,
+    )
 
-    result = await summarize_transcript(meetingId.strip())
+    normalized_meeting_id = meetingId.strip()
+    try:
+        result = await summarize_transcript(normalized_meeting_id)
+    except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
+        logger.warning(f"Transcript summary generation failed for meeting {normalized_meeting_id}: {exc}")
+        result = None
     if result is None:
         return {
-            "meeting_id": meetingId.strip(),
+            "meeting_id": normalized_meeting_id,
             "has_transcript": False,
             "summary": None,
             "action_items": [],

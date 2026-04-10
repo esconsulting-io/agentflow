@@ -17,6 +17,7 @@ from tools.internal.graphql_helper import execute_graphql
 logger = get_logger()
 
 TRANSCRIPT_INPUT_CAP = 250_000
+ALLOWED_RISK_SEVERITIES = {"low", "medium", "high", "critical"}
 
 GET_MEETING_WITH_TRANSCRIPT_QUERY = """
 query MeetingWithTranscript($uuid: ID!) {
@@ -56,6 +57,205 @@ Return valid JSON with these keys:
 - "risks": array of {{"description": "concern or blocker",
   "severity": "high|medium|low"}}. Concerns, blockers, or
   unresolved issues raised."""
+
+
+class TranscriptSummaryValidationError(RuntimeError):
+    """Raised when LLM transcript summary payload cannot be validated."""
+
+
+class TranscriptSummaryExecutionError(RuntimeError):
+    """Raised when upstream LLM execution fails before payload validation."""
+
+
+def _coerce_non_empty_string(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _value_preview(value: Any, *, max_len: int = 200) -> str:
+    value_type = type(value).__name__
+    if value is None:
+        return "type=NoneType"
+    if isinstance(value, str):
+        return f"type=str,len={len(value)}"
+    if isinstance(value, bytes):
+        return f"type=bytes,len={len(value)}"
+    if isinstance(value, dict):
+        keys = sorted(str(k) for k in value)
+        key_preview = keys[:10]
+        if len(keys) > 10:
+            key_preview.append("...")
+        return f"type=dict,len={len(value)},keys={key_preview}"
+    if isinstance(value, list | tuple | set):
+        item_types = sorted({type(item).__name__ for item in value})
+        item_preview = item_types[:5]
+        if len(item_types) > 5:
+            item_preview.append("...")
+        return f"type={value_type},len={len(value)},item_types={item_preview}"
+    preview = repr(value)
+    if len(preview) > max_len:
+        preview = f"{preview[:max_len]}..."
+    return f"type={value_type},repr={preview}"
+
+
+def _coerce_array_payload(value: Any, *, field_name: str, meeting_id: str) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        import json as _json
+
+        try:
+            decoded = _json.loads(value)
+        except (ValueError, TypeError):
+            logger.warning(
+                f"Transcript summary {field_name} string payload failed JSON decode "
+                f"for meeting {meeting_id} (raw_preview={_value_preview(value)})"
+            )
+            return []
+        if not isinstance(decoded, list):
+            logger.warning(
+                f"Transcript summary {field_name} decoded JSON was not an array "
+                f"for meeting {meeting_id} (decoded_type={type(decoded).__name__}, "
+                f"decoded_preview={_value_preview(decoded)})"
+            )
+            return []
+        return decoded
+    return []
+
+
+def _normalize_action_items(raw_items: Any, meeting_id: str) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    parsed_items = _coerce_array_payload(raw_items, field_name="action_items", meeting_id=meeting_id)
+    if raw_items is not None and not isinstance(raw_items, list | str):
+        logger.warning(
+            f"Transcript summary action_items type mismatch for meeting {meeting_id} "
+            f"(expected=list|json-string, actual={type(raw_items).__name__}, "
+            f"preview={_value_preview(raw_items)})"
+        )
+
+    dropped_count = 0
+    dropped_non_object = 0
+    dropped_missing_description = 0
+    for item in parsed_items:
+        if not isinstance(item, dict):
+            dropped_count += 1
+            dropped_non_object += 1
+            continue
+
+        description = _coerce_non_empty_string(item.get("description"))
+        if not description:
+            dropped_count += 1
+            dropped_missing_description += 1
+            continue
+
+        owner = _coerce_non_empty_string(item.get("owner"))
+        due = _coerce_non_empty_string(item.get("due"))
+
+        normalized.append(
+            {
+                "owner": owner or "",
+                "description": description,
+                "due": due,
+            }
+        )
+
+    if dropped_count > 0:
+        logger.warning(
+            f"Transcript summary action_items normalization dropped invalid entries "
+            f"for meeting {meeting_id} (received={len(parsed_items)}, "
+            f"kept={len(normalized)}, dropped={dropped_count}, "
+            f"dropped_non_object={dropped_non_object}, "
+            f"dropped_missing_description={dropped_missing_description})"
+        )
+
+    return normalized
+
+
+def _normalize_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    parsed_risks = _coerce_array_payload(raw_risks, field_name="risks", meeting_id=meeting_id)
+    if raw_risks is not None and not isinstance(raw_risks, list | str):
+        logger.warning(
+            f"Transcript summary risks type mismatch for meeting {meeting_id} "
+            f"(expected=list|json-string, actual={type(raw_risks).__name__}, "
+            f"preview={_value_preview(raw_risks)})"
+        )
+
+    dropped_count = 0
+    dropped_non_object = 0
+    dropped_missing_description = 0
+    severity_normalized_to_null = 0
+    for risk in parsed_risks:
+        if not isinstance(risk, dict):
+            dropped_count += 1
+            dropped_non_object += 1
+            continue
+
+        description = _coerce_non_empty_string(risk.get("description"))
+        if not description:
+            dropped_count += 1
+            dropped_missing_description += 1
+            continue
+
+        severity = _coerce_non_empty_string(risk.get("severity"))
+        normalized_severity = severity.lower() if severity else None
+        if normalized_severity not in ALLOWED_RISK_SEVERITIES:
+            if normalized_severity is not None:
+                severity_normalized_to_null += 1
+            normalized_severity = None
+
+        normalized.append(
+            {
+                "description": description,
+                "severity": normalized_severity,
+            }
+        )
+
+    if dropped_count > 0:
+        logger.warning(
+            f"Transcript summary risks normalization dropped invalid entries "
+            f"for meeting {meeting_id} (received={len(parsed_risks)}, "
+            f"kept={len(normalized)}, dropped={dropped_count}, "
+            f"dropped_non_object={dropped_non_object}, "
+            f"dropped_missing_description={dropped_missing_description}, "
+            f"severity_normalized_to_null={severity_normalized_to_null})"
+        )
+    elif severity_normalized_to_null > 0:
+        logger.warning(
+            f"Transcript summary risks normalization coerced unsupported severities "
+            f"to null for meeting {meeting_id} (received={len(parsed_risks)}, "
+            f"kept={len(normalized)}, "
+            f"severity_normalized_to_null={severity_normalized_to_null})"
+        )
+
+    return normalized
+
+
+def _normalize_llm_summary_payload(
+    parsed: dict[str, Any], meeting_id: str
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    summary = _coerce_non_empty_string(parsed.get("summary"))
+    if not summary:
+        available_keys = sorted(parsed.keys())
+        summary_preview = _value_preview(parsed.get("summary"))
+        raise ValueError(
+            "LLM transcript summary payload missing non-empty summary "
+            f"(available_keys={available_keys}, summary_preview={summary_preview})"
+        )
+
+    # Accept both snake_case and camelCase forms for action items.
+    raw_action_items = parsed.get("action_items")
+    if raw_action_items is None:
+        raw_action_items = parsed.get("actionItems")
+
+    raw_risks = parsed.get("risks")
+
+    action_items = _normalize_action_items(raw_action_items, meeting_id)
+    risks = _normalize_risks(raw_risks, meeting_id)
+
+    return summary, action_items, risks
 
 
 def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
@@ -122,14 +322,9 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     truncated_transcript_text = transcript_text[:TRANSCRIPT_INPUT_CAP]
     if transcript_char_count > TRANSCRIPT_INPUT_CAP:
         logger.info(
-            (
-                "Transcript input truncated before summarization for meeting %s "
-                "(original_chars=%d, cap=%d, dropped_chars=%d)"
-            ),
-            meeting_id,
-            transcript_char_count,
-            TRANSCRIPT_INPUT_CAP,
-            transcript_char_count - TRANSCRIPT_INPUT_CAP,
+            f"Transcript input truncated before summarization for meeting {meeting_id} "
+            f"(original_chars={transcript_char_count}, cap={TRANSCRIPT_INPUT_CAP}, "
+            f"dropped_chars={transcript_char_count - TRANSCRIPT_INPUT_CAP})"
         )
 
     results = await execute_operation(
@@ -148,22 +343,55 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     )
 
     if not results:
-        logger.warning("Transcript summarization returned empty results for meeting %s", meeting_id)
+        logger.warning(f"Transcript summarization returned empty results for meeting {meeting_id}")
         return None
 
-    parsed = results[0].get("result") if isinstance(results[0], dict) else results[0]
+    first_result = results[0]
+    if isinstance(first_result, dict):
+        execution_failed = first_result.get("success") is False
+        upstream_error = first_result.get("error")
+        if execution_failed or upstream_error:
+            error_text = str(upstream_error or "Unknown LLM execution failure")
+            logger.warning(
+                f"Transcript summary generation failed before payload normalization "
+                f"for meeting {meeting_id} (upstream_error={error_text})"
+            )
+            raise TranscriptSummaryExecutionError(error_text)
+
+    parsed = first_result.get("result") if isinstance(first_result, dict) else first_result
     if not isinstance(parsed, dict):
         import json as _json
 
         try:
             parsed = _json.loads(str(parsed))
-        except (ValueError, TypeError):
-            logger.warning("Failed to parse transcript summary JSON for meeting %s", meeting_id)
-            return None
+        except (ValueError, TypeError) as exc:
+            raw_type = type(results[0]).__name__
+            raw_preview = _value_preview(results[0])
+            logger.warning(
+                f"Failed to parse transcript summary JSON for meeting {meeting_id} "
+                f"(raw_result_type={raw_type}, raw_result_preview={raw_preview})"
+            )
+            raise TranscriptSummaryValidationError(
+                "LLM returned non-JSON transcript summary payload "
+                f"(raw_result_type={raw_type}, raw_result_preview={raw_preview})"
+            ) from exc
+        if not isinstance(parsed, dict):
+            decoded_type = type(parsed).__name__
+            decoded_preview = _value_preview(parsed)
+            logger.warning(
+                f"Transcript summary JSON payload was not an object for meeting {meeting_id} "
+                f"(decoded_type={decoded_type}, decoded_preview={decoded_preview})"
+            )
+            raise TranscriptSummaryValidationError(
+                "LLM returned JSON transcript summary payload that was not an object "
+                f"(decoded_type={decoded_type}, decoded_preview={decoded_preview})"
+            )
 
-    summary = parsed.get("summary", "")
-    action_items = parsed.get("action_items", [])
-    risks = parsed.get("risks", [])
+    try:
+        summary, action_items, risks = _normalize_llm_summary_payload(parsed, meeting_id)
+    except ValueError as exc:
+        logger.warning(f"Transcript summary payload validation failed for meeting {meeting_id}: {exc}")
+        raise TranscriptSummaryValidationError(str(exc)) from exc
 
     try:
         await execute_graphql(
@@ -182,8 +410,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
         )
     except (RuntimeError, ValueError, KeyError):
         logger.warning(
-            "Failed to write transcript summary back to API for meeting %s",
-            meeting_id,
+            f"Failed to write transcript summary back to API for meeting {meeting_id}",
             exc_info=True,
         )
 
