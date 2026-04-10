@@ -14,14 +14,15 @@ from __future__ import annotations
 import os
 import threading
 from datetime import datetime, timezone
+from typing import Literal
 
 import boto3
 import jwt
 import requests
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from config.settings import settings
 from framework.database.connection import set_current_tenant, validate_tenant_name
@@ -33,6 +34,8 @@ logger = get_logger()
 # Lazy import boto3 to avoid dependency issues
 _dynamodb = None
 _dynamodb_lock = threading.Lock()
+_jwks_clients: dict[str, jwt.PyJWKClient] = {}
+_jwks_clients_lock = threading.Lock()
 
 
 def _now_ms() -> int:
@@ -96,6 +99,10 @@ class Auth0User(BaseModel):
     tenant_name: str  # Tenant name from Auth0 app_metadata (= database name)
     name: str | None = None
     auth0_tenant_id: str | None = None  # Auth0 tenant ID if available
+    principal_type: Literal["user", "machine"] = "user"
+    auth0_client_id: str | None = None
+    token_subject: str | None = None
+    token_scopes: list[str] = Field(default_factory=list)
 
 
 # HTTP Bearer token security scheme
@@ -109,6 +116,172 @@ CACHE_TTL_MINUTES = 30
 
 # DynamoDB table name (configurable via env var, defaults to next environment)
 USER_TENANTS_TABLE = os.getenv("USER_TENANTS_TABLE", "user-tenants-next")
+SNC_TENANT_HEADER = "snc-tenant"
+SNC_USERID_HEADER = "snc-userid"
+
+
+def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
+    """Normalize required header values and reject blank content."""
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Missing required header: {header_name}",
+        )
+    return value.strip()
+
+
+def _get_required_m2m_issuer() -> str:
+    issuer = settings.AUTH0_M2M_ISSUER or settings.AUTH0_ISSUER
+    if not issuer and settings.AUTH0_DOMAIN:
+        issuer = f"https://{settings.AUTH0_DOMAIN}/"
+    if not issuer:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Machine token verification is not configured. Set AUTH0_ISSUER or AUTH0_M2M_ISSUER.",
+        )
+    return issuer
+
+
+def _get_required_m2m_audience() -> str:
+    audience = settings.AUTH0_M2M_AUDIENCE or settings.AUTH0_AUDIENCE
+    if not audience:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Machine token verification is not configured. Set AUTH0_AUDIENCE or AUTH0_M2M_AUDIENCE.",
+        )
+    return audience
+
+
+def _get_jwks_client() -> jwt.PyJWKClient:
+    issuer = _get_required_m2m_issuer().rstrip("/")
+    cached = _jwks_clients.get(issuer)
+    if cached is not None:
+        return cached
+
+    with _jwks_clients_lock:
+        cached = _jwks_clients.get(issuer)
+        if cached is None:
+            cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json")
+            _jwks_clients[issuer] = cached
+    return cached
+
+
+def _decode_token_without_verification(token: str) -> dict:
+    try:
+        decoded = jwt.decode(token, options={"verify_signature": False})
+    except (jwt.DecodeError, jwt.InvalidTokenError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token format") from None
+    if not isinstance(decoded, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
+    return decoded
+
+
+def _is_machine_token_payload(payload: dict) -> bool:
+    grant_type = str(payload.get("gty") or "").strip().lower()
+    subject = str(payload.get("sub") or "").strip().lower()
+    return grant_type == "client-credentials" or subject.endswith("@clients")
+
+
+async def _verify_machine_token(token: str) -> dict:
+    try:
+        jwks_client = _get_jwks_client()
+        signing_key = await run_with_timeout(
+            lambda: jwks_client.get_signing_key_from_jwt(token),
+            timeout=15,
+            timeout_type="general",
+            wrap_errors=False,
+        )
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=settings.AUTH0_ALGORITHMS,
+            audience=_get_required_m2m_audience(),
+            issuer=_get_required_m2m_issuer(),
+        )
+    except HTTPException:
+        raise
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Machine token has expired") from None
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token") from exc
+    except Exception as exc:
+        logger.error("Machine token verification failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify machine token at this time.",
+        ) from exc
+
+    if not isinstance(claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token payload")
+    if not _is_machine_token_payload(claims):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bearer token is not a client-credentials machine token.",
+        )
+
+    required_scope = (settings.AUTH0_M2M_REQUIRED_SCOPE or "").strip()
+    token_scopes = _extract_token_scopes(claims)
+    if required_scope and required_scope not in token_scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Machine token is missing required scope: {required_scope}",
+        )
+    return claims
+
+
+def _extract_token_scopes(claims: dict) -> list[str]:
+    scopes: list[str] = []
+    raw_scope = claims.get("scope")
+    if isinstance(raw_scope, str):
+        scopes.extend(scope for scope in raw_scope.split() if scope)
+    raw_permissions = claims.get("permissions")
+    if isinstance(raw_permissions, list):
+        scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
+    return list(dict.fromkeys(scopes))
+
+
+def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
+    try:
+        tenant_name = validate_tenant_name(tenant_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=invalid_detail) from exc
+
+    try:
+        set_current_tenant(tenant_name)
+    except (RuntimeError, ValueError) as exc:
+        logger.error("Failed to set tenant context for tenant %s: %s", tenant_name, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to initialize tenant context for this request.",
+        ) from exc
+    return tenant_name
+
+
+async def _get_machine_principal(request: Request, token: str) -> Auth0User:
+    claims = await _verify_machine_token(token)
+
+    tenant_name = _normalize_non_empty_header(request.headers.get(SNC_TENANT_HEADER), header_name=SNC_TENANT_HEADER)
+    user_id = _normalize_non_empty_header(request.headers.get(SNC_USERID_HEADER), header_name=SNC_USERID_HEADER)
+    tenant_name = _apply_tenant_context(
+        tenant_name,
+        invalid_detail="Machine token request provided an invalid tenant header.",
+    )
+
+    client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
+    subject = str(claims.get("sub") or "").strip() or None
+    display_name = client_id or user_id
+
+    return Auth0User(
+        auth0_user_id=user_id,
+        email=user_id,
+        tenant_name=tenant_name,
+        name=display_name,
+        auth0_tenant_id=None,
+        principal_type="machine",
+        auth0_client_id=client_id,
+        token_subject=subject,
+        token_scopes=_extract_token_scopes(claims),
+    )
 
 
 async def read_user_cache(auth0_user_id: str) -> dict | None:
@@ -387,14 +560,10 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
 
-    try:
-        decoded = jwt.decode(token, options={"verify_signature": False})
-        auth0_user_id = decoded.get("sub")
-
-        if not auth0_user_id:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
-    except (jwt.DecodeError, jwt.InvalidTokenError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token format") from None
+    decoded = _decode_token_without_verification(token)
+    auth0_user_id = decoded.get("sub")
+    if not auth0_user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
 
     # Step 2: Check database cache (30 minute TTL)
     cached_user_info = await read_user_cache(auth0_user_id)
@@ -450,13 +619,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             detail="User account is not associated with a tenant. Contact your administrator.",
         )
     try:
-        tenant_name = validate_tenant_name(tenant_name)
-    except ValueError as e:
-        logger.warning("Rejecting invalid tenant claim for user %s: %s", email, e)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account has an invalid tenant mapping. Contact your administrator.",
-        ) from e
+        tenant_name = _apply_tenant_context(
+            tenant_name,
+            invalid_detail="User account has an invalid tenant mapping. Contact your administrator.",
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            logger.warning("Rejecting invalid tenant claim for user %s", email)
+        raise
     auth0_tenant_id = syncly_data.get("tenant_id")
 
     user = Auth0User(
@@ -466,18 +636,40 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         name=name,
         auth0_tenant_id=auth0_tenant_id,
     )
-    # Fail closed: if tenant context cannot be established, do not proceed with
-    # request handling because downstream DB calls could fall back to TENANT env.
-    try:
-        set_current_tenant(tenant_name)
-    except (RuntimeError, ValueError) as e:
-        logger.error("Failed to set tenant context for user %s: %s", user.email, e)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to initialize tenant context for this request.",
-        ) from e
 
     return user
+
+
+async def get_current_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> Auth0User:
+    """
+    FastAPI dependency that accepts either a normal Auth0 user token or a
+    verified Auth0 client-credentials machine token with explicit tenant headers.
+    """
+    if settings.DEV_AUTH_BYPASS and not credentials:
+        logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
+        dev_user = _get_dev_user()
+        try:
+            set_current_tenant(dev_user.tenant_name)
+        except (ConnectionError, TimeoutError, ValueError) as exc:
+            logger.warning("Failed to set dev tenant context: %s", exc)
+        return dev_user
+
+    if not credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    access_token = credentials.credentials
+    token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
+    decoded = _decode_token_without_verification(token)
+    if _is_machine_token_payload(decoded):
+        return await _get_machine_principal(request, token)
+    return await get_current_user(credentials)
 
 
 async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> Auth0User | None:

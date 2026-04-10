@@ -12,19 +12,19 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
-security = HTTPBearer(auto_error=False)
 
 TEMPLATE_PATTERN = re.compile(r"\{\{([^}]+)\}\}")
 _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -65,14 +65,22 @@ class ScheduledTaskExecutionPayload(BaseModel):
     timezone: str | None = None
 
 
-def _require_internal_auth(credentials: HTTPAuthorizationCredentials | None) -> None:
-    expected = os.getenv("JOURNEY_WEBHOOK_BEARER_TOKEN", "").strip()
-    if not expected:
-        raise HTTPException(status_code=500, detail="JOURNEY_WEBHOOK_BEARER_TOKEN is not configured")
-    if not credentials or not credentials.credentials:
-        raise HTTPException(status_code=401, detail="Missing bearer token")
-    if credentials.credentials.strip() != expected:
-        raise HTTPException(status_code=403, detail="Invalid bearer token")
+def _validate_payload_principal_context(
+    *,
+    payload_tenant_name: str,
+    payload_user_id: str,
+    current_principal: Auth0User,
+) -> None:
+    if not payload_tenant_name or payload_tenant_name != current_principal.tenant_name:
+        raise HTTPException(
+            status_code=403,
+            detail="Payload tenantName must match authenticated tenant context.",
+        )
+    if not payload_user_id or payload_user_id != current_principal.auth0_user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Payload requestedByUserId must match authenticated machine user context.",
+        )
 
 
 def _resolve_path(data: dict[str, Any], path: str) -> Any:
@@ -161,14 +169,22 @@ def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
 @router.post("/chat", response_model=NodeExecutionResponse)
 async def execute_journey_agentflow_chat(
     payload: NodeExecutionPayload,
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    current_principal: Auth0User = Depends(get_current_principal),
 ):
-    _require_internal_auth(credentials)
+    require_machine_principal(
+        current_principal,
+        detail="Journey internal endpoints require a machine principal.",
+    )
+    _validate_payload_principal_context(
+        payload_tenant_name=payload.tenantName,
+        payload_user_id=payload.requestedByUserId,
+        current_principal=current_principal,
+    )
 
     config = payload.config or {}
     prompt_template = (config.get("prompt_template") or "").strip()
-    user_id = payload.requestedByUserId
-    tenant_name = payload.tenantName
+    user_id = current_principal.auth0_user_id
+    tenant_name = current_principal.tenant_name
 
     if not prompt_template:
         return NodeExecutionResponse(success=False, error="Missing required config: prompt_template")
@@ -398,14 +414,22 @@ async def execute_journey_agentflow_chat(
 @router.post("/scheduled-task", response_model=NodeExecutionResponse)
 async def execute_scheduled_task(
     payload: ScheduledTaskExecutionPayload,
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    current_principal: Auth0User = Depends(get_current_principal),
 ):
-    _require_internal_auth(credentials)
+    require_machine_principal(
+        current_principal,
+        detail="Journey internal endpoints require a machine principal.",
+    )
+    _validate_payload_principal_context(
+        payload_tenant_name=payload.tenantName,
+        payload_user_id=payload.requestedByUserId,
+        current_principal=current_principal,
+    )
 
-    tenant_name = payload.tenantName
+    tenant_name = current_principal.tenant_name
     conversation_id = payload.conversationId
     scheduled_task_id = payload.scheduledTaskId
-    requested_by_user_id = payload.requestedByUserId
+    requested_by_user_id = current_principal.auth0_user_id
     execution_key = payload.executionKey
     task_name = payload.taskName
     instructions = payload.instructions

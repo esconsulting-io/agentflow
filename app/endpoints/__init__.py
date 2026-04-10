@@ -14,6 +14,7 @@ from app.endpoints.execution import router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.journey_webhook import router as journey_webhook_router
 from app.endpoints.kb import router as kb_router
+from app.endpoints.llm import internal_router as llm_internal_router
 from app.endpoints.llm import router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.memory import router as memory_router
@@ -46,6 +47,7 @@ __all__ = [
     "tasks_router",
     "tool_cache_router",
     "llm_router",
+    "llm_internal_router",
     "completions_router",
     "batches_router",
     "files_router",

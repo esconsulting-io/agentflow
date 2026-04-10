@@ -7,12 +7,25 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.endpoints import journey_webhook
+from framework.middleware.auth0_middleware import Auth0User
 
 
 def _build_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(journey_webhook.router)
     return app
+
+
+async def _machine_principal() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|user_123",
+        email="service-user",
+        tenant_name="tenant-a",
+        name="syncly-api",
+        principal_type="machine",
+        auth0_client_id="syncly-api-client",
+        token_subject="syncly-api-client@clients",
+    )
 
 
 def _scheduled_task_payload() -> dict[str, str]:
@@ -33,6 +46,7 @@ def _scheduled_task_payload() -> dict[str, str]:
 
 def test_execute_scheduled_task_returns_already_processed_when_execution_exists():
     app = _build_test_app()
+    app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     mock_db = SimpleNamespace(
@@ -44,11 +58,6 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
     )
 
     with (
-        patch.dict(
-            "os.environ",
-            {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
-            clear=False,
-        ),
         patch.object(
             journey_webhook.ConversationService,
             "get_conversation",
@@ -68,7 +77,6 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
         response = client.post(
             "/internal/journey/scheduled-task",
             json=_scheduled_task_payload(),
-            headers={"Authorization": "Bearer internal-secret"},
         )
 
     assert response.status_code == 200
@@ -80,6 +88,7 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
 
 def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
     app = _build_test_app()
+    app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
     client = TestClient(app)
 
     async def _empty_stream():
@@ -90,11 +99,6 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
     mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[]))
 
     with (
-        patch.dict(
-            "os.environ",
-            {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
-            clear=False,
-        ),
         patch.object(
             journey_webhook.ConversationService,
             "get_conversation",
@@ -127,7 +131,6 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
         response = client.post(
             "/internal/journey/scheduled-task",
             json=_scheduled_task_payload(),
-            headers={"Authorization": "Bearer internal-secret"},
         )
 
     assert response.status_code == 200
@@ -151,3 +154,17 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
     assert run_kwargs["call_id"].startswith("scheduled_task_")
     assert run_kwargs["message_id"].startswith("msg_schedtask_")
     assert run_kwargs["conversation_history"] == ["history"]
+
+
+def test_execute_scheduled_task_rejects_payload_tenant_mismatch():
+    app = _build_test_app()
+    app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    payload = _scheduled_task_payload()
+    payload["tenantName"] = "tenant-b"
+
+    response = client.post("/internal/journey/scheduled-task", json=payload)
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Payload tenantName must match authenticated tenant context."}

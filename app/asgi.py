@@ -22,6 +22,7 @@ from app.endpoints import (
     execution_router,
     files_router,
     journey_webhook_router,
+    llm_internal_router,
     llm_router,
     management_router,
     memory_router,
@@ -156,6 +157,7 @@ app.include_router(s3_management_router)
 app.include_router(approval_router)
 app.include_router(questions_router)
 app.include_router(llm_router)
+app.include_router(llm_internal_router)
 app.include_router(completions_router)
 app.include_router(batches_router)
 app.include_router(files_router)

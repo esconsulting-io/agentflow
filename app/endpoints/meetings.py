@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
+from framework.middleware.auth0_middleware import Auth0User, get_current_principal, security
 
 router = APIRouter(prefix="/api/meetings", tags=["meetings"])
 logger = get_logger()
@@ -29,7 +29,7 @@ class SummarizeTranscriptResponse(BaseModel):
 @router.post("/summarize-transcript", response_model=SummarizeTranscriptResponse)
 async def summarize_transcript(
     request: SummarizeTranscriptRequest,
-    user: Auth0User = Depends(get_current_user),
+    user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SummarizeTranscriptResponse:
     from app.endpoints.request_context import set_request_tool_context

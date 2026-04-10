@@ -167,6 +167,9 @@ class Settings(BaseSettings):
     AUTH0_AUDIENCE: str | None = None
     AUTH0_ISSUER: str | None = None
     AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
+    AUTH0_M2M_AUDIENCE: str | None = None
+    AUTH0_M2M_ISSUER: str | None = None
+    AUTH0_M2M_REQUIRED_SCOPE: str | None = None
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used

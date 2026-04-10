@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.shared import SuccessResponse
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -25,7 +26,7 @@ from config.settings import (
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry
@@ -36,6 +37,10 @@ from framework.utils.sse import create_sse_response
 # Router with authentication required for all routes
 router = APIRouter(
     prefix="/api/llm",
+    tags=["llm"],
+)
+internal_router = APIRouter(
+    prefix="/internal/llm",
     tags=["llm"],
 )
 logger = get_logger()
@@ -611,7 +616,9 @@ class TestAPIKeyRequest(BaseModel):
 
 
 @router.post("/config", response_model=LLMConfigResponse)
-async def save_llm_configuration(request: SaveLLMConfigRequest, current_user: Auth0User = Depends(get_current_user)):
+async def save_llm_configuration(
+    request: SaveLLMConfigRequest, current_user: Auth0User = Depends(get_current_principal)
+):
     """
     Save or update tenant LLM configuration with optional custom API key.
 
@@ -672,7 +679,7 @@ async def save_llm_configuration(request: SaveLLMConfigRequest, current_user: Au
 
 
 @router.get("/config")
-async def get_llm_configurations(current_user: Auth0User = Depends(get_current_user)):
+async def get_llm_configurations(current_user: Auth0User = Depends(get_current_principal)):
     """
     Get all active LLM configurations for the current tenant.
 
@@ -741,7 +748,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
-async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_user)):
+async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_principal)):
     """
     Delete (soft delete) a tenant LLM configuration.
 
@@ -766,3 +773,17 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     except Exception as e:
         logger.error(f"Failed to delete LLM configuration: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to delete configuration: {e}") from e
+
+
+@internal_router.get("/config/resolve-key/{provider}")
+async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(get_current_principal)):
+    """Resolve the effective API key for a provider inside the current tenant scope."""
+    require_machine_principal(current_user, detail="This endpoint requires a machine principal.")
+    tenant_service = get_tenant_llm_service()
+
+    try:
+        api_key = await tenant_service.get_api_key(current_user.tenant_name, provider.lower())
+        return {"api_key": api_key}
+    except Exception as e:
+        logger.error("Failed to resolve API key for tenant=%s provider=%s: %s", current_user.tenant_name, provider, e)
+        raise HTTPException(status_code=500, detail=f"Failed to resolve API key: {e}") from e
