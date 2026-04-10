@@ -36,13 +36,13 @@ RUN groupadd --gid 1000 agentflow \
 # Set working directory
 WORKDIR /app
 
-# Copy lockfile first for optimal layer caching
-# This layer will only rebuild if pinned dependencies change
-COPY requirements.lock .
-RUN pip install --upgrade pip setuptools wheel
+# Copy dependency files first for optimal layer caching
+# This layer will only rebuild if dependency definitions change
+COPY requirements.txt requirements-dev.txt .
+RUN pip install --upgrade pip setuptools wheel uv
 
-# Install all Python dependencies from the lockfile (fully pinned)
-RUN pip install -r requirements.lock
+# Install runtime Python dependencies from requirements.txt
+RUN uv pip install --system -r requirements.txt
 
 # =============================================================================
 # Production stage
@@ -103,12 +103,7 @@ CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", 
 FROM dependencies AS development
 
 # Install development dependencies
-RUN pip install \
-    pytest-asyncio \
-    pytest-mock \
-    black \
-    flake8 \
-    mypy
+RUN uv pip install --system -r requirements-dev.txt
 
 # Copy application code
 COPY --chown=agentflow:agentflow . .

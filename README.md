@@ -42,19 +42,20 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 ### Prerequisites
 
 - **Python 3.11+** (Required for modern asyncio features)
+- **uv** (Python package and environment manager)
 - **OpenAI API Key** (For AI capabilities)
 
 ### Setup
 
 1. **Create and activate virtual environment:**
    ```bash
-   python3 -m venv venv
-   source venv/bin/activate  # Windows: venv\Scripts\activate
+   uv venv
+   source .venv/bin/activate  # Windows: .venv\Scripts\activate
    ```
 
 2. **Install dependencies:**
    ```bash
-   pip install -r requirements.txt
+   uv pip install -r requirements.txt
    ```
 
 3. **Set up environment variables:**
