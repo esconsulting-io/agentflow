@@ -7,13 +7,19 @@
 
 set -e
 
-# Default tenant databases to create (space-separated)
-# Override with TENANT_DATABASES env var: "tenant1 tenant2 tenant3"
-TENANT_DATABASES="${TENANT_DATABASES:-syncly}"
+# Tenant databases to create (space-separated)
+# Preferred env var: TENANT_NAMES
+# Legacy compatibility: TENANT_DATABASES
+TENANT_NAMES="${TENANT_NAMES:-${TENANT_DATABASES:-}}"
 
 echo "=== Creating tenant databases ==="
 
-for tenant in $TENANT_DATABASES; do
+if [ -z "$TENANT_NAMES" ]; then
+    echo "No tenant database list provided (set TENANT_NAMES or TENANT_DATABASES). Skipping tenant DB creation."
+    exit 0
+fi
+
+for tenant in $TENANT_NAMES; do
     echo "Creating database: $tenant"
     
     # Check if database exists, create if not

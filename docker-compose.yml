@@ -139,7 +139,7 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
       # Tenant databases to create on init (space-separated)
-      - TENANT_DATABASES=${TENANT_DATABASES:-syncly}
+      - TENANT_NAMES=${TENANT_NAMES:-}
     ports:
       - "5432:5432"
     volumes:
@@ -171,7 +171,7 @@ services:
       - AURORA_PASSWORD=${AURORA_PASSWORD:-postgres}
       - AURORA_PORT=${AURORA_PORT:-5432}
       # Tenant databases to migrate (space-separated)
-      - TENANT_DATABASES=${TENANT_DATABASES:-syncly}
+      - TENANT_NAMES=${TENANT_NAMES:-}
     networks:
       - agentflow-network
     profiles:

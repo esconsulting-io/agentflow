@@ -379,3 +379,147 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- Service: \`${{ steps.meta.outputs.service }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- Reason: Optional ECS target not configured yet" >> $GITHUB_STEP_SUMMARY
+
+  # Run tenant-aware database migrations after ECS services are deployed.
+  run-migrations:
+    name: Run Tenant Migrations
+    needs: [determine-context, build-and-push-image, deploy]
+    if: ${{ always() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ needs.determine-context.outputs.environment }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
+          role-session-name: github-agentflow-migrate-${{ github.run_id }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+
+      - name: Prepare migration environment overrides
+        id: migration-env
+        run: |
+          echo '${{ toJson(secrets) }}' > secrets.json
+          echo '${{ toJson(vars) }}' > vars.json
+
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+
+          jq -s '.[0] * .[1]' secrets-filtered.json vars-filtered.json > merged-env.json
+
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          if [ -n "$DATADOG_KEY" ]; then
+            jq --arg datadog_key "$DATADOG_KEY" '. + {DD_API_KEY: $datadog_key}' merged-env.json > merged-env-next.json
+            mv merged-env-next.json merged-env.json
+          fi
+
+          jq \
+            --arg sha "${{ github.sha }}" \
+            --arg deployed_by "${{ github.actor }}" \
+            --arg deployed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '. + {
+              GITHUB_SHA: $sha,
+              RELEASE_VERSION: $sha,
+              DD_VERSION: $sha,
+              DEPLOYED_BY: $deployed_by,
+              DEPLOYED_AT: $deployed_at
+            }' merged-env.json > merged-env-next.json
+          mv merged-env-next.json merged-env.json
+
+          jq 'to_entries | map({name: .key, value: (.value | tostring)})' merged-env.json > migration-env.json
+          ENV_JSON=$(jq -c '.' migration-env.json)
+
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "ENV_JSON<<$EOF" >> "$GITHUB_OUTPUT"
+          echo "$ENV_JSON" >> "$GITHUB_OUTPUT"
+          echo "$EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Prepared $(jq 'length' migration-env.json) migration environment variables"
+
+      - name: Run migration Fargate task
+        id: run-task
+        run: |
+          CLUSTER="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
+          SECURITY_GROUP=$(aws ec2 describe-security-groups \
+            --filters Name=group-name,Values=ecs-instances-sg-next \
+            --query 'SecurityGroups[0].GroupId' \
+            --output text)
+
+          NETWORK_CONFIG=$(jq -cn \
+            --arg sg "$SECURITY_GROUP" \
+            '{
+              awsvpcConfiguration: {
+                subnets: ["subnet-0ff5b72aaae5bab64", "subnet-0a1b9904"],
+                securityGroups: [$sg],
+                assignPublicIp: "ENABLED"
+              }
+            }')
+
+          ENV_JSON='${{ steps.migration-env.outputs.ENV_JSON }}'
+          OVERRIDES=$(jq -cn \
+            --argjson env "$ENV_JSON" \
+            '{
+              containerOverrides: [
+                {
+                  name: "agentflow-migration-container-next",
+                  environment: $env,
+                  command: ["python", "scripts/migrate_tenants.py"]
+                }
+              ]
+            }')
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "$CLUSTER" \
+            --task-definition agentflow-migration-next \
+            --launch-type FARGATE \
+            --network-configuration "$NETWORK_CONFIG" \
+            --overrides "$OVERRIDES" \
+            --query 'tasks[0].taskArn' \
+            --output text)
+
+          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
+            echo "::error::Failed to start migration task"
+            exit 1
+          fi
+
+          echo "Migration task ARN: $TASK_ARN"
+          echo "task_arn=$TASK_ARN" >> "$GITHUB_OUTPUT"
+          echo "cluster=$CLUSTER" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for migration task to complete
+        run: |
+          echo "Waiting for migration task to stop..."
+          aws ecs wait tasks-stopped \
+            --cluster "${{ steps.run-task.outputs.cluster }}" \
+            --tasks "${{ steps.run-task.outputs.task_arn }}"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "${{ steps.run-task.outputs.cluster }}" \
+            --tasks "${{ steps.run-task.outputs.task_arn }}" \
+            --query "tasks[0].containers[?name=='agentflow-migration-container-next']|[0].exitCode" \
+            --output text)
+
+          STOPPED_REASON=$(aws ecs describe-tasks \
+            --cluster "${{ steps.run-task.outputs.cluster }}" \
+            --tasks "${{ steps.run-task.outputs.task_arn }}" \
+            --query "tasks[0].stoppedReason" \
+            --output text)
+
+          echo "Migration task stopped reason: $STOPPED_REASON"
+          echo "Migration task exit code: $EXIT_CODE"
+
+          if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "None" ]; then
+            echo "::error::Migration task exit code unavailable"
+            echo "Check CloudWatch logs: /ecs/agentflow-next/migration"
+            exit 1
+          fi
+
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Migration task failed with exit code $EXIT_CODE"
+            echo "Check CloudWatch logs: /ecs/agentflow-next/migration"
+            exit 1
+          fi
+
+          echo "Migration task completed successfully"

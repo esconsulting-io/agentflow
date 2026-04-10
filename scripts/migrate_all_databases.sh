@@ -12,14 +12,18 @@ AURORA_USERNAME="${AURORA_USERNAME:-postgres}"
 AURORA_PASSWORD="${AURORA_PASSWORD:-postgres}"
 AURORA_PORT="${AURORA_PORT:-5432}"
 MAIN_DATABASE="${POSTGRES_DB:-agentflow}"
-TENANT_DATABASES="${TENANT_DATABASES:-syncly}"
+TENANT_NAMES="${TENANT_NAMES:-${TENANT_DATABASES:-}}"
 
 echo "=============================================="
 echo "AgentFlow Multi-Tenant Database Migration"
 echo "=============================================="
 echo "Host: $AURORA_ENDPOINT:$AURORA_PORT"
 echo "Main DB: $MAIN_DATABASE"
-echo "Tenant DBs: $TENANT_DATABASES"
+if [ -n "$TENANT_NAMES" ]; then
+    echo "Tenant DBs: $TENANT_NAMES"
+else
+    echo "Tenant DBs: (none provided)"
+fi
 echo "=============================================="
 
 # Function to run migrations on a database
@@ -51,9 +55,13 @@ run_migration "$MAIN_DATABASE" || ((failures++))
 # Run migrations on tenant databases
 echo ""
 echo "=== Migrating Tenant Databases ==="
-for tenant in $TENANT_DATABASES; do
-    run_migration "$tenant" || ((failures++))
-done
+if [ -z "$TENANT_NAMES" ]; then
+    echo "No tenant list provided (set TENANT_NAMES or TENANT_DATABASES). Skipping tenant migrations."
+else
+    for tenant in $TENANT_NAMES; do
+        run_migration "$tenant" || ((failures++))
+    done
+fi
 
 # Summary
 echo ""
