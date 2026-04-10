@@ -55,7 +55,7 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 2. **Install dependencies:**
    ```bash
-   uv pip install -r requirements.lock
+   uv pip sync requirements.lock
    ```
 
 3. **Set up environment variables:**
@@ -78,10 +78,11 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 When changing `requirements.txt` or `requirements-dev.txt`, regenerate lockfiles:
 
 ```bash
-uv pip compile requirements.txt -o requirements.lock --python-version 3.11
-uv pip compile requirements-dev.txt -c requirements.lock -o requirements-dev.lock --python-version 3.11
+uv pip compile requirements.txt -o requirements.lock --python-version 3.11 --generate-hashes --quiet
+uv pip compile requirements-dev.txt -c requirements.lock -o requirements-dev.lock --python-version 3.11 --generate-hashes --quiet
 ```
 
+CI and Docker pin `uv==0.11.3`; keep local `uv` on the same version to avoid lockfile drift.
 ## Datadog LLM Observability
 
 AgentFlow already runs with `ddtrace-run` in Docker and has baseline APM wiring. To get useful LLM Observability data, treat the implementation as six explicit steps:

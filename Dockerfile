@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Dependencies stage - for layer caching optimization
 # =============================================================================
 FROM base AS dependencies
+ARG UV_VERSION=0.11.3
 
 # Create non-root user for security
 RUN groupadd --gid 1000 agentflow \
@@ -39,10 +40,10 @@ WORKDIR /app
 # Copy lockfiles first for optimal layer caching
 # This layer will only rebuild if locked dependency definitions change
 COPY requirements.lock requirements-dev.lock .
-RUN pip install --upgrade pip setuptools wheel uv
+RUN pip install --upgrade pip setuptools wheel "uv==${UV_VERSION}"
 
 # Install runtime Python dependencies from lockfile
-RUN uv pip install --system -r requirements.lock
+RUN uv pip sync --system requirements.lock
 
 # =============================================================================
 # Production stage
@@ -103,7 +104,7 @@ CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", 
 FROM dependencies AS development
 
 # Install development dependencies
-RUN uv pip install --system -r requirements-dev.lock
+RUN uv pip sync --system requirements.lock requirements-dev.lock
 
 # Copy application code
 COPY --chown=agentflow:agentflow . .

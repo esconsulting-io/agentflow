@@ -11,23 +11,54 @@ permissions:
   issues: write
   pull-requests: write
 
+env:
+  PYTHON_VERSION: "3.11"
+  UV_VERSION: "0.11.3"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  lint:
+  lockfiles:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python 3.11
+    - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: "3.11"
+        python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
       uses: astral-sh/setup-uv@v5
+      with:
+        version: ${{ env.UV_VERSION }}
+
+    - name: Verify lockfiles are up to date
+      run: |
+        uv pip compile requirements.txt -o requirements.lock --python-version "${{ env.PYTHON_VERSION }}" --generate-hashes --quiet
+        uv pip compile requirements-dev.txt -c requirements.lock -o requirements-dev.lock --python-version "${{ env.PYTHON_VERSION }}" --generate-hashes --quiet
+        git diff --exit-code requirements.lock requirements-dev.lock || {
+          echo "::error::Lockfiles are stale. Regenerate with uv pip compile and commit."
+          exit 1
+        }
+
+  lint:
+    needs: lockfiles
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        version: ${{ env.UV_VERSION }}
 
     - name: Cache ruff
       uses: actions/cache@v4
@@ -38,7 +69,7 @@ jobs:
           ${{ runner.os }}-uv-lint-
 
     - name: Install lint dependencies
-      run: uv pip install --system -r requirements-dev.lock
+      run: uv pip sync --system requirements-dev.lock
 
     - name: Lint all Python files
       run: |
@@ -46,21 +77,24 @@ jobs:
         ruff format --check .
 
   typecheck:
+    needs: lockfiles
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python 3.11
+    - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: "3.11"
+        python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
       uses: astral-sh/setup-uv@v5
+      with:
+        version: ${{ env.UV_VERSION }}
 
     - name: Install dependencies
       run: |
-        uv pip install --system -r requirements.lock -r requirements-dev.lock
+        uv pip sync --system requirements.lock requirements-dev.lock
 
     - name: Run pyright (regression gate)
       run: |
@@ -96,6 +130,7 @@ jobs:
         echo "Type errors at or below baseline. Current: $ERROR_COUNT"
 
   test:
+    needs: lockfiles
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -124,13 +159,15 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python 3.11
+    - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: "3.11"
+        python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
       uses: astral-sh/setup-uv@v5
+      with:
+        version: ${{ env.UV_VERSION }}
 
     - name: Cache dependencies
       uses: actions/cache@v4
@@ -141,7 +178,7 @@ jobs:
           ${{ runner.os }}-uv-
 
     - name: Install dependencies
-      run: uv pip install --system -r requirements.lock -r requirements-dev.lock
+      run: uv pip sync --system requirements.lock requirements-dev.lock
 
     - name: Run database migrations
       env:
