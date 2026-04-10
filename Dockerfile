@@ -36,13 +36,13 @@ RUN groupadd --gid 1000 agentflow \
 # Set working directory
 WORKDIR /app
 
-# Copy dependency files first for optimal layer caching
-# This layer will only rebuild if dependency definitions change
-COPY requirements.txt requirements-dev.txt .
+# Copy lockfiles first for optimal layer caching
+# This layer will only rebuild if locked dependency definitions change
+COPY requirements.lock requirements-dev.lock .
 RUN pip install --upgrade pip setuptools wheel uv
 
-# Install runtime Python dependencies from requirements.txt
-RUN uv pip install --system -r requirements.txt
+# Install runtime Python dependencies from lockfile
+RUN uv pip install --system -r requirements.lock
 
 # =============================================================================
 # Production stage
@@ -103,7 +103,7 @@ CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", 
 FROM dependencies AS development
 
 # Install development dependencies
-RUN uv pip install --system -r requirements-dev.txt
+RUN uv pip install --system -r requirements-dev.lock
 
 # Copy application code
 COPY --chown=agentflow:agentflow . .

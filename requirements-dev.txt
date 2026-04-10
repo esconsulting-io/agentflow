@@ -7,6 +7,7 @@ pytest>=7.0.0  # Testing framework (moved from requirements.txt)
 pytest-asyncio>=1.2.0  # Async test support (moved from requirements.txt)
 pytest-xdist>=3.0.0  # Parallel test execution
 pytest-cov>=4.0.0  # Coverage reporting
+pytest-timeout>=2.3.0  # Test timeout plugin used in CI
 
 # Security scanning
 safety>=3.0.0  # Check for known security vulnerabilities

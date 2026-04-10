@@ -55,7 +55,7 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 2. **Install dependencies:**
    ```bash
-   uv pip install -r requirements.txt
+   uv pip install -r requirements.lock
    ```
 
 3. **Set up environment variables:**
@@ -72,6 +72,15 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 **Backend runs on** `http://localhost:8000`
 
 **API Documentation:** `http://localhost:8000/docs`
+
+### Refresh lockfiles
+
+When changing `requirements.txt` or `requirements-dev.txt`, regenerate lockfiles:
+
+```bash
+uv pip compile requirements.txt -o requirements.lock --python-version 3.11
+uv pip compile requirements-dev.txt -c requirements.lock -o requirements-dev.lock --python-version 3.11
+```
 
 ## Datadog LLM Observability
 
@@ -237,7 +246,9 @@ agentflow/ (Backend)
 ├── CLAUDE.md                   # LLM context guide for AI assistants
 ├── main.py                     # FastAPI application entry point (1200+ lines)
 ├── requirements.txt            # Python dependencies
+├── requirements-dev.txt        # Development dependencies
 ├── requirements.lock           # Locked dependencies for reproducible builds
+├── requirements-dev.lock       # Locked development dependencies
 ├── pyproject.toml              # Python project & tool configuration
 ├── .env.sample                 # Environment variables template
 ├── Dockerfile                  # Production Docker configuration

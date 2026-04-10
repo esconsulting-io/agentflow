@@ -33,12 +33,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/uv
-        key: ${{ runner.os }}-uv-lint-${{ hashFiles('requirements-dev.txt') }}
+        key: ${{ runner.os }}-uv-lint-${{ hashFiles('requirements-dev.lock') }}
         restore-keys: |
           ${{ runner.os }}-uv-lint-
 
     - name: Install lint dependencies
-      run: uv pip install --system -r requirements-dev.txt
+      run: uv pip install --system -r requirements-dev.lock
 
     - name: Lint all Python files
       run: |
@@ -60,7 +60,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        uv pip install --system -r requirements.txt -r requirements-dev.txt
+        uv pip install --system -r requirements.lock -r requirements-dev.lock
 
     - name: Run pyright (regression gate)
       run: |
@@ -136,12 +136,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/uv
-        key: ${{ runner.os }}-uv-${{ hashFiles('requirements.txt', 'requirements-dev.txt') }}
+        key: ${{ runner.os }}-uv-${{ hashFiles('requirements.lock', 'requirements-dev.lock') }}
         restore-keys: |
           ${{ runner.os }}-uv-
 
     - name: Install dependencies
-      run: uv pip install --system -r requirements.txt -r requirements-dev.txt pytest-timeout
+      run: uv pip install --system -r requirements.lock -r requirements-dev.lock
 
     - name: Run database migrations
       env:
