@@ -7,8 +7,10 @@ cd "${ROOT_DIR}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not component}"
 AWS_EC2_METADATA_DISABLED="${AWS_EC2_METADATA_DISABLED:-true}"
+CI_REPORT_DIR="${CI_REPORT_DIR:-test-reports}"
 
 export AWS_EC2_METADATA_DISABLED
+mkdir -p "${CI_REPORT_DIR}"
 
 # Shared CI test command used by both GitHub Actions and local agents.
 # Keep this as the single source of truth for blocking CI test selection.
@@ -19,6 +21,8 @@ export AWS_EC2_METADATA_DISABLED
   -m "${CI_TEST_MARK_EXPRESSION}" \
   --cov=framework --cov=app --cov=tools \
   --cov-report=term-missing \
+  --cov-report=xml:"${CI_REPORT_DIR}/coverage.xml" \
+  --junitxml="${CI_REPORT_DIR}/pytest-junit.xml" \
   --cov-fail-under=0 \
   -v --tb=short \
   --timeout=300 \

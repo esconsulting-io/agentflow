@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ main, dev ]
 
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -140,3 +145,272 @@ jobs:
         DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
         REDIS_URL: redis://localhost:6379/0
       run: bash scripts/run_ci_tests.sh
+
+    - name: Upload test reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ci-test-reports
+        path: |
+          test-reports/pytest-junit.xml
+          test-reports/coverage.xml
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Publish test summary
+      if: always()
+      run: |
+        python <<'PY'
+        import os
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+
+        summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+        report_path = Path("test-reports/ci-summary.md")
+        junit_path = Path("test-reports/pytest-junit.xml")
+        coverage_path = Path("test-reports/coverage.xml")
+
+        summary_lines = ["## CI Test Report", ""]
+        detail_lines = []
+
+        def _safe_int(value):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return 0
+
+        def _safe_float(value):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _escape_cell(value):
+            return str(value).replace("|", "\\|").replace("\n", " ")
+
+        tests = failures = errors = skipped = 0
+        duration = 0.0
+        junit_ok = False
+        coverage_ok = False
+        line_rate = branch_rate = None
+        suite_rows = []
+        testcase_rows = []
+        failure_rows = []
+        package_rows = []
+
+        if junit_path.exists():
+            try:
+                root = ET.parse(junit_path).getroot()
+                suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+                if not suites:
+                    suites = [root]
+
+                tests = sum(_safe_int(s.attrib.get("tests", 0)) for s in suites)
+                failures = sum(_safe_int(s.attrib.get("failures", 0)) for s in suites)
+                errors = sum(_safe_int(s.attrib.get("errors", 0)) for s in suites)
+                skipped = sum(_safe_int(s.attrib.get("skipped", 0)) for s in suites)
+                duration = sum(_safe_float(s.attrib.get("time", 0.0)) for s in suites)
+                junit_ok = True
+
+                for suite in suites:
+                    suite_rows.append(
+                        (
+                            _safe_int(suite.attrib.get("failures", 0)) + _safe_int(suite.attrib.get("errors", 0)),
+                            _escape_cell(suite.attrib.get("name", "(unnamed)")),
+                            _safe_int(suite.attrib.get("tests", 0)),
+                            _safe_int(suite.attrib.get("failures", 0)),
+                            _safe_int(suite.attrib.get("errors", 0)),
+                            _safe_int(suite.attrib.get("skipped", 0)),
+                            _safe_float(suite.attrib.get("time", 0.0)),
+                        )
+                    )
+
+                for case in root.findall(".//testcase"):
+                    classname = _escape_cell(case.attrib.get("classname", ""))
+                    case_name = _escape_cell(case.attrib.get("name", "(unnamed)"))
+                    full_name = f"{classname}::{case_name}" if classname else case_name
+                    case_time = _safe_float(case.attrib.get("time", 0.0))
+                    testcase_rows.append((case_time, full_name))
+
+                    failure_node = case.find("failure")
+                    error_node = case.find("error")
+                    if failure_node is not None or error_node is not None:
+                        node = failure_node if failure_node is not None else error_node
+                        kind = "failure" if failure_node is not None else "error"
+                        message = _escape_cell(node.attrib.get("message", "")).strip()
+                        if not message and node.text:
+                            message = _escape_cell(node.text.strip().splitlines()[0])
+                        failure_rows.append((kind, full_name, (message or "(no message)")[:220]))
+            except ET.ParseError:
+                junit_ok = False
+
+        if coverage_path.exists():
+            try:
+                root = ET.parse(coverage_path).getroot()
+                line_rate = _safe_float(root.attrib.get("line-rate", 0.0)) * 100.0
+                branch_rate = _safe_float(root.attrib.get("branch-rate", 0.0)) * 100.0
+                coverage_ok = True
+
+                for pkg in root.findall(".//package"):
+                    pkg_name = _escape_cell(pkg.attrib.get("name", "(root)"))
+                    pkg_line_rate = _safe_float(pkg.attrib.get("line-rate", 0.0)) * 100.0
+                    pkg_branch_rate = _safe_float(pkg.attrib.get("branch-rate", 0.0)) * 100.0
+                    package_rows.append((pkg_name, pkg_line_rate, pkg_branch_rate))
+            except ET.ParseError:
+                coverage_ok = False
+
+        passed = max(tests - failures - errors - skipped, 0)
+        test_gate = "PASS" if junit_ok and failures == 0 and errors == 0 else ("FAIL" if junit_ok else "WARN")
+        coverage_gate = "PASS" if coverage_ok else "WARN"
+        report_gate = "PASS" if junit_path.exists() and coverage_path.exists() else "WARN"
+        line_rate_display = f"{line_rate:.2f}%" if line_rate is not None else "n/a"
+        branch_rate_display = f"{branch_rate:.2f}%" if branch_rate is not None else "n/a"
+
+        summary_lines.extend(
+            [
+                "| Quality Gate | Status | Details |",
+                "|---|---|---|",
+                f"| Test execution | `{test_gate}` | {passed}/{tests} passed, {failures} failures, {errors} errors, {skipped} skipped |",
+                f"| Coverage report | `{coverage_gate}` | line-rate {line_rate_display}, branch-rate {branch_rate_display} |",
+                f"| Report artifacts | `{report_gate}` | `pytest-junit.xml`: {'yes' if junit_path.exists() else 'no'}, `coverage.xml`: {'yes' if coverage_path.exists() else 'no'} |",
+                "",
+                "| Metric | Value |",
+                "|---|---:|",
+                f"| Total tests | {tests} |",
+                f"| Passed tests | {passed} |",
+                f"| Skipped tests | {skipped} |",
+                f"| Failed tests | {failures + errors} |",
+                f"| Runtime (s) | {duration:.2f} |",
+                f"| Coverage line-rate | {line_rate_display} |",
+                f"| Coverage branch-rate | {branch_rate_display} |",
+            ]
+        )
+
+        if failure_rows:
+            detail_lines.extend(
+                [
+                    "",
+                    "<details>",
+                    "<summary>Failures and errors</summary>",
+                    "",
+                    "| Type | Test | Message |",
+                    "|---|---|---|",
+                ]
+            )
+            for kind, full_name, message in failure_rows[:20]:
+                detail_lines.append(f"| `{kind}` | `{full_name}` | {message} |")
+            if len(failure_rows) > 20:
+                detail_lines.append(f"| _Truncated_ | _Showing first 20 of {len(failure_rows)}_ |  |")
+            detail_lines.extend(["", "</details>"])
+
+        if testcase_rows:
+            testcase_rows.sort(key=lambda row: row[0], reverse=True)
+            detail_lines.extend(
+                [
+                    "",
+                    "<details>",
+                    "<summary>Slowest tests</summary>",
+                    "",
+                    "| Test | Duration (s) |",
+                    "|---|---:|",
+                ]
+            )
+            for case_time, full_name in testcase_rows[:15]:
+                detail_lines.append(f"| `{full_name}` | {case_time:.2f} |")
+            if len(testcase_rows) > 15:
+                detail_lines.append(f"| _Truncated_ | _Showing first 15 of {len(testcase_rows)}_ |")
+            detail_lines.extend(["", "</details>"])
+
+        if suite_rows:
+            suite_rows.sort(key=lambda row: (-row[0], row[1]))
+            detail_lines.extend(
+                [
+                    "",
+                    "<details>",
+                    "<summary>Suite breakdown</summary>",
+                    "",
+                    "| Suite | Tests | Failures | Errors | Skipped | Duration (s) |",
+                    "|---|---:|---:|---:|---:|---:|",
+                ]
+            )
+            for _, name, suite_tests, suite_failures, suite_errors, suite_skipped, elapsed in suite_rows[:25]:
+                detail_lines.append(
+                    f"| `{name}` | {suite_tests} | {suite_failures} | {suite_errors} | {suite_skipped} | {elapsed:.2f} |"
+                )
+            if len(suite_rows) > 25:
+                detail_lines.append(f"| _Truncated_ | _Showing first 25 of {len(suite_rows)} suites_ |  |  |  |  |")
+            detail_lines.extend(["", "</details>"])
+
+        if package_rows:
+            package_rows.sort(key=lambda row: (row[1], row[0]))
+            detail_lines.extend(
+                [
+                    "",
+                    "<details>",
+                    "<summary>Lowest coverage packages</summary>",
+                    "",
+                    "| Package | Line-rate | Branch-rate |",
+                    "|---|---:|---:|",
+                ]
+            )
+            for pkg_name, pkg_line_rate, pkg_branch_rate in package_rows[:20]:
+                detail_lines.append(f"| `{pkg_name}` | {pkg_line_rate:.2f}% | {pkg_branch_rate:.2f}% |")
+            if len(package_rows) > 20:
+                detail_lines.append(f"| _Truncated_ | _Showing lowest 20 of {len(package_rows)} packages_ |  |")
+            detail_lines.extend(["", "</details>"])
+
+        report = "\n".join(summary_lines + detail_lines) + "\n"
+        with summary_path.open("a", encoding="utf-8") as handle:
+            handle.write(report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report, encoding="utf-8")
+        PY
+
+    - name: Post test report comment on PR
+      if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require("fs");
+
+          const marker = "<!-- ci-test-report -->";
+          const reportPath = "test-reports/ci-summary.md";
+          const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+          const reportBody = fs.existsSync(reportPath)
+            ? fs.readFileSync(reportPath, "utf8").trim()
+            : "CI summary report was not generated.";
+
+          const body = [
+            marker,
+            `_Workflow run: [${process.env.GITHUB_WORKFLOW} #${process.env.GITHUB_RUN_NUMBER}](${runUrl})_`,
+            "",
+            reportBody,
+          ].join("\n");
+
+          const issue_number = context.payload.pull_request.number;
+          const { owner, repo } = context.repo;
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number,
+            per_page: 100,
+          });
+
+          const existing = comments.find((comment) => comment.user?.type === "Bot" && comment.body?.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+            console.log(`Updated existing CI report comment: ${existing.id}`);
+          } else {
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+            console.log("Created new CI report comment");
+          }
