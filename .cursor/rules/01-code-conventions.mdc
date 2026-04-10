@@ -48,7 +48,7 @@ ruff check . --fix && ruff format .  # Both
 - `ARG001` ignored in `app/endpoints/` (FastAPI auth injection)
 
 ## Python Version
-- **Runtime**: Python 3.12 (CI/CD and Docker)
+- **Runtime**: Python 3.11 (CI/CD and Docker)
 - **Syntax target**: Python 3.10+ (ruff `target-version`)
 - **Minimum**: Python 3.11+ for local development
 

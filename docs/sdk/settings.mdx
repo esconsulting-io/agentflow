@@ -22,7 +22,7 @@ print(settings)
 
 ```python
 await af.Settings.update({
-    "default_agent": "SalesAgent",
+    "default_agent": "RecordsAgent",
     "timezone": "America/Chicago",
     "language": "en",
 })
@@ -53,32 +53,28 @@ The `Memory` class provides access to persistent memory blocks — structured da
 blocks = await af.Memory.list_blocks()
 
 for block in blocks:
-    print(f"{block['type']}: {block['content'][:80]}...")
+    print(f"{block.block_type}: {block.content[:80]}...")
 ```
 
 ## Retrieving a block
 
 ```python
-block = await af.Memory.get_block("user_preferences")
-print(block["content"])
+block = await af.Memory.get_block("core")
+print(block.content)
 # "Prefers concise answers. Uses metric units. Timezone: PST."
-
-block = await af.Memory.get_block("learned_facts")
-print(block["content"])
-# "Works at Acme Corp. Reports to Jane Smith. Manages a team of 12."
 ```
 
 ## Updating a block
 
 ```python
 await af.Memory.update_block(
-    "user_preferences",
-    content="Prefers concise answers. Uses metric units. Timezone: EST.",
+    "core",
+    {"content": "Prefers concise answers. Uses metric units. Timezone: EST."},
 )
 ```
 
 ## Deleting a block
 
 ```python
-await af.Memory.delete_block("learned_facts")
+await af.Memory.delete_block("core")
 ```

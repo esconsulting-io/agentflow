@@ -52,6 +52,10 @@ PAGE_ORDER = [
             ("sdk/agents.mdx", "sdk/agents.md", "Agents"),
             ("sdk/tools.mdx", "sdk/tools.md", "Tools"),
             ("sdk/knowledge-bases.mdx", "sdk/knowledge-bases.md", "Knowledge Bases"),
+            ("sdk/artifacts.mdx", "sdk/artifacts.md", "Artifacts"),
+            ("sdk/approvals.mdx", "sdk/approvals.md", "Approvals"),
+            ("sdk/batches.mdx", "sdk/batches.md", "Batch Processing"),
+            ("sdk/settings.mdx", "sdk/settings.md", "Settings & Memory"),
             ("sdk/skills.mdx", "sdk/skills.md", "Skills"),
             ("sdk/conversations.mdx", "sdk/conversations.md", "Conversations"),
         ],
@@ -229,16 +233,14 @@ def main():
     (SITE_DOCS_DIR / "api-reference").mkdir()
     (SITE_DOCS_DIR / "assets").mkdir()
 
-    es_icon = Path(
-        "/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Logo-Icon-ae3694b3-68cd-482f-96ab-05abb9de2503.png"
-    )
-    es_full = Path(
-        "/Users/justinswansburg/.cursor/projects/Users-justinswansburg-Syncly/assets/ES-Full-Logo-76b17985-bb41-451b-9c46-6008c14e8404.png"
-    )
-    if es_icon.exists():
-        shutil.copy2(es_icon, SITE_DOCS_DIR / "assets" / "logo.png")
-    if es_full.exists():
-        shutil.copy2(es_full, SITE_DOCS_DIR / "assets" / "logo-full.png")
+    # Prefer repository-local logos so docs builds are deterministic across machines.
+    logo_light = DOCS_DIR / "logo" / "light.png"
+    logo_dark = DOCS_DIR / "logo" / "dark.png"
+    if logo_light.exists():
+        shutil.copy2(logo_light, SITE_DOCS_DIR / "assets" / "logo.png")
+        shutil.copy2(logo_light, SITE_DOCS_DIR / "assets" / "logo-full.png")
+    if logo_dark.exists():
+        shutil.copy2(logo_dark, SITE_DOCS_DIR / "assets" / "logo-dark.png")
 
     custom_css = DOCS_DIR / "site" / "docs" / "assets" / "custom.css"
     if not custom_css.exists():

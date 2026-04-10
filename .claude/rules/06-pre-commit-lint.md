@@ -1,0 +1,1 @@
+../../.cursor/rules/06-pre-commit-lint.mdc

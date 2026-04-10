@@ -16,51 +16,78 @@ Sync methods process items in-memory and return results directly. Use these for 
 ```python
 import agentflow as af
 
-items = [
-    "The product is amazing, love the new features",
-    "Terrible support experience, waited 3 hours",
-    "It's okay, nothing special",
-]
+payload = {
+    "items": [
+        "The product is amazing, love the new features",
+        "Terrible support experience, waited 3 hours",
+        "It's okay, nothing special",
+    ],
+    "categories": ["positive", "negative", "neutral"],
+}
 
-results = await af.Batch.label(items, categories=["positive", "negative", "neutral"])
+results = await af.Batch.label(payload)
 # [{"label": "positive", "confidence": 0.95}, ...]
 ```
 
 ### Extracting
 
 ```python
-schema = {
-    "company": "string",
-    "revenue": "number",
-    "year": "integer",
+payload = {
+    "items": [
+        "Acme reported $1.5M ARR in 2024",
+        "Globex reported $2.1M ARR in 2025",
+    ],
+    "schema": {
+        "company": "string",
+        "revenue": "number",
+        "year": "integer",
+    },
 }
 
-results = await af.Batch.extract(items, schema=schema)
+results = await af.Batch.extract(payload)
 # [{"company": "Acme", "revenue": 1500000.0, "year": 2024}, ...]
 ```
 
 ### Summarizing
 
 ```python
-results = await af.Batch.summarize(items)
+payload = {
+    "items": [
+        "The customer praised onboarding and product reliability.",
+        "The customer requested improved reporting exports.",
+    ]
+}
+results = await af.Batch.summarize(payload)
 # [{"summary": "Customer praises new features..."}, ...]
 ```
 
 ### Enriching
 
 ```python
-results = await af.Batch.enrich(items, fields=["sentiment", "language", "topic"])
+payload = {
+    "items": [
+        "Great product, support response was fast.",
+        "Need better analytics exports for leadership review.",
+    ],
+    "fields": ["sentiment", "language", "topic"],
+}
+results = await af.Batch.enrich(payload)
 # [{"sentiment": "positive", "language": "en", "topic": "product"}, ...]
 ```
 
 ### Generic operation
 
 ```python
-results = await af.Batch.run(
-    items,
-    operation="classify",
-    instructions="Classify each item by department: sales, support, engineering",
-)
+payload = {
+    "items": [
+        "Please prepare renewal pricing options",
+        "The dashboard export is timing out",
+    ],
+    "operation": "classify",
+    "instructions": "Classify each item by department: sales, support, engineering",
+}
+
+results = await af.Batch.run(payload)
 ```
 
 ## Async batches
@@ -71,10 +98,12 @@ For large datasets, submit an async batch job and poll for results.
 
 ```python
 batch = await af.Batch.submit(
-    file_id="file_abc123",
-    operation="label",
-    categories=["positive", "negative", "neutral"],
-    webhook_url="https://your-app.com/webhooks/batch-complete",
+    {
+        "file_id": "file_abc123",
+        "operation": "label",
+        "categories": ["positive", "negative", "neutral"],
+        "webhook_url": "https://your-app.com/webhooks/batch-complete",
+    }
 )
 
 print(batch.id)      # "batch_xyz789"
@@ -95,13 +124,8 @@ print(batch.progress)  # 0.45
 
 ```python
 # Wait until complete, then get results
-output = await batch.get_output(format="jsonl")
-print(output[:200])
-
-# Or as parsed records
-output = await batch.get_output(format="records")
-for record in output:
-    print(record)
+output = await batch.get_output()
+print(output)
 ```
 
 ### Canceling a batch

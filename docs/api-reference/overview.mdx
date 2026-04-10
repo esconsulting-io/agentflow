@@ -63,79 +63,80 @@ Interactive API documentation is available on every AgentFlow deployment:
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/agents` | List all agents |
-| `GET` | `/agent/{id}` | Get agent details |
-| `GET` | `/agent/{id}/config` | Get agent configuration |
-| `PATCH` | `/agent/{id}/config` | Update agent configuration |
-| `DELETE` | `/agent/{id}` | Delete an agent |
+| `GET` | `/agent/` | List all agents (management router) |
+| `GET` | `/agent/{agent_id}` | Get agent details |
+| `GET` | `/agent/{agent_id}/config` | Get agent configuration |
+| `PATCH` | `/agent/{agent_id}/config` | Update agent configuration |
+| `DELETE` | `/agent/{agent_id}` | Delete an agent |
 
 ### Agent execution
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/agent/{id}/chat` | Chat with an agent (streaming or non-streaming) |
-| `POST` | `/agent/{id}/tools/{tool}/run` | Execute a specific tool |
-| `POST` | `/agent/{id}/subagents/{sub_id}/run` | Run a sub-agent directly |
+| `POST` | `/agent/{agent_id}/chat` | Chat with an agent (streaming or non-streaming) |
+| `POST` | `/agent/{agent_id}/tools/{tool_id}/run` | Execute a specific tool |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/run` | Run a sub-agent directly |
 | `POST` | `/agent/context/warm` | Pre-warm context blocks |
 
 ### Sub-agents
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{id}/subagents` | List sub-agents |
-| `POST` | `/agent/{id}/subagents` | Create a sub-agent |
-| `GET` | `/agent/{id}/subagents/{sub_id}` | Get sub-agent details |
-| `GET` | `/agent/{id}/subagents/{sub_id}/config` | Get sub-agent configuration |
-| `PATCH` | `/agent/{id}/subagents/{sub_id}` | Update sub-agent |
-| `DELETE` | `/agent/{id}/subagents/{sub_id}` | Delete sub-agent |
-| `GET` | `/agent/{id}/subagents/{sub_id}/tools` | List sub-agent tools |
-| `POST` | `/agent/{id}/subagents/{sub_id}/tools` | Assign tool to sub-agent |
-| `DELETE` | `/agent/{id}/subagents/{sub_id}/tools/{tool}` | Remove tool from sub-agent |
-| `GET` | `/agent/{id}/subagents/{sub_id}/available-tools` | List available tools for assignment |
+| `GET` | `/agent/{agent_id}/subagents` | List sub-agents |
+| `POST` | `/agent/{agent_id}/subagents` | Create a sub-agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}` | Get sub-agent details |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/config` | Get sub-agent configuration |
+| `PATCH` | `/agent/{agent_id}/subagents/{subagent_id}` | Update sub-agent |
+| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}` | Delete sub-agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | List sub-agent tools |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | Assign tool to sub-agent |
+| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}` | Remove tool from sub-agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/available-tools` | List available tools for assignment |
 
 ### Tools
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{id}/tools` | List agent tools |
-| `GET` | `/agent/{id}/tools/{tool}` | Get tool details |
-| `POST` | `/agent/{id}/tools` | Register a new tool |
-| `POST` | `/agent/{id}/tools/generate` | Generate tool code from description |
-| `POST` | `/agent/{id}/tools/dry-run` | Test tool execution in sandbox |
-| `POST` | `/agent/{id}/tools/persist` | Save generated tool permanently |
-| `PUT` | `/agent/{id}/tools/{tool}/approval` | Configure tool approval |
-| `DELETE` | `/agent/{id}/tools/{tool}` | Remove a tool |
+| `GET` | `/agent/{agent_id}/tools` | List agent tools |
+| `GET` | `/agent/{agent_id}/tools/{tool_identifier}` | Get tool details |
+| `POST` | `/agent/{agent_id}/tools` | Register a new tool |
+| `POST` | `/agent/{agent_id}/tools/generate` | Generate tool code from description |
+| `POST` | `/agent/{agent_id}/tools/dry-run` | Test tool execution in sandbox |
+| `POST` | `/agent/{agent_id}/tools/persist` | Save generated tool permanently |
+| `PUT` | `/agent/{agent_id}/tools/{tool_identifier}/approval` | Configure tool approval |
+| `DELETE` | `/agent/{agent_id}/tools/{tool_identifier}` | Remove a tool |
 
 ### Capabilities
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/agent/{id}/capability/retrieve` | Invoke retrieval capability |
-| `POST` | `/agent/{id}/capability/plan` | Invoke planning capability |
-| `POST` | `/agent/{id}/capability/reflect` | Invoke reflection capability |
+| `POST` | `/agent/{agent_id}/capability/retrieve` | Invoke retrieval capability |
+| `POST` | `/agent/{agent_id}/capability/plan` | Invoke planning capability |
+| `POST` | `/agent/{agent_id}/capability/reflect` | Invoke reflection capability |
 
 ### Prompt configuration
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{id}/prompts/blocks` | List available prompt blocks with metadata |
-| `GET` | `/agent/{id}/prompts/blocks/{block_id}` | Get block details (content, type, category) |
-| `GET` | `/agent/{id}/prompts/config` | Get current prompt configuration |
-| `POST` | `/agent/{id}/prompts/config` | Save prompt configuration |
-| `PUT` | `/agent/{id}/prompts/config` | Update prompt configuration |
-| `DELETE` | `/agent/{id}/prompts/config` | Reset to agent defaults |
-| `POST` | `/agent/{id}/prompts/preview` | Preview assembled prompt |
-| `POST` | `/agent/{id}/prompts/full-preview` | Preview with dynamic context (KB, attachments) |
-| `POST` | `/agent/{id}/prompts/validate` | Validate a configuration |
-| `POST` | `/agent/{id}/prompts/analyze` | Analyze static vs dynamic content |
+| `GET` | `/agent/{agent_id}/prompts/blocks` | List available prompt blocks with metadata |
+| `GET` | `/agent/{agent_id}/prompts/blocks/{block_id}` | Get block details (content, type, category) |
+| `GET` | `/agent/{agent_id}/prompts/config` | Get current prompt configuration |
+| `POST` | `/agent/{agent_id}/prompts/config` | Save prompt configuration |
+| `PUT` | `/agent/{agent_id}/prompts/config` | Update prompt configuration |
+| `DELETE` | `/agent/{agent_id}/prompts/config` | Reset to agent defaults |
+| `POST` | `/agent/{agent_id}/prompts/preview` | Preview assembled prompt |
+| `POST` | `/agent/{agent_id}/prompts/full-preview` | Preview with dynamic context (KB, attachments) |
+| `POST` | `/agent/{agent_id}/prompts/validate` | Validate a configuration |
+| `POST` | `/agent/{agent_id}/prompts/analyze` | Analyze static vs dynamic content |
 
-Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
+Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/prompts/*`.
 
 ### Context blocks
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{id}/context/blocks` | List registered context blocks for an agent |
-| `POST` | `/agent/{id}/context/blocks/build` | Build and return rendered context block content |
+| `GET` | `/agent/{agent_id}/context/blocks` | List registered context blocks for an agent |
+| `POST` | `/agent/{agent_id}/context/blocks/build` | Build and return rendered context block content |
 | `POST` | `/agent/context/warm` | Pre-warm context blocks (cache for faster first message) |
 
 ### Skills
@@ -145,64 +146,69 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `GET` | `/skills` | List all discovered skills |
 | `GET` | `/skills/{name}` | Get skill by name (includes full playbook body) |
 | `GET` | `/skills/{name}/content` | Get skill content or support file |
-| `GET` | `/agent/{id}/skills` | List skills assigned to a specific agent |
+| `GET` | `/agent/{agent_id}/skills` | List skills assigned to a specific agent |
 
 ### Knowledge bases
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/knowledge-bases` | List all knowledge bases |
-| `GET` | `/api/knowledge-bases/{id}` | Get KB details |
+| `GET` | `/api/knowledge-bases/{kb_id}` | Get KB details |
 | `POST` | `/api/knowledge-bases/create-from-url` | Create KB from URL |
 | `POST` | `/api/knowledge-bases/create-from-files` | Create KB from uploaded files |
 | `POST` | `/api/knowledge-bases/search` | Search across multiple knowledge bases |
-| `POST` | `/api/knowledge-bases/{id}/search` | Search a knowledge base |
-| `POST` | `/api/knowledge-bases/{id}/documents` | Add documents to KB |
-| `POST` | `/api/knowledge-bases/{id}/documents/filter` | Filter documents by metadata |
-| `GET` | `/api/knowledge-bases/{id}/files` | List files in KB |
-| `GET` | `/api/knowledge-bases/{id}/documents` | List documents (chunks) |
-| `GET` | `/api/knowledge-bases/{id}/summary` | Get KB summary |
-| `GET` | `/api/knowledge-bases/{id}/metadata-schema` | Get KB metadata schema |
-| `GET` | `/api/knowledge-bases/{id}/content` | Browse KB content |
-| `GET` | `/api/knowledge-bases/{id}/chunks/{chunk_id}` | Get chunk details |
+| `POST` | `/api/knowledge-bases/{kb_id}/search` | Search a knowledge base |
+| `POST` | `/api/knowledge-bases/{kb_id}/documents` | Add documents to KB |
+| `POST` | `/api/knowledge-bases/{kb_id}/documents/filter` | Filter documents by metadata |
+| `GET` | `/api/knowledge-bases/{kb_id}/files` | List files in KB |
+| `GET` | `/api/knowledge-bases/{kb_id}/documents` | List documents (chunks) |
+| `GET` | `/api/knowledge-bases/{kb_id}/summary` | Get KB summary |
+| `GET` | `/api/knowledge-bases/{kb_id}/metadata-schema` | Get KB metadata schema |
+| `GET` | `/api/knowledge-bases/{kb_id}/content` | Browse KB content |
+| `GET` | `/api/knowledge-bases/{kb_id}/chunks/{chunk_id}` | Get chunk details |
 | `GET` | `/api/knowledge-bases/search-defaults` | Get search parameter defaults |
-| `PUT` | `/api/knowledge-bases/{id}` | Update KB metadata |
-| `POST` | `/api/knowledge-bases/{id}/refresh` | Re-index KB |
-| `POST` | `/api/knowledge-bases/{id}/documents/{doc_id}/refresh` | Refresh a specific document |
+| `PUT` | `/api/knowledge-bases/{kb_id}` | Update KB metadata |
+| `POST` | `/api/knowledge-bases/{kb_id}/refresh` | Re-index KB |
+| `POST` | `/api/knowledge-bases/{kb_id}/documents/{document_id}/refresh` | Refresh a specific document |
 | `POST` | `/api/knowledge-bases/preview` | Preview chunking (SSE supported) |
-| `DELETE` | `/api/knowledge-bases/{id}` | Delete KB |
-| `DELETE` | `/api/knowledge-bases/{id}/documents/{doc_id}` | Delete document |
+| `DELETE` | `/api/knowledge-bases/{kb_id}` | Delete KB |
+| `DELETE` | `/api/knowledge-bases/{kb_id}/documents/{document_id}` | Delete document |
 
 ### Agent-scoped knowledge bases
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{id}/kb` | List KBs bound to agent |
-| `POST` | `/agent/{id}/kb/{kb_name}/search` | Search KB through agent |
+| `GET` | `/agent/{agent_id}/kb` | List KBs bound to agent |
+| `GET` | `/agent/{agent_id}/kb/{kb_id}` | Get an agent-bound KB by id |
+| `POST` | `/agent/{agent_id}/kb/{kb_id}/search` | Search KB through agent |
 
 ### Conversations
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/agent/conversations` | List conversations |
-| `GET` | `/agent/conversations/{id}` | Get full conversation |
-| `GET` | `/agent/conversations/{id}/title` | Get conversation title |
-| `PUT` | `/agent/conversations/{id}/title` | Update title |
-| `POST` | `/agent/conversations/{id}/title/generate` | Generate title from content |
-| `GET` | `/api/conversations/{id}/timeline` | Get execution timeline |
-| `GET` | `/api/conversations/{id}/llm-format` | Export in LLM format |
-| `PUT` | `/api/conversations/{id}` | Update conversation |
-| `DELETE` | `/api/conversations/{id}` | Delete conversation |
-| `POST` | `/agent/{id}/conversations/{conv_id}/compress` | Compress memory |
+| `GET` | `/agent/conversations/titles` | List conversation titles |
+| `GET` | `/agent/conversations/{conversation_id}` | Get full conversation |
+| `GET` | `/agent/conversations/{conversation_id}/title` | Get conversation title |
+| `PUT` | `/agent/conversations/{conversation_id}/title` | Update title |
+| `POST` | `/agent/conversations/{conversation_id}/title/generate` | Generate title from content |
+| `GET` | `/api/conversations` | List conversations (service route) |
+| `GET` | `/api/conversations/{conversation_id}/timeline` | Get execution timeline |
+| `GET` | `/api/conversations/{conversation_id}/llm-format` | Export in LLM format |
+| `POST` | `/api/conversations/{conversation_id}/scheduled-wakeups` | Create a scheduled wakeup |
+| `POST` | `/api/conversations/{conversation_id}/scheduled-wakeups/{wakeup_id}/cancel` | Cancel scheduled wakeup |
+| `PUT` | `/api/conversations/{conversation_id}` | Update conversation |
+| `DELETE` | `/api/conversations/{conversation_id}` | Delete conversation |
+| `POST` | `/agent/{agent_id}/conversations/{conversation_id}/compress` | Compress memory |
 
 ### Approvals
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/approvals/pending` | List pending approvals |
-| `GET` | `/api/approvals/{id}` | Get approval details |
-| `POST` | `/api/approvals/{id}/respond` | Approve or deny |
-| `DELETE` | `/api/approvals/{id}` | Cancel approval |
+| `GET` | `/api/approvals/{approval_id}` | Get approval details |
+| `POST` | `/api/approvals/{approval_id}/respond` | Approve or deny |
+| `DELETE` | `/api/approvals/{approval_id}` | Cancel approval |
 | `POST` | `/api/approvals/bulk-respond` | Bulk approve/deny |
 | `GET` | `/api/approvals/tools/{tool_id}/stats` | Tool approval statistics |
 | `GET` | `/api/approvals/dashboard/summary` | Dashboard summary |
@@ -249,6 +255,7 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `POST` | `/api/llm/recommend` | Content recommendations |
 | `GET` | `/api/llm/config` | Get LLM configuration |
 | `POST` | `/api/llm/config` | Save LLM configuration |
+| `POST` | `/api/llm/config/test-key` | Validate an LLM API key/config payload |
 | `DELETE` | `/api/llm/config/{config_uuid}` | Delete LLM configuration |
 | `GET` | `/api/llm/cache/stats` | Get LLM cache statistics |
 | `POST` | `/api/llm/cache/clear` | Clear LLM cache |
@@ -297,6 +304,9 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `GET` | `/api/attachments/{file_id}/download` | Download attachment |
 | `DELETE` | `/api/attachments/{file_id}` | Delete an attachment |
 | `POST` | `/api/s3/upload` | Upload file to S3 |
+| `GET` | `/api/s3/files` | List S3 files |
+| `GET` | `/api/s3/status` | S3 service status |
+| `GET` | `/api/s3/stats` | S3 usage statistics |
 | `POST` | `/api/files` | Upload file for batch processing (CSV/JSON, up to 100MB) |
 
 ### Completions (sync)
@@ -335,9 +345,9 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/memory/blocks` | List all memory blocks |
-| `GET` | `/memory/blocks/{type}` | Get a specific memory block |
-| `PUT` | `/memory/blocks/{type}` | Update a memory block |
-| `DELETE` | `/memory/blocks/{type}` | Delete a memory block |
+| `GET` | `/memory/blocks/{block_type}` | Get a specific memory block (`core` supported) |
+| `PUT` | `/memory/blocks/{block_type}` | Update a memory block (`core` supported) |
+| `DELETE` | `/memory/blocks/{block_type}` | Delete a memory block (`core` supported) |
 
 ### Voice (Vapi)
 
@@ -346,3 +356,210 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `POST` | `/api/vapi/webhook` | Vapi webhook receiver (status, transcripts, end-of-call reports) |
 | `GET` | `/api/calls/lookup/by-phone` | Look up active call by phone number |
 | `GET` | `/api/calls/{vapi_call_id}` | Get live call state |
+
+## OpenAPI Endpoint Index (Auto-generated)
+
+This section is generated from [`docs/openapi.json`](./openapi.json) by `python3 scripts/docs/update_api_reference_index.py`.
+
+<!-- OPENAPI_ENDPOINT_INDEX:START -->
+_Generated from `docs/openapi.json` (196 operations)._
+
+| Method | Path | Summary |
+|---|---|---|
+| `GET` | `/` | Health Check |
+| `GET` | `/agent/` | List Agents |
+| `POST` | `/agent/context/warm` | Warm Context |
+| `GET` | `/agent/conversations` | List Conversations |
+| `GET` | `/agent/conversations/titles` | Get All Conversation Titles |
+| `GET` | `/agent/conversations/{conversation_id}` | Get Full Conversation |
+| `GET` | `/agent/conversations/{conversation_id}/title` | Get Conversation Title |
+| `PUT` | `/agent/conversations/{conversation_id}/title` | Update Conversation Title |
+| `POST` | `/agent/conversations/{conversation_id}/title/generate` | Generate Conversation Title |
+| `GET` | `/agent/{agent_id}` | Get Agent Info |
+| `DELETE` | `/agent/{agent_id}` | Remove Agent |
+| `POST` | `/agent/{agent_id}/capability/plan` | Call Planning Capability |
+| `POST` | `/agent/{agent_id}/capability/reflect` | Call Reflection Capability |
+| `POST` | `/agent/{agent_id}/capability/retrieve` | Call Retrieval Capability |
+| `POST` | `/agent/{agent_id}/chat` | Chat With Agent |
+| `GET` | `/agent/{agent_id}/config` | Get Agent Config |
+| `PATCH` | `/agent/{agent_id}/config` | Patch Agent Config |
+| `GET` | `/agent/{agent_id}/context/blocks` | List Context Blocks |
+| `POST` | `/agent/{agent_id}/context/blocks/build` | Build Context Blocks |
+| `POST` | `/agent/{agent_id}/conversations/{conversation_id}/compress` | Compress Conversation History |
+| `GET` | `/agent/{agent_id}/kb` | List Agent Knowledge Bases |
+| `POST` | `/agent/{agent_id}/kb/{kb_id}` | Assign Kb To Agent |
+| `DELETE` | `/agent/{agent_id}/kb/{kb_id}` | Unassign Kb From Agent |
+| `POST` | `/agent/{agent_id}/kb/{kb_id}/search` | Search Agent Knowledge Base |
+| `POST` | `/agent/{agent_id}/prompts/analyze` | Analyze Prompt Configuration |
+| `GET` | `/agent/{agent_id}/prompts/blocks` | Get Prompt Blocks |
+| `GET` | `/agent/{agent_id}/prompts/blocks/{block_id}` | Get Prompt Block Details |
+| `GET` | `/agent/{agent_id}/prompts/config` | Get Prompt Configuration |
+| `POST` | `/agent/{agent_id}/prompts/config` | Save Prompt Configuration |
+| `PUT` | `/agent/{agent_id}/prompts/config` | Update Prompt Configuration |
+| `DELETE` | `/agent/{agent_id}/prompts/config` | Reset Prompt Configuration |
+| `POST` | `/agent/{agent_id}/prompts/full-preview` | Preview System Prompt |
+| `POST` | `/agent/{agent_id}/prompts/preview` | Get Prompt Preview |
+| `POST` | `/agent/{agent_id}/prompts/validate` | Validate Prompt Config |
+| `GET` | `/agent/{agent_id}/skills` | List Agent Skills |
+| `GET` | `/agent/{agent_id}/subagents` | List Sub Agents |
+| `POST` | `/agent/{agent_id}/subagents` | Create Sub Agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}` | Get Sub Agent |
+| `PATCH` | `/agent/{agent_id}/subagents/{subagent_id}` | Update Sub Agent |
+| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}` | Delete Sub Agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/available-tools` | Get Available Tools |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/config` | Get Sub Agent Config |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks` | Get Subagent Prompt Blocks |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks/{block_id}` | Get Subagent Prompt Block Details |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/config` | Get Subagent Prompt Configuration |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/config` | Save Subagent Prompt Configuration |
+| `PUT` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/config` | Update Subagent Prompt Configuration |
+| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/config` | Reset Subagent Prompt Configuration |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/prompts/preview` | Get Subagent Prompt Preview |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/run` | Run Sub Agent |
+| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | List Subagent Tools |
+| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | Assign Tool To Subagent |
+| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}` | Remove Tool From Subagent |
+| `GET` | `/agent/{agent_id}/tools` | List Tools |
+| `POST` | `/agent/{agent_id}/tools` | Register Tool |
+| `POST` | `/agent/{agent_id}/tools/dry-run` | Dry Run Tool |
+| `POST` | `/agent/{agent_id}/tools/generate` | Generate Tool Code |
+| `POST` | `/agent/{agent_id}/tools/persist` | Persist Tool |
+| `GET` | `/agent/{agent_id}/tools/{tool_identifier}` | Get Tool Info |
+| `DELETE` | `/agent/{agent_id}/tools/{tool_identifier}` | Unregister Tool |
+| `PUT` | `/agent/{agent_id}/tools/{tool_identifier}/approval` | Update Tool Approval |
+| `POST` | `/agent/{agent_id}/tools/{tool_id}/run` | Run Tool |
+| `GET` | `/agents` | List All Agents |
+| `GET` | `/agents/stats` | Get Agent Registry Statistics |
+| `GET` | `/agents/{agent_id}/attachments` | List Attachments |
+| `POST` | `/agents/{agent_id}/attachments` | Upload Attachment |
+| `GET` | `/agents/{agent_id}/attachments/{file_id}` | Get Attachment Details |
+| `PUT` | `/agents/{agent_id}/attachments/{file_id}` | Update Attachment Metadata Endpoint |
+| `DELETE` | `/agents/{agent_id}/attachments/{file_id}` | Delete Attachment Endpoint |
+| `GET` | `/agents/{agent_id}/attachments/{file_id}/content` | Get Attachment Content Endpoint |
+| `GET` | `/agents/{agent_id}/attachments/{file_id}/download` | Download Attachment |
+| `POST` | `/api/activity/timeline` | Query Activity Timeline |
+| `POST` | `/api/agents/{agent_id}/invalidate-cache` | Invalidate Tool Cache |
+| `POST` | `/api/agents/{agent_id}/warm-tools` | Warm Tool Cache |
+| `POST` | `/api/approvals/bulk-respond` | Bulk Respond To Approvals |
+| `POST` | `/api/approvals/cleanup-expired` | Cleanup Expired Approvals |
+| `GET` | `/api/approvals/dashboard/summary` | Get Approval Dashboard Summary |
+| `GET` | `/api/approvals/pending` | Get Pending Approvals |
+| `GET` | `/api/approvals/tools/{tool_id}/stats` | Get Tool Approval Stats |
+| `GET` | `/api/approvals/{approval_id}` | Get Approval Request |
+| `DELETE` | `/api/approvals/{approval_id}` | Cancel Approval |
+| `POST` | `/api/approvals/{approval_id}/respond` | Respond To Approval |
+| `GET` | `/api/attachments` | List Universal Attachments |
+| `POST` | `/api/attachments` | Upload Universal Attachment |
+| `GET` | `/api/attachments/{file_id}` | Get Universal Attachment Details |
+| `DELETE` | `/api/attachments/{file_id}` | Delete Universal Attachment |
+| `GET` | `/api/attachments/{file_id}/content` | Get Universal Attachment Content |
+| `GET` | `/api/attachments/{file_id}/download` | Download Universal Attachment |
+| `POST` | `/api/batches` | Create Batch |
+| `GET` | `/api/batches/{batch_id}` | Get Batch Status |
+| `POST` | `/api/batches/{batch_id}/cancel` | Cancel Batch |
+| `GET` | `/api/batches/{batch_id}/output` | Get Batch Output |
+| `GET` | `/api/calls/lookup/by-phone` | Lookup Call By Phone |
+| `GET` | `/api/calls/{vapi_call_id}` | Get Call Status |
+| `POST` | `/api/completions/autocomplete` | Autocomplete Completion |
+| `POST` | `/api/completions/chat` | Chat Completion |
+| `POST` | `/api/completions/enrich` | Enrich Completion |
+| `POST` | `/api/completions/extract` | Extract Completion |
+| `POST` | `/api/completions/label` | Label Completion |
+| `POST` | `/api/completions/recommend` | Recommend Completion |
+| `POST` | `/api/completions/run` | Run Completion |
+| `POST` | `/api/completions/summarize` | Summarize Completion |
+| `GET` | `/api/conversations` | List All Conversations |
+| `PUT` | `/api/conversations/{conversation_id}` | Update Conversation |
+| `DELETE` | `/api/conversations/{conversation_id}` | Delete Conversation |
+| `GET` | `/api/conversations/{conversation_id}/llm-format` | Get Conversation Llm Format |
+| `GET` | `/api/conversations/{conversation_id}/scheduled-wakeups` | List Conversation Scheduled Wakeups |
+| `POST` | `/api/conversations/{conversation_id}/scheduled-wakeups/{wakeup_id}/cancel` | Cancel Conversation Scheduled Wakeup |
+| `GET` | `/api/conversations/{conversation_id}/timeline` | Get Conversation Timeline |
+| `POST` | `/api/emails/draft` | Create Email Draft |
+| `POST` | `/api/emails/draft-email` | Draft Email With Ai |
+| `POST` | `/api/emails/draft-reply` | Draft Reply With Ai |
+| `POST` | `/api/emails/query` | Query Emails |
+| `POST` | `/api/emails/send` | Send Email |
+| `POST` | `/api/files` | Upload File |
+| `GET` | `/api/knowledge-bases` | List Knowledge Bases |
+| `POST` | `/api/knowledge-bases/create-from-files` | Create Kb From Files |
+| `POST` | `/api/knowledge-bases/create-from-url` | Create Kb From Url |
+| `POST` | `/api/knowledge-bases/preview` | Preview Knowledge Base |
+| `POST` | `/api/knowledge-bases/search` | Search Multiple Knowledge Bases |
+| `GET` | `/api/knowledge-bases/search-defaults` | Get Knowledge Base Search Defaults |
+| `GET` | `/api/knowledge-bases/{id}` | Get Knowledge Base |
+| `PUT` | `/api/knowledge-bases/{id}` | Update Knowledge Base |
+| `DELETE` | `/api/knowledge-bases/{id}` | Delete Knowledge Base |
+| `GET` | `/api/knowledge-bases/{id}/chunks/{chunk_id}` | Get Chunk Details |
+| `GET` | `/api/knowledge-bases/{id}/content` | Browse Kb Content |
+| `GET` | `/api/knowledge-bases/{id}/documents` | List Kb Documents |
+| `POST` | `/api/knowledge-bases/{id}/documents` | Upload Kb Documents |
+| `POST` | `/api/knowledge-bases/{id}/documents/filter` | Filter KB Documents by Metadata |
+| `DELETE` | `/api/knowledge-bases/{id}/documents/{document_id}` | Delete Kb Document |
+| `POST` | `/api/knowledge-bases/{id}/documents/{document_id}/refresh` | Refresh Single Document |
+| `GET` | `/api/knowledge-bases/{id}/files` | List Kb Files |
+| `GET` | `/api/knowledge-bases/{id}/metadata-schema` | Get KB Metadata Schema |
+| `POST` | `/api/knowledge-bases/{id}/refresh` | Refresh Knowledge Base |
+| `POST` | `/api/knowledge-bases/{id}/search` | Search Knowledge Base |
+| `GET` | `/api/knowledge-bases/{id}/summary` | Get Kb Content Summary |
+| `POST` | `/api/knowledge-bases/{id}/update-files` | Update Kb Files |
+| `POST` | `/api/knowledge-bases/{id}/update-files-json` | Update Kb Files Json |
+| `POST` | `/api/llm/autocomplete` | Autocomplete Prompt |
+| `POST` | `/api/llm/cache/clear` | Clear Cache |
+| `GET` | `/api/llm/cache/stats` | Get Cache Stats |
+| `POST` | `/api/llm/chat` | Llm Chat |
+| `GET` | `/api/llm/config` | Get Llm Configurations |
+| `POST` | `/api/llm/config` | Save Llm Configuration |
+| `POST` | `/api/llm/config/test-key` | Test Api Key |
+| `DELETE` | `/api/llm/config/{config_uuid}` | Delete Llm Configuration |
+| `POST` | `/api/llm/recommend` | Llm Recommend |
+| `POST` | `/api/meetings/summarize-transcript` | Summarize Transcript |
+| `POST` | `/api/questions/{question_id}/respond` | Respond To Question |
+| `POST` | `/api/s3/cleanup-temp` | Cleanup Temp Files |
+| `GET` | `/api/s3/download/{file_key}` | Get S3 Download Url |
+| `DELETE` | `/api/s3/file/{file_key}` | Delete S3 File |
+| `GET` | `/api/s3/files` | List S3 Files |
+| `GET` | `/api/s3/stats` | Get S3 Bucket Stats |
+| `GET` | `/api/s3/status` | Get S3 Status |
+| `POST` | `/api/s3/upload` | Upload File To S3 |
+| `POST` | `/api/vapi/webhook` | Vapi Webhook |
+| `GET` | `/artifacts/conversation/{conversation_id}` | Get Conversation Artifacts |
+| `GET` | `/artifacts/types` | List Artifact Types |
+| `GET` | `/artifacts/{artifact_id}` | Get Artifact |
+| `PATCH` | `/artifacts/{artifact_id}/content` | Update Artifact Content |
+| `POST` | `/artifacts/{artifact_id}/create-task` | Create Task From Artifact |
+| `GET` | `/artifacts/{artifact_id}/download` | Download Artifact |
+| `POST` | `/artifacts/{artifact_id}/interaction` | Record Artifact Interaction |
+| `POST` | `/artifacts/{artifact_id}/schedule-meeting` | Schedule Meeting From Artifact |
+| `POST` | `/artifacts/{artifact_id}/scheduled-task` | Upsert Scheduled Task From Artifact |
+| `DELETE` | `/artifacts/{artifact_id}/scheduled-task` | Delete Scheduled Task From Artifact |
+| `POST` | `/artifacts/{artifact_id}/scheduled-task/active` | Toggle Scheduled Task From Artifact |
+| `PATCH` | `/artifacts/{artifact_id}/state` | Update Artifact State |
+| `GET` | `/cancel/active-calls` | Get Active Executions |
+| `POST` | `/cancel/all` | Cancel All Executions |
+| `POST` | `/cancel/background-task/{task_id}` | Cancel Background Task |
+| `POST` | `/cancel/{call_id}` | Cancel Execution |
+| `GET` | `/health` | Health Check Endpoint |
+| `POST` | `/internal/journey/chat` | Execute Journey Agentflow Chat |
+| `POST` | `/internal/journey/scheduled-task` | Execute Scheduled Task |
+| `GET` | `/knowledge/document` | Get Document |
+| `GET` | `/memory/blocks` | List Memory Blocks |
+| `GET` | `/memory/blocks/{block_type}` | Get Memory Block |
+| `PUT` | `/memory/blocks/{block_type}` | Update Memory Block |
+| `DELETE` | `/memory/blocks/{block_type}` | Delete Memory Block Endpoint |
+| `GET` | `/models` | List Available Models |
+| `GET` | `/ready` | Readiness Probe for ALB Target Health |
+| `GET` | `/settings` | Get Settings |
+| `PATCH` | `/settings` | Update Settings |
+| `GET` | `/settings/defaults` | Get Default Settings |
+| `POST` | `/settings/reset` | Reset Settings |
+| `GET` | `/skills` | List All Skills |
+| `GET` | `/skills/{skill_name}` | Get Skill Details |
+| `GET` | `/skills/{skill_name}/content` | Get Skill Content |
+| `GET` | `/tasks/` | List Tasks |
+| `POST` | `/tasks/` | Create Task |
+| `GET` | `/tasks/{task_uuid}` | Get Task |
+| `PATCH` | `/tasks/{task_uuid}` | Update Task |
+| `DELETE` | `/tasks/{task_uuid}` | Delete Task |
+| `POST` | `/tasks/{task_uuid}/toggle` | Toggle Task |
+<!-- OPENAPI_ENDPOINT_INDEX:END -->

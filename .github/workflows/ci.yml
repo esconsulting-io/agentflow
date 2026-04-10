@@ -75,6 +75,11 @@ jobs:
         ruff check --output-format=github .
         ruff format --check .
 
+    - name: Documentation consistency checks
+      run: |
+        python3 scripts/docs/check_docs_consistency.py
+        python3 scripts/docs/update_api_reference_index.py --check
+
   typecheck:
     needs: lockfiles
     runs-on: ubuntu-latest

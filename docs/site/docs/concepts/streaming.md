@@ -8,7 +8,7 @@ Every SSE event follows a consistent structure:
 
 ```json
 {
-  "type": "content",
+  "type": "delta",
   "call_id": "call_abc123",
   "parent_call_id": "call_parent",
   "root_call_id": "call_root",
@@ -27,7 +27,7 @@ Every SSE event follows a consistent structure:
 
 | Field | Purpose |
 |---|---|
-| `type` | Event type: `start`, `delta`, `content`, `end`, `error` |
+| `type` | Event type: `start`, `delta`, `end`, `error`, `approval_required`, `question_required` |
 | `call_id` | Unique identifier for this execution unit |
 | `parent_call_id` | ID of the parent execution (agent that invoked this tool/sub-agent) |
 | `root_call_id` | ID of the top-level execution (always the MainAgent call) |
@@ -78,12 +78,19 @@ async with httpx.AsyncClient() as client:
     async with client.stream(
         "POST",
         f"{base_url}/agent/{agent_id}/chat",
-        json={"message": "Research Acme Corp", "stream": True},
+        json={
+            "message": "Research Acme Corp",
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
+            "stream": True,
+        },
     ) as response:
         async for line in response.aiter_lines():
             if line.startswith("data: "):
                 event = json.loads(line[6:])
-                if event["type"] == "content":
+                # delta events carry the streamed text; content is a str
+                # for per-token deltas and a dict for the final wrap-up.
+                if event.get("type") == "delta" and isinstance(event.get("content"), str):
                     print(event["content"], end="")
 ```
 
@@ -93,7 +100,12 @@ async with httpx.AsyncClient() as client:
 const response = await fetch(`/agent/${agentId}/chat`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ message: 'Research Acme Corp', stream: true }),
+  body: JSON.stringify({
+    message: 'Research Acme Corp',
+    conversation_id: crypto.randomUUID(),
+    message_id: crypto.randomUUID(),
+    stream: true,
+  }),
 });
 
 const reader = response.body.getReader();
@@ -107,7 +119,9 @@ while (true) {
   for (const line of lines) {
     if (line.startsWith('data: ')) {
       const event = JSON.parse(line.slice(6));
-      if (event.type === 'content') {
+      // delta events carry the streamed text; content is a string for
+      // per-token deltas and a dict for the final wrap-up.
+      if (event.type === 'delta' && typeof event.content === 'string') {
         document.getElementById('output').textContent += event.content;
       }
     }

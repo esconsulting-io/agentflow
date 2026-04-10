@@ -102,6 +102,10 @@ nav:
       - 'Agents': sdk/agents.md
       - 'Tools': sdk/tools.md
       - 'Knowledge Bases': sdk/knowledge-bases.md
+      - 'Artifacts': sdk/artifacts.md
+      - 'Approvals': sdk/approvals.md
+      - 'Batch Processing': sdk/batches.md
+      - 'Settings & Memory': sdk/settings.md
       - 'Skills': sdk/skills.md
       - 'Conversations': sdk/conversations.md
   - API Reference:

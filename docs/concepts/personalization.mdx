@@ -103,7 +103,10 @@ The memory is stored per-user and injected as context for future conversations â
 
 ```bash
 # Memory is managed automatically, but can be read/updated via:
-GET /memory
-PATCH /memory
-DELETE /memory
+GET /memory/blocks
+GET /memory/blocks/{block_type}
+PUT /memory/blocks/{block_type}
+DELETE /memory/blocks/{block_type}
 ```
+
+`block_type` currently supports only `core`.

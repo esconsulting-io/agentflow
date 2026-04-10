@@ -15,12 +15,12 @@ app/asgi.py                # Actual FastAPI app creation, CORS, middleware, rout
 app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
 agents/                    # Agent implementations (8 agents)
   main_agent.py            # MainAgent — central orchestrator
-  salesforce_agent.py      # SalesforceAgent — CRM integration
   meetings_agent.py        # MeetingsAgent — scheduling
   emails_agent.py          # EmailsAgent — email workflows
   records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
+  general_sub_agent.py     # GeneralSubAgent (DB name: SubAgent) — fallback sub-agent
   secret_agent.py          # SecretAgent (DB name: WordOfTheDayAgent)
 
 framework/                 # Core framework
@@ -107,7 +107,7 @@ knowledge_bases/           # Top-level KB data files
 - **DataDog** — APM tracing and metrics (`framework/observability/`)
 - **Auth0** — authentication middleware (`framework/middleware/`)
 - **Nginx** — reverse proxy (Docker profiles)
-- **CI**: GitHub Actions, Python 3.12
+- **CI**: GitHub Actions, Python 3.11
 
 ### Docker Compose Services
 ```

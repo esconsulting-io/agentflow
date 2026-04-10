@@ -9,7 +9,7 @@ Tools are the atomic units of agent capability. Every action an agent takes — 
 Tools are defined with the `@tool` decorator and automatically discovered by the framework:
 
 ```python
-from framework.tools.decorators import tool
+from framework.decorators import tool
 
 @tool(
     name="search_accounts",

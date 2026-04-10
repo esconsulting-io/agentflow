@@ -27,8 +27,11 @@ for agent in agents:
 ## Creating agents
 
 ```python
+main = await af.Agent.get("MainAgent")
+
 agent = await af.Agent.create(
     name="AnalyticsAgent",
+    parent_agent_id=main.id,  # required by API
     system_prompt="You analyze business data and produce actionable insights.",
     description="Data analysis specialist",
     enable_planning=True,

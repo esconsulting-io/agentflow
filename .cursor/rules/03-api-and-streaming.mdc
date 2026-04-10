@@ -46,12 +46,12 @@ Three prefix groups:
 
 **Agent-scoped (no `/api/` prefix):**
 - **Agents**: `/agents` (list — defined in `asgi.py`), `/agent/{agent_id}/*` (management)
-- **Execution**: `/agent/{agent_id}/execute`, `/agent/{agent_id}/chat`
+- **Execution**: `/agent/{agent_id}/chat`
 - **Tools**: `/agent/{agent_id}/tools/{tool_name}/*`
 - **Sub-agents**: `/agent/{agent_id}/subagents/{subagent_id}/*`
 - **Agent KB**: `/agent/{agent_id}/kb/*`
 - **Prompts**: `/agent/{agent_id}/prompts/*`
-- **Capabilities**: `/agent/{agent_id}/capabilities/*`
+- **Capabilities**: `/agent/{agent_id}/capability/*`
 
 **Service routes (`/api/` prefix):**
 - **Knowledge bases**: `/api/knowledge-bases/*`
@@ -67,7 +67,7 @@ Three prefix groups:
 - **Completions**: `/api/completions/*`
 - **Batches**: `/api/batches/*`
 - **Files**: `/api/files/*`
-- **Tool cache**: `/api/agents/{id}/warm-tools`, `/api/agents/{id}/invalidate-cache`
+- **Tool cache**: `/api/agents/{agent_id}/warm-tools`, `/api/agents/{agent_id}/invalidate-cache`
 - **VAPI webhook**: `/api/vapi/webhook`, `/api/calls/*`
 - **Journey webhook**: `/internal/journey/*`
 - **KB docs**: `/knowledge/*`

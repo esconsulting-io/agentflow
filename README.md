@@ -6,12 +6,11 @@ A powerful, production-ready AI agent framework backend built with FastAPI. Feat
 
 - **🤖 Modular AI Agent Framework**: Easily create and deploy custom AI agents with specialized capabilities
 - **🛠️ Advanced Tool Sharing System**: Global tool registry with automatic deduplication and shared instances across agents
-- **🔄 Automatic Agent Discovery**: Sub-agents auto-register using decorators without manual configuration
+- **🔧 Explicit Agent Registration**: Decorators configure agents and tools; agent implementations are registered in `agents/__init__.py`
 - **⚡ Real-time Streaming**: Advanced chunk streaming via Server-Sent Events (SSE)
 - **⛔ Execution Cancellation**: Cancel any running agent execution with cooperative cancellation system
 - **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search and AI-powered document processing
 - **🧠 Enhanced Memory Management**: Smart conversation memory with token-based limits, summarization, and context preservation
-- **🎨 Modern UI**: Clean Vue.js frontend with real-time timeline visualization
 - **🔧 Production-Grade Architecture**: Clean separation of concerns with comprehensive error handling and zero-duplicate tool instances
 - **📝 Structured Logging**: Centralized logging with automatic context injection
 
@@ -28,8 +27,8 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 ### **Automatic Discovery**
 - **Decorator-Based**: Tools use `@tool` decorator for automatic registration
 - **Agent Targeting**: Tools can target specific agents using `agent="AgentName"` parameter
-- **Sub-Agent Auto-Registration**: `@sub_agent` decorator automatically registers agents with their masters
-- **Zero Configuration**: No manual `__init__.py` updates required
+- **Sub-Agent Configuration**: `@sub_agent` decorator defines metadata/capabilities for sub-agents
+- **Factory Registration**: Agent implementations are registered via `AgentFactory.register_implementation()` in `agents/__init__.py`
 
 ### **Production Benefits**
 - **AWS Ready**: Tested and verified for production deployment
@@ -190,10 +189,8 @@ make dev-db  # Development with database
 ```
 
 **Documentation:**
-- **Complete Setup Guide**: `docs/POSTGRES_DEPLOYMENT.md`
-- **Migration Conflicts**: `docs/MIGRATION_CONFLICTS.md` (multi-developer teams)
-- **Existing Install Migration**: `docs/MIGRATING_TO_POSTGRES.md`
-- **Production Checklist**: `docs/PRODUCTION_MIGRATION_CHECKLIST.md`
+- **Complete Setup Guide**: `docs/DEPLOYMENT.md`
+- **Operational Reference**: `AGENTS.md`
 
 ## 🏗️ **Architecture Overview**
 
@@ -268,7 +265,7 @@ agentflow/ (Backend)
 │   │   └── vectordb/           # Vector database backends
 │   ├── tools/                  # Tool system
 │   │   ├── tool_manager.py     # Tool registry and management
-│   │   └── decorators.py       # Tool registration decorators
+│   └── decorators/             # @tool, @agent, @sub_agent decorators
 │   ├── models/                 # Pydantic data models
 │   ├── llm/                    # LLM integration (OpenAI + multi-provider)
 │   ├── logging/                # Enhanced structured logging
@@ -291,15 +288,13 @@ agentflow/ (Backend)
 │   ├── general_sub_agent.py    # General-purpose sub-agent
 │   └── secret_agent.py         # Demo agent
 │
-├── tools/                      # Tool implementations (15 categories)
+├── tools/                      # Tool implementations (domain-organized)
 │   ├── basic/                  # Basic utilities (calculator, weather, etc.)
 │   ├── research/               # Web search and research tools
-│   ├── salesforce/             # Salesforce CRM tools (18 tools)
-│   ├── snowflake/              # Data warehouse integration
 │   ├── internal/               # Framework tools (planning, reasoning)
-│   ├── gdrive/                 # Google Drive integration
 │   ├── youtube/                # YouTube API tools
 │   ├── meetings/               # Meeting management tools
+│   ├── records/                # Record and CRM tools
 │   └── data/                   # Data processing tools
 │
 ├── config/                     # Configuration management
@@ -384,7 +379,7 @@ Tools are the building blocks of agent capabilities. Here's how to create a cust
 
 ```python
 # File: tools/my_custom_tool.py
-from framework.tools.decorators import tool
+from framework.decorators import tool
 from framework.models.enums import ToolRole
 
 @tool(
@@ -719,14 +714,14 @@ python -m pytest --cov=framework tests/
 
 ### **Linting & Formatting**
 ```bash
-# Format with black
-black . --line-length 88
+# Format with ruff
+ruff format .
 
 # Lint with ruff (includes import checking)
 ruff check . --fix
 
-# Type checking (if configured)
-mypy framework/
+# Type checking
+pyright
 ```
 
 ### **Common Development Tasks**

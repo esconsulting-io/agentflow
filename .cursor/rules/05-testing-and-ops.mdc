@@ -101,7 +101,7 @@ Validate with `TestDataValidator.validate_*()` methods.
 Clean up test resources after completion.
 
 ## Makefile (Docker-based)
-**Note**: `make format` runs `black` and `make lint` runs `flake8` inside Docker containers. For local development, use `ruff format .` and `ruff check . --fix` directly (these are the authoritative tools per pyproject.toml).
+**Note**: `make format` runs `ruff format .` and `make lint` runs `ruff check . --fix`. These are the authoritative formatting and linting tools per `pyproject.toml`.
 
 ```bash
 # Lifecycle
@@ -118,9 +118,9 @@ make test-ci              # CI-safe tests
 make test-verbose         # Verbose output
 
 # Code Quality
-make format               # Format code (black in Docker — use ruff locally)
-make lint                 # Lint code (flake8 in Docker — use ruff locally)
-make type-check           # Type checking (mypy in Docker; pyrightconfig.json also exists)
+make format               # Format code (ruff)
+make lint                 # Lint code (ruff)
+make type-check           # Type checking (pyright)
 make security-scan        # Docker Scout image vulnerability scan
 
 # Database

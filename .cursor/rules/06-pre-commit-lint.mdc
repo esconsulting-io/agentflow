@@ -9,7 +9,7 @@ alwaysApply: false
 Before committing any Python file in the agentflow repo, run both ruff passes from the venv:
 
 ```bash
-cd Agents/agentflow && source .venv/bin/activate && ruff check . && ruff format --check .
+cd agentflow && source .venv/bin/activate && ruff check . && ruff format --check .
 ```
 
 If `ruff check` reports errors, fix them. If `ruff format --check` reports files that need reformatting, run `ruff format .` and include the formatting changes in the same commit.

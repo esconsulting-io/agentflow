@@ -55,9 +55,6 @@ tool = await af.Tool.get(agent.id, "analyze_sentiment")
 tools = await af.Tool.list(agent.id)
 for tool in tools:
     print(f"{tool.name}: {tool.description}")
-
-# List ALL tools across all agents (global registry)
-all_tools = await af.Tool.list_all()
 ```
 
 ## Approval gates
