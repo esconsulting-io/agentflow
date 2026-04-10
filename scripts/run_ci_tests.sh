@@ -5,11 +5,22 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 if [ -z "${PYTHON_BIN:-}" ]; then
-  if [ -x "${ROOT_DIR}/.venv/bin/python" ]; then
+  # Prefer the currently active virtual environment (e.g., uv run) if available.
+  if [ -n "${VIRTUAL_ENV:-}" ] && command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+  elif [ -x "${ROOT_DIR}/.venv/bin/python" ]; then
     PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
   elif [ -x "${ROOT_DIR}/venv/bin/python" ]; then
     PYTHON_BIN="${ROOT_DIR}/venv/bin/python"
   else
+    PYTHON_BIN="python"
+  fi
+fi
+
+# If the selected interpreter cannot import pytest, fall back to whichever
+# `python` is on PATH (common when .venv exists but is stale/incomplete).
+if ! "${PYTHON_BIN}" -c "import pytest" >/dev/null 2>&1; then
+  if command -v python >/dev/null 2>&1 && python -c "import pytest" >/dev/null 2>&1; then
     PYTHON_BIN="python"
   fi
 fi
