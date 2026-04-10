@@ -139,20 +139,21 @@ if [ ! -f "scripts/db_migrate.py" ]; then
     exit 1
 fi
 
-# Activate virtual environment if it exists
-if [ -d "venv" ]; then
-    echo "   Activating virtual environment..."
-    source venv/bin/activate || {
-        echo "❌ Failed to activate virtual environment"
-        exit 1
-    }
+# Resolve Python interpreter from project virtualenv when available.
+if [ -x ".venv/bin/python" ]; then
+    PYTHON_BIN=".venv/bin/python"
+elif [ -x "venv/bin/python" ]; then
+    PYTHON_BIN="venv/bin/python"
+else
+    PYTHON_BIN="python"
 fi
+echo "   Using Python interpreter: $PYTHON_BIN"
 
 # Set DATABASE_URL for this script execution
 export DATABASE_URL="$DATABASE_URL"
 
 # Run migrations
-python scripts/db_migrate.py || {
+"$PYTHON_BIN" scripts/db_migrate.py || {
     echo "❌ Database migration failed"
     echo "   Please check the error messages above"
     exit 1
@@ -162,7 +163,7 @@ echo "✅ Database migrations completed"
 # Step 7: Verify setup
 echo ""
 echo "Step 7: Verifying database setup..."
-python scripts/check_database.py || {
+"$PYTHON_BIN" scripts/check_database.py || {
     echo "❌ Database verification failed"
     echo "   Please check the error messages above"
     exit 1
@@ -180,7 +181,7 @@ echo "  Host: $DB_HOST:$DB_PORT"
 echo ""
 echo "Next Steps:"
 echo "  1. Start the application:"
-echo "     python -m uvicorn main:app --reload"
+echo "     ${PYTHON_BIN} -m uvicorn main:app --reload"
 echo ""
 echo "  2. Access the API:"
 echo "     http://localhost:8000/docs"
@@ -189,7 +190,7 @@ echo "  3. Check health:"
 echo "     curl http://localhost:8000/health"
 echo ""
 echo "Useful Commands:"
-echo "  - Reset database: python scripts/reset-local-db.sh"
+echo "  - Reset database: bash scripts/reset-local-db.sh"
 echo "  - Database shell: psql $DATABASE_URL"
-echo "  - Check status:   python scripts/check_database.py"
+echo "  - Check status:   ${PYTHON_BIN} scripts/check_database.py"
 echo ""

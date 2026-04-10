@@ -49,7 +49,7 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 1. **Create and activate virtual environment:**
    ```bash
-   uv venv
+   uv venv --python 3.11
    source .venv/bin/activate  # Windows: .venv\Scripts\activate
    ```
 
@@ -66,7 +66,7 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 4. **Run the backend server:**
    ```bash
-   python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+   python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
 **Backend runs on** `http://localhost:8000`
@@ -732,7 +732,7 @@ mypy framework/
 ### **Common Development Tasks**
 ```bash
 # Start development server
-python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 # Run quick tests during development
 python tests/runners/unified_test_runner.py --profile quick

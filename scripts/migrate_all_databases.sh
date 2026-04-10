@@ -6,6 +6,19 @@
 
 set -e
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
+
+if [ -z "${PYTHON_BIN:-}" ]; then
+    if [ -x ".venv/bin/python" ]; then
+        PYTHON_BIN=".venv/bin/python"
+    elif [ -x "venv/bin/python" ]; then
+        PYTHON_BIN="venv/bin/python"
+    else
+        PYTHON_BIN="python"
+    fi
+fi
+
 # Configuration from environment
 AURORA_ENDPOINT="${AURORA_ENDPOINT:-localhost}"
 AURORA_USERNAME="${AURORA_USERNAME:-postgres}"
@@ -34,7 +47,7 @@ run_migration() {
     
     export DATABASE_URL="postgresql://${AURORA_USERNAME}:${AURORA_PASSWORD}@${AURORA_ENDPOINT}:${AURORA_PORT}/${db_name}"
     
-    python scripts/db_migrate.py
+    "$PYTHON_BIN" scripts/db_migrate.py
     
     if [ $? -eq 0 ]; then
         echo ">>> SUCCESS: $db_name migrated"

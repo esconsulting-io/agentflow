@@ -31,13 +31,12 @@ For manual provisioning or CI/CD pipelines:
 
 ```bash
 cd agentflow
-source .venv/bin/activate
 export DATABASE_URL="postgresql://user:pass@aurora-host:5432/postgres"
 export POSTGRES_HOST="aurora-host"
 export POSTGRES_USER="user"
 export POSTGRES_PASSWORD="pass"
 
-python -m framework.database.tenant_provisioning new-tenant
+./.venv/bin/python -m framework.database.tenant_provisioning new-tenant
 ```
 
 ### Option 2: AWS Lambda
@@ -136,7 +135,7 @@ If you want production LLM traces, do this alongside the normal deployment:
 - [ ] Deploy ECS service with AgentFlow container
 - [ ] For each existing tenant, run provisioning manually:
   ```bash
-  python -m framework.database.tenant_provisioning <tenant-name>
+  ./.venv/bin/python -m framework.database.tenant_provisioning <tenant-name>
   ```
 
 ### New Tenant Provisioning
@@ -150,11 +149,11 @@ For each tenant, run one of these:
 
 ```bash
 # Option A (recommended): one command does migrate + sync
-TENANT=$tenant python scripts/db_migrate.py
+TENANT=$tenant ./.venv/bin/python scripts/db_migrate.py
 
 # Option B: explicit two-step flow
-TENANT=$tenant alembic upgrade head
-TENANT=$tenant python scripts/seed_system_agents.py
+TENANT=$tenant ./.venv/bin/python -m alembic upgrade head
+TENANT=$tenant ./.venv/bin/python scripts/seed_system_agents.py
 ```
 
 System data (agents, tools, KBs, relationships) is also bootstrapped automatically on every server startup and on first request per tenant.
@@ -166,15 +165,15 @@ System data (agents, tools, KBs, relationships) is also bootstrapped automatical
 If a tenant is missing data, re-run the bootstrap:
 
 ```bash
-TENANT=problem-tenant python scripts/seed_system_agents.py
+TENANT=problem-tenant ./.venv/bin/python scripts/seed_system_agents.py
 ```
 
 ### Migration Issues
 
 Check migration status:
 ```bash
-TENANT=problem-tenant alembic current
-TENANT=problem-tenant alembic upgrade head
+TENANT=problem-tenant ./.venv/bin/python -m alembic current
+TENANT=problem-tenant ./.venv/bin/python -m alembic upgrade head
 ```
 
 ### Schema Mismatches

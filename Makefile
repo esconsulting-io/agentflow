@@ -19,6 +19,9 @@ DOCKER_COMPOSE := docker-compose
 SCRIPT_DIR := ./docker
 # When running scripts in Docker, force DB host to the compose service name
 DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
+# Prefer project virtualenv python, then fallback to system python.
+PYTHON_BIN := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x venv/bin/python ]; then echo venv/bin/python; else echo python; fi)
+ALEMBIC_CMD := $(PYTHON_BIN) -m alembic
 
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Docker Commands$(NC)\n"
@@ -98,11 +101,11 @@ test-ci: ## Run CI-safe comprehensive tests
 
 test-ci-local: ## Run the same CI test command locally (requires venv + local services)
 	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
-	@PYTHON_BIN=venv/bin/python ./scripts/run_ci_tests.sh
+	@PYTHON_BIN=$(PYTHON_BIN) ./scripts/run_ci_tests.sh
 
 test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
-	@venv/bin/python scripts/check_unconditional_test_skips.py
+	@$(PYTHON_BIN) scripts/check_unconditional_test_skips.py
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
@@ -127,11 +130,11 @@ db-setup: ## Set up local PostgreSQL database (non-Docker)
 
 db-migrate: ## Run database migrations (main database)
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
+	@$(PYTHON_BIN) scripts/db_migrate.py
 
 db-migrate-all: ## Run migrations on main and all tenant databases
 	@echo -e "$(BLUE)Running migrations on all databases...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && bash scripts/migrate_all_databases.sh
+	@PYTHON_BIN=$(PYTHON_BIN) bash scripts/migrate_all_databases.sh
 
 db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
@@ -146,7 +149,7 @@ db-migrate-main-docker: ## Run migrations on main database only (Docker)
 
 db-check: ## Verify database setup and health
 	@echo -e "$(BLUE)Checking database setup...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/check_database.py
+	@$(PYTHON_BIN) scripts/check_database.py
 
 db-reset: ## Reset local database (WARNING: Deletes all data)
 	@echo -e "$(YELLOW)⚠️  WARNING: This will delete all data!$(NC)"
@@ -163,16 +166,16 @@ db-shell-local: ## Access local PostgreSQL shell (non-Docker)
 # Migration management commands
 db-current: ## Show current migration revision
 	@echo -e "$(BLUE)Current migration revision:$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && alembic current
+	@$(ALEMBIC_CMD) current
 
 db-history: ## Show migration history
 	@echo -e "$(BLUE)Migration history:$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && alembic history --verbose
+	@$(ALEMBIC_CMD) history --verbose
 
 db-heads: ## Show migration heads (detect conflicts)
 	@echo -e "$(BLUE)Checking migration heads...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && alembic heads || echo -e "$(RED)Error checking heads$(NC)"
-	@HEAD_COUNT=$$(source venv/bin/activate 2>/dev/null && alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
+	@$(ALEMBIC_CMD) heads || echo -e "$(RED)Error checking heads$(NC)"
+	@HEAD_COUNT=$$($(ALEMBIC_CMD) heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
 	if [ "$$HEAD_COUNT" -gt 1 ]; then \
 		echo -e "$(RED)❌ Multiple heads detected! Migration conflict exists.$(NC)"; \
 		echo -e "$(YELLOW)Run: alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
@@ -182,25 +185,25 @@ db-heads: ## Show migration heads (detect conflicts)
 
 db-upgrade: ## Upgrade database to latest migration
 	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && alembic upgrade head
+	@$(ALEMBIC_CMD) upgrade head
 
 db-downgrade: ## Downgrade database by one migration
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && alembic downgrade -1
+	@$(ALEMBIC_CMD) downgrade -1
 
 db-new-migration: ## Create new migration with numbered revision ID (usage: make db-new-migration MSG="...")
 	@echo -e "$(BLUE)Creating a new migration...$(NC)"
 	@test -n "$(MSG)" || (echo -e "$(RED)MSG is required. Example: make db-new-migration MSG=\"add artifacts table\"$(NC)" && exit 1)
-	@source venv/bin/activate 2>/dev/null || true && python3 scripts/new_migration.py "$(MSG)"
+	@$(PYTHON_BIN) scripts/new_migration.py "$(MSG)"
 
 db-seed: ## Seed database with development data
 	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
+	@$(PYTHON_BIN) scripts/seed-dev-data.py
 
 # System agent and tool seeding
 seed-agents: ## Seed system agents from decorated classes to database
 	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py --sync-relationships
+	@$(PYTHON_BIN) scripts/seed_system_agents.py --sync-relationships
 
 seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
@@ -209,7 +212,7 @@ seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
 
 seed-tools: ## Validate and report on system tools
 	@echo -e "$(BLUE)Validating system tools...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_tools.py
+	@$(PYTHON_BIN) scripts/seed_system_tools.py
 
 seed-tools-docker: ## Seed system tools inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system tools in Docker...$(NC)"
@@ -224,7 +227,7 @@ seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/
 
 sync-code: ## Sync code-defined agents/tools to current tenant DB
 	@echo -e "$(BLUE)Syncing code-defined agents/tools...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
+	@$(PYTHON_BIN) scripts/seed_system_agents.py
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
