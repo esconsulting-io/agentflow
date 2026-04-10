@@ -1,0 +1,86 @@
+"""Unit tests for lifespan background worker loops."""
+
+import asyncio
+from unittest.mock import Mock
+
+import pytest
+
+from app import lifespan as lifespan_module
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(monkeypatch):
+    sleep_calls = 0
+    current_tenant: str | None = None
+    tenant_context_calls: list[str | None] = []
+    cleanup_seen_tenants: list[str | None] = []
+
+    async def fake_sleep(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    def fake_set_current_tenant(tenant_name: str | None) -> None:
+        nonlocal current_tenant
+        current_tenant = tenant_name
+        tenant_context_calls.append(tenant_name)
+
+    class FakeCache:
+        async def cleanup_expired(self) -> int:
+            cleanup_seen_tenants.append(current_tenant)
+            return 1
+
+    monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-z", "tenant-a"})
+    monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifespan_module._run_expired_cache_cleanup()
+
+    assert cleanup_seen_tenants == ["tenant-a", "tenant-z"]
+    assert tenant_context_calls == ["tenant-a", None, "tenant-z", None]
+
+
+@pytest.mark.asyncio
+async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkeypatch):
+    sleep_calls = 0
+    current_tenant: str | None = None
+    tenant_context_calls: list[str | None] = []
+    cleanup_seen_tenants: list[str | None] = []
+    logger_error = Mock()
+
+    async def fake_sleep(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    def fake_set_current_tenant(tenant_name: str | None) -> None:
+        nonlocal current_tenant
+        current_tenant = tenant_name
+        tenant_context_calls.append(tenant_name)
+
+    class FakeCache:
+        async def cleanup_expired(self) -> int:
+            cleanup_seen_tenants.append(current_tenant)
+            if current_tenant == "tenant-b":
+                raise RuntimeError("simulated cleanup failure")
+            return 1
+
+    monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-c", "tenant-a", "tenant-b"})
+    monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
+    monkeypatch.setattr(lifespan_module.logger, "error", logger_error)
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifespan_module._run_expired_cache_cleanup()
+
+    assert cleanup_seen_tenants == ["tenant-a", "tenant-b", "tenant-c"]
+    assert tenant_context_calls == ["tenant-a", None, "tenant-b", None, "tenant-c", None]
+    assert logger_error.call_count == 1
+    assert logger_error.call_args.args[:2] == ("Expired cache cleanup error for tenant %s", "tenant-b")
