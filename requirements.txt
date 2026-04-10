@@ -1,9 +1,12 @@
 openai>=2.24.0
 fastapi>=0.109.0
+starlette  # Direct middleware/response imports
 uvicorn[standard]>=0.27.0
 python-dotenv>=1.0.0
 pydantic>=2.6.0
+PyYAML  # YAML config and frontmatter parsing
 PyJWT>=2.8.0  # JWT decoding for Auth0 token parsing (local decode without verification)
+cryptography  # AES-GCM encryption utilities
 # python-jose removed - using Auth0 /userinfo endpoint for validation (matches Syncly API pattern)
 beautifulsoup4>=4.0.0
 trafilatura>=2.0.0
@@ -17,11 +20,10 @@ python-multipart
 langchain_text_splitters
 langchain-experimental>=0.0.57
 langchain-community>=0.2.0
-pypdf
 python-docx
 numpy<2.0
 # rank-bm25  # Replaced with PostgreSQL FTS for persistent, scalable keyword search (migration 016)
-# tiktoken removed - using LiteLLM's optimized token counting instead for better performance
+tiktoken  # Token counting for chunking
 litellm==1.82.6  # Pinned: v1.82.7 + v1.82.8 were compromised in supply chain attack (2026-03-24)
 wasm_exec>=0.1.9
 RestrictedPython>=8.0
@@ -35,7 +37,6 @@ RestrictedPython>=8.0
 # Both are required for production use. Alembic uses psycopg for migrations.
 asyncpg>=0.29.0  # Async Postgres driver for runtime operations (PGVector + app queries)
 psycopg[binary]>=3.1  # Sync Postgres driver for Alembic migrations and management tools
-pgvector>=0.2.5  # PGVector client helpers for vector operations (optional, recommended)
 SQLAlchemy[asyncio]>=2.0.0  # SQL toolkit and ORM with async support
 greenlet>=3.0.0  # Required for async SQLAlchemy operations
 alembic>=1.13.0  # Database migration tool for SQLAlchemy
@@ -50,12 +51,7 @@ redis[hiredis]>=5.0.0
 
 # AWS SDK for S3 storage and DynamoDB caching (matches Syncly API pattern)
 boto3>=1.28.0
-
-# Google Drive API client
-google-api-python-client>=2.126.0
-google-auth>=2.29.0
-google-auth-httplib2>=0.2.0
-google-auth-oauthlib>=1.2.0  # For future end-user OAuth flows
+botocore  # Direct AWS exception imports
 
 # Data analysis - minimal new dependencies
 duckdb>=0.10.0  # Fast analytical database for SQL queries
@@ -76,22 +72,12 @@ PyMuPDF>=1.23.0  # PDF text extraction
 # These libraries enable AI-powered extraction of tables, headers, sections,
 # and layout from documents WITHOUT downloading heavy ML models or requiring GPU
 
-# Core Document Processing
-unstructured>=0.10.0  # Universal document element extraction (PDF, Office, HTML, text)
-
 # Office Document Support
 python-pptx>=0.6.21  # PowerPoint (.pptx, .ppt) slide and table extraction
 openpyxl>=3.0.10  # Modern Excel (.xlsx) file processing via pandas
 
 # Legacy Excel (.xls) file support — required by pd.read_excel() for .xls format
 xlrd>=2.0.1
-
-# Additional Format Support (automatically supported by unstructured)
-# - Word documents (.docx, .doc): Layout + table extraction
-# - HTML/XML (.html, .htm, .xml): Web page structure extraction
-# - Text formats (.txt, .md, .rtf): Layout and section detection
-# - Data formats (.csv, .tsv, .json): Structured data processing
-# - Other formats (.epub, .msg, .eml): Content extraction
 
 # Note: All libraries are lightweight, CPU-only, and work immediately after installation
 # No model downloads, GPU setup, or complex configuration required
