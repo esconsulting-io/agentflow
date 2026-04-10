@@ -60,6 +60,34 @@ class TestMessagesToResponsesInput:
             {"role": "assistant", "content": "hello"},
         ]
 
+    def test_openai_gpt5_normalizes_legacy_text_parts(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "please inspect attachment"},
+                    ],
+                }
+            ],
+            model="openai/gpt-5",
+        )
+        assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
+
+    def test_non_openai_models_keep_legacy_text_parts(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "please inspect attachment"},
+                    ],
+                }
+            ],
+            model="anthropic/claude-sonnet-4-20250514",
+        )
+        assert result == [{"role": "user", "content": [{"type": "text", "text": "please inspect attachment"}]}]
+
     def test_assistant_tool_calls_become_function_call_items(self):
         result = LiteLLMService._messages_to_responses_input(
             [
@@ -705,7 +733,13 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["previous_response_id"] == "resp_prev"
-            assert call_kwargs["input"] == "follow-up"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": "follow-up",
+                }
+            ]
 
     @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):
@@ -803,6 +837,51 @@ class TestCreateResponse:
                     "type": "function_call_output",
                     "call_id": "call_weather_1",
                     "output": '{"city":"Paris","temp_f":72}',
+                }
+            ]
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_normalizes_legacy_user_content_parts_for_openai(self):
+        """Continuation input for OpenAI gpt-5 normalizes legacy text parts."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_prev_norm", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "assistant", "content": "first answer"},
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "follow-up with legacy part"}],
+                    },
+                ],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "follow-up with legacy part"}],
                 }
             ]
 

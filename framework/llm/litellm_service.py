@@ -252,6 +252,18 @@ def _normalize_content_part_for_openai_responses(part: Any) -> Any:
     return part
 
 
+def _normalize_responses_input_content(content: Any, model_name: str | None) -> Any:
+    """Normalize legacy content-part arrays for OpenAI Responses API models."""
+    if not isinstance(model_name, str) or not _uses_openai_responses_content_schema(model_name):
+        return content
+
+    if isinstance(content, dict):
+        return [_normalize_content_part_for_openai_responses(content)]
+    if isinstance(content, list):
+        return [_normalize_content_part_for_openai_responses(part) for part in content]
+    return content
+
+
 def _normalize_messages_for_model(messages: list[dict[str, Any]], model_name: str) -> list[dict[str, Any]]:
     """Apply model-specific message shape fixes before sending provider requests."""
     if not _uses_openai_responses_content_schema(model_name):
@@ -1219,9 +1231,19 @@ class LiteLLMService:
             content = msg.get("content", "")
 
             if role == "system":
-                items.append({"role": "developer", "content": content})
+                items.append(
+                    {
+                        "role": "developer",
+                        "content": _normalize_responses_input_content(content, model),
+                    }
+                )
             elif role == "user":
-                items.append({"role": role, "content": content})
+                items.append(
+                    {
+                        "role": role,
+                        "content": _normalize_responses_input_content(content, model),
+                    }
+                )
             elif role == "assistant":
                 assistant_content = LiteLLMService._assistant_content_for_responses_input(
                     content,
@@ -1229,7 +1251,12 @@ class LiteLLMService:
                     model=model,
                 )
                 if assistant_content is not None and assistant_content != "":
-                    items.append({"role": role, "content": assistant_content})
+                    items.append(
+                        {
+                            "role": role,
+                            "content": _normalize_responses_input_content(assistant_content, model),
+                        }
+                    )
 
                 tool_calls = msg.get("tool_calls")
                 if tool_calls:
@@ -1513,7 +1540,13 @@ class LiteLLMService:
                     raise ValueError(
                         "previous_response_id requires either trailing tool outputs or a latest user message"
                     )
-                api_input = latest_user_content
+                api_input = [
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": _normalize_responses_input_content(latest_user_content, target_model),
+                    }
+                ]
         else:
             api_input = self._messages_to_responses_input(messages, model=target_model)
 

@@ -15,7 +15,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
@@ -202,7 +204,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
 
         kb_stats = await sync_system_kbs(db)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)
-    except (RuntimeError, ValueError, OSError) as e:
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")
         logger.warning(f"Tenant bootstrap: KB sync failed: {e}")
 

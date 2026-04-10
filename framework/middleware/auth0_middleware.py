@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import boto3
 import jwt
 import requests
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
@@ -71,7 +72,7 @@ def get_dynamodb():
                     _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
 
                     logger.info(f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}")
-                except (ConnectionError, TimeoutError, ValueError) as e:
+                except (ConnectionError, TimeoutError, ValueError, BotoCoreError) as e:
                     logger.warning(f"Failed to initialize DynamoDB client: {e}")
                     _dynamodb = None
 
@@ -170,7 +171,7 @@ async def read_user_cache(auth0_user_id: str) -> dict | None:
         logger.debug(f"DynamoDB cache hit for {auth0_user_id[:16]}... (age: {cache_age_ms / 1000:.0f}s)")
         return user_info
 
-    except (ConnectionError, TimeoutError, ValueError) as e:
+    except (ConnectionError, TimeoutError, ValueError, NoCredentialsError, ClientError, BotoCoreError) as e:
         logger.warning(f"Failed to read DynamoDB cache: {e}")
         return None
 
@@ -213,7 +214,7 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
         await run_with_timeout(write_to_dynamo, timeout_type="general", wrap_errors=False)
         logger.debug(f"Updated DynamoDB cache for {auth0_user_id[:16]}...")
 
-    except (ConnectionError, TimeoutError, ValueError) as e:
+    except (ConnectionError, TimeoutError, ValueError, NoCredentialsError, ClientError, BotoCoreError) as e:
         logger.warning(f"Failed to write DynamoDB cache: {e}")
 
 
