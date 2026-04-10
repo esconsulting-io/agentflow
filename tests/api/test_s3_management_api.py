@@ -1,481 +1,296 @@
 #!/usr/bin/env python3
-"""
-S3 Management API Test Suite
+"""Deterministic ASGI coverage for S3 management endpoints."""
 
-This test suite validates the S3 management endpoints in the AgentFlow framework.
+from __future__ import annotations
 
-Key Features Tested:
-1. S3 service status and configuration
-2. File listing and statistics
-3. Direct file upload to S3
-4. Attachment migration to S3
-5. File download URL generation
-6. File deletion operations
-7. S3 attachment metadata import
-8. Temporary file cleanup
-9. Error handling and edge cases
-
-Test Architecture:
-- Tests actual HTTP endpoints with real server
-- May require AWS S3 configuration for full functionality
-- Tests error scenarios and edge cases
-- Validates S3 integration workflows
-"""
-
-import io
-import time
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
-import requests
+from httpx import ASGITransport, AsyncClient
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.api,
-    pytest.mark.integration,  # Requires external S3 service
-    pytest.mark.slow,
-]
+from app.asgi import app
+from app.endpoints import s3_management as s3_management_endpoints
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-# Test configuration
-BASE_URL = "http://localhost:8000"
-TIMEOUT = 30
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
-class TestS3ManagementAPI:
-    """Test suite for S3 management API endpoints."""
+@pytest.fixture
+async def api_client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
 
-    def test_get_s3_status(self):
-        """Test GET /api/s3/status - Get S3 service status."""
-        print("\n🧪 Testing GET /api/s3/status...")
 
-        response = requests.get(f"{BASE_URL}/api/s3/status", timeout=TIMEOUT)
+@pytest.fixture
+def s3_harness(monkeypatch):
+    state: dict[str, Any] = {
+        "list_files_map": {},
+        "list_files_errors": {},
+        "list_calls": [],
+        "upload_calls": [],
+        "metadata_map": {},
+        "file_exists_default": False,
+        "file_exists_map": {},
+        "file_exists_calls": [],
+        "delete_results_default": True,
+        "delete_results_map": {},
+        "delete_calls": [],
+        "generate_url_calls": [],
+        "service_tenants": [],
+    }
 
-        if response.status_code == 404:
-            print("ℹ️  S3 management endpoints not implemented yet, skipping test")
-            pytest.skip("S3 status endpoint not implemented")
+    previous_user_override = app.dependency_overrides.get(get_current_user)
 
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, dict), "S3 status should be a dict"
-
-        # Check for expected status fields
-        expected_fields = ["configured", "available", "bucket_name", "region"]
-        found_fields = [field for field in expected_fields if field in data]
-
-        print(f"✅ S3 status retrieved: {found_fields if found_fields else list(data.keys())}")
-
-        # If S3 is not configured, some tests may need to be skipped
-        if data.get("configured") is False or data.get("available") is False:
-            print("⚠️  S3 service not configured or unavailable")
-
-    def test_list_s3_files(self):
-        """Test GET /api/s3/files - List files in S3 bucket."""
-        print("\n🧪 Testing GET /api/s3/files...")
-
-        # Test with optional query parameters
-        params = {"prefix": "", "limit": 50, "page": 1}
-
-        response = requests.get(f"{BASE_URL}/api/s3/files", params=params, timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 file listing endpoint not implemented yet, skipping test")
-            pytest.skip("S3 file listing endpoint not implemented")
-
-        # May return 503 if S3 is not configured
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available or configured, skipping test")
-            pytest.skip("S3 service not configured")
-
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, (list, dict)), "S3 files response should be list or dict"
-
-        if isinstance(data, list):
-            print(f"✅ Retrieved S3 files: {len(data)} files")
-        elif isinstance(data, dict):
-            files = data.get("files", [])
-            print(f"✅ Retrieved S3 files: {len(files)} files")
-            # Check for pagination info
-            if "total" in data:
-                print(f"  Total files in bucket: {data['total']}")
-
-    def test_get_s3_bucket_stats(self):
-        """Test GET /api/s3/stats - Get S3 bucket statistics."""
-        print("\n🧪 Testing GET /api/s3/stats...")
-
-        response = requests.get(f"{BASE_URL}/api/s3/stats", timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 stats endpoint not implemented yet, skipping test")
-            pytest.skip("S3 stats endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping stats test")
-            pytest.skip("S3 service not configured")
-
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, dict), "S3 stats should be a dict"
-
-        # Check for expected statistics
-        expected_fields = ["total_files", "total_size", "bucket_name"]
-        found_fields = [field for field in expected_fields if field in data]
-
-        print(f"✅ S3 bucket statistics: {found_fields if found_fields else list(data.keys())}")
-
-        # Validate numeric fields
-        numeric_fields = ["total_files", "total_size", "file_count"]
-        for field in numeric_fields:
-            if field in data:
-                assert isinstance(data[field], (int, float)), f"Field '{field}' should be numeric"
-
-    def test_upload_file_to_s3(self):
-        """Test POST /api/s3/upload - Upload file directly to S3."""
-        print("\n🧪 Testing POST /api/s3/upload...")
-
-        # Create a test file to upload
-        test_content = "This is a test file for S3 upload testing."
-        test_file = io.BytesIO(test_content.encode("utf-8"))
-        test_filename = f"test_upload_{int(time.time())}.txt"
-
-        files = {"file": (test_filename, test_file, "text/plain")}
-
-        # Optional metadata
-        data = {"description": "Test file upload", "category": "test"}
-
-        response = requests.post(f"{BASE_URL}/api/s3/upload", files=files, data=data, timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 upload endpoint not implemented yet, skipping test")
-            pytest.skip("S3 upload endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping upload test")
-            pytest.skip("S3 service not configured")
-
-        # Could be successful upload or configuration error
-        if response.status_code in [200, 201]:
-            data = response.json()
-            assert isinstance(data, dict), "Upload response should be a dict"
-
-            # Check for upload confirmation fields
-            expected_fields = ["file_key", "url", "bucket", "success"]
-            found_fields = [field for field in expected_fields if field in data]
-
-            print(f"✅ S3 upload successful: {found_fields if found_fields else 'confirmed'}")
-
-            # Store file key for cleanup if needed
-            if "file_key" in data:
-                self._uploaded_file_key = data["file_key"]
-
-        else:
-            # May be configuration issue
-            print(f"⚠️  S3 upload failed: {response.status_code} - likely configuration issue")
-
-    def test_migrate_attachments_to_s3(self):
-        """Test POST /api/s3/migrate-attachments - Migrate local attachments to S3."""
-        print("\n🧪 Testing POST /api/s3/migrate-attachments...")
-
-        migration_data = {
-            "dry_run": True,  # Don't actually migrate in test
-            "batch_size": 10,
-            "file_types": ["pdf", "txt", "docx"],
-        }
-
-        response = requests.post(
-            f"{BASE_URL}/api/s3/migrate-attachments",
-            json=migration_data,
-            timeout=60,  # Migration might take longer
+    async def _current_user() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|s3-test-user",
+            email="s3.tester@example.com",
+            tenant_name="test-tenant",
+            name="S3 Tester",
         )
 
-        if response.status_code == 404:
-            print("ℹ️  S3 migration endpoint not implemented yet, skipping test")
-            pytest.skip("S3 migration endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping migration test")
-            pytest.skip("S3 service not configured")
-
-        assert response.status_code in [200, 202], f"Expected 200/202, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, dict), "Migration response should be a dict"
-
-        # Check for migration status information
-        if "migrated_count" in data:
-            print(f"✅ Migration completed: {data['migrated_count']} files")
-        elif "status" in data:
-            print(f"✅ Migration status: {data['status']}")
-        else:
-            print(f"✅ Migration response: {data}")
-
-    def test_delete_s3_file(self):
-        """Test DELETE /api/s3/file/{file_key:path} - Delete file from S3."""
-        print("\n🧪 Testing DELETE /api/s3/file/{file_key}...")
-
-        # Use a test file key (may not exist, which is fine for testing)
-        test_file_key = f"test/delete_test_{int(time.time())}.txt"
-        encoded_file_key = test_file_key.replace("/", "%2F")
-
-        response = requests.delete(f"{BASE_URL}/api/s3/file/{encoded_file_key}", timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 file deletion endpoint not implemented yet, skipping test")
-            pytest.skip("S3 file deletion endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping deletion test")
-            pytest.skip("S3 service not configured")
-
-        # Should handle non-existent file gracefully (204 or 404)
-        assert response.status_code in [
-            200,
-            204,
-            404,
-        ], f"Expected 200/204/404, got {response.status_code}: {response.text}"
-
-        if response.status_code in [200, 204]:
-            print("✅ File deletion completed successfully")
-        elif response.status_code == 404:
-            print("ℹ️  Test file not found for deletion (expected)")
-
-    def test_get_s3_download_url(self):
-        """Test GET /api/s3/download/{file_key:path} - Generate presigned download URL."""
-        print("\n🧪 Testing GET /api/s3/download/{file_key}...")
-
-        # Use a test file key
-        test_file_key = "test/sample_file.txt"
-        encoded_file_key = test_file_key.replace("/", "%2F")
-
-        # Optional query parameters
-        params = {"expires_in": 3600, "download": "true"}  # 1 hour
-
-        response = requests.get(f"{BASE_URL}/api/s3/download/{encoded_file_key}", params=params, timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 download URL endpoint not implemented yet, skipping test")
-            pytest.skip("S3 download URL endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping download URL test")
-            pytest.skip("S3 service not configured")
-
-        # File may not exist, but endpoint should be functional
-        if response.status_code == 200:
-            data = response.json()
-            assert isinstance(data, dict), "Download URL response should be a dict"
-
-            # Check for presigned URL
-            if "url" in data or "download_url" in data:
-                url = data.get("url") or data.get("download_url")
-                assert url.startswith("https://"), "Should return HTTPS URL"
-                print(f"✅ Presigned URL generated: {url[:50]}...")
-            else:
-                print(f"✅ Download URL response: {list(data.keys())}")
-
-        elif response.status_code == 404:
-            print("ℹ️  Test file not found for download URL (expected)")
-        else:
-            print(f"⚠️  Unexpected response: {response.status_code}")
-
-    def test_import_s3_attachments_to_metadata(self):
-        """Test POST /api/s3/import-attachments - Import S3 attachments to metadata."""
-        print("\n🧪 Testing POST /api/s3/import-attachments...")
-
-        import_data = {"prefix": "attachments/", "sync_mode": "metadata_only", "update_existing": False}
-
-        response = requests.post(
-            f"{BASE_URL}/api/s3/import-attachments",
-            json=import_data,
-            timeout=60,  # Import might take longer
-        )
-
-        if response.status_code == 404:
-            print("ℹ️  S3 import attachments endpoint not implemented yet, skipping test")
-            pytest.skip("S3 import attachments endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping import test")
-            pytest.skip("S3 service not configured")
-
-        assert response.status_code in [200, 202], f"Expected 200/202, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, dict), "Import response should be a dict"
-
-        # Check for import status information
-        if "imported_count" in data:
-            print(f"✅ Import completed: {data['imported_count']} attachments")
-        elif "status" in data:
-            print(f"✅ Import status: {data['status']}")
-        else:
-            print(f"✅ Import response: {data}")
-
-    def test_cleanup_temp_files(self):
-        """Test POST /api/s3/cleanup-temp - Clean up temporary S3 files."""
-        print("\n🧪 Testing POST /api/s3/cleanup-temp...")
-
-        cleanup_data = {"max_age_hours": 24, "prefix": "temp/", "dry_run": True}
-
-        response = requests.post(f"{BASE_URL}/api/s3/cleanup-temp", json=cleanup_data, timeout=60)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 cleanup temp endpoint not implemented yet, skipping test")
-            pytest.skip("S3 cleanup temp endpoint not implemented")
-
-        if response.status_code == 503:
-            print("ℹ️  S3 service not available, skipping cleanup test")
-            pytest.skip("S3 service not configured")
-
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-
-        data = response.json()
-        assert isinstance(data, dict), "Cleanup response should be a dict"
-
-        # Check for cleanup results
-        if "cleaned_count" in data:
-            print(f"✅ Temp cleanup completed: {data['cleaned_count']} files")
-        elif "status" in data:
-            print(f"✅ Cleanup status: {data['status']}")
-        else:
-            print(f"✅ Cleanup response: {data}")
-
-    def test_s3_error_handling(self):
-        """Test error handling for S3 management endpoints."""
-        print("\n🧪 Testing S3 management error handling...")
-
-        # Test invalid file key format
-        invalid_file_key = "invalid@file#key"
-        response = requests.delete(f"{BASE_URL}/api/s3/file/{invalid_file_key}", timeout=TIMEOUT)
-
-        if response.status_code == 404:
-            print("ℹ️  S3 endpoints not implemented, skipping error handling test")
-            pytest.skip("S3 endpoints not implemented")
-
-        # Should handle invalid file key gracefully
-        assert response.status_code in [400, 404, 503], "Expected error status for invalid file key"
-
-        # Test upload without file
-        response = requests.post(f"{BASE_URL}/api/s3/upload", timeout=TIMEOUT)
-
-        if response.status_code != 404:  # If endpoint exists
-            assert response.status_code in [400, 422], "Expected 400/422 for missing file"
-
-        # Test migration with invalid parameters
-        invalid_migration_data = {"batch_size": -1, "file_types": "invalid"}  # Invalid batch size  # Should be array
-
-        response = requests.post(f"{BASE_URL}/api/s3/migrate-attachments", json=invalid_migration_data, timeout=TIMEOUT)
-
-        if response.status_code not in [404, 503]:  # If endpoint exists and S3 available
-            assert response.status_code in [400, 422], "Expected 400/422 for invalid migration data"
-
-        print("✅ Error handling tests completed")
-
-    def test_s3_file_operations_workflow(self):
-        """Test complete S3 file operations workflow."""
-        print("\n🧪 Testing S3 file operations workflow...")
-
-        # Check S3 status first
-        status_response = requests.get(f"{BASE_URL}/api/s3/status", timeout=TIMEOUT)
-
-        if status_response.status_code == 404:
-            print("ℹ️  S3 endpoints not implemented, skipping workflow test")
-            pytest.skip("S3 endpoints not implemented")
-
-        if status_response.status_code == 200:
-            status_data = status_response.json()
-            if not status_data.get("available", False):
-                print("ℹ️  S3 service not available, skipping workflow test")
-                pytest.skip("S3 service not configured")
-
-        # 1. List initial files
-        list_response = requests.get(f"{BASE_URL}/api/s3/files", timeout=TIMEOUT)
-        if list_response.status_code == 200:
-            initial_files = list_response.json()
-            print(f"  Initial file count: {len(initial_files) if isinstance(initial_files, list) else 'dict'}")
-
-        # 2. Get bucket stats
-        stats_response = requests.get(f"{BASE_URL}/api/s3/stats", timeout=TIMEOUT)
-        if stats_response.status_code == 200:
-            stats = stats_response.json()
-            print(f"  Bucket stats: {list(stats.keys()) if stats else 'empty'}")
-
-        # 3. Test cleanup (dry run)
-        cleanup_response = requests.post(
-            f"{BASE_URL}/api/s3/cleanup-temp", json={"dry_run": True, "max_age_hours": 1}, timeout=TIMEOUT
-        )
-        if cleanup_response.status_code == 200:
-            cleanup_data = cleanup_response.json()
-            print(f"  Cleanup dry run: {cleanup_data}")
-
-        print("✅ S3 workflow test completed")
-
-    @pytest.mark.slow
-    def test_s3_performance(self):
-        """Test S3 operations performance."""
-        print("\n🧪 Testing S3 operations performance...")
-
-        # Test multiple file listing requests
-        start_time = time.time()
-
-        responses = []
-        for _i in range(3):
-            response = requests.get(f"{BASE_URL}/api/s3/files", timeout=TIMEOUT)
-            responses.append(response)
-
-        end_time = time.time()
-        total_time = end_time - start_time
-
-        # Check if any requests succeeded
-        successful_responses = [r for r in responses if r.status_code == 200]
-
-        if successful_responses:
-            assert total_time < 15.0, f"3 S3 file listing requests took too long: {total_time:.2f}s"
-            print(f"✅ Performance test passed: {total_time:.2f}s for 3 requests")
-        else:
-            print("ℹ️  S3 endpoints not available for performance testing")
-
-    def test_s3_file_key_encoding(self):
-        """Test S3 file key URL encoding handling."""
-        print("\n🧪 Testing S3 file key URL encoding...")
-
-        # Test various file key formats that need encoding
-        test_file_keys = [
-            "folder/file name with spaces.txt",
-            "folder/file+with+plus.txt",
-            "folder/file%20encoded.txt",
-            "深度/中文文件名.txt",  # Unicode characters
-        ]
-
-        for file_key in test_file_keys:
-            print(f"  Testing file key: {file_key}")
-
-            # Test download URL generation (most common encoding scenario)
-            response = requests.get(
-                f"{BASE_URL}/api/s3/download/{requests.utils.quote(file_key, safe='')}", timeout=TIMEOUT
+    class _FakeS3Service:
+        bucket_name = "test-bucket"
+        aws_region = "us-east-1"
+
+        def __init__(self, tenant: str) -> None:
+            self.tenant = tenant
+
+        async def list_files(self, prefix: str = "", max_keys: int = 1000):
+            state["list_calls"].append({"prefix": prefix, "max_keys": max_keys})
+            error = state["list_files_errors"].get(prefix)
+            if error is not None:
+                raise error
+            files = list(state["list_files_map"].get(prefix, []))
+            return files[:max_keys]
+
+        async def upload_file(
+            self,
+            temp_file_path: str,
+            file_type: str,
+            *path_parts: str,
+            metadata: dict[str, str] | None = None,
+        ) -> str:
+            parts = list(path_parts)
+            filename = parts[-1] if parts else "uploaded.bin"
+            subpath = "/".join(parts[:-1]) if len(parts) > 1 else ""
+            key = f"{file_type}/{subpath}/{filename}" if subpath else f"{file_type}/{filename}"
+            state["upload_calls"].append(
+                {
+                    "temp_file_path": temp_file_path,
+                    "file_type": file_type,
+                    "path_parts": parts,
+                    "metadata": metadata or {},
+                    "key": key,
+                }
             )
+            return key
 
-            if response.status_code == 404:
-                print("  ℹ️  S3 download endpoint not implemented")
-                pytest.skip("S3 download endpoint not implemented")
-            elif response.status_code == 503:
-                print("  ℹ️  S3 service not available")
-                break
-            else:
-                # File may not exist, but encoding should be handled
-                expected_codes = [200, 404, 400]  # 400 for encoding issues
-                assert response.status_code in expected_codes, (
-                    f"Unexpected status for '{file_key}': {response.status_code}"
-                )
-                print(f"  ✅ Handled encoding: {response.status_code}")
+        async def get_file_metadata(self, key: str) -> dict[str, Any]:
+            return state["metadata_map"].get(key, {"size": 0, "content_type": "application/octet-stream"})
 
-        print("✅ File key encoding test completed")
+        async def file_exists(self, key: str) -> bool:
+            state["file_exists_calls"].append(key)
+            return bool(state["file_exists_map"].get(key, state["file_exists_default"]))
+
+        async def delete_file(self, key: str) -> bool:
+            state["delete_calls"].append(key)
+            return bool(state["delete_results_map"].get(key, state["delete_results_default"]))
+
+        def generate_presigned_url(self, file_key: str, expiration: int = 3600) -> str:
+            state["generate_url_calls"].append({"file_key": file_key, "expiration": expiration})
+            return f"https://example.test/{file_key}?expires={expiration}"
+
+    def _get_s3_service(tenant_name: str):
+        state["service_tenants"].append(tenant_name)
+        return _FakeS3Service(tenant_name)
+
+    app.dependency_overrides[get_current_user] = _current_user
+    monkeypatch.setattr(s3_management_endpoints, "get_s3_service", _get_s3_service)
+
+    try:
+        yield state
+    finally:
+        if previous_user_override is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous_user_override
 
 
-if __name__ == "__main__":
-    # Run the tests
-    import pytest
+async def test_get_s3_status_success(api_client: AsyncClient, s3_harness):
+    s3_harness["list_files_map"][""] = []
 
-    pytest.main([__file__, "-v", "--tb=short"])
+    response = await api_client.get("/api/s3/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["s3_available"] is True
+    assert payload["bucket"] == "test-bucket"
+    assert payload["tenant"] == "test-tenant"
+    assert payload["region"] == "us-east-1"
+
+
+async def test_get_s3_status_handles_connection_errors(api_client: AsyncClient, s3_harness):
+    s3_harness["list_files_errors"][""] = OSError("status boom")
+
+    response = await api_client.get("/api/s3/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["s3_available"] is False
+    assert payload["bucket"] is None
+    assert "status boom" in payload["message"]
+
+
+async def test_list_s3_files_applies_prefix_and_transforms_payload(api_client: AsyncClient, s3_harness):
+    s3_harness["list_files_map"]["attachments/reports"] = [
+        {
+            "key": "attachments/reports/alpha.txt",
+            "size": 1048576,
+            "last_modified": "2026-04-10T12:00:00Z",
+            "etag": "etag-alpha",
+        }
+    ]
+
+    response = await api_client.get(
+        "/api/s3/files",
+        params={"file_type": "attachments", "prefix": "reports", "max_files": 10},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload) == 1
+    assert payload[0]["key"] == "attachments/reports/alpha.txt"
+    assert payload[0]["size"] == 1048576
+    assert payload[0]["size_mb"] == pytest.approx(1.0)
+    assert s3_harness["list_calls"] == [{"prefix": "attachments/reports", "max_keys": 10}]
+
+
+async def test_list_s3_files_invalid_file_type_is_reported(api_client: AsyncClient, s3_harness):
+    response = await api_client.get("/api/s3/files", params={"file_type": "invalid-type"})
+
+    assert response.status_code == 500
+    assert "Invalid file_type" in response.json()["detail"]
+
+
+async def test_get_s3_bucket_stats_aggregates_categories(api_client: AsyncClient, s3_harness):
+    s3_harness["list_files_map"]["attachments/"] = [
+        {"key": "attachments/a.txt", "size": 10, "last_modified": "2026-04-10T12:00:00Z", "etag": "a"}
+    ]
+    s3_harness["list_files_map"]["knowledge_bases/"] = [
+        {"key": "knowledge_bases/b.txt", "size": 20, "last_modified": "2026-04-10T12:00:00Z", "etag": "b"}
+    ]
+    s3_harness["list_files_map"]["query_results/"] = [
+        {"key": "query_results/c.txt", "size": 30, "last_modified": "2026-04-10T12:00:00Z", "etag": "c"}
+    ]
+    s3_harness["list_files_map"]["temp/"] = [
+        {"key": "temp/d.txt", "size": 40, "last_modified": "2026-04-10T12:00:00Z", "etag": "d"}
+    ]
+
+    response = await api_client.get("/api/s3/stats")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["attachments_count"] == 1
+    assert payload["knowledge_bases_count"] == 1
+    assert payload["query_results_count"] == 1
+    assert payload["temp_files_count"] == 1
+    assert payload["total_files"] == 4
+    assert payload["total_size_bytes"] == 100
+
+
+async def test_upload_file_to_s3_success(api_client: AsyncClient, s3_harness):
+    expected_key = "attachments/customer/reports/upload.txt"
+    s3_harness["metadata_map"][expected_key] = {"size": 11, "content_type": "text/plain"}
+
+    response = await api_client.post(
+        "/api/s3/upload",
+        data={"file_type": "attachments", "path_components": "customer/reports"},
+        files={"file": ("upload.txt", b"hello world", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["s3_key"] == expected_key
+    assert payload["size"] == 11
+    assert payload["content_type"] == "text/plain"
+
+    assert len(s3_harness["upload_calls"]) == 1
+    upload_call = s3_harness["upload_calls"][0]
+    assert upload_call["file_type"] == "attachments"
+    assert upload_call["path_parts"] == ["customer", "reports", "upload.txt"]
+    assert upload_call["metadata"]["upload_method"] == "direct_s3_upload"
+
+
+async def test_upload_file_to_s3_invalid_type_is_rejected(api_client: AsyncClient, s3_harness):
+    response = await api_client.post(
+        "/api/s3/upload",
+        data={"file_type": "invalid", "path_components": "tmp"},
+        files={"file": ("upload.txt", b"hello", "text/plain")},
+    )
+
+    assert response.status_code == 500
+    assert "Invalid file_type" in response.json()["detail"]
+
+
+async def test_delete_s3_file_success(api_client: AsyncClient, s3_harness):
+    file_key = "attachments/path/to-delete.txt"
+    s3_harness["file_exists_map"][file_key] = True
+    s3_harness["delete_results_map"][file_key] = True
+
+    response = await api_client.delete(f"/api/s3/file/{file_key}")
+
+    assert response.status_code == 200
+    assert response.json()["message"] == f"File deleted successfully: {file_key}"
+    assert s3_harness["delete_calls"] == [file_key]
+
+
+async def test_delete_s3_file_missing_is_reported(api_client: AsyncClient, s3_harness):
+    response = await api_client.delete("/api/s3/file/attachments/missing.txt")
+
+    assert response.status_code == 500
+    assert "File not found: attachments/missing.txt" in response.json()["detail"]
+
+
+async def test_get_s3_download_url_success(api_client: AsyncClient, s3_harness):
+    file_key = "attachments/download.txt"
+    s3_harness["file_exists_map"][file_key] = True
+
+    response = await api_client.get(f"/api/s3/download/{file_key}", params={"expiration": 900})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["file_key"] == file_key
+    assert payload["expires_in"] == 900
+    assert payload["download_url"] == "https://example.test/attachments/download.txt?expires=900"
+    assert s3_harness["generate_url_calls"] == [{"file_key": file_key, "expiration": 900}]
+
+
+async def test_get_s3_download_url_missing_file_is_reported(api_client: AsyncClient, s3_harness):
+    response = await api_client.get("/api/s3/download/attachments/missing.txt")
+
+    assert response.status_code == 500
+    assert "File not found: attachments/missing.txt" in response.json()["detail"]
+
+
+async def test_cleanup_temp_files_deletes_only_old_entries(api_client: AsyncClient, s3_harness):
+    old_time = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat().replace("+00:00", "Z")
+    new_time = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+
+    s3_harness["list_files_map"]["temp/"] = [
+        {"key": "temp/old.tmp", "size": 1, "last_modified": old_time, "etag": "old"},
+        {"key": "temp/new.tmp", "size": 1, "last_modified": new_time, "etag": "new"},
+    ]
+    s3_harness["delete_results_map"]["temp/old.tmp"] = True
+
+    response = await api_client.post("/api/s3/cleanup-temp", params={"older_than_hours": 24})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["files_deleted"] == 1
+    assert payload["total_temp_files"] == 2
+    assert payload["deleted_files"] == ["temp/old.tmp"]
+    assert s3_harness["delete_calls"] == ["temp/old.tmp"]

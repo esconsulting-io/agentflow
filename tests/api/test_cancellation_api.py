@@ -1,656 +1,331 @@
 #!/usr/bin/env python3
-"""
-Cancellation API Test Suite
+"""Deterministic ASGI coverage for cancellation endpoints."""
 
-This test suite validates the cancellation endpoints and functionality in the AgentFlow framework.
+from __future__ import annotations
 
-Key Features Tested:
-1. Active call tracking endpoints
-2. Individual call cancellation
-3. Bulk cancellation (cancel all)
-4. Cancellation during agent execution
-5. Error handling for invalid call IDs
-6. Race conditions and edge cases
-7. Integration with agent execution
-8. Event stream cancellation validation
-
-Test Architecture:
-- Tests actual HTTP endpoints with real server
-- Validates cancellation behavior during agent execution
-- Tests error scenarios and edge cases
-- Comprehensive coverage of all cancellation scenarios
-"""
-
-import asyncio
-import json
-import os
-import threading
-import time
-import uuid
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-import requests
+from httpx import ASGITransport, AsyncClient
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.api,
-    pytest.mark.flaky,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-]
+from app.asgi import app
+from app.endpoints import cancellation as cancellation_endpoints
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-# Test configuration
-TEST_CONFIG = {
-    "base_url": "http://localhost:8000",
-    "request_timeout": 30,
-    "verbose_output": True,
-    "test_timeouts": 60.0,
-    "max_concurrent_requests": 5,
-    "long_running_timeout": 10.0,  # Timeout for testing long-running operations
-    "retry_attempts": 3,
-    "retry_delay": 1.0,
-}
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
-@dataclass
-class APITestResult:
-    """Test result data structure."""
-
-    success: bool
-    message: str
-    response_time: float
-    status_code: int
-    response_data: Any
+@pytest.fixture
+async def api_client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
 
 
-class APITestClient:
-    """HTTP client for API testing with enhanced features."""
+@pytest.fixture
+def cancellation_harness(monkeypatch):
+    state: dict[str, Any] = {
+        "cancel_all_calls_return": [],
+        "active_calls": [],
+        "cancel_call_default": False,
+        "cancel_call_map": {},
+        "cancel_call_calls": [],
+        "is_call_active_default": False,
+        "is_call_active_map": {},
+        "is_call_active_calls": [],
+        "job_responses": {},
+        "validate_error": None,
+        "validated_user_ids": [],
+        "mark_cancelled_default": True,
+        "mark_cancelled_map": {},
+        "mark_cancelled_calls": [],
+        "update_execution_status_calls": [],
+        "mark_children_calls": [],
+        "mark_children_result": {},
+    }
 
-    def __init__(self, base_url: str, timeout: int = 30):
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        self.session = requests.Session()
+    previous_user_override = app.dependency_overrides.get(get_current_user)
 
-    def request(self, method: str, endpoint: str, **kwargs) -> APITestResult:
-        """Make HTTP request with comprehensive error handling."""
-        url = f"{self.base_url}{endpoint}"
-        start_time = time.time()
-
-        try:
-            # Set default timeout if not provided
-            if "timeout" not in kwargs:
-                kwargs["timeout"] = self.timeout
-
-            response = self.session.request(method, url, **kwargs)
-            response_time = (time.time() - start_time) * 1000  # Convert to ms
-
-            # Try to parse JSON response
-            try:
-                response_data = response.json()
-            except (json.JSONDecodeError, ValueError):
-                response_data = response.text
-
-            success = 200 <= response.status_code < 300
-            message = f"{method} {endpoint} -> {response.status_code}"
-
-            return APITestResult(
-                success=success,
-                message=message,
-                response_time=response_time,
-                status_code=response.status_code,
-                response_data=response_data,
-            )
-
-        except requests.exceptions.RequestException as e:
-            response_time = (time.time() - start_time) * 1000
-            return APITestResult(
-                success=False,
-                message=f"{method} {endpoint} -> Error: {str(e)}",
-                response_time=response_time,
-                status_code=-1,
-                response_data=None,
-            )
-
-        def get(self, endpoint: str, **kwargs) -> APITestResult:
-            """GET request."""
-            return self.request("GET", endpoint, **kwargs)
-
-        def post(self, endpoint: str, **kwargs) -> APITestResult:
-            """POST request."""
-            return self.request("POST", endpoint, **kwargs)
-
-
-def print_section(title: str, symbol: str = "="):
-    """Print a formatted section header."""
-    if TEST_CONFIG["verbose_output"]:
-        print(f"\n{symbol * 80}")
-        print(f"{title}")
-        print(f"{symbol * 80}")
-
-
-def print_test(test_name: str):
-    """Print a formatted test header."""
-    if TEST_CONFIG["verbose_output"]:
-        print(f"\n🧪 Testing: {test_name}")
-
-
-def print_result(result: APITestResult, details: str = ""):
-    """Print test result with details."""
-    if TEST_CONFIG["verbose_output"]:
-        symbol = "✅" if result.success else "❌"
-        print(f"{symbol} {result.message} ({result.response_time:.0f}ms)")
-        if details:
-            print(f"   📝 {details}")
-        if not result.success and result.response_data:
-            print(f"   📄 Response: {result.response_data}")
-
-
-def measure_time(func):
-    """Decorator to measure and print function execution time."""
-
-    def wrapper(self, *args, **kwargs):
-        start_time = time.time()
-        result = func(self, *args, **kwargs)
-        duration = time.time() - start_time
-        if TEST_CONFIG["verbose_output"]:
-            print(f"⏱️  {func.__name__} completed in {duration:.2f} seconds")
-        return result
-
-    return wrapper
-
-
-# ========================================
-# CANCELLATION API TEST SUITE
-# ========================================
-
-
-class CancellationAPITests:
-    """Comprehensive test suite for cancellation functionality."""
-
-    def __init__(self):
-        self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
-        self.passed_tests = 0
-        self.failed_tests = 0
-        self.total_response_time = 0
-        self.test_agent_id = None
-
-    def record_result(self, result: APITestResult):
-        """Record test result for statistics."""
-        if result.success:
-            self.passed_tests += 1
-        else:
-            self.failed_tests += 1
-        self.total_response_time += result.response_time
-
-    @measure_time
-    def test_server_health(self) -> bool:
-        """Test that server is running and accessible."""
-        print_section("SERVER HEALTH CHECK")
-
-        print_test("Server connectivity")
-        result = self.client.get("/")
-        print_result(result)
-        self.record_result(result)
-
-        if not result.success:
-            print("❌ Server is not running or not accessible!")
-            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
-            raise AssertionError()  # Test failed
-        assert True  # Test passed
-
-    @measure_time
-    def test_cancellation_endpoints_basic(self) -> bool:
-        """Test basic cancellation endpoint functionality."""
-        print_section("BASIC CANCELLATION ENDPOINTS")
-
-        # Test 1: Get active calls (should be empty initially)
-        print_test("Get active calls - empty state")
-        result = self.client.get("/cancel/active-calls")
-        print_result(result, "Should return empty list initially")
-        self.record_result(result)
-
-        if result.success:
-            data = result.response_data
-            if not isinstance(data, dict) or "active_calls" not in data:
-                print("❌ Response format incorrect - missing 'active_calls'")
-                raise AssertionError()  # Test failed
-            if data["active_calls"] != []:
-                print("❌ Expected empty active calls list")
-                raise AssertionError()  # Test failed
-            if data["count"] != 0:
-                print("❌ Expected count to be 0")
-                raise AssertionError()  # Test failed
-        print_test("Cancel non-existent call")
-        fake_call_id = f"fake-call-{uuid.uuid4().hex[:8]}"
-        result = self.client.post(f"/cancel/{fake_call_id}")
-        print_result(result, "Should return 404 for non-existent call")
-        self.record_result(result)
-
-        if result.success:
-            print("❌ Expected failure for non-existent call")
-            raise AssertionError()  # Test failed
-        if result.status_code != 500:  # Error is wrapped in 500 due to exception handling
-            print(f"❌ Expected status code 500, got {result.status_code}")
-            raise AssertionError()  # Test failed
-        print_test("Cancel all calls - empty state")
-        result = self.client.post("/cancel/all")
-        print_result(result, "Should succeed with 0 cancelled calls")
-        self.record_result(result)
-
-        if result.success:
-            data = result.response_data
-            if data["count"] != 0:
-                print("❌ Expected 0 cancelled calls")
-                raise AssertionError()  # Test failed
-            if data["cancelled_calls"] != []:
-                print("❌ Expected empty cancelled calls list")
-                raise AssertionError()  # Test failed
-        assert True  # Test passed
-
-    @measure_time
-    def test_setup_test_agent(self) -> bool:
-        """Set up a test agent for cancellation testing."""
-        print_section("TEST AGENT SETUP")
-
-        # Get list of available agents
-        print_test("Get available agents")
-        result = self.client.get("/agents")
-        print_result(result)
-        self.record_result(result)
-
-        if not result.success:
-            raise AssertionError()  # Test failed
-        agents = result.response_data
-        if not agents or len(agents) == 0:
-            print("❌ No agents available for testing")
-            raise AssertionError()  # Test failed
-        self.test_agent_id = agents[0]["id"]
-        print(f"✅ Using agent ID: {self.test_agent_id}")
-
-        assert True  # Test passed
-
-    def start_long_running_agent_task(
-        self,
-        message: str = (
-            "Please calculate 10 + 20, then calculate 15 * 3, "
-            "then calculate 100 / 4, then tell me a detailed "
-            "story about each calculation"
-        ),
-    ) -> threading.Thread:
-        """Start a long-running agent task in a background thread."""
-
-        def run_agent():
-            """Execute agent in background thread."""
-            try:
-                # Create a request that should take some time (multiple tool calls + detailed response)
-                payload = {
-                    "message": message,
-                    "stream": True,
-                    "verbose": True,
-                    "conversation_history": [],
-                }
-
-                response = self.client.session.post(
-                    f"{self.client.base_url}/agent/{self.test_agent_id}/chat",
-                    json=payload,
-                    timeout=TEST_CONFIG["long_running_timeout"],
-                    stream=True,
-                )
-
-                # Process streaming response slowly to ensure it stays active
-                for chunk in response.iter_lines():
-                    if chunk:
-                        time.sleep(0.2)  # Slow down processing to keep task active longer
-
-            except (ConnectionError, TimeoutError) as e:
-                print(f"Background agent task completed/cancelled: {e}")
-
-        thread = threading.Thread(target=run_agent)
-        thread.daemon = True
-        thread.start()
-        return thread
-
-    @measure_time
-    def test_cancellation_during_execution(self) -> bool:
-        print_section("CANCELLATION DURING EXECUTION")
-
-        import sys
-
-        # Add the agentflow directory to the path for imports
-        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-
-        from framework.cancellation import cancel_call, get_active_calls
-        from framework.models.executable import (
-            Event,
-            EventType,
-            Executable,
+    async def _current_user() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|cancel-test-user",
+            email="cancel.tester@example.com",
+            tenant_name="test-tenant",
+            name="Cancel Tester",
         )
 
-        # Create a test executable that simulates a long-running operation
-        class LongRunningTestExecutable(Executable):
-            @property
-            def role(self):
-                from framework.models.enums import ExecutionType
+    async def _cancel_all_calls() -> list[str]:
+        return list(state["cancel_all_calls_return"])
 
-                return ExecutionType.TOOL
+    async def _get_active_calls() -> list[str]:
+        return list(state["active_calls"])
 
-            async def _do(self, _input, context):
-                # Simulate a long-running operation with many events
-                for i in range(20):  # More events to ensure we can catch it
-                    yield Event.delta(call_id=context.call_id, content=f"Processing step {i}...")
-                    await asyncio.sleep(0.2)  # Simulate work
+    async def _cancel_call(call_id: str) -> bool:
+        state["cancel_call_calls"].append(call_id)
+        return bool(state["cancel_call_map"].get(call_id, state["cancel_call_default"]))
 
-        async def test_cancellation_flow():
-            """Test the cancellation flow with a reliable long-running operation."""
-            exe = LongRunningTestExecutable(name="TestExecution")
+    async def _is_call_active(call_id: str) -> bool:
+        state["is_call_active_calls"].append(call_id)
+        value = state["is_call_active_map"].get(call_id, state["is_call_active_default"])
+        if isinstance(value, list):
+            if not value:
+                return False
+            if len(value) > 1:
+                return bool(value.pop(0))
+            return bool(value[0])
+        return bool(value)
 
-            # Start execution in background
-            async def run_long_task():
-                events = []
-                try:
-                    async for event in exe.run("test input"):
-                        events.append(event)
-                        if len(events) % 5 == 0:  # Log progress every 5 events
-                            print(f"   Processed {len(events)} events...")
-                except (RuntimeError, OSError, ValueError) as e:
-                    print(f"   Execution stopped: {e}")
-                return events
+    def _resolve_job(task_id: str) -> dict[str, Any] | None:
+        value = state["job_responses"].get(task_id)
+        if isinstance(value, list):
+            if not value:
+                return None
+            if len(value) > 1:
+                return value.pop(0)
+            return value[0]
+        return value
 
-            # Start the execution task
-            task = asyncio.create_task(run_long_task())
+    async def _get_status(task_id: str) -> dict[str, Any] | None:
+        return _resolve_job(task_id)
 
-            # Wait a bit for task to start and register
-            await asyncio.sleep(0.5)
+    def _validate_async_job_access(job: dict[str, Any], user_id: str) -> dict[str, Any]:
+        state["validated_user_ids"].append(user_id)
+        error = state["validate_error"]
+        if error is not None:
+            raise error
 
-            # Check for active calls using direct API
-            active_calls = await get_active_calls()
-            print(f"   Found {len(active_calls)} active calls: {active_calls}")
+        metadata = job.get("metadata")
+        if isinstance(metadata, dict):
+            return metadata
 
-            if len(active_calls) == 0:
-                print("❌ Expected at least one active call")
-                task.cancel()
-                raise AssertionError()  # Test failed
-            call_to_cancel = active_calls[0]
-            print(f"   Cancelling call: {call_to_cancel}")
+        config = job.get("config") if isinstance(job.get("config"), dict) else {}
+        return {"config": config}
 
-            cancelled = await cancel_call(call_to_cancel)
-            print(f"   Cancellation requested: {cancelled}")
+    async def _mark_cancelled(task_id: str) -> bool:
+        state["mark_cancelled_calls"].append(task_id)
+        return bool(state["mark_cancelled_map"].get(task_id, state["mark_cancelled_default"]))
 
-            if not cancelled:
-                print("❌ Failed to request cancellation")
-                task.cancel()
-                raise AssertionError()  # Test failed
-            try:
-                events = await asyncio.wait_for(task, timeout=5.0)
-                print(f"   Task completed with {len(events)} events")
+    async def _update_execution_part_status(part_id: str, status: str) -> None:
+        state["update_execution_status_calls"].append({"part_id": part_id, "status": status})
 
-                # Check if we got the cancellation error event
-                error_events = [e for e in events if hasattr(e, "type") and e.type == EventType.ERROR]
-                cancellation_events = [
-                    e
-                    for e in error_events
-                    if hasattr(e, "content")
-                    and isinstance(e.content, dict)
-                    and e.content.get("error_type") == "OperationCancelled"
-                ]
+    async def _mark_active_execution_children_cancelled(call_id: str) -> int:
+        state["mark_children_calls"].append(call_id)
+        return int(state["mark_children_result"].get(call_id, 0))
 
-                if len(cancellation_events) > 0:
-                    print(f"   ✅ Found cancellation event: {cancellation_events[0].content}")
-                    assert True  # Test passed
-                else:
-                    print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
-                    raise AssertionError()  # Test failed
-            except asyncio.TimeoutError as exc:
-                print("   ❌ Task did not complete in time")
-                task.cancel()
-                raise AssertionError() from exc  # Test failed
+    async def _fast_sleep(_delay: float) -> None:
+        return None
 
-        try:
-            print_test("Testing direct cancellation flow")
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            result = loop.run_until_complete(test_cancellation_flow())
+    app.dependency_overrides[get_current_user] = _current_user
+    monkeypatch.setattr(cancellation_endpoints, "cancel_all_calls", _cancel_all_calls)
+    monkeypatch.setattr(cancellation_endpoints, "get_active_calls", _get_active_calls)
+    monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
+    monkeypatch.setattr(cancellation_endpoints, "is_call_active", _is_call_active)
+    monkeypatch.setattr(cancellation_endpoints, "get_status", _get_status)
+    monkeypatch.setattr(cancellation_endpoints, "validate_async_job_access", _validate_async_job_access)
+    monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
+    monkeypatch.setattr(
+        cancellation_endpoints.ExecutionService,
+        "update_execution_part_status",
+        _update_execution_part_status,
+    )
+    monkeypatch.setattr(
+        cancellation_endpoints,
+        "_mark_active_execution_children_cancelled",
+        _mark_active_execution_children_cancelled,
+    )
+    monkeypatch.setattr(cancellation_endpoints.asyncio, "sleep", _fast_sleep)
 
-            # Also test the HTTP API for completeness
-            if result:
-                print_test("Verifying active calls API after test")
-                api_result = self.client.get("/cancel/active-calls")
-                print_result(api_result, "API should show no active calls after test")
-                self.record_result(api_result)
-
-                if api_result.success:
-                    active_count = api_result.response_data.get("count", 0)
-                    print(f"   Active calls after test: {active_count}")
-                    if active_count == 0:
-                        print("   ✅ No active calls remaining")
-                    else:
-                        print(f"   ⚠️  {active_count} calls still active")
-
-            return result
-
-        except Exception as e:
-            print(f"❌ Test execution failed: {e}")
-            raise AssertionError() from e  # Test failed
-
-    @measure_time
-    def test_cancel_all_functionality(self) -> bool:
-        """Test cancel all functionality with multiple active calls."""
-        print_section("CANCEL ALL FUNCTIONALITY")
-
-        if not self.test_agent_id:
-            print("❌ No test agent available")
-            raise AssertionError()  # Test failed
-        print_test("Starting multiple agent tasks")
-        threads = []
-        for i in range(2):
-            thread = self.start_long_running_agent_task(f"Task {i + 1}: Count to 100 slowly")
-            threads.append(thread)
-            time.sleep(0.5)  # Stagger starts
-
-        # Give tasks time to start
-        time.sleep(2)
-
-        # Check active calls
-        result = self.client.get("/cancel/active-calls")
-        print_result(result, "Should show multiple active calls")
-        self.record_result(result)
-
-        if result.success:
-            active_count = result.response_data.get("count", 0)
-            print(f"   Found {active_count} active calls")
-
-        # Cancel all calls
-        print_test("Cancel all active calls")
-        result = self.client.post("/cancel/all")
-        print_result(result, "Should cancel all active calls")
-        self.record_result(result)
-
-        if result.success:
-            cancelled_count = result.response_data.get("count", 0)
-            print(f"   Cancelled {cancelled_count} calls")
-
-        # Wait for threads to complete
-        for thread in threads:
-            thread.join(timeout=3)
-
-        # Verify no active calls remain
-        time.sleep(1)
-        result = self.client.get("/cancel/active-calls")
-        print_result(result, "Should have no active calls")
-        self.record_result(result)
-
-        if result.success:
-            final_count = result.response_data.get("count", 0)
-            if final_count > 0:
-                print(f"⚠️  Still have {final_count} active calls after cancel all")
-
-        assert True  # Test passed
-
-    @measure_time
-    def test_error_handling(self) -> bool:
-        """Test error handling in cancellation endpoints."""
-        print_section("ERROR HANDLING")
-
-        # Test 1: Invalid call ID formats
-        print_test("Invalid call ID format")
-        invalid_ids = ["", "invalid-id", "null", "undefined", "123", "!@#$%"]
-
-        for invalid_id in invalid_ids:
-            result = self.client.post(f"/cancel/{invalid_id}")
-            print_result(result, f"Testing invalid ID: {invalid_id}")
-            self.record_result(result)
-
-            # Should either return 404/500 or handle gracefully
-            if result.status_code not in [404, 500]:
-                print(f"❌ Unexpected status code {result.status_code} for invalid ID")
-
-        # Test 2: Very long call ID
-        print_test("Very long call ID")
-        long_id = "x" * 1000
-        result = self.client.post(f"/cancel/{long_id}")
-        print_result(result, "Should handle very long call ID gracefully")
-        self.record_result(result)
-
-        assert True  # Test passed
-
-    @measure_time
-    def test_performance(self) -> bool:
-        """Test cancellation endpoint performance."""
-        print_section("PERFORMANCE TESTING")
-
-        # Test rapid successive calls
-        print_test("Rapid successive calls to active-calls endpoint")
-        start_time = time.time()
-
-        for i in range(10):
-            result = self.client.get("/cancel/active-calls")
-            self.record_result(result)
-            if not result.success:
-                print(f"❌ Call {i + 1} failed")
-                raise AssertionError()  # Test failed
-        duration = time.time() - start_time
-        avg_time = duration / 10
-
-        print(f"   Average response time: {avg_time * 1000:.1f}ms")
-
-        if avg_time > 1.0:  # More than 1 second average is too slow
-            print("⚠️  Performance may be sub-optimal")
-
-        assert True  # Test passed
-
-    def run_all_tests(self) -> bool:
-        """Run all cancellation tests."""
-        print("🚀 Starting Cancellation API Test Suite...")
-        print("=" * 80)
-
-        test_categories = [
-            ("Server Health", self.test_server_health),
-            ("Basic Cancellation Endpoints", self.test_cancellation_endpoints_basic),
-            ("Test Agent Setup", self.test_setup_test_agent),
-            ("Cancellation During Execution", self.test_cancellation_during_execution),
-            ("Cancel All Functionality", self.test_cancel_all_functionality),
-            ("Error Handling", self.test_error_handling),
-            ("Performance Testing", self.test_performance),
-        ]
-
-        start_time = time.time()
-        category_results = []
-
-        for category_name, test_func in test_categories:
-            print(f"\n🧪 Running: {category_name}")
-            try:
-                success = test_func()
-                category_results.append((category_name, success))
-                if success:
-                    print(f"✅ {category_name} - PASSED")
-                else:
-                    print(f"❌ {category_name} - FAILED")
-            except (RuntimeError, OSError, ValueError) as e:
-                print(f"💥 {category_name} - ERROR: {e}")
-                category_results.append((category_name, False))
-
-        # Calculate summary statistics
-        total_duration = time.time() - start_time
-        successful_categories = sum(1 for _, success in category_results if success)
-        total_categories = len(category_results)
-
-        avg_response_time = (
-            (self.total_response_time / (self.passed_tests + self.failed_tests))
-            if (self.passed_tests + self.failed_tests) > 0
-            else 0
-        )
-
-        # Print comprehensive summary
-        print_section("CANCELLATION API TEST SUMMARY", "=")
-
-        print("📊 Test Results:")
-        print(f"   Total Categories: {total_categories}")
-        print(f"   Successful Categories: {successful_categories}")
-        print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(f"   Category Success Rate: {(successful_categories / total_categories) * 100:.1f}%")
-        print()
-        print("📈 Request Statistics:")
-        print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
-        print(f"   Successful Requests: {self.passed_tests}")
-        print(f"   Failed Requests: {self.failed_tests}")
-        print(f"   Request Success Rate: {(self.passed_tests / (self.passed_tests + self.failed_tests)) * 100:.1f}%")
-        print(f"   Average Response Time: {avg_response_time:.0f}ms")
-        print()
-        print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")
-
-        # Show category results
-        print("\n📋 Category Results:")
-        for category_name, success in category_results:
-            symbol = "✅" if success else "❌"
-            print(f"   {symbol} {category_name}")
-
-        # Overall assessment - focus on test categories, not individual HTTP responses
-        # Some HTTP responses are EXPECTED to fail (error condition testing)
-        overall_success = successful_categories == total_categories
-
-        if overall_success:
-            print("\n🎉 ALL CANCELLATION TESTS PASSED!")
-            print("   The AgentFlow cancellation system is functioning correctly.")
-            print(f"   All {total_categories} test categories completed successfully.")
-            if self.failed_tests > 0:
-                print(
-                    f"   Note: {self.failed_tests} HTTP requests returned error codes "
-                    f"as expected (testing error handling)."
-                )
+    try:
+        yield state
+    finally:
+        if previous_user_override is None:
+            app.dependency_overrides.pop(get_current_user, None)
         else:
-            print("\n⚠️  Some cancellation test categories failed.")
-            print(f"   {successful_categories}/{total_categories} categories passed.")
-            print(f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} total HTTP requests made.")
-            print("   Please review the failed test categories above and address any issues.")
-
-        return overall_success
+            app.dependency_overrides[get_current_user] = previous_user_override
 
 
-# ========================================
-# MAIN EXECUTION
-# ========================================
+async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["active_calls"] = ["call-1", "call-2"]
+
+    response = await api_client.get("/cancel/active-calls")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": True,
+        "active_calls": ["call-1", "call-2"],
+        "count": 2,
+    }
 
 
-def main():
-    """Main test execution function."""
-    print("🚀 Starting Cancellation API Test Suite...")
-    print("=" * 80)
+async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["cancel_all_calls_return"] = ["call-a", "call-b"]
+    cancellation_harness["mark_children_result"] = {"call-a": 2, "call-b": 0}
 
-    # Create and run test suite
-    test_suite = CancellationAPITests()
-    success = test_suite.run_all_tests()
+    response = await api_client.post("/cancel/all")
 
-    # Exit with appropriate code
-    exit(0 if success else 1)
-
-
-def test_cancellation_api_suite():
-    """Pytest entrypoint for the cancellation API suite."""
-    suite = CancellationAPITests()
-    assert suite.run_all_tests() is True
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["cancelled_calls"] == ["call-a", "call-b"]
+    assert payload["count"] == 2
+    assert cancellation_harness["mark_children_calls"] == ["call-a", "call-b"]
 
 
-if __name__ == "__main__":
-    main()
+async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClient, cancellation_harness):
+    call_id = "call-fully-cancelled"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+
+    response = await api_client.post(f"/cancel/{call_id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["call_id"] == call_id
+    assert payload["fully_cancelled"] is True
+    assert cancellation_harness["mark_children_calls"] == [call_id]
+
+
+async def test_cancel_execution_can_return_not_fully_cancelled(api_client: AsyncClient, cancellation_harness):
+    call_id = "call-still-active"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [True, True, True, True]
+
+    response = await api_client.post(f"/cancel/{call_id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["fully_cancelled"] is False
+
+
+async def test_cancel_execution_returns_not_found_when_call_missing(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["cancel_call_default"] = False
+
+    response = await api_client.post("/cancel/call-missing")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
+
+
+async def test_cancel_background_task_returns_404_when_unknown(api_client: AsyncClient, cancellation_harness):
+    response = await api_client.post("/cancel/background-task/job-missing")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Background task 'job-missing' not found"
+
+
+async def test_cancel_background_task_surfaces_access_errors(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-1"] = {"status": "queued", "metadata": {"config": {}}}
+
+    cancellation_harness["validate_error"] = PermissionError("not your job")
+    forbidden = await api_client.post("/cancel/background-task/job-1")
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "not your job"
+
+    cancellation_harness["validate_error"] = ValueError("already finalized")
+    conflict = await api_client.post("/cancel/background-task/job-1")
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "already finalized"
+
+
+async def test_cancel_background_task_queued_updates_execution_status(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-queued"] = {
+        "status": "queued",
+        "metadata": {"config": {"tool_call_id": "tool-call-1"}},
+    }
+
+    response = await api_client.post("/cancel/background-task/job-queued")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["task_id"] == "job-queued"
+    assert payload["status"] == "cancelled"
+    assert cancellation_harness["mark_cancelled_calls"] == ["job-queued"]
+    assert cancellation_harness["update_execution_status_calls"] == [{"part_id": "tool-call-1", "status": "cancelled"}]
+
+
+async def test_cancel_background_task_queued_conflict_includes_fresh_status(
+    api_client: AsyncClient, cancellation_harness
+):
+    cancellation_harness["job_responses"]["job-racing"] = [
+        {"status": "queued", "metadata": {"config": {"tool_call_id": "tool-call-2"}}},
+        {"status": "running"},
+    ]
+    cancellation_harness["mark_cancelled_map"]["job-racing"] = False
+
+    response = await api_client.post("/cancel/background-task/job-racing")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Background task 'job-racing' could not be cancelled from state 'running'"
+
+
+async def test_cancel_background_task_running_requires_handle(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-no-handle"] = {
+        "status": "running",
+        "metadata": {"config": {}},
+    }
+
+    response = await api_client.post("/cancel/background-task/job-no-handle")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Background task 'job-no-handle' is missing a cancellation handle"
+
+
+async def test_cancel_background_task_running_requests_cancellation(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-running"] = {
+        "status": "running",
+        "metadata": {"config": {"tool_call_id": "tool-call-running"}},
+    }
+    cancellation_harness["cancel_call_map"]["tool-call-running"] = True
+
+    response = await api_client.post("/cancel/background-task/job-running")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["status"] == "cancellation_requested"
+    assert cancellation_harness["cancel_call_calls"] == ["tool-call-running"]
+
+
+async def test_cancel_background_task_running_handles_already_cancelled(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-already-cancelled"] = [
+        {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-3"}}},
+        {"status": "cancelled"},
+    ]
+    cancellation_harness["cancel_call_map"]["tool-call-3"] = False
+
+    response = await api_client.post("/cancel/background-task/job-already-cancelled")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["status"] == "cancelled"
+
+
+async def test_cancel_background_task_running_conflicts_when_completed(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-completed"] = [
+        {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-4"}}},
+        {"status": "completed"},
+    ]
+    cancellation_harness["cancel_call_map"]["tool-call-4"] = False
+
+    response = await api_client.post("/cancel/background-task/job-completed")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Background task 'job-completed' is already completed and cannot be cancelled"
+
+
+async def test_cancel_background_task_terminal_and_cancelled_states(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["job_responses"]["job-cancelled"] = {"status": "cancelled", "metadata": {"config": {}}}
+    cancellation_harness["job_responses"]["job-failed"] = {"status": "failed", "metadata": {"config": {}}}
+
+    cancelled_response = await api_client.post("/cancel/background-task/job-cancelled")
+    assert cancelled_response.status_code == 200
+    assert cancelled_response.json()["status"] == "cancelled"
+
+    failed_response = await api_client.post("/cancel/background-task/job-failed")
+    assert failed_response.status_code == 409
+    assert failed_response.json()["detail"] == "Background task 'job-failed' is already failed and cannot be cancelled"

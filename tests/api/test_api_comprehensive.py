@@ -245,6 +245,11 @@ class ComprehensiveAPITests:
             self.failed_tests += 1
         self.total_response_time += result.response_time
 
+    def assert_no_new_failures(self, start_failed_tests: int, category: str) -> None:
+        """Ensure a category did not add unexpected failing checks."""
+        new_failures = self.failed_tests - start_failed_tests
+        assert new_failures == 0, f"{category} recorded {new_failures} failing checks"
+
     # ========================================
     # ACCURACY VALIDATION METHODS
     # ========================================
@@ -554,6 +559,7 @@ class ComprehensiveAPITests:
     def test_health_check(self) -> bool:
         """Test basic server health and connectivity."""
         print_section("HEALTH CHECK AND CONNECTIVITY")
+        start_failed_tests = self.failed_tests
 
         print_test("Server health check")
         result = self.client.get("/")
@@ -569,7 +575,8 @@ class ComprehensiveAPITests:
         print_result(result, "OpenAPI documentation should be available")
         self.record_result(result)
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Health Check")
+        return True
 
     # MANAGEMENT ENDPOINTS TESTS
     # ========================================
@@ -578,6 +585,7 @@ class ComprehensiveAPITests:
     def test_management_endpoints(self) -> bool:
         """Test all management endpoints (agents, tools, sub-agents)."""
         print_section("MANAGEMENT ENDPOINTS")
+        start_failed_tests = self.failed_tests
 
         # Test 1: List all agents
         print_test("List all agents")
@@ -728,7 +736,8 @@ class ComprehensiveAPITests:
                     self.test_tool_id = first_tool.get("id")
                     print(f"      First sub-agent tool: {self.test_tool_name} (ID: {self.test_tool_id})")
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Management Endpoints")
+        return True
 
     # EXECUTION ENDPOINTS TESTS
     # ========================================
@@ -737,6 +746,7 @@ class ComprehensiveAPITests:
     def test_execution_endpoints(self) -> bool:
         """Test agent execution endpoint with different configurations."""
         print_section("EXECUTION ENDPOINTS")
+        start_failed_tests = self.failed_tests
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping execution tests")
@@ -883,7 +893,8 @@ class ComprehensiveAPITests:
             print_result(result)
             self.record_result(result)
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Execution Endpoints")
+        return True
 
     # CAPABILITY ENDPOINTS TESTS
     # ========================================
@@ -892,6 +903,7 @@ class ComprehensiveAPITests:
     def test_capability_endpoints(self) -> bool:
         """Test all capability endpoints (retrieve, plan, reason, reflect)."""
         print_section("CAPABILITY ENDPOINTS")
+        start_failed_tests = self.failed_tests
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping capability tests")
@@ -953,7 +965,8 @@ class ComprehensiveAPITests:
             response_content = result.response_data.get("result", "")
             print(f"      Reflection length: {len(str(response_content))} characters")
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Capability Endpoints")
+        return True
 
     # KNOWLEDGE BASE ENDPOINTS TESTS
     # ========================================
@@ -962,6 +975,7 @@ class ComprehensiveAPITests:
     def test_knowledge_base_endpoints(self) -> bool:
         """Test knowledge base endpoints."""
         print_section("KNOWLEDGE BASE ENDPOINTS")
+        start_failed_tests = self.failed_tests
 
         # Test 1: List global knowledge bases
         print_test("List global knowledge bases")
@@ -1001,7 +1015,8 @@ class ComprehensiveAPITests:
             if result.success and isinstance(result.response_data, list):
                 print(f"      Found {len(result.response_data)} agent knowledge bases")
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Knowledge Base Endpoints")
+        return True
 
     # ========================================
     # PROMPT CONFIGURATION ENDPOINTS TESTS
@@ -1011,6 +1026,7 @@ class ComprehensiveAPITests:
     def test_prompt_configuration_endpoints(self) -> bool:
         """Test prompt configuration endpoints."""
         print_section("PROMPT CONFIGURATION ENDPOINTS")
+        start_failed_tests = self.failed_tests
 
         if not self.test_agent_id:
             print("⚠️  No test agent available, skipping prompt configuration tests")
@@ -1118,7 +1134,8 @@ class ComprehensiveAPITests:
                 print_result(result)
                 self.record_result(result)
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Prompt Configuration Endpoints")
+        return True
 
     # ========================================
     # ERROR HANDLING TESTS
@@ -1128,6 +1145,7 @@ class ComprehensiveAPITests:
     def test_error_handling(self) -> bool:
         """Test error handling and edge cases."""
         print_section("ERROR HANDLING AND EDGE CASES")
+        start_failed_tests = self.failed_tests
 
         # Test 1: Invalid agent ID
         print_test("Invalid agent ID")
@@ -1199,7 +1217,8 @@ class ComprehensiveAPITests:
             print_result(result, "Should handle large payloads appropriately")
             self.record_result(result)  # Expect success (200) for large payload handling
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Error Handling")
+        return True
 
     # PERFORMANCE TESTS
     # ========================================
@@ -1208,6 +1227,7 @@ class ComprehensiveAPITests:
     def test_performance(self) -> bool:
         """Test performance characteristics."""
         print_section("PERFORMANCE TESTS")
+        start_failed_tests = self.failed_tests
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping performance tests")
@@ -1267,7 +1287,8 @@ class ComprehensiveAPITests:
             avg_concurrent_time = sum(r.response_time for r in concurrent_results) / len(concurrent_results)
             print(f"      Average concurrent response time: {avg_concurrent_time:.0f}ms")
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Performance Tests")
+        return True
 
     # SCHEMA VALIDATION TESTS
     # ========================================
@@ -1276,6 +1297,7 @@ class ComprehensiveAPITests:
     def test_schema_validation(self) -> bool:
         """Test request/response schema validation."""
         print_section("SCHEMA VALIDATION")
+        start_failed_tests = self.failed_tests
 
         # Test 1: Valid schema for agent creation
         print_test("Valid agent creation schema")
@@ -1357,7 +1379,8 @@ class ComprehensiveAPITests:
             print_result(cleanup_result, "Should successfully delete schema test agent")
             # Don't record this result in stats as it's cleanup
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Schema Validation")
+        return True
 
     def _test_model_validation(self):
         """Test model validation in API endpoints."""
@@ -1456,6 +1479,7 @@ class ComprehensiveAPITests:
     def test_cleanup(self) -> bool:
         """Clean up test resources."""
         print_section("CLEANUP")
+        start_failed_tests = self.failed_tests
 
         # Test 1: Delete test agent
         if self.test_agent_id:
@@ -1464,7 +1488,8 @@ class ComprehensiveAPITests:
             print_result(result, "Should successfully delete test agent")
             self.record_result(result)
 
-        assert True  # Test passed
+        self.assert_no_new_failures(start_failed_tests, "Cleanup")
+        return True
 
     # MAIN TEST RUNNER
     # ========================================

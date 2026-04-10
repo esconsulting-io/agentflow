@@ -1,390 +1,369 @@
-import io
-import uuid
+#!/usr/bin/env python3
+"""Deterministic ASGI coverage for universal attachment endpoints."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
-import requests
+from httpx import ASGITransport, AsyncClient
 
-#!/usr/bin/env python3
-"""
-Universal Attachments API Test Suite
-Tests for universal attachment endpoints that don't require agent-specific validation:
-1. Universal file upload functionality
-2. Universal file listing and retrieval
-3. Universal file operations (details, content, delete, download)
-4. Error handling and validation
-5. Compatibility with existing chat integration
-6. Performance and concurrent operations
-This validates the new universal attachment system works correctly.
-"""
-# Mark all tests in this module
-pytestmark = [pytest.mark.api, pytest.mark.slow, pytest.mark.streaming]
+import framework.database.connection as db_connection
+import framework.services.s3_service as s3_service_module
+from app.asgi import app
+from app.endpoints import attachments as attachments_endpoints
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-BASE_URL = "http://localhost:8000"
-TIMEOUT = 30
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
-def test_universal_endpoints_available():
-    """Test that universal attachment endpoints are properly configured"""
-    print("\n🧪 Testing universal attachment endpoints availability...")
+@pytest.fixture
+async def api_client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
 
-    # Test server is running
+
+@pytest.fixture
+def universal_attachments_harness(monkeypatch):
+    state: dict[str, Any] = {
+        "valid_conversations": {"conv-1"},
+        "set_tenant_calls": [],
+        "verify_calls": [],
+        "ingest_result": {
+            "metadata": {
+                "file_id": "universal-file-1",
+                "original_name": "universal.txt",
+                "file_type": ".txt",
+                "file_size": 15,
+                "estimated_tokens": 4,
+                "summary": "universal summary",
+                "uploaded_at": "2026-04-10T12:00:00Z",
+            }
+        },
+        "ingest_calls": [],
+        "search_results": [],
+        "search_calls": [],
+        "attachment_contents": {},
+        "attachment_metadata": {},
+        "delete_success_default": True,
+        "delete_success_map": {},
+        "delete_calls": [],
+        "download_map": {},
+        "download_calls": [],
+        "s3_service_tenants": [],
+    }
+
+    previous_user_override = app.dependency_overrides.get(get_current_user)
+
+    async def _current_user() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|universal-attachments-test-user",
+            email="universal.attachments.tester@example.com",
+            tenant_name="test-tenant",
+            name="Universal Attachment Tester",
+        )
+
+    class _FakeDatabase:
+        async def verify_conversation_access(self, conversation_id: str) -> bool:
+            state["verify_calls"].append(conversation_id)
+            return conversation_id in state["valid_conversations"]
+
+    async def _get_database() -> _FakeDatabase:
+        return _FakeDatabase()
+
+    def _set_current_tenant(tenant_name: str) -> None:
+        state["set_tenant_calls"].append(tenant_name)
+
+    async def _ingest_file(
+        file_path: str,
+        original_filename: str,
+        agent_id: str,
+        conversation_id: str | None,
+        tenant: str,
+    ) -> dict[str, Any]:
+        state["ingest_calls"].append(
+            {
+                "file_path": file_path,
+                "original_filename": original_filename,
+                "agent_id": agent_id,
+                "conversation_id": conversation_id,
+                "tenant": tenant,
+            }
+        )
+        return dict(state["ingest_result"])
+
+    async def _search_attachment_files(
+        query: str,
+        file_type: str,
+        conversation_id: str,
+        agent_id: str,
+        limit: int,
+        tenant: str,
+    ) -> list[dict[str, Any]]:
+        state["search_calls"].append(
+            {
+                "query": query,
+                "file_type": file_type,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "limit": limit,
+                "tenant": tenant,
+            }
+        )
+        return list(state["search_results"])
+
+    async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+        return state["attachment_contents"].get(file_id)
+
+    async def _get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+        return state["attachment_metadata"].get(file_id)
+
+    async def _delete_attachment(file_id: str, tenant: str | None = None) -> bool:
+        state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
+        return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
+
+    class _FakeS3Service:
+        async def download_file(self, key: str, return_content: bool = False):
+            state["download_calls"].append({"key": key, "return_content": return_content})
+            return state["download_map"].get(key, b"")
+
+    def _get_s3_service(tenant_name: str):
+        state["s3_service_tenants"].append(tenant_name)
+        return _FakeS3Service()
+
+    app.dependency_overrides[get_current_user] = _current_user
+    monkeypatch.setattr(db_connection, "get_database", _get_database)
+    monkeypatch.setattr(db_connection, "set_current_tenant", _set_current_tenant)
+    monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
+    monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
+    monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
+    monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
+
     try:
-        response = requests.get(f"{BASE_URL}/", timeout=TIMEOUT)
-        print(f"✅ Server is running (status: {response.status_code})")
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Server not available: {e}")
-        raise AssertionError() from e  # Test failed
-    try:
-        response = requests.get(f"{BASE_URL}/attachments", timeout=TIMEOUT)
-        print(f"✅ Universal attachments endpoint exists (status: {response.status_code})")
-        assert True  # Test passed
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Universal attachments endpoint not available: {e}")
-        raise AssertionError() from e  # Test failed
-
-
-def test_universal_file_upload():
-    """Test universal file upload endpoint"""
-    print("\n🧪 Testing universal file upload...")
-
-    try:
-        # Create a test file
-        test_content = "This is a universal test file for attachment upload."
-        test_filename = f"universal_test_{uuid.uuid4().hex[:8]}.txt"
-
-        files = {"file": (test_filename, io.StringIO(test_content), "text/plain")}
-        data = {"conversation_id": "universal_test_conversation"}
-
-        response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
-
-        if response.status_code in [200, 201]:
-            result = response.json()
-            file_id = result.get("file_id")
-            print(f"✅ Universal file upload successful - File ID: {file_id}")
-            print(f"   Original name: {result.get('original_name')}")
-            print(f"   File type: {result.get('file_type')}")
-            print(f"   File size: {result.get('file_size')} bytes")
-            print(f"   Estimated tokens: {result.get('estimated_tokens')}")
-            return file_id
+        yield state
+    finally:
+        if previous_user_override is None:
+            app.dependency_overrides.pop(get_current_user, None)
         else:
-            print(f"❌ Universal file upload failed: {response.status_code}")
-            print(f"   Error: {response.text}")
-            return None
-
-    except (ConnectionError, TimeoutError) as e:
-        print(f"❌ Error testing universal file upload: {e}")
-        return None
+            app.dependency_overrides[get_current_user] = previous_user_override
 
 
-def test_universal_file_listing():
-    """Test universal file listing endpoint"""
-    print("\n🧪 Testing universal file listing...")
+async def test_upload_universal_attachment_without_conversation_id(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/attachments",
+        files={"file": ("universal.txt", b"hello universal", "text/plain")},
+    )
 
-    try:
-        response = requests.get(f"{BASE_URL}/attachments", timeout=TIMEOUT)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["file_id"] == "universal-file-1"
 
-        if response.status_code == 200:
-            result = response.json()
-            attachments = result.get("attachments", [])
-            total_count = result.get("total_count", 0)
-
-            print("✅ Universal file listing successful")
-            print(f"   Total attachments: {total_count}")
-            print(f"   Returned: {len(attachments)} attachments")
-
-            # Test filtering by conversation
-            if attachments:
-                response = requests.get(
-                    f"{BASE_URL}/attachments?conversation_id=universal_test_conversation",
-                    timeout=TIMEOUT,
-                )
-                if response.status_code == 200:
-                    filtered_result = response.json()
-                    print(f"   Filtered by conversation: {len(filtered_result.get('attachments', []))} attachments")
-
-            return len(attachments) > 0
-        else:
-            print(f"❌ Universal file listing failed: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing universal file listing: {e}")
-        raise AssertionError() from e  # Test failed
+    assert len(universal_attachments_harness["ingest_calls"]) == 1
+    call = universal_attachments_harness["ingest_calls"][0]
+    assert call["agent_id"] == "universal"
+    assert call["conversation_id"] is None
+    assert call["tenant"] == "test-tenant"
+    assert universal_attachments_harness["verify_calls"] == []
 
 
-def _test_universal_file_details(file_id: str):
-    """Test universal file details endpoint"""
-    print(f"\n🧪 Testing universal file details for {file_id}...")
+async def test_upload_universal_attachment_validates_known_conversation(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/attachments",
+        files={"file": ("universal.txt", b"hello universal", "text/plain")},
+        data={"conversation_id": "conv-1"},
+    )
 
-    try:
-        response = requests.get(f"{BASE_URL}/attachments/{file_id}", timeout=TIMEOUT)
-
-        if response.status_code == 200:
-            result = response.json()
-            metadata = result.get("metadata", {})
-            content = result.get("content", {})
-
-            print("✅ Universal file details successful")
-            print(f"   File ID: {metadata.get('file_id')}")
-            print(f"   Original name: {metadata.get('original_name')}")
-            print(f"   Content preview: {content.get('text_preview', '')[:50]}...")
-            print(f"   Full text length: {content.get('full_text_length')} characters")
-            assert True  # Test passed
-        else:
-            print(f"❌ Universal file details failed: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing universal file details: {e}")
-        raise AssertionError() from e  # Test failed
+    assert response.status_code == 200
+    assert universal_attachments_harness["set_tenant_calls"] == ["test-tenant"]
+    assert universal_attachments_harness["verify_calls"] == ["conv-1"]
 
 
-def _test_universal_file_content(file_id: str):
-    """Test universal file content endpoint"""
-    print(f"\n🧪 Testing universal file content for {file_id}...")
+async def test_upload_universal_attachment_rejects_unknown_conversation(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/attachments",
+        files={"file": ("universal.txt", b"hello universal", "text/plain")},
+        data={"conversation_id": "missing-conversation"},
+    )
 
-    try:
-        response = requests.get(f"{BASE_URL}/attachments/{file_id}/content", timeout=TIMEOUT)
-
-        if response.status_code == 200:
-            result = response.json()
-
-            print("✅ Universal file content successful")
-            print(f"   Filename: {result.get('filename')}")
-            print(f"   File type: {result.get('file_type')}")
-            print(f"   Content length: {len(result.get('content', ''))} characters")
-            print(f"   Summary: {result.get('summary', '')}")
-            assert True  # Test passed
-        else:
-            print(f"❌ Universal file content failed: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing universal file content: {e}")
-        raise AssertionError() from e  # Test failed
+    assert response.status_code == 400
+    assert response.json()["detail"] == "conversation_id not found: missing-conversation"
 
 
-def _test_universal_file_download(file_id: str):
-    """Test universal file download endpoint"""
-    print(f"\n🧪 Testing universal file download for {file_id}...")
+async def test_upload_universal_attachment_rejects_unsupported_file_type(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/attachments",
+        files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
+    )
 
-    try:
-        response = requests.get(f"{BASE_URL}/attachments/{file_id}/download", timeout=TIMEOUT)
-
-        if response.status_code == 200:
-            content = response.content
-            print("✅ Universal file download successful")
-            print(f"   Downloaded content length: {len(content)} bytes")
-            print(f"   Content type: {response.headers.get('content-type', 'unknown')}")
-            assert True  # Test passed
-        else:
-            print(f"❌ Universal file download failed: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing universal file download: {e}")
-        raise AssertionError() from e  # Test failed
+    assert response.status_code == 400
+    assert "Unsupported file type" in response.json()["detail"]
 
 
-def test_universal_error_handling():
-    """Test universal attachment error handling"""
-    print("\n🧪 Testing universal attachment error handling...")
-
-    errors_caught = 0
-
-    # Test 1: Invalid file ID
-    try:
-        response = requests.get(f"{BASE_URL}/attachments/invalid-file-id", timeout=TIMEOUT)
-        if response.status_code == 404:
-            print("✅ Invalid file ID properly returns 404")
-            errors_caught += 1
-        else:
-            print(f"⚠️  Invalid file ID returned: {response.status_code}")
-    except (ConnectionError, TimeoutError) as e:
-        print(f"❌ Error testing invalid file ID: {e}")
-
-    # Test 2: Missing conversation_id in upload
-    try:
-        files = {"file": ("test.txt", io.StringIO("test"), "text/plain")}
-        response = requests.post(f"{BASE_URL}/attachments", files=files, timeout=TIMEOUT)
-        if response.status_code == 422:
-            print("✅ Missing conversation_id properly returns 422")
-            errors_caught += 1
-        else:
-            print(f"⚠️  Missing conversation_id returned: {response.status_code}")
-    except (ConnectionError, TimeoutError) as e:
-        print(f"❌ Error testing missing conversation_id: {e}")
-
-    # Test 3: Unsupported file type
-    try:
-        files = {"file": ("test.exe", io.StringIO("test"), "application/octet-stream")}
-        data = {"conversation_id": "test"}
-        response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
-        if response.status_code == 400:
-            print("✅ Unsupported file type properly returns 400")
-            errors_caught += 1
-        else:
-            print(f"⚠️  Unsupported file type returned: {response.status_code}")
-    except (ConnectionError, TimeoutError) as e:
-        print(f"❌ Error testing unsupported file type: {e}")
-
-    return errors_caught >= 2
-
-
-def test_universal_chat_integration():
-    """Test that universal attachments work with chat endpoints"""
-    print("\n🧪 Testing universal attachment chat integration...")
-
-    try:
-        # First upload a universal file
-        test_content = "Integration test content for chat."
-        files = {"file": ("chat_test.txt", io.StringIO(test_content), "text/plain")}
-        data = {"conversation_id": "chat_integration_test"}
-
-        upload_response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
-
-        if upload_response.status_code not in [200, 201]:
-            print(f"❌ Failed to upload test file: {upload_response.status_code}")
-            raise AssertionError()  # Test failed
-        file_id = upload_response.json().get("file_id")
-        print(f"✅ Uploaded test file: {file_id}")
-
-        # Get an agent to test with
-        agents_response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
-        if agents_response.status_code != 200:
-            print(f"❌ Failed to get agents: {agents_response.status_code}")
-            raise AssertionError()  # Test failed
-        agents = agents_response.json()
-        if not agents:
-            print("❌ No agents available for chat integration test")
-            raise AssertionError()  # Test failed
-        agent_id = agents[0]["id"]
-
-        # Test chat with universal attachment
-        chat_data = {
-            "message": "Please analyze the attached file content.",
-            "conversation_id": "chat_integration_test",
-            "message_id": str(uuid.uuid4()),
-            "attachment_ids": [file_id],
-            "stream": False,
-            "verbose": False,
+async def test_list_universal_attachments_returns_search_results(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    universal_attachments_harness["search_results"] = [
+        {
+            "file_id": "universal-file-list",
+            "original_name": "alpha.txt",
+            "file_type": ".txt",
+            "file_size": 10,
+            "estimated_tokens": 2,
+            "summary": "alpha",
+            "uploaded_at": "2026-04-10T11:00:00Z",
         }
-
-        chat_response = requests.post(f"{BASE_URL}/agent/{agent_id}/chat", json=chat_data, timeout=TIMEOUT)
-
-        if chat_response.status_code == 200:
-            print("✅ Universal attachment chat integration successful")
-            result = chat_response.json()
-            events = result.get("events", [])
-            print(f"   Chat response events: {len(events)}")
-            assert True  # Test passed
-        else:
-            print(f"❌ Chat integration failed: {chat_response.status_code}")
-            print(f"   Error: {chat_response.text}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing chat integration: {e}")
-        raise AssertionError() from e  # Test failed
-
-
-def _test_universal_cleanup(file_id: str):
-    """Test universal file deletion"""
-    print(f"\n🧪 Testing universal file cleanup for {file_id}...")
-
-    try:
-        response = requests.delete(f"{BASE_URL}/attachments/{file_id}", timeout=TIMEOUT)
-
-        if response.status_code == 200:
-            print("✅ Universal file deletion successful")
-
-            # Verify file is deleted
-            verify_response = requests.get(f"{BASE_URL}/attachments/{file_id}", timeout=TIMEOUT)
-            if verify_response.status_code == 404:
-                print("✅ File deletion verified - file no longer exists")
-                assert True  # Test passed
-            else:
-                print(f"⚠️  File still exists after deletion: {verify_response.status_code}")
-                raise AssertionError()  # Test failed
-        else:
-            print(f"❌ Universal file deletion failed: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing universal file cleanup: {e}")
-        raise AssertionError() from e  # Test failed
-
-
-def test_universal_attachments_api_suite():
-    """Run all universal attachment API tests"""
-    print("\n🧪 Running Universal Attachments API Tests...")
-    print("=" * 80)
-
-    # Store test file ID for cleanup
-    test_file_id = None
-
-    test_functions = [
-        ("Endpoints Available", test_universal_endpoints_available),
-        ("File Upload", test_universal_file_upload),
-        ("File Listing", test_universal_file_listing),
-        ("Error Handling", test_universal_error_handling),
-        ("Chat Integration", test_universal_chat_integration),
     ]
 
-    passed = 0
-    failed = 0
+    response = await api_client.get(
+        "/api/attachments",
+        params={"conversation_id": "conv-1", "query": "alpha", "file_type": ".txt", "limit": 7},
+    )
 
-    for test_name, test_func in test_functions:
-        print(f"\n📋 Running: {test_name}")
-        try:
-            if test_name == "File Upload":
-                result = test_func()
-                if result:
-                    test_file_id = result
-                    passed += 1
-                else:
-                    failed += 1
-            else:
-                if test_func():
-                    passed += 1
-                else:
-                    failed += 1
-        except (RuntimeError, OSError, ValueError) as e:
-            print(f"❌ {test_name} FAILED: {str(e)}")
-            failed += 1
-            import traceback
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total_count"] == 1
+    assert payload["attachments"][0]["file_id"] == "universal-file-list"
+    assert payload["query_params"]["agent_id"] == "universal"
 
-            traceback.print_exc()
-
-    # Run tests that require a file ID
-    if test_file_id:
-        file_dependent_tests = [
-            ("File Details", lambda: _test_universal_file_details(test_file_id)),
-            ("File Content", lambda: _test_universal_file_content(test_file_id)),
-            ("File Download", lambda: _test_universal_file_download(test_file_id)),
-            ("File Cleanup", lambda: _test_universal_cleanup(test_file_id)),
-        ]
-
-        for test_name, test_func in file_dependent_tests:
-            print(f"\n📋 Running: {test_name}")
-            try:
-                if test_func():
-                    passed += 1
-                else:
-                    failed += 1
-            except (RuntimeError, OSError, ValueError) as e:
-                print(f"❌ {test_name} FAILED: {str(e)}")
-                failed += 1
-                import traceback
-
-                traceback.print_exc()
-
-    print("\n📊 Universal Attachments API Test Results:")
-    print("=" * 50)
-    print(f"   ✅ Passed: {passed}")
-    print(f"   ❌ Failed: {failed}")
-    print(f"   📈 Success Rate: {passed / (passed + failed) * 100:.1f}%" if (passed + failed) > 0 else "0%")
-
-    if failed == 0:
-        print("   🎉 All universal attachment tests passed!")
-
-    return failed == 0
+    assert universal_attachments_harness["search_calls"] == [
+        {
+            "query": "alpha",
+            "file_type": ".txt",
+            "conversation_id": "conv-1",
+            "agent_id": "",
+            "limit": 7,
+            "tenant": "test-tenant",
+        }
+    ]
 
 
-if __name__ == "__main__":
-    success = test_universal_attachments_api_suite()
-    exit(0 if success else 1)
+async def test_get_universal_attachment_details_returns_preview(api_client: AsyncClient, universal_attachments_harness):
+    universal_attachments_harness["attachment_contents"]["universal-file-details"] = {
+        "metadata": {
+            "file_id": "universal-file-details",
+            "original_name": "details.txt",
+            "file_type": ".txt",
+            "file_size": 42,
+            "conversation_id": "conv-1",
+            "uploaded_at": "2026-04-10T11:00:00Z",
+            "estimated_tokens": 6,
+        },
+        "content": {
+            "summary": "detail-summary",
+            "text": "universal details body",
+            "structured": {"source": "test"},
+        },
+    }
+
+    response = await api_client.get("/api/attachments/universal-file-details")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["metadata"]["file_id"] == "universal-file-details"
+    assert payload["content"]["summary"] == "detail-summary"
+    assert payload["content"]["full_text_length"] == len("universal details body")
+
+
+async def test_get_universal_attachment_content_formats_file_type(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    universal_attachments_harness["attachment_contents"]["universal-file-content"] = {
+        "metadata": {
+            "file_id": "universal-file-content",
+            "original_name": "report.pdf",
+            "file_type": ".pdf",
+            "file_size": 21,
+            "conversation_id": "conv-1",
+            "uploaded_at": "2026-04-10T11:00:00Z",
+            "estimated_tokens": 4,
+        },
+        "content": {"summary": "pdf summary", "text": "pdf body"},
+    }
+
+    response = await api_client.get("/api/attachments/universal-file-content/content")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["filename"] == "report.pdf"
+    assert payload["file_type"] == "pdf"
+    assert payload["content"] == "pdf body"
+
+
+async def test_universal_attachment_delete_success(api_client: AsyncClient, universal_attachments_harness):
+    universal_attachments_harness["attachment_contents"]["universal-file-delete"] = {
+        "metadata": {
+            "file_id": "universal-file-delete",
+            "original_name": "delete.txt",
+            "file_type": ".txt",
+            "file_size": 8,
+            "conversation_id": "conv-1",
+            "uploaded_at": "2026-04-10T11:00:00Z",
+            "estimated_tokens": 2,
+        },
+        "content": {"summary": "s", "text": "delete"},
+    }
+
+    response = await api_client.delete("/api/attachments/universal-file-delete")
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Attachment universal-file-delete deleted successfully"
+    assert universal_attachments_harness["delete_calls"] == [
+        {"file_id": "universal-file-delete", "tenant": "test-tenant"}
+    ]
+
+
+async def test_universal_attachment_delete_returns_404_for_missing_file(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.delete("/api/attachments/universal-file-missing")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment not found: universal-file-missing"
+
+
+async def test_download_universal_attachment_streams_bytes(api_client: AsyncClient, universal_attachments_harness):
+    universal_attachments_harness["attachment_metadata"]["universal-file-download"] = {
+        "file_id": "universal-file-download",
+        "original_name": "download.txt",
+        "file_type": ".txt",
+        "file_size": 8,
+        "uploaded_at": "2026-04-10T11:00:00Z",
+        "s3_key": "attachments/universal/download.txt",
+    }
+    universal_attachments_harness["download_map"]["attachments/universal/download.txt"] = b"universal-bytes"
+
+    response = await api_client.get("/api/attachments/universal-file-download/download")
+
+    assert response.status_code == 200
+    assert response.content == b"universal-bytes"
+    assert response.headers["content-type"].startswith("text/plain")
+    assert 'inline; filename="download.txt"' in response.headers["content-disposition"]
+    assert universal_attachments_harness["s3_service_tenants"] == ["test-tenant"]
+
+
+async def test_download_universal_attachment_requires_s3_key(api_client: AsyncClient, universal_attachments_harness):
+    universal_attachments_harness["attachment_metadata"]["universal-no-key"] = {
+        "file_id": "universal-no-key",
+        "original_name": "missing.txt",
+        "file_type": ".txt",
+        "file_size": 2,
+        "uploaded_at": "2026-04-10T11:00:00Z",
+        "s3_key": "",
+    }
+
+    response = await api_client.get("/api/attachments/universal-no-key/download")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment universal-no-key has no S3 key"

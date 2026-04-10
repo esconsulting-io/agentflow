@@ -1,158 +1,396 @@
-import io
+#!/usr/bin/env python3
+"""Deterministic ASGI coverage for agent-scoped attachment endpoints."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-import requests
+from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
 
-#!/usr/bin/env python3
-"""
-File Attachments API Test Suite
-Simple tests for file attachment API endpoints focusing on:
-1. Endpoint availability
-2. Basic file upload functionality
-3. File listing and retrieval
-4. Error handling
-This is a minimal test suite to validate the API endpoints work correctly.
-"""
-# Mark all tests in this module
-pytestmark = [pytest.mark.api, pytest.mark.slow]
+import framework.services.s3_service as s3_service_module
+from app.asgi import app
+from app.endpoints import attachments as attachments_endpoints
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-BASE_URL = "http://localhost:8000"
-TIMEOUT = 30
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
+
+AGENT_ID = "agent-1"
 
 
-def test_attachment_endpoints_available():
-    """Test that attachment endpoints are properly configured"""
-    print("\n🧪 Testing attachment endpoints availability...")
-
-    # Test server is running
-    try:
-        response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
-        print(f"✅ Server is running (status: {response.status_code})")
-        assert response.status_code == 200, "Server should be running and return 200"
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Server not available: {e}")
-        raise AssertionError(f"Server not available: {e}") from e
+@pytest.fixture
+async def api_client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
 
 
-def test_file_upload_endpoint():
-    """Test file upload endpoint basic functionality"""
-    print("\n🧪 Testing file upload endpoint...")
+@pytest.fixture
+def attachments_harness(monkeypatch):
+    state: dict[str, Any] = {
+        "known_agents": {AGENT_ID},
+        "ingest_result": {
+            "metadata": {
+                "file_id": "file-1",
+                "original_name": "notes.txt",
+                "file_type": ".txt",
+                "file_size": 12,
+                "estimated_tokens": 3,
+                "summary": "Short summary",
+                "uploaded_at": "2026-04-10T12:00:00Z",
+            }
+        },
+        "ingest_calls": [],
+        "search_results": [],
+        "search_calls": [],
+        "attachment_contents": {},
+        "attachment_metadata": {},
+        "delete_success_default": True,
+        "delete_success_map": {},
+        "delete_calls": [],
+        "download_map": {},
+        "download_calls": [],
+        "s3_service_tenants": [],
+    }
 
-    # First get or create a test agent
-    try:
-        # Try to get existing agents
-        response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
-        if response.status_code == 200:
-            agents = response.json()
-            if agents:
-                agent_id = agents[0]["id"]
-                print(f"✅ Using existing agent: {agent_id}")
-            else:
-                print("❌ No agents available for testing")
-                raise AssertionError()  # Test failed
-        else:
-            print(f"❌ Failed to get agents: {response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error getting agents: {e}")
-        raise AssertionError() from e  # Test failed
-    try:
-        # Create a simple test file
-        test_content = "This is a test file for attachment upload."
-        files = {"file": ("test.txt", io.StringIO(test_content), "text/plain")}
-        data = {"conversation_id": "test_conversation"}
+    previous_user_override = app.dependency_overrides.get(get_current_user)
 
-        # Note: This might fail if the endpoint isn't fully implemented
-        # That's OK - we're testing if the endpoint exists and responds appropriately
-        response = requests.post(
-            f"{BASE_URL}/agents/{agent_id}/attachments",
-            files=files,
-            data=data,
-            timeout=TIMEOUT,
+    async def _current_user() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|attachments-test-user",
+            email="attachments.tester@example.com",
+            tenant_name="test-tenant",
+            name="Attachment Tester",
         )
 
-        if response.status_code in [200, 201]:
-            print("✅ File upload endpoint works")
-            assert True  # Test passed
-        elif response.status_code == 404:
-            print("⚠️  File upload endpoint not found (expected during development)")
-            assert True  # Test passed
-        elif response.status_code == 422:
-            print("⚠️  File upload endpoint exists but has validation issues")
-            assert True  # Test passed
-        else:
-            print(f"⚠️  File upload endpoint responded with status: {response.status_code}")
-            assert True  # Test passed
+    async def _get_agent_by_id(agent_id: str):
+        if agent_id not in state["known_agents"]:
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+        return SimpleNamespace(name=f"Agent {agent_id}")
 
-    except Exception as e:
-        print(f"❌ Error testing file upload: {e}")
-        raise AssertionError() from e  # Test failed
+    async def _ingest_file(
+        file_path: str,
+        original_filename: str,
+        agent_id: str,
+        conversation_id: str,
+        tenant: str,
+    ) -> dict[str, Any]:
+        state["ingest_calls"].append(
+            {
+                "file_path": file_path,
+                "original_filename": original_filename,
+                "agent_id": agent_id,
+                "conversation_id": conversation_id,
+                "tenant": tenant,
+            }
+        )
+        return dict(state["ingest_result"])
 
+    async def _search_attachment_files(
+        query: str,
+        file_type: str,
+        conversation_id: str,
+        agent_id: str,
+        limit: int,
+        tenant: str,
+    ) -> list[dict[str, Any]]:
+        state["search_calls"].append(
+            {
+                "query": query,
+                "file_type": file_type,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "limit": limit,
+                "tenant": tenant,
+            }
+        )
+        return list(state["search_results"])
 
-def test_file_list_endpoint():
-    """Test file listing endpoint"""
-    print("\n🧪 Testing file list endpoint...")
+    async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+        return state["attachment_contents"].get(file_id)
+
+    async def _get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+        return state["attachment_metadata"].get(file_id)
+
+    async def _delete_attachment(file_id: str, tenant: str | None = None) -> bool:
+        state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
+        return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
+
+    class _FakeS3Service:
+        async def download_file(self, key: str, return_content: bool = False):
+            state["download_calls"].append({"key": key, "return_content": return_content})
+            return state["download_map"].get(key, b"")
+
+    def _get_s3_service(tenant_name: str):
+        state["s3_service_tenants"].append(tenant_name)
+        return _FakeS3Service()
+
+    app.dependency_overrides[get_current_user] = _current_user
+    monkeypatch.setattr(attachments_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
+    monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
+    monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
+    monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
 
     try:
-        # Get agents first
-        response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
-        if response.status_code == 200 and response.json():
-            agent_id = response.json()[0]["id"]
-
-            # Test file listing
-            response = requests.get(f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT)
-
-            if response.status_code in [200, 404]:
-                print("✅ File list endpoint responds appropriately")
-                assert True  # Test passed
-            else:
-                print(f"⚠️  File list endpoint status: {response.status_code}")
-                assert True  # Test passed
+        yield state
+    finally:
+        if previous_user_override is None:
+            app.dependency_overrides.pop(get_current_user, None)
         else:
-            print("❌ No agents available for testing")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing file list: {e}")
-        raise AssertionError() from e  # Test failed
+            app.dependency_overrides[get_current_user] = previous_user_override
 
 
-def test_file_attachment_api_suite():
-    """Run all file attachment API tests"""
-    print("\n🧪 Running File Attachment API Tests...")
-    print("📝 Note: These tests check endpoint availability during development")
+async def test_upload_attachment_success(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        f"/agents/{AGENT_ID}/attachments",
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+        data={"conversation_id": "  convo-1  "},
+    )
 
-    test_functions = [
-        test_attachment_endpoints_available,
-        test_file_upload_endpoint,
-        test_file_list_endpoint,
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["file_id"] == "file-1"
+    assert payload["original_name"] == "notes.txt"
+    assert payload["file_type"] == ".txt"
+
+    assert len(attachments_harness["ingest_calls"]) == 1
+    call = attachments_harness["ingest_calls"][0]
+    assert call["agent_id"] == AGENT_ID
+    assert call["conversation_id"] == "convo-1"
+    assert call["tenant"] == "test-tenant"
+
+
+async def test_upload_attachment_rejects_unsupported_extensions(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        f"/agents/{AGENT_ID}/attachments",
+        files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
+        data={"conversation_id": "convo-1"},
+    )
+
+    assert response.status_code == 400
+    assert "Unsupported file type" in response.json()["detail"]
+
+
+async def test_upload_attachment_requires_non_empty_conversation_id(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        f"/agents/{AGENT_ID}/attachments",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"conversation_id": "   "},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "conversation_id cannot be empty"
+
+
+async def test_upload_attachment_returns_404_for_missing_agent(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        "/agents/missing-agent/attachments",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"conversation_id": "convo-1"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Agent with ID 'missing-agent' not found"
+
+
+async def test_list_attachments_returns_query_context(api_client: AsyncClient, attachments_harness):
+    attachments_harness["search_results"] = [
+        {
+            "file_id": "file-list-1",
+            "original_name": "alpha.txt",
+            "file_type": ".txt",
+            "file_size": 10,
+            "estimated_tokens": 2,
+            "summary": "alpha",
+            "uploaded_at": "2026-04-10T10:00:00Z",
+        }
     ]
 
-    passed = 0
-    failed = 0
+    response = await api_client.get(
+        f"/agents/{AGENT_ID}/attachments",
+        params={
+            "conversation_id": "conv-a",
+            "file_type": ".txt",
+            "query": "alpha",
+            "limit": 5,
+        },
+    )
 
-    for test_func in test_functions:
-        try:
-            if test_func():
-                passed += 1
-            else:
-                failed += 1
-        except (RuntimeError, OSError, ValueError) as e:
-            print(f"❌ {test_func.__name__} FAILED: {str(e)}")
-            failed += 1
-            import traceback
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total_count"] == 1
+    assert payload["attachments"][0]["file_id"] == "file-list-1"
+    assert payload["query_params"]["agent_id"] == AGENT_ID
+    assert payload["query_params"]["conversation_id"] == "conv-a"
 
-            traceback.print_exc()
-
-    print("\n📊 File Attachment API Test Results:")
-    print(f"   ✅ Passed: {passed}")
-    print(f"   ❌ Failed: {failed}")
-
-    if failed == 0:
-        print("   🎉 All API availability tests passed!")
-
-    return failed == 0
+    assert attachments_harness["search_calls"] == [
+        {
+            "query": "alpha",
+            "file_type": ".txt",
+            "conversation_id": "conv-a",
+            "agent_id": AGENT_ID,
+            "limit": 5,
+            "tenant": "test-tenant",
+        }
+    ]
 
 
-if __name__ == "__main__":
-    success = test_file_attachment_api_suite()
-    exit(0 if success else 1)
+async def test_list_attachments_returns_500_for_invalid_metadata(api_client: AsyncClient, attachments_harness):
+    attachments_harness["search_results"] = [{"file_id": "missing-fields"}]
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Invalid attachment metadata in storage"
+
+
+async def test_get_attachment_details_truncates_preview(api_client: AsyncClient, attachments_harness):
+    long_text = "x" * 600
+    attachments_harness["attachment_contents"]["file-details"] = {
+        "metadata": {
+            "file_id": "file-details",
+            "agent_id": AGENT_ID,
+            "original_name": "details.txt",
+            "file_type": ".txt",
+            "file_size": 600,
+            "conversation_id": "conv-1",
+            "uploaded_at": "2026-04-10T09:00:00Z",
+            "estimated_tokens": 120,
+        },
+        "content": {
+            "summary": "detail-summary",
+            "text": long_text,
+            "structured": {"source": "unit-test"},
+        },
+    }
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments/file-details")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["metadata"]["file_id"] == "file-details"
+    assert payload["content"]["full_text_length"] == 600
+    assert payload["content"]["text_preview"].endswith("...")
+    assert len(payload["content"]["text_preview"]) == 503
+
+
+async def test_get_attachment_details_blocks_cross_agent_access(api_client: AsyncClient, attachments_harness):
+    attachments_harness["attachment_contents"]["file-foreign"] = {
+        "metadata": {
+            "file_id": "file-foreign",
+            "agent_id": "agent-other",
+            "original_name": "foreign.txt",
+            "file_type": ".txt",
+            "file_size": 10,
+            "conversation_id": "conv-x",
+            "uploaded_at": "2026-04-10T09:00:00Z",
+            "estimated_tokens": 2,
+        },
+        "content": {"summary": "s", "text": "foreign", "structured": None},
+    }
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments/file-foreign")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Attachment belongs to different agent"
+
+
+async def test_delete_attachment_success(api_client: AsyncClient, attachments_harness):
+    attachments_harness["attachment_contents"]["file-delete"] = {
+        "metadata": {
+            "file_id": "file-delete",
+            "agent_id": AGENT_ID,
+            "original_name": "delete.txt",
+            "file_type": ".txt",
+            "file_size": 9,
+            "conversation_id": "conv-1",
+            "uploaded_at": "2026-04-10T09:00:00Z",
+            "estimated_tokens": 1,
+        },
+        "content": {"summary": "s", "text": "delete me"},
+    }
+
+    response = await api_client.delete(f"/agents/{AGENT_ID}/attachments/file-delete")
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Attachment file-delete deleted successfully"
+    assert attachments_harness["delete_calls"] == [{"file_id": "file-delete", "tenant": "test-tenant"}]
+
+
+async def test_get_attachment_content_formats_file_type(api_client: AsyncClient, attachments_harness):
+    attachments_harness["attachment_contents"]["file-content"] = {
+        "metadata": {
+            "file_id": "file-content",
+            "agent_id": AGENT_ID,
+            "original_name": "report.pdf",
+            "file_type": ".pdf",
+            "file_size": 20,
+            "conversation_id": "conv-2",
+            "uploaded_at": "2026-04-10T09:00:00Z",
+            "estimated_tokens": 5,
+        },
+        "content": {"summary": "pdf-summary", "text": "full text"},
+    }
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments/file-content/content")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["filename"] == "report.pdf"
+    assert payload["file_type"] == "pdf"
+    assert payload["content"] == "full text"
+
+
+async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, attachments_harness):
+    attachments_harness["attachment_metadata"]["file-download"] = {
+        "file_id": "file-download",
+        "agent_id": AGENT_ID,
+        "original_name": "download.txt",
+        "file_type": ".txt",
+        "file_size": 8,
+        "uploaded_at": "2026-04-10T09:00:00Z",
+        "s3_key": "attachments/download.txt",
+    }
+    attachments_harness["download_map"]["attachments/download.txt"] = b"payload"
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments/file-download/download")
+
+    assert response.status_code == 200
+    assert response.content == b"payload"
+    assert response.headers["content-type"].startswith("text/plain")
+    assert 'inline; filename="download.txt"' in response.headers["content-disposition"]
+    assert attachments_harness["s3_service_tenants"] == ["test-tenant"]
+    assert attachments_harness["download_calls"] == [{"key": "attachments/download.txt", "return_content": True}]
+
+
+async def test_download_attachment_requires_s3_key(api_client: AsyncClient, attachments_harness):
+    attachments_harness["attachment_metadata"]["file-no-key"] = {
+        "file_id": "file-no-key",
+        "agent_id": AGENT_ID,
+        "original_name": "missing.txt",
+        "file_type": ".txt",
+        "file_size": 1,
+        "uploaded_at": "2026-04-10T09:00:00Z",
+        "s3_key": "",
+    }
+
+    response = await api_client.get(f"/agents/{AGENT_ID}/attachments/file-no-key/download")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment file-no-key has no S3 key"
+
+
+async def test_update_attachment_metadata_endpoint_is_not_supported(api_client: AsyncClient, attachments_harness):
+    response = await api_client.put(
+        f"/agents/{AGENT_ID}/attachments/file-update",
+        json={"conversation_id": "conv-new"},
+    )
+
+    assert response.status_code == 501
+    assert "not supported" in response.json()["detail"]
