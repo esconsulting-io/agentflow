@@ -338,13 +338,16 @@ jobs:
 
           # Verify response body is valid JSON with expected fields
           HEALTH_BODY=$(curl -s --max-time 10 "$DEPLOY_URL/health")
-          echo "$HEALTH_BODY" | python3 -c "
-          import json, sys
-          d = json.load(sys.stdin)
-          assert d.get('status') in ('healthy', 'degraded'), f'Unexpected status: {d.get(\"status\")}'
-          assert 'checks' in d, 'Missing checks field'
-          print(f'Status: {d[\"status\"]}')
-          "
+          HEALTH_STATUS=$(echo "$HEALTH_BODY" | jq -r '.status // empty')
+          if [ "$HEALTH_STATUS" != "healthy" ] && [ "$HEALTH_STATUS" != "degraded" ]; then
+            echo "::error::Unexpected status in health response: $HEALTH_STATUS"
+            exit 1
+          fi
+          if ! echo "$HEALTH_BODY" | jq -e 'has("checks")' >/dev/null; then
+            echo "::error::Missing checks field in health response"
+            exit 1
+          fi
+          echo "Status: $HEALTH_STATUS"
 
           # Artifact types endpoint — verify API routing works
           TYPES_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/artifacts/types" || echo "000")

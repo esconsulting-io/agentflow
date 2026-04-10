@@ -41,7 +41,7 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 ### Prerequisites
 
-- **Python 3.11+** (Required for modern asyncio features)
+- **Python 3.11.x** (Required for modern asyncio features)
 - **uv** (Python package and environment manager)
 - **OpenAI API Key** (For AI capabilities)
 

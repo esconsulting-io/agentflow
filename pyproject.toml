@@ -1,6 +1,6 @@
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 exclude = [
     ".bzr",
     ".direnv",
@@ -45,6 +45,12 @@ select = [
 ]
 ignore = [
     "B008",  # FastAPI uses Depends() in default arguments by design
+    # Temporarily relaxed while Python 3.11 target is rolled out; follow-up cleanup will
+    # address these pyupgrade migrations incrementally.
+    "UP017",  # datetime.timezone.utc -> datetime.UTC
+    "UP035",  # typing imports migration
+    "UP041",  # asyncio.TimeoutError alias replacement
+    "UP042",  # str+Enum -> StrEnum
 ]
 dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
