@@ -227,7 +227,11 @@ async def test_get_current_principal_rejects_invalid_machine_tenant_header(monke
         raise HTTPException(status_code=401, detail="Invalid user token")
 
     async def fake_verify_machine_token(_token: str) -> dict:
-        return {"sub": "svc-client@clients", "gty": "client-credentials"}
+        return {
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "bad.tenant",
+        }
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
@@ -239,7 +243,28 @@ async def test_get_current_principal_rejects_invalid_machine_tenant_header(monke
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Machine token request provided an invalid tenant header."
+    assert exc_info.value.detail == "Machine token includes an invalid tenant claim."
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_requires_machine_token_tenant_claim(monkeypatch):
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        return {"sub": "svc-client@clients", "gty": "client-credentials"}
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_principal(
+            _request({"snc-tenant": "tenant-good", "snc-userid": "service-user"}),
+            _credentials(),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine token is missing required tenant claim."
 
 
 @pytest.mark.asyncio
@@ -278,6 +303,7 @@ async def test_get_current_principal_sets_tenant_context_for_valid_machine_token
             "gty": "client-credentials",
             "azp": "svc-client-id",
             "scope": "agentflow:m2m",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
         }
 
     seen: list[str | None] = []

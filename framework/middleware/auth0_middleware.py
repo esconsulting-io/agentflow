@@ -339,17 +339,25 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
 async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> Auth0User:
     claims = claims or await _verify_machine_token(token)
 
-    tenant_name = _normalize_non_empty_header(request.headers.get(SNC_TENANT_HEADER), header_name=SNC_TENANT_HEADER)
+    header_tenant_name = _normalize_non_empty_header(
+        request.headers.get(SNC_TENANT_HEADER),
+        header_name=SNC_TENANT_HEADER,
+    )
     user_id = _normalize_non_empty_header(request.headers.get(SNC_USERID_HEADER), header_name=SNC_USERID_HEADER)
     token_tenant = _extract_machine_token_tenant(claims)
-    if token_tenant and token_tenant != tenant_name:
+    if not token_tenant:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Machine token is missing required tenant claim.",
+        )
+    if token_tenant != header_tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Machine token tenant claim does not match {SNC_TENANT_HEADER} header.",
         )
     tenant_name = _apply_tenant_context(
-        tenant_name,
-        invalid_detail="Machine token request provided an invalid tenant header.",
+        token_tenant,
+        invalid_detail="Machine token includes an invalid tenant claim.",
     )
 
     client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None

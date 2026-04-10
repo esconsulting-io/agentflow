@@ -12,6 +12,7 @@ from framework.middleware.auth0_middleware import Auth0User
 def _build_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(llm.internal_router)
+    app.include_router(llm.router)
     return app
 
 
@@ -71,3 +72,42 @@ def test_resolve_llm_api_key_rejects_user_principal():
 
     assert response.status_code == 403
     assert response.json() == {"detail": "This endpoint requires a machine principal."}
+
+
+def test_save_llm_configuration_rejects_machine_principal():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/llm/config",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This endpoint requires a user principal."}
+
+
+def test_get_llm_configuration_rejects_machine_principal():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.get("/api/llm/config")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This endpoint requires a user principal."}
+
+
+def test_delete_llm_configuration_rejects_machine_principal():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.delete("/api/llm/config/config-123")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This endpoint requires a user principal."}

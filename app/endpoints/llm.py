@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.endpoints.principal_guards import require_machine_principal
+from app.endpoints.principal_guards import require_machine_principal, require_user_principal
 from app.endpoints.shared import SuccessResponse
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -634,12 +634,18 @@ async def save_llm_configuration(
     Returns:
         LLMConfigResponse with configuration details
     """
+    require_user_principal(current_user, detail="This endpoint requires a user principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
         # Check if config already exists
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
-        existing = next((c for c in configs if c.provider == request.provider), None)  # type: ignore[reportGeneralTypeIssues]
+        existing = None
+        for config in configs:
+            config_provider = str(getattr(config, "provider", "")).strip().lower()
+            if config_provider == request.provider.strip().lower():
+                existing = config
+                break
 
         if request.api_key:
             # Save or update with tenant API key
@@ -686,6 +692,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
     Returns:
         List of LLM configurations (API keys are not returned, only metadata)
     """
+    require_user_principal(current_user, detail="This endpoint requires a user principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
@@ -759,6 +766,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     Returns:
         {"success": bool}
     """
+    require_user_principal(current_user, detail="This endpoint requires a user principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
