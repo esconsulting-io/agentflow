@@ -63,6 +63,7 @@ from framework.observability.llmobs import (
     start_llm_span as _start_llmobs_span,
 )
 from framework.services.tenant_llm_service import resolve_tenant_api_key
+from framework.utils.async_tasks import fire_and_forget
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -108,6 +109,60 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
     if not callable(fn):
         return 0.0
     return float(cast(Any, fn(completion_response=completion_response, model=model)))
+
+
+def _emit_llm_histograms_async(
+    *,
+    model: str,
+    histograms: dict[str, float],
+    counters: dict[str, int] | None = None,
+) -> None:
+    """Schedule DogStatsD metric emission as a fire-and-forget background task.
+
+    DogStatsD UDP sends are cheap on their own (~20-100μs each) but call
+    sites emit 8-9 metrics per LLM request, and that adds up to a full
+    millisecond on the hot path — particularly the non-streaming return
+    path, where this block sits between ``await litellm.acompletion(...)``
+    and ``return result``. Deferring to a background task frees the
+    caller to return immediately; metrics still land on the same event
+    loop, just without gating the caller on UDP flushes.
+
+    Fire-and-forget, and the *scheduling* itself is also defensive:
+    ``fire_and_forget`` calls ``asyncio.create_task`` which can raise
+    ``RuntimeError`` when invoked outside a running event loop (e.g.,
+    from a sync finally block on an exception path). We swallow the
+    scheduling error so the caller — most notably the stream-wrap
+    ``finally`` block — always continues on to span cleanup and
+    observability teardown.
+    """
+    tags = [f"model:{model}"]
+
+    async def _emit() -> None:
+        try:
+            from framework.observability.metrics import MetricsClient as _MC
+
+            client = _MC.get()
+            for name, value in histograms.items():
+                client.histogram(name, value, tags=tags)
+            if counters:
+                for name, value in counters.items():
+                    client.increment(name, value, tags=tags)
+        except Exception:  # noqa: BLE001 — fire-and-forget: metrics failure must never bubble
+            pass
+
+    # Materialize the coroutine before the try block so we have a
+    # handle to close it if scheduling fails.
+    coro = _emit()
+    try:
+        # ``asyncio.create_task`` can raise RuntimeError when invoked
+        # outside a running event loop. Swallow so the caller — most
+        # notably the stream-wrap finally block — always proceeds to
+        # span cleanup and doesn't mask the original exception.
+        fire_and_forget(coro, description="llm metrics emission")
+    except Exception:  # noqa: BLE001 — scheduling failure must not bubble
+        # Close the coroutine explicitly so Python doesn't emit a
+        # "coroutine never awaited" RuntimeWarning on GC.
+        coro.close()
 
 
 # ============================================================================
@@ -940,8 +995,17 @@ class LiteLLMService:
                 input_tokens = 0
                 output_tokens = 0
                 if self.enable_token_counting and messages:
+                    # Fallback only fires when the provider sent no usage
+                    # info. tiktoken encoding of the full message list can
+                    # take 50-200ms for long contexts — run it off the event
+                    # loop so the stream's finally block doesn't block the
+                    # generator's close on a slow synchronous count.
                     try:
-                        input_tokens = _litellm_token_counter(model=model, messages=messages)
+                        input_tokens = await asyncio.to_thread(
+                            _litellm_token_counter,
+                            model=model,
+                            messages=messages,
+                        )
                     except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                         logger.warning(f"Fallback token counting failed: {e}")
 
@@ -992,30 +1056,22 @@ class LiteLLMService:
                     cache_creation_tokens=cache_creation_tokens,
                 )
 
-            try:
-                from framework.observability.metrics import MetricsClient as _StreamMetrics
-
-                _sm = _StreamMetrics.get()
-                _sm_tags = [f"model:{model}"]
-                _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
-                _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
-                if total_cost is not None:
-                    _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
-                if first_token_time is not None:
-                    _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
-                # Emit cache-token counters unconditionally so dashboards can
-                # chart zero-hit streams too — a turn that returns 0 cached
-                # tokens is a cache miss and worth graphing.
-                _sm.histogram("llm.cache_read_tokens", cache_read_tokens, tags=_sm_tags)
-                _sm.histogram("llm.cache_creation_tokens", cache_creation_tokens, tags=_sm_tags)
-                if input_tokens > 0:
-                    _sm.histogram(
-                        "llm.cache_hit_ratio",
-                        cache_read_tokens / input_tokens,
-                        tags=_sm_tags,
-                    )
-            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-                pass
+            # Emit cache-token counters unconditionally so dashboards can
+            # chart zero-hit streams too — a turn that returns 0 cached
+            # tokens is a cache miss and worth graphing.
+            stream_histograms: dict[str, float] = {
+                "llm.input_tokens": input_tokens,
+                "llm.output_tokens": output_tokens,
+                "llm.cache_read_tokens": cache_read_tokens,
+                "llm.cache_creation_tokens": cache_creation_tokens,
+            }
+            if total_cost is not None:
+                stream_histograms["llm.cost"] = total_cost
+            if first_token_time is not None:
+                stream_histograms["llm.ttft_seconds"] = first_token_time - stream_start
+            if input_tokens > 0:
+                stream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
+            _emit_llm_histograms_async(model=model, histograms=stream_histograms)
 
             try:
                 if span is not None:
@@ -1260,7 +1316,6 @@ class LiteLLMService:
         # _normalize_messages_for_model(messages, target_model).
         litellm_params["messages"] = normalized_messages
 
-        from framework.observability.metrics import MetricsClient as _ObsMetricsClient
         from framework.observability.tracing import start_span as _obs_start_span
 
         _llm_span_tags = {
@@ -1328,9 +1383,11 @@ class LiteLLMService:
                 request_duration = request_end - request_start
 
                 _llm_span.set_tag("llm.ttft_seconds", request_duration)
-                _obs_m = _ObsMetricsClient.get()
-                _obs_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
-                _obs_m.increment("llm.calls", tags=[f"model:{target_model}"])
+                _emit_llm_histograms_async(
+                    model=target_model,
+                    histograms={"llm.ttft_seconds": request_duration},
+                    counters={"llm.calls": 1},
+                )
                 return self._wrap_stream_with_metrics(
                     result,
                     messages,
@@ -1484,28 +1541,28 @@ class LiteLLMService:
 
                     # Emit DD metrics for non-streaming completion
                     _llm_span.set_tag("llm.ttft_seconds", request_duration)
-                    _obs_m = _ObsMetricsClient.get()
-                    _m_tags = [f"model:{target_model}"]
-                    _obs_m.histogram("llm.ttft_seconds", request_duration, tags=_m_tags)
-                    _obs_m.increment("llm.calls", tags=_m_tags)
+                    nonstream_histograms: dict[str, float] = {
+                        "llm.ttft_seconds": request_duration,
+                        # Prompt cache counters: emit unconditionally so
+                        # dashboards see zero-hit calls as cache misses.
+                        "llm.cache_read_tokens": cache_read_tokens,
+                        "llm.cache_creation_tokens": cache_creation_tokens,
+                    }
                     if context and hasattr(context, "get_llm_metrics"):
                         _ctx_llm = context.get_llm_metrics()
                         _llm_span.set_tag("llm.input_tokens", _ctx_llm.get("input_tokens", 0))
                         _llm_span.set_tag("llm.output_tokens", _ctx_llm.get("output_tokens", 0))
                         _llm_span.set_tag("llm.total_cost", _ctx_llm.get("total_cost", 0.0))
-                        _obs_m.histogram("llm.input_tokens", _ctx_llm.get("input_tokens", 0), tags=_m_tags)
-                        _obs_m.histogram("llm.output_tokens", _ctx_llm.get("output_tokens", 0), tags=_m_tags)
-                        _obs_m.histogram("llm.cost", _ctx_llm.get("total_cost", 0.0), tags=_m_tags)
-                    # Prompt cache counters: emit unconditionally so dashboards
-                    # see zero-hit calls as cache misses (important signal).
-                    _obs_m.histogram("llm.cache_read_tokens", cache_read_tokens, tags=_m_tags)
-                    _obs_m.histogram("llm.cache_creation_tokens", cache_creation_tokens, tags=_m_tags)
+                        nonstream_histograms["llm.input_tokens"] = _ctx_llm.get("input_tokens", 0)
+                        nonstream_histograms["llm.output_tokens"] = _ctx_llm.get("output_tokens", 0)
+                        nonstream_histograms["llm.cost"] = _ctx_llm.get("total_cost", 0.0)
                     if input_tokens > 0:
-                        _obs_m.histogram(
-                            "llm.cache_hit_ratio",
-                            cache_read_tokens / input_tokens,
-                            tags=_m_tags,
-                        )
+                        nonstream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
+                    _emit_llm_histograms_async(
+                        model=target_model,
+                        histograms=nonstream_histograms,
+                        counters={"llm.calls": 1},
+                    )
 
                     # Monitor LiteLLM overhead from headers (conditionally)
                     if self.enable_overhead_monitoring:
@@ -2153,7 +2210,6 @@ class LiteLLMService:
             f"reasoning={reasoning_param})",
         )
 
-        from framework.observability.metrics import MetricsClient as _RespMetricsClient
         from framework.observability.tracing import start_span as _resp_start_span
 
         try:
@@ -2201,12 +2257,11 @@ class LiteLLMService:
             )
 
             _resp_span.set_tag("llm.ttft_seconds", request_duration)
-            try:
-                _resp_m = _RespMetricsClient.get()
-                _resp_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
-                _resp_m.increment("llm.calls", tags=[f"model:{target_model}"])
-            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-                pass
+            _emit_llm_histograms_async(
+                model=target_model,
+                histograms={"llm.ttft_seconds": request_duration},
+                counters={"llm.calls": 1},
+            )
 
             adapted = self._adapt_responses_stream(raw_stream, response_metadata)
             return self._wrap_stream_with_metrics(
