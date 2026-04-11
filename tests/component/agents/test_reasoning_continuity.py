@@ -149,7 +149,7 @@ def isolated_registry():
 
 class TestReasoningEventEmission:
     @pytest.mark.asyncio
-    async def test_reasoning_summary_emitted_as_delta_event(self, _isolated_registry):
+    async def test_reasoning_summary_emitted_as_delta_event(self, isolated_registry):
         """When LLM returns reasoning_summary, chat() emits a delta with content_type='reasoning'."""
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_summary="The user asked about basic arithmetic.",
@@ -178,7 +178,7 @@ class TestReasoningEventEmission:
         assert reasoning_events[0].content == "The user asked about basic arithmetic."
 
     @pytest.mark.asyncio
-    async def test_completed_reasoning_summary_stays_visible_for_sub_agents(self, _isolated_registry):
+    async def test_completed_reasoning_summary_stays_visible_for_sub_agents(self, isolated_registry):
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_summary="I should inspect Salesforce before replying.",
             responses=["Done."],
@@ -209,7 +209,7 @@ class TestReasoningEventEmission:
         assert reasoning_events[0].metadata.show_in_timeline is True
 
     @pytest.mark.asyncio
-    async def test_no_reasoning_summary_emits_no_reasoning_event(self, _isolated_registry):
+    async def test_no_reasoning_summary_emits_no_reasoning_event(self, isolated_registry):
         """When LLM returns no reasoning, no reasoning delta is emitted."""
         mock_llm = MockLLMServiceWithReasoning(responses=["Hello."])
         ServiceRegistry.register("llm_service", mock_llm)
@@ -233,7 +233,7 @@ class TestReasoningEventEmission:
         assert len(reasoning_events) == 0
 
     @pytest.mark.asyncio
-    async def test_streaming_reasoning_deltas_emitted_individually(self, _isolated_registry):
+    async def test_streaming_reasoning_deltas_emitted_individually(self, isolated_registry):
         """Each reasoning_content delta from the LLM stream is yielded as a separate
         Event.delta with content_type='reasoning', not buffered until completion."""
         mock_llm = MockLLMServiceWithReasoning(
@@ -264,7 +264,7 @@ class TestReasoningEventEmission:
         assert reasoning_events[2].content == "problem."
 
     @pytest.mark.asyncio
-    async def test_streaming_reasoning_not_duplicated_by_completed_summary(self, _isolated_registry):
+    async def test_streaming_reasoning_not_duplicated_by_completed_summary(self, isolated_registry):
         """When reasoning was already streamed via deltas, a completed summary
         in response_metadata must NOT emit a second reasoning event."""
         mock_llm = MockLLMServiceWithReasoning(
@@ -293,7 +293,7 @@ class TestReasoningEventEmission:
         assert len(reasoning_events) == 3, "Should have 3 streamed deltas, not 4 (no duplicate from completed summary)"
 
     @pytest.mark.asyncio
-    async def test_reasoning_summary_included_in_final_delta(self, _isolated_registry):
+    async def test_reasoning_summary_included_in_final_delta(self, isolated_registry):
         """The final combined delta includes reasoning_summary for downstream consumers."""
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_summary="Simple math problem.",
@@ -321,7 +321,7 @@ class TestReasoningEventEmission:
 
 class TestResponseIdChaining:
     @pytest.mark.asyncio
-    async def test_response_id_stored_in_context(self, _isolated_registry):
+    async def test_response_id_stored_in_context(self, isolated_registry):
         """When LLM returns a response_id, it's stored in context custom metrics."""
         mock_llm = MockLLMServiceWithReasoning(
             response_id="resp_abc123",
@@ -341,7 +341,7 @@ class TestResponseIdChaining:
         assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_passed_to_create_response(self, _isolated_registry):
+    async def test_previous_response_id_passed_to_create_response(self, isolated_registry):
         """The agent passes last_response_id from context to create_response()."""
         mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
         ServiceRegistry.register("llm_service", mock_llm)
@@ -360,7 +360,7 @@ class TestResponseIdChaining:
         assert mock_llm._last_previous_response_id == "resp_previous"
 
     @pytest.mark.asyncio
-    async def test_response_id_loaded_from_conversation_metadata_for_next_request(self, _isolated_registry):
+    async def test_response_id_loaded_from_conversation_metadata_for_next_request(self, isolated_registry):
         """When context lacks last_response_id, _do loads it from conversation metadata."""
         mock_llm = MockLLMServiceWithReasoning(responses=["Recovered chain works."])
         ServiceRegistry.register("llm_service", mock_llm)
@@ -403,7 +403,7 @@ class TestResponseIdChaining:
         assert mock_llm._last_previous_response_id == "resp_persisted_latest"
 
     @pytest.mark.asyncio
-    async def test_response_id_persisted_in_conversation_metadata(self, _isolated_registry):
+    async def test_response_id_persisted_in_conversation_metadata(self, isolated_registry):
         """Final assistant response_id is persisted in conversation metadata."""
         mock_llm = MockLLMServiceWithReasoning(
             response_id="resp_store_meta",
@@ -454,7 +454,7 @@ class TestResponseIdChaining:
         assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
-    async def test_stale_previous_response_id_cleared_and_retried(self, _isolated_registry):
+    async def test_stale_previous_response_id_cleared_and_retried(self, isolated_registry):
         """A stale persisted response id is cleared before retrying with full history."""
         mock_llm = MockLLMServiceWithStaleResponseRecovery(
             response_id="resp_recovered",
@@ -512,7 +512,7 @@ class TestResponseIdChaining:
         assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
-    async def test_interrupted_tool_turn_clears_previous_response_id_before_new_user_turn(self, _isolated_registry):
+    async def test_interrupted_tool_turn_clears_previous_response_id_before_new_user_turn(self, isolated_registry):
         """A new user turn after an interrupted tool turn falls back to full local history."""
         mock_llm = MockLLMServiceWithReasoning(
             response_id="resp_fresh_chain",
@@ -588,7 +588,7 @@ class TestResponseIdChaining:
         assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
-    async def test_cancelled_root_execution_clears_previous_response_id(self, _isolated_registry):
+    async def test_cancelled_root_execution_clears_previous_response_id(self, isolated_registry):
         """Cancelled root executions clear the persisted response chain for the next turn."""
 
         async def _cancelled_do(_self, _input, context, **_kwargs):
@@ -626,7 +626,7 @@ class TestResponseIdChaining:
         mock_clear_last_response_id.assert_awaited_once_with("conv_cancelled_chain")
 
     @pytest.mark.asyncio
-    async def test_xai_previous_response_id_passed_to_create_response(self, _isolated_registry):
+    async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):
         """xAI chains with its own stored response ids."""
         mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
         ServiceRegistry.register("llm_service", mock_llm)
@@ -648,7 +648,7 @@ class TestResponseIdChaining:
         assert mock_llm._last_previous_response_id == "7056b9a8-187f-934e-9316-0ff6ca15a009"
 
     @pytest.mark.asyncio
-    async def test_mismatched_previous_response_id_not_passed_across_provider_switch(self, _isolated_registry):
+    async def test_mismatched_previous_response_id_not_passed_across_provider_switch(self, isolated_registry):
         """Provider switches fall back to full history instead of reusing the wrong pointer."""
         mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
         ServiceRegistry.register("llm_service", mock_llm)
@@ -667,7 +667,7 @@ class TestResponseIdChaining:
         assert mock_llm._last_previous_response_id is None
 
     @pytest.mark.asyncio
-    async def test_xai_response_id_persisted_in_conversation_metadata(self, _isolated_registry):
+    async def test_xai_response_id_persisted_in_conversation_metadata(self, isolated_registry):
         """xAI response ids are persisted with provider metadata."""
         mock_llm = MockLLMServiceWithReasoning(
             response_id="7056b9a8-187f-934e-9316-0ff6ca15a009",
@@ -723,7 +723,7 @@ class TestResponseIdChaining:
 
 class TestReasoningContentPassback:
     @pytest.mark.asyncio
-    async def test_reasoning_content_included_in_tool_use_history(self, _isolated_registry):
+    async def test_reasoning_content_included_in_tool_use_history(self, isolated_registry):
         """When reasoning_content is returned with tool calls, it's included in the
         assistant message appended to conversation_history by ToolExecutor."""
         from framework.agents.tool_executor import ToolExecutor
@@ -771,7 +771,7 @@ class TestReasoningContentPassback:
         assert assistant_msg.get("reasoning_content") == "I need to add 5 and 3 together using the math tool."
 
     @pytest.mark.asyncio
-    async def test_no_reasoning_content_omitted_from_history(self, _isolated_registry):
+    async def test_no_reasoning_content_omitted_from_history(self, isolated_registry):
         """When no reasoning_content is returned, the field is not included."""
         from framework.agents.tool_executor import ToolExecutor
 
@@ -816,7 +816,7 @@ class TestReasoningContentPassback:
 
 class TestReasoningPersistence:
     @pytest.mark.asyncio
-    async def test_reasoning_summary_persisted_separately_from_final_text(self, _isolated_registry):
+    async def test_reasoning_summary_persisted_separately_from_final_text(self, isolated_registry):
         """Reasoning is persisted as its own typed text segment instead of being mixed into the result."""
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_deltas=["**Analyzing**", "\n\nThinking through the plan."],
