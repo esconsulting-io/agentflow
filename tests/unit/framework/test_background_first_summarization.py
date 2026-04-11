@@ -3,7 +3,7 @@
 These guard the TTFT optimisation that defers the *first* summarization of
 a conversation to a background task. The existing behaviour (synchronous
 cold-start) is preserved when ``allow_background_cold_start=False`` — which
-is the default for every caller other than the interactive chat endpoint.
+remains the default unless a caller explicitly opts into the rollout.
 """
 
 import asyncio
@@ -87,6 +87,14 @@ def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
     return store
 
 
+def _install_fire_and_forget_probe(monkeypatch, scheduled: list[str]) -> None:
+    def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
+        scheduled.append(description)
+        return asyncio.create_task(coro)
+
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
+
+
 def _build_manager() -> tuple[ConversationMemoryManager, _FakeLLMService]:
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
@@ -110,10 +118,25 @@ def _long_history() -> list[dict]:
     )
 
 
+async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
+    yield (
+        None,
+        types.SimpleNamespace(
+            content="Final answer.",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=1,
+            reasoning_start_seq=None,
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_cold_start_background_returns_notice_without_blocking(monkeypatch):
     """When opt-in flag is set, cold-start summarization is deferred."""
     store = _install_checkpoint_store(monkeypatch)
+    scheduled: list[str] = []
+    _install_fire_and_forget_probe(monkeypatch, scheduled)
     manager, llm = _build_manager()
 
     history = _long_history()
@@ -140,6 +163,7 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
             break
         await asyncio.sleep(0.05)
     assert len(llm.prompts) == 1
+    assert scheduled == ["background conversation summarization"]
     assert "conv_cold_bg" in store
     assert store["conv_cold_bg"]["covered_until_seq"] > 0
 
@@ -148,6 +172,8 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
 async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
     """Default flag preserves the old synchronous behaviour."""
     _install_checkpoint_store(monkeypatch)
+    scheduled: list[str] = []
+    _install_fire_and_forget_probe(monkeypatch, scheduled)
     manager, llm = _build_manager()
 
     history = _long_history()
@@ -159,6 +185,7 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
     )
 
     assert len(llm.prompts) == 1
+    assert scheduled == []
     assert "<conversation_summary>" in pruned[1]["content"]
 
 
@@ -235,3 +262,79 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     assert len(llm.prompts) == 1
     # The checkpoint's existing summary is prepended as a system message
     assert "<conversation_summary>" in pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_background_cold_start_defaults_to_correctness_first(monkeypatch):
+    from framework.agents.agent import Agent
+    from framework.models.executable import ExecutionContext
+
+    agent = Agent(
+        name="TestAgent",
+        llm_service=types.SimpleNamespace(),
+        max_conversation_messages=4,
+        target_conversation_messages=2,
+        preserve_recent_turns=1,
+    )
+    calls: list[dict[str, object]] = []
+
+    async def _capture_history(history, **kwargs):  # noqa: ANN001
+        calls.append(dict(kwargs))
+        return history
+
+    agent.memory_manager.manage_conversation_history = _capture_history
+    context = ExecutionContext(
+        call_id="test_background_default",
+        conversation_history=[
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+        ],
+        conversation_history_seq_map=[1, 2, 3, 4],
+    )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+
+    async for _ in agent._do("u3", context):
+        pass
+
+    assert calls and calls[0]["allow_background_cold_start"] is False
+
+
+@pytest.mark.asyncio
+async def test_background_cold_start_is_only_enabled_when_explicitly_requested(monkeypatch):
+    from framework.agents.agent import Agent
+    from framework.models.executable import ExecutionContext
+
+    agent = Agent(
+        name="TestAgent",
+        llm_service=types.SimpleNamespace(),
+        max_conversation_messages=4,
+        target_conversation_messages=2,
+        preserve_recent_turns=1,
+    )
+    calls: list[dict[str, object]] = []
+
+    async def _capture_history(history, **kwargs):  # noqa: ANN001
+        calls.append(dict(kwargs))
+        return history
+
+    agent.memory_manager.manage_conversation_history = _capture_history
+    context = ExecutionContext(
+        call_id="test_background_opt_in",
+        conversation_history=[
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+        ],
+        conversation_history_seq_map=[1, 2, 3, 4],
+    )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+
+    async for _ in agent._do("u3", context, allow_background_cold_start_summary=True):
+        pass
+
+    assert calls and calls[0]["allow_background_cold_start"] is True

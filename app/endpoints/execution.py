@@ -41,6 +41,7 @@ from app.execution.request_preparation import (
 
 # Third-party / framework imports
 from config.settings import (
+    DEFAULT_ENABLE_BACKGROUND_COLD_START_SUMMARY,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
@@ -723,11 +724,10 @@ async def chat_with_agent(
             # extracted last_response tuple through instead.
             preloaded_last_response=preloaded_last_response,
             last_response_prechecked=True,
-            # Interactive chat: push the first-time cold-start summarization
-            # off the critical path so TTFT stays flat the first time this
-            # conversation crosses max_conversation_messages. The user sees a
-            # tail + notice for one turn; the next turn hits the checkpoint.
-            allow_background_cold_start_summary=True,
+            # Interactive chat stays correctness-first by default. The
+            # deferred cold-start path remains available behind an explicit
+            # rollout flag for controlled experimentation.
+            allow_background_cold_start_summary=DEFAULT_ENABLE_BACKGROUND_COLD_START_SUMMARY,
             **kwargs,
         )
 
