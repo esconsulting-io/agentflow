@@ -21,6 +21,7 @@ import litellm
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
+    DEFAULT_LLM_CONCURRENCY_LIMIT,
     LLM_BUDGET_PER_TENANT,
     REDIS_URL,
 )
@@ -593,9 +594,15 @@ class LiteLLMService:
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
-        # Cap concurrent outbound LLM calls to avoid flooding provider rate limits.
-        _llm_concurrency = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
-        self._llm_semaphore = asyncio.Semaphore(_llm_concurrency)
+        # Cap concurrent outbound LLM calls to avoid flooding provider rate
+        # limits. Sourced from config.settings so ops can tune via
+        # LLM_CONCURRENCY_LIMIT env var and see the effective value at
+        # init time (logged below) without digging into the service code.
+        self._llm_semaphore = asyncio.Semaphore(DEFAULT_LLM_CONCURRENCY_LIMIT)
+        logger.info(
+            "LiteLLM concurrency limit: %d (tune via LLM_CONCURRENCY_LIMIT)",
+            DEFAULT_LLM_CONCURRENCY_LIMIT,
+        )
 
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":

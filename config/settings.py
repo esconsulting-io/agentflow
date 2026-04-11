@@ -104,6 +104,18 @@ DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
+# ============ LLM CONCURRENCY ============
+# Cap on concurrent outbound LLM calls per LiteLLMService instance. Originally
+# set to 30 to prevent TCP connection thrashing against OpenAI/Anthropic during
+# burst traffic. Since the shared HTTP/2 client landed, the connection-churn
+# motivation is weaker — we can afford more concurrency as long as providers'
+# rate limits allow. Bumping this requires matching the tenant's provider tier:
+#   - OpenAI Tier 2: 500 RPM / 30k TPM → 50 concurrent is safe
+#   - Anthropic Tier 2: 1000 RPM / 40k TPM → 60 concurrent is safe
+# Tune via LLM_CONCURRENCY_LIMIT env var; log line at service init shows the
+# effective value so ops can confirm it's wired correctly.
+DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 
@@ -267,6 +279,7 @@ __all__ = [
     "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
+    "DEFAULT_LLM_CONCURRENCY_LIMIT",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",
