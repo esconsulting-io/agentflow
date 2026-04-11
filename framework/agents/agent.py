@@ -1012,6 +1012,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         request_context: dict[str, Any] | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
+        preloaded_last_response: tuple[str, str] | None = None,
+        last_response_prechecked: bool = False,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management.
@@ -1019,6 +1021,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         ``conversation_history_seq_map`` and ``history_preloaded`` are internal
         fast-path flags the endpoint layer uses to skip the DB history rebuild
         when it has already loaded history via the parallel gather upstream.
+
+        ``preloaded_last_response`` and ``last_response_prechecked`` let the
+        endpoint layer avoid a second ``ConversationService.get_conversation``
+        round-trip inside ResponseChainManager.load(): the chat endpoint has
+        already loaded the conversation row to compute the memory-checkpoint
+        window, so it can forward the ``(provider, response_id)`` tuple (or
+        None when the metadata was absent) and set ``prechecked=True`` so the
+        response-chain layer trusts the seed without re-querying.
         """
         self._ensure_initialized()
         execution_start = time.perf_counter()
@@ -1093,6 +1103,19 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             provider=_resolve_provider(current_model),
         )
 
+        # Seed the response-chain metrics from the endpoint-preloaded conversation
+        # row so response_chain.load() skips its own DB lookup on the critical path.
+        if preloaded_last_response is not None:
+            preloaded_provider, preloaded_response_id = preloaded_last_response
+            if (
+                isinstance(preloaded_provider, str)
+                and preloaded_provider.strip()
+                and isinstance(preloaded_response_id, str)
+                and preloaded_response_id.strip()
+            ):
+                context.add_custom_metric("last_response_id", preloaded_response_id.strip())
+                context.add_custom_metric("last_response_provider", preloaded_provider.strip())
+
         # Compute interrupted-turn flag upfront (pure read of existing history).
         history_has_interrupted = self._history_contains_interrupted_tool_turn(context.conversation_history)
 
@@ -1118,7 +1141,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             )
 
         _, context.conversation_history = await asyncio.gather(
-            response_chain.load(history_has_interrupted_turn=history_has_interrupted),
+            response_chain.load(
+                history_has_interrupted_turn=history_has_interrupted,
+                prechecked=last_response_prechecked,
+            ),
             _manage_memory(),
         )
         history_seq_map = remap_history_seq_map(

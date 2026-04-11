@@ -473,6 +473,10 @@ async def chat_with_agent(
             Uses the memory checkpoint to window the parts query when possible:
             if a compatible checkpoint exists, only parts newer than its
             covered_until_seq are loaded and the checkpoint summary is prepended.
+
+            Also extracts the persisted Responses API ``last_response_id`` from
+            the loaded conversation's metadata so ``Agent._do()`` can seed it
+            into ``ResponseChainManager`` without a second DB round-trip.
             """
             session_ctx = getattr(request, "session_context", None) or {}
             page_data = session_ctx.get("page") or {}
@@ -491,6 +495,15 @@ async def chat_with_agent(
                 agent_config=agent_config,
                 metadata=conv_metadata,
             )
+
+            preloaded_last_response: tuple[str, str] | None = None
+            if conversation is not None:
+                conv_meta = getattr(conversation, "metadata", None) or {}
+                raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+                deserialized = ConversationService._deserialize_last_response_state(raw_state)
+                if deserialized is not None:
+                    preloaded_last_response = deserialized
+
             if not is_new:
                 from framework.agents.agent import Agent
 
@@ -514,14 +527,14 @@ async def chat_with_agent(
                         history.insert(0, summary_msg)
                         if seq_map is not None:
                             seq_map.insert(0, None)
-                    return is_new, history, seq_map
+                    return is_new, history, seq_map, preloaded_last_response
                 except ValueError as e:
                     logger.warning(
                         "Skipping canonical history for conversation '%s' due to integrity validation: %s",
                         conversation_id,
                         e,
                     )
-            return is_new, [], None
+            return is_new, [], None, preloaded_last_response
 
         async def _resolve_context_refs():
             try:
@@ -574,7 +587,12 @@ async def chat_with_agent(
             _load_prompt_configs(current_user.auth0_user_id),
         )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
 
-        is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result  # type: ignore[misc]
+        (
+            is_new_conversation,
+            conversation_history,
+            conversation_history_seq_map,
+            preloaded_last_response,
+        ) = conv_history_result  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -674,6 +692,11 @@ async def chat_with_agent(
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
             history_preloaded=True,  # Skip redundant rebuild in _do()
+            # Skip ResponseChainManager's DB lookup: we just loaded the
+            # conversation row above for checkpoint windowing, so thread the
+            # extracted last_response tuple through instead.
+            preloaded_last_response=preloaded_last_response,
+            last_response_prechecked=True,
             **kwargs,
         )
 

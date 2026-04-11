@@ -48,10 +48,24 @@ class ResponseChainManager:
 
     # -- Load ------------------------------------------------------------------
 
-    async def load(self, history_has_interrupted_turn: bool) -> None:
+    async def load(self, history_has_interrupted_turn: bool, *, prechecked: bool = False) -> None:
         """Load or restore the previous response_id for chaining.
 
         Must be called once before the agent loop starts.
+
+        Args:
+            history_has_interrupted_turn: True when rebuilt history still
+                contains an interrupted tool turn — forces clearing any
+                chained response_id so the next user turn starts clean.
+            prechecked: True when the caller already inspected the
+                conversation record and has seeded
+                ``context.custom_metrics["last_response_id"]`` /
+                ``["last_response_provider"]`` from it (or confirmed there
+                is nothing to seed). When set, this method skips the
+                ``ConversationService.get_last_response_id`` round-trip,
+                saving one DB query on the critical path — the endpoint
+                layer has already loaded the conversation row for checkpoint
+                windowing and can pass the cached value through.
         """
         if not self._provider or not self._is_root:
             return
@@ -61,7 +75,7 @@ class ResponseChainManager:
         existing_provider = ctx.custom_metrics.get("last_response_provider")
         has_match = isinstance(existing_id, str) and existing_id.strip() and existing_provider == self._provider
 
-        if not has_match:
+        if not has_match and not prechecked:
             try:
                 persisted_id = await ConversationService.get_last_response_id(
                     ctx.conversation_id,
