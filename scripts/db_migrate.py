@@ -51,11 +51,12 @@ def run_migrations():
             logger.error(f"alembic.ini not found at {alembic_ini_path}")
             return False
 
-        # Create Alembic config
+        # Create Alembic config. migrations/env.py reads DATABASE_URL directly
+        # from the environment, so we intentionally do NOT call
+        # set_main_option("sqlalchemy.url", ...) here: configparser would treat
+        # '%' as interpolation syntax and reject URL-encoded passwords
+        # (e.g. '%21' for '!').
         alembic_cfg = Config(str(alembic_ini_path))
-
-        # Override sqlalchemy.url with DATABASE_URL from environment
-        alembic_cfg.set_main_option("sqlalchemy.url", database_url)
 
         # Run migrations
         logger.info("Running Alembic upgrade head...")
