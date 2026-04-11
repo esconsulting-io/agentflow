@@ -282,6 +282,87 @@ def _normalize_messages_for_model(messages: list[dict[str, Any]], model_name: st
     return normalized
 
 
+def _is_anthropic_model(model_name: str | None) -> bool:
+    """Return True when the target model should honour Anthropic prompt caching."""
+    if not isinstance(model_name, str):
+        return False
+    return extract_provider(model_name, default=None) == "anthropic"
+
+
+def _mark_content_parts_for_cache(content: Any) -> Any:
+    """Return a content value with a ``cache_control: ephemeral`` marker on the
+    last text-like part, converting a bare string into a single text part.
+
+    Returns the content unchanged when it is empty/whitespace-only or when no
+    text-typed part exists (non-text single parts are left alone — tool output
+    or image-only content gains no caching benefit on Anthropic).
+    """
+    if isinstance(content, str):
+        if not content.strip():
+            return content
+        return [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+
+    if isinstance(content, list):
+        new_parts: list[Any] = []
+        marked = False
+        for part in reversed(content):
+            if not marked and isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+                new_parts.append({**part, "cache_control": {"type": "ephemeral"}})
+                marked = True
+                continue
+            new_parts.append(part)
+        new_parts.reverse()
+        return new_parts if marked else content
+
+    return content
+
+
+def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: str) -> list[dict[str, Any]]:
+    """Return a message list with Anthropic ``cache_control`` markers on the
+    longest stable prefix, or the input unchanged when the model is not
+    Anthropic.
+
+    Strategy (conservative, single cache breakpoint):
+
+    - Mark the first system/developer message. This is typically the largest
+      stable segment (base system prompt + session context + runtime blocks),
+      so a single 5-minute ephemeral cache breakpoint captures ~100% of the
+      reusable token budget on turn 2+ of a conversation.
+
+    Anthropic supports up to 4 breakpoints. We deliberately keep this to one
+    for now — any additional breakpoints (last assistant turn, tool defs,
+    etc.) can be layered in via a separate PR once we have cache-hit metrics
+    to justify them.
+
+    The returned list is a shallow copy with the system/developer entry
+    replaced if caching applied; other entries keep their original dict
+    reference (callers must not mutate them in place).
+    """
+    if not _is_anthropic_model(model_name) or not messages:
+        return messages
+
+    updated: list[dict[str, Any]] = []
+    applied = False
+    for msg in messages:
+        if applied:
+            updated.append(msg)
+            continue
+        role = msg.get("role")
+        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
+        if role_str not in ("system", "developer"):
+            updated.append(msg)
+            continue
+        marked_content = _mark_content_parts_for_cache(msg.get("content"))
+        if marked_content is msg.get("content"):
+            updated.append(msg)
+            continue
+        new_msg = dict(msg)
+        new_msg["content"] = marked_content
+        updated.append(new_msg)
+        applied = True
+    return updated
+
+
 class LiteLLMService:
     """
     LiteLLM service implementation supporting 100+ LLM providers.
@@ -696,9 +777,14 @@ class LiteLLMService:
         else:
             normalized_messages = [dict(msg) for msg in working_messages]
 
+        # Anthropic prompt caching: tag the system message with an ephemeral
+        # cache_control marker so multi-turn conversations pay ~10% cached-token
+        # cost on turn 2+. No-op for non-Anthropic providers.
+        cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
+
         litellm_params = {
             "model": target_model,
-            "messages": normalized_messages,
+            "messages": cache_tagged_messages,
             "temperature": temperature,
             "stream": stream,
             "timeout": self.request_timeout,
@@ -1519,6 +1605,16 @@ class LiteLLMService:
                 ]
         else:
             api_input = self._messages_to_responses_input(messages, model=target_model)
+
+        # Anthropic prompt caching on the Responses path: tag the developer
+        # (system) role item with an ephemeral cache_control marker. LiteLLM's
+        # Responses→Anthropic bridge forwards the marker into the Messages API
+        # request so multi-turn conversations hit the server-side cache on
+        # turn 2+. No-op for non-Anthropic providers and no-op when
+        # ``previous_response_id`` chains state server-side instead
+        # (OpenAI/xAI).
+        if not use_previous:
+            api_input = _apply_anthropic_prompt_cache(api_input, target_model)
 
         params: dict[str, Any] = {
             "model": target_model,
