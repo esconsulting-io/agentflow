@@ -102,7 +102,7 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
       <div class="card-title" style="color:var(--green)">What We Have</div>
       <ul style="font-size:0.85rem;color:var(--text-dim);padding-left:1rem">
         <li><strong>Conversation memory</strong> &mdash; Summarization + checkpoint with CAS, stale-serve + background refresh</li>
-        <li><strong>Context engine</strong> &mdash; <code>@context_block</code> decorators, parallel build, per-user cache (5 min TTL)</li>
+        <li><strong>Prompt block registry</strong> &mdash; <code>@prompt_block</code> decorators, parallel build, per-user cache (5 min TTL)</li>
         <li><strong>Knowledge bases</strong> &mdash; S3 files, pgvector chunks, hybrid search (vector + tsvector FTS)</li>
         <li><strong>User settings</strong> &mdash; JSONB <code>user_settings</code> table for personalization, model prefs</li>
         <li><strong>Cross-conversation search</strong> &mdash; <code>search_past_conversations</code> tool</li>
@@ -198,7 +198,7 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
     <div class="card"><div class="card-title" style="color:var(--blue)">3. Multi-Strategy Retrieval + Fusion</div><p style="font-size:0.85rem;color:var(--text-dim)">Vector similarity alone isn't enough. Hindsight (4 strategies &rarr; RRF), Zep (3 strategies &rarr; 5 rerankers), Decagon (vector + BM25 + reranking). <strong>We already have hybrid search</strong> in our KB system &mdash; extending to memories is natural.</p></div>
     <div class="card"><div class="card-title" style="color:var(--purple)">4. Consolidation Prevents Bloat</div><p style="font-size:0.85rem;color:var(--text-dim)">Without consolidation, memory stores accumulate noise. Mem0 deduplicates on write, Hindsight synthesizes observations, OpenClaw scores and promotes, LangMem merges contradictions. <strong>Some form of consolidation is non-negotiable</strong> for production.</p></div>
     <div class="card"><div class="card-title" style="color:var(--yellow)">5. Structured Facts > Raw Text</div><p style="font-size:0.85rem;color:var(--text-dim)">No modern system stores raw conversation text as "memory." They extract <strong>structured facts</strong>: entity-relationship triples (Zep), typed facts with metadata (Hindsight), key-value facts (Mem0). Enables dedup, contradiction detection, and precise retrieval.</p></div>
-    <div class="card"><div class="card-title" style="color:var(--cyan)">6. Context Assembly is First-Class</div><p style="font-size:0.85rem;color:var(--text-dim)">Sierra, Decagon, Zep all treat <strong>how</strong> memories are injected as a major design decision. Our <code>@context_block</code> system is a strong foundation &mdash; memories should integrate as blocks, not ad-hoc prompt stuffing.</p></div>
+    <div class="card"><div class="card-title" style="color:var(--cyan)">6. Context Assembly is First-Class</div><p style="font-size:0.85rem;color:var(--text-dim)">Sierra, Decagon, Zep all treat <strong>how</strong> memories are injected as a major design decision. Our <code>@prompt_block</code> system is a strong foundation &mdash; memories should integrate as blocks, not ad-hoc prompt stuffing.</p></div>
   </div>
   <div class="card" style="margin-top:1rem">
     <div class="card-title">Patterns Worth Adopting</div>
@@ -247,7 +247,7 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
       <p><strong>Inherits database-per-tenant with zero work.</strong> Tables live in each tenant's PostgreSQL. Physical isolation. No namespace tricks. Strongest model of any option.</p>
     </div></details>
     <details><summary>How Memories Get Pulled into the Harness</summary><div class="details-body">
-      <p><strong>Via existing context engine.</strong> Register <code>@context_block(agent="*", name="user_memories")</code> that runs hybrid search against <code>memories</code> for current user, applies token-budget retrieval, formats as structured block via <code>runtime_prompt_blocks</code>. Slots into existing flow with no harness changes.</p>
+      <p><strong>Via the existing prompt block registry.</strong> Register <code>@prompt_block(name="user_memories", tier="session")</code> that runs hybrid search against <code>memories</code> for current user, applies token-budget retrieval, and formats the result as a session prompt block. Slots into the existing flow with no harness changes.</p>
     </div></details>
     <details><summary>User Control</summary><div class="details-body">
       <ul>

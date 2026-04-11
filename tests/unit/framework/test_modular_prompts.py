@@ -9,6 +9,7 @@ from framework.prompts.builder import (
     Prompt,
     PromptBuilder,
     build_prompt_preview,
+    get_block_details,
     validate_prompt_configuration,
 )
 from framework.prompts.models import PromptResult, UserContext
@@ -83,7 +84,7 @@ class TestPromptValidation:
 
     def test_validate_empty_blocks_rejected(self):
         """Empty block list is invalid."""
-        result = validate_prompt_configuration("test_agent", {"selected_blocks": []})
+        result = validate_prompt_configuration("test_agent", {"block_ids": []})
         assert result["valid"] is False
         assert len(result["errors"]) > 0
 
@@ -91,14 +92,43 @@ class TestPromptValidation:
         """Preview returns expected structure."""
         preview = build_prompt_preview(
             agent_name="test_agent",
-            selected_blocks=["role", "communication"],
-            include_datetime=True,
+            block_ids=["role", "communication"],
             custom_instructions="Test",
         )
 
         assert "preview" in preview
         assert "blocks_used" in preview
         assert "estimated_tokens" in preview
+
+    def test_build_prompt_preview_preserves_requested_order(self):
+        preview = build_prompt_preview(
+            agent_name="MainAgent",
+            block_ids=["communication", "role"],
+        )
+
+        assert preview["blocks_used"][:2] == ["communication", "role"]
+        assert preview["preview"].index("<communication>") < preview["preview"].index("<role>")
+
+    def test_get_block_details_returns_prompt_block_shape(self):
+        details = get_block_details("role", "MainAgent")
+
+        assert details is not None
+        assert details["block_type"] == "static"
+        assert details["type"] == "static"
+        assert "description" in details
+        assert "tags" in details
+
+    def test_decorator_role_requires_role_block(self):
+        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
+
+        with pytest.raises(ValueError, match="role="):
+            build_system_prompt_from_decorator(
+                agent_name="MainAgent",
+                system_prompt=None,
+                role="Custom role",
+                blocks=["communication"],
+                block_overrides=None,
+            )
 
 
 class TestTinyPrompt:

@@ -6,12 +6,13 @@ modular prompt system.
 """
 
 import asyncio
-from datetime import datetime, timezone
 from typing import Any
 
 import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
     PromptBlocksResponse,
     PromptConfigurationRequest,
@@ -22,14 +23,27 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
+from app.execution.attachments import format_message_with_attachments, gather_attachment_contents
+from app.execution.request_preparation import (
+    _build_request_context,
+    _extract_personalization,
+    _fetch_user_profile,
+    _load_prompt_configs,
+    _load_user_settings,
+    _update_vision_message_text,
+)
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
+    DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
 )
-from framework.attachments import get_attachment_content
+from framework.context.entity_resolvers import resolve_entities
+from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.enums import FileType
+from framework.prompts.block_registry import global_prompt_block_registry
 from framework.prompts.builder import (
     PromptBuilder,
     build_prompt_preview,
@@ -39,24 +53,22 @@ from framework.prompts.builder import (
     validate_prompt_configuration,
 )
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
-from framework.services.settings_service import get_settings_service
-from framework.vision import create_vision_message
+from framework.services.prompt_config_service import get_prompt_config_service
+from framework.vision import get_default_vision_model
 
 # Router with authentication required for all routes
 router = APIRouter(
     prefix="/agent",
     tags=["prompt-configuration"],
 )
+security = HTTPBearer(auto_error=False)
 
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 
 
-def _extract_text_parts_from_vision_content(enhanced_content: list[dict[str, Any]]) -> str:
-    """Extract text parts from vision message content."""
-    text_parts = [p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"]
-    return "\n".join(text_parts)
+IMAGE_FILE_TYPES = FileType.image_types()
 
 
 def _get_default_blocks(agent_name: str) -> list[str]:
@@ -69,79 +81,76 @@ def _get_default_config(agent_name: str) -> PromptConfigurationResponse:
     """Return the code-defined default configuration for an agent."""
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        selected_blocks=_get_default_blocks(agent_name),
-        include_datetime=True,
+        block_ids=_get_default_blocks(agent_name),
         custom_instructions=None,
-        block_overrides=None,
-        custom_blocks=None,
-        block_order=None,
         last_updated=None,
     )
 
 
-async def _save_config(agent_name: str, request: PromptConfigurationRequest) -> dict[str, Any]:
-    """Validate and persist prompt configuration for current user."""
-    validation = validate_prompt_configuration(agent_name, {"selected_blocks": request.selected_blocks})
+def _get_prompt_config_agent_id(agent: Any, fallback_id: str) -> str:
+    db_agent_id = getattr(agent, "_db_agent_id", None)
+    if isinstance(db_agent_id, str) and db_agent_id.strip():
+        return db_agent_id
+    return fallback_id
+
+
+def _validate_prompt_config(agent_name: str, request: PromptConfigurationRequest) -> None:
+    """Validate prompt configuration request payload."""
+    validation = validate_prompt_configuration(agent_name, {"block_ids": request.block_ids})
 
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail=f"Invalid configuration: {validation['errors']}")
 
-    persisted = {
-        "selected_blocks": request.selected_blocks,
-        "include_datetime": request.include_datetime,
-        "custom_instructions": request.custom_instructions,
-        "block_overrides": request.block_overrides,
-        "custom_blocks": request.custom_blocks,
-        "block_order": request.block_order,
-        "last_updated": datetime.now(timezone.utc).isoformat(),
-    }
-    return persisted
-
 
 async def _load_config(config_key: str, agent_name: str, current_user: Auth0User) -> PromptConfigurationResponse:
-    """Load prompt config from user settings; fall back to defaults."""
-    settings_service = await get_settings_service()
-    settings = await settings_service.get_settings(current_user.auth0_user_id)
-    saved = ((settings.get("prompt_configurations") or {}).get(config_key)) if isinstance(settings, dict) else None
+    """Load prompt config from prompt config service; fall back to defaults."""
+    prompt_config_service = await get_prompt_config_service()
+    saved = await prompt_config_service.get_effective_prompt_config(
+        agent_id=config_key,
+        user_id=current_user.auth0_user_id,
+    )
     if not isinstance(saved, dict):
         return _get_default_config(agent_name)
 
-    selected_blocks = saved.get("selected_blocks")
-    if not isinstance(selected_blocks, list):
+    block_ids = saved.get("block_ids")
+    if not isinstance(block_ids, list):
         return _get_default_config(agent_name)
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        selected_blocks=selected_blocks,
-        include_datetime=bool(saved.get("include_datetime", True)),
+        block_ids=block_ids,
         custom_instructions=saved.get("custom_instructions"),
-        block_overrides=saved.get("block_overrides"),
-        custom_blocks=saved.get("custom_blocks"),
-        block_order=saved.get("block_order"),
         last_updated=saved.get("last_updated"),
     )
 
 
-async def _persist_config(config_key: str, persisted: dict[str, Any], current_user: Auth0User) -> None:
-    """Persist prompt config under current user's settings namespace."""
-    settings_service = await get_settings_service()
-    await settings_service.update_user_settings(
-        current_user.auth0_user_id,
-        {"prompt_configurations": {config_key: persisted}},
+async def _persist_config(
+    config_key: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User,
+) -> dict[str, Any]:
+    """Persist prompt config under the current user's prompt config rows."""
+    prompt_config_service = await get_prompt_config_service()
+    persisted = await prompt_config_service.upsert_user_prompt_config(
+        agent_id=config_key,
+        user_id=current_user.auth0_user_id,
+        block_ids=request.block_ids,
+        custom_instructions=request.custom_instructions,
     )
+    return {
+        "block_ids": list(persisted.block_ids),
+        "custom_instructions": persisted.custom_instructions,
+        "last_updated": persisted.updated_at.isoformat(),
+    }
 
 
 async def _reset_config(config_key: str, current_user: Auth0User) -> None:
     """Remove saved prompt config for current user/key."""
-    settings_service = await get_settings_service()
-    settings = await settings_service.get_settings(current_user.auth0_user_id)
-    prompt_configs = dict(settings.get("prompt_configurations") or {})
-    if config_key in prompt_configs:
-        prompt_configs.pop(config_key, None)
-        await settings_service.update_user_settings(
-            current_user.auth0_user_id,
-            {"prompt_configurations": prompt_configs},
-        )
+    prompt_config_service = await get_prompt_config_service()
+    await prompt_config_service.delete_user_prompt_config(
+        agent_id=config_key,
+        user_id=current_user.auth0_user_id,
+    )
 
 
 async def _save_and_persist(
@@ -150,16 +159,12 @@ async def _save_and_persist(
     request: PromptConfigurationRequest,
     current_user: Auth0User,
 ) -> PromptConfigurationResponse:
-    persisted = await _save_config(agent_name, request)
-    await _persist_config(config_key, persisted, current_user)
+    _validate_prompt_config(agent_name, request)
+    persisted = await _persist_config(config_key, request, current_user)
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        selected_blocks=persisted["selected_blocks"],
-        include_datetime=bool(persisted["include_datetime"]),
+        block_ids=persisted["block_ids"],
         custom_instructions=persisted.get("custom_instructions"),
-        block_overrides=persisted.get("block_overrides"),
-        custom_blocks=persisted.get("custom_blocks"),
-        block_order=persisted.get("block_order"),
         last_updated=persisted.get("last_updated"),
     )
 
@@ -169,10 +174,10 @@ async def _save_and_persist(
 # =============================================================================
 
 
-@router.get("/{agent_id}/prompts/blocks", response_model=PromptBlocksResponse)
-async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID")):
+@router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
+async def get_prompt_blocks(id: str = Path(..., description="The agent ID")):
     """Get available prompt blocks for an agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     blocks_metadata = list_prompt_blocks(agent.name)
     blocks_dict = [block.dict() for block in blocks_metadata]
     categories = list({block.category for block in blocks_metadata})
@@ -184,207 +189,239 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
     )
 
 
-@router.get("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_prompt_configuration(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Get current prompt configuration for an agent."""
-    agent = await get_agent_by_id(agent_id)
-    return await _load_config(agent_id, agent.name, current_user)
+    agent = await get_agent_by_id(id)
+    config_key = _get_prompt_config_agent_id(agent, id)
+    return await _load_config(config_key, agent.name, current_user)
 
 
-@router.post("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.post("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def save_prompt_configuration(
-    agent_id: str,
+    id: str,
     request: PromptConfigurationRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Save prompt configuration for an agent."""
-    agent = await get_agent_by_id(agent_id)
-    return await _save_and_persist(agent_id, agent.name, request, current_user)
+    agent = await get_agent_by_id(id)
+    config_key = _get_prompt_config_agent_id(agent, id)
+    return await _save_and_persist(config_key, agent.name, request, current_user)
 
 
-@router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.put("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def update_prompt_configuration(
-    agent_id: str,
+    id: str,
     request: PromptConfigurationRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Update prompt configuration for an agent."""
-    return await save_prompt_configuration(agent_id, request, current_user)
+    return await save_prompt_configuration(id, request, current_user)
 
 
-@router.delete("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def reset_prompt_configuration(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Reset agent prompt configuration to defaults."""
-    agent = await get_agent_by_id(agent_id)
-    await _reset_config(agent_id, current_user)
-    return _get_default_config(agent.name)
+    agent = await get_agent_by_id(id)
+    config_key = _get_prompt_config_agent_id(agent, id)
+    await _reset_config(config_key, current_user)
+    return await _load_config(config_key, agent.name, current_user)
 
 
-@router.post("/{agent_id}/prompts/preview")
-async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest):
+@router.post("/{id}/prompts/preview")
+async def get_prompt_preview(id: str, request: PromptConfigurationRequest):
     """Generate prompt preview."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     return build_prompt_preview(
         agent_name=agent.name,
-        selected_blocks=request.selected_blocks,
-        include_datetime=request.include_datetime,
+        block_ids=request.block_ids,
         custom_instructions=request.custom_instructions,
-        block_overrides=request.block_overrides,
-        custom_blocks=request.custom_blocks,
-        block_order=request.block_order,
-        agent_instance=agent,
     )
 
 
-@router.post("/{agent_id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
+@router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
-    Get the complete, finalized system prompt for an agent, including all
-    dynamic context from attachments and knowledge bases.
+    Preview the outbound LLM messages for an agent request.
     """
     try:
-        agent = await get_agent_by_id(agent_id)
+        _set_request_tool_context(current_user=current_user, credentials=credentials)
+        user_settings, agent = await asyncio.gather(
+            _load_user_settings(current_user.auth0_user_id),
+            get_agent_by_id(id),
+        )
 
-        # --- This logic is adapted from the chat_with_agent endpoint ---
+        personalization_data = _extract_personalization(user_settings)
+        if personalization_data is not None:
+            set_personalization(personalization_data)
 
-        enhanced_message = request.message
-        file_contents = []
+        async def _resolve_context_refs() -> list[dict[str, Any]]:
+            if not request.context_refs:
+                return []
+            try:
+                return await resolve_entities(request.context_refs)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Context reference resolution failed for preview: %s", exc)
+                return []
 
-        # 1. Handle file attachments
-        if request.attachment_ids:
-            attachment_results = await asyncio.gather(
-                *(get_attachment_content(fid, tenant=current_user.tenant_name) for fid in request.attachment_ids),
-                return_exceptions=True,
-            )
-            for file_id, result in zip(request.attachment_ids, attachment_results, strict=True):
-                if isinstance(result, Exception):
-                    raise result
-                if result is None:
-                    raise HTTPException(status_code=400, detail=f"Attachment not found: {file_id}")
-                file_contents.append(result)
-
-            if file_contents:
-                enhanced_content = create_vision_message(request.message, file_contents, False, "auto")
-                if isinstance(enhanced_content, str):
-                    enhanced_message = enhanced_content
-                else:
-                    enhanced_message = _extract_text_parts_from_vision_content(enhanced_content)
-
-        # 2. Handle knowledge base search
-        kb_results = None
-        if request.knowledge_base_ids:
-            search_result = await search_knowledge_bases_by_ids(
-                query=request.message,
-                kb_ids=request.knowledge_base_ids,
-                limit=DEFAULT_RETRIEVAL_TOP_K,
-                search_type="hybrid",
-                similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-            )
+        async def _search_kb() -> dict[str, Any] | None:
+            if not request.knowledge_base_ids:
+                return None
+            try:
+                search_result = await search_knowledge_bases_by_ids(
+                    query=request.message or "",
+                    kb_ids=request.knowledge_base_ids,
+                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                    enable_query_rewrite=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Knowledge base search failed for preview: %s", exc)
+                return None
             if search_result.get("results") and search_result["total_results"] > 0:
-                kb_results = search_result
+                return search_result
+            return None
 
-        # 3. Combine contexts into final message (shared packing)
-        final_context_message = ""
-        if kb_results or file_contents:
+        async def _fetch_attachments():
+            try:
+                return await gather_attachment_contents(request.attachment_ids)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        (
+            file_contents,
+            all_entities,
+            kb_results,
+            context_blocks_snapshot,
+            user_profile,
+            prompt_configs,
+        ) = await asyncio.gather(
+            _fetch_attachments(),
+            _resolve_context_refs(),
+            _search_kb(),
+            global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+            _fetch_user_profile(),
+            _load_prompt_configs(current_user.auth0_user_id),
+        )
+
+        if request.attachment_ids and not file_contents:
+            raise HTTPException(status_code=400, detail="No valid attachments found")
+
+        message_text = request.message or ""
+        model_override = request.model_override
+        llm_input = message_text
+        vision_message_parts = None
+
+        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
+        if has_images and not model_override:
+            model_override = get_default_vision_model()
+
+        if file_contents:
+            llm_input, vision_message_parts = format_message_with_attachments(
+                message=message_text,
+                file_contents=file_contents,
+                model_override=model_override,
+                image_detail=request.image_detail,
+                has_images=has_images,
+            )
+
+        if kb_results or file_contents or all_entities:
             packed = build_llm_input_with_context_tags(
-                message=enhanced_message,
+                message=llm_input,
                 kb_results=kb_results,
                 file_contents=file_contents,
+                entities=all_entities,
             )
-            final_context_message = packed.llm_input
-        else:
-            final_context_message = enhanced_message
+            llm_input = packed.llm_input
 
-        # 4. Get the base system prompt (including per-user personalization)
-        settings_service = await get_settings_service()
-        user_settings = await settings_service.get_settings(
-            user_id=current_user.auth0_user_id,
+        user_message_content: Any | None = llm_input
+        if vision_message_parts:
+            user_message_content = _update_vision_message_text(vision_message_parts, llm_input)
+
+        request_context = _build_request_context(
+            current_user=current_user,
+            user_settings=user_settings,
+            client_timezone=request.client_timezone,
+            user_profile=user_profile,
+            prompt_configs=prompt_configs,
+            session_context=request.session_context,
         )
-        request_context: dict[str, Any] = {
-            "user_name": current_user.name,
-            "user_email": current_user.email,
-        }
-        personalization = user_settings.get("personalization", {})
-        if isinstance(personalization, dict):
-            request_context["personalization"] = {
-                "baseStyleTone": personalization.get("baseStyleTone", "default"),
-                "customInstructions": personalization.get("customInstructions", ""),
-                "aboutUser": personalization.get("aboutUser", ""),
-            }
+        if context_blocks_snapshot:
+            request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 
-        system_messages = agent._build_system_messages(request_context=request_context)
-        base_system_prompt = "\n\n".join([m.get("content", "") for m in system_messages if isinstance(m, dict)]).strip()
+        messages = agent._build_system_messages(request_context=request_context)
+        if user_message_content:
+            messages = messages + [{"role": "user", "content": user_message_content}]
+        messages = agent._inject_system_reminders_into_messages(
+            messages=messages,
+            request_context=request_context,
+        )
 
-        # 5. Combine base prompt with dynamic context
-        # We place the dynamic context *after* the main system prompt.
-        final_prompt = base_system_prompt
-        if final_context_message:
-            final_prompt += "\n\n" + final_context_message
+        system_prompt = "\n\n".join(
+            message.get("content", "")
+            for message in messages
+            if isinstance(message, dict)
+            and (message.get("role") == "system" or getattr(message.get("role"), "value", None) == "system")
+        ).strip()
+        estimated_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, messages=messages)
 
-        estimated_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=final_prompt)
-
-        return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
+        return SystemPromptPreviewResponse(
+            system_prompt=system_prompt,
+            messages=messages,
+            tokens_estimated=estimated_tokens,
+        )
 
     except HTTPException:
         raise
     except (RuntimeError, OSError):
-        logger.error("Error previewing system prompt for agent %s", agent_id, exc_info=True)
+        logger.error("Error previewing system prompt for agent %s", id, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to preview system prompt") from None
 
 
-@router.post("/{agent_id}/prompts/validate")
-async def validate_prompt_config(agent_id: str, request: PromptConfigurationRequest):
+@router.post("/{id}/prompts/validate")
+async def validate_prompt_config(id: str, request: PromptConfigurationRequest):
     """Validate prompt configuration."""
-    agent = await get_agent_by_id(agent_id)
-    return validate_prompt_configuration(agent.name, {"selected_blocks": request.selected_blocks})
+    agent = await get_agent_by_id(id)
+    return validate_prompt_configuration(agent.name, {"block_ids": request.block_ids})
 
 
-@router.get("/{agent_id}/prompts/blocks/{block_id}")
-async def get_prompt_block_details(agent_id: str, block_id: str):
+@router.get("/{id}/prompts/blocks/{block_id}")
+async def get_prompt_block_details(id: str, block_id: str):
     """Get detailed information about a specific prompt block."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     details = get_block_details(block_id, agent.name)
     if not details:
         raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
     return details
 
 
-@router.post("/{agent_id}/prompts/analyze")
-async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
+@router.post("/{id}/prompts/analyze")
+async def analyze_prompt_configuration(id: str, request: PromptConfigurationRequest):
     """Analyze a prompt configuration to determine dynamic vs static content."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
 
     builder = PromptBuilder(agent.name)
-    builder.include_datetime = request.include_datetime
     builder.custom_instructions = request.custom_instructions
-
-    if request.block_overrides:
-        builder.block_overrides = request.block_overrides
-    if request.custom_blocks:
-        builder.custom_blocks = request.custom_blocks
-    if hasattr(request, "block_order") and request.block_order:
-        builder.block_order = request.block_order
-
-    for block_id in builder.blocks:
-        builder.blocks[block_id].enabled = block_id in request.selected_blocks
+    builder.set_enabled_blocks(request.block_ids)
 
     result = builder.build()
 
     return {
-        "agent_id": agent_id,
+        "agent_id": id,
         "configuration_summary": {
-            "total_blocks": len(request.selected_blocks),
-            "datetime_enabled": request.include_datetime,
+            "total_blocks": len(request.block_ids),
             "has_custom_instructions": bool(request.custom_instructions),
         },
         "estimated_tokens": result.token_count,
@@ -398,12 +435,12 @@ async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurati
 
 
 @router.get(
-    "/{agent_id}/subagents/{subagent_id}/prompts/blocks",
+    "/{id}/subagents/{subagent_id}/prompts/blocks",
     response_model=PromptBlocksResponse,
 )
-async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
+async def get_subagent_prompt_blocks(id: str, subagent_id: str):
     """Get available prompt blocks for a sub-agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -419,10 +456,10 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
     )
 
 
-@router.get("/{agent_id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
-async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, block_id: str):
+@router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
+async def get_subagent_prompt_block_details(id: str, subagent_id: str, block_id: str):
     """Get detailed information about a specific prompt block for a sub-agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -437,91 +474,88 @@ async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, blo
 
 
 @router.get(
-    "/{agent_id}/subagents/{subagent_id}/prompts/config",
+    "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
 async def get_subagent_prompt_configuration(
-    agent_id: str,
+    id: str,
     subagent_id: str,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Get current prompt configuration for a sub-agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    return await _load_config(f"{agent_id}:{subagent_id}", sub_agent.name, current_user)
+    config_agent_id = _get_prompt_config_agent_id(sub_agent, subagent_id)
+    return await _load_config(config_agent_id, sub_agent.name, current_user)
 
 
 @router.post(
-    "/{agent_id}/subagents/{subagent_id}/prompts/config",
+    "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
 async def save_subagent_prompt_configuration(
-    agent_id: str,
+    id: str,
     subagent_id: str,
     request: PromptConfigurationRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Save prompt configuration for a sub-agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    config_key = f"{agent_id}:{subagent_id}"
+    config_key = _get_prompt_config_agent_id(sub_agent, subagent_id)
     return await _save_and_persist(config_key, sub_agent.name, request, current_user)
 
 
 @router.put(
-    "/{agent_id}/subagents/{subagent_id}/prompts/config",
+    "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
 async def update_subagent_prompt_configuration(
-    agent_id: str,
+    id: str,
     subagent_id: str,
     request: PromptConfigurationRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Update prompt configuration for a sub-agent."""
-    return await save_subagent_prompt_configuration(agent_id, subagent_id, request, current_user)
+    return await save_subagent_prompt_configuration(id, subagent_id, request, current_user)
 
 
 @router.delete(
-    "/{agent_id}/subagents/{subagent_id}/prompts/config",
+    "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
 async def reset_subagent_prompt_configuration(
-    agent_id: str,
+    id: str,
     subagent_id: str,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Reset sub-agent prompt configuration to defaults."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    await _reset_config(f"{agent_id}:{subagent_id}", current_user)
-    return _get_default_config(sub_agent.name)
+    config_key = _get_prompt_config_agent_id(sub_agent, subagent_id)
+    await _reset_config(config_key, current_user)
+    return await _load_config(config_key, sub_agent.name, current_user)
 
 
-@router.post("/{agent_id}/subagents/{subagent_id}/prompts/preview")
-async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
+@router.post("/{id}/subagents/{subagent_id}/prompts/preview")
+async def get_subagent_prompt_preview(id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Generate prompt preview for a sub-agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     return build_prompt_preview(
         agent_name=sub_agent.name,
-        selected_blocks=request.selected_blocks,
-        include_datetime=request.include_datetime,
+        block_ids=request.block_ids,
         custom_instructions=request.custom_instructions,
-        block_overrides=request.block_overrides,
-        custom_blocks=request.custom_blocks,
-        block_order=request.block_order,
-        agent_instance=sub_agent,
     )

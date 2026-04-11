@@ -32,7 +32,7 @@ async def test_update_invalidates_cache():
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "invalidate_user_context_cache") as mock_inv,
+        patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         await memory_service.update_user_memory("u1", "new")
 
@@ -45,7 +45,7 @@ async def test_delete_skips_cache_invalidation_when_nothing_deleted():
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "invalidate_user_context_cache") as mock_inv,
+        patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         await memory_service.delete_user_memory("u1")
 

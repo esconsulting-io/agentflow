@@ -9,10 +9,10 @@ Context blocks are **live data feeds** for agent prompts. Before every agent req
 
 ## How it works
 
-1. Context blocks are registered with the `@context_block` decorator, declaring which agent(s) they apply to
+1. Context blocks are registered with the `@prompt_block` decorator, declaring which agent(s) they apply to
 2. Before a chat request, all blocks for the target agent run **in parallel**
 3. Each block returns a text string (or empty to skip)
-4. The rendered strings are injected into the agent's system prompt as `runtime_prompt_blocks`
+4. The rendered strings are injected into the agent's session prompt layer inside the single system message
 5. Results are **cached per-user** with a 5-minute TTL to avoid redundant data fetches
 
 ## Built-in context blocks

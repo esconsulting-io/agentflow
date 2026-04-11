@@ -83,32 +83,14 @@ class ToolManager:
         )
 
     def list_tools(self, format: str = "openai") -> list[Any]:
-        """Lists available tools in the specified format."""
+        """List available tools in the specified format.
+
+        When ``format == "openai"`` and no filter is applied, returns the
+        cached tool-definition list to avoid rebuilding per request.
+        """
         if format == "openai":
             return self.get_openai_tools()
-        elif format == "internal":
-            return [
-                {
-                    "id": tool.id,
-                    "name": tool.name,
-                    "label": getattr(tool, "label", None),
-                    "description": tool.description,
-                    "input_schema_openai": tool.input_schema_openai,
-                    "callable_type": tool.role,
-                    "tags": tool.tags,
-                    "group": tool.group,
-                    "icon": tool.icon,
-                }
-                for tool in self._tools_by_id.values()
-            ]
-        elif format == "api":
-            return [self._tool_to_api_dict(tool, include_role=True) for tool in self._tools_by_id.values()]
-        elif format == "names":
-            return list(self._tools_by_name.keys())
-        elif format == "objects":
-            return list(self._tools_by_id.values())
-        else:
-            raise ValueError(f"Unsupported format for list_tools: {format}")
+        return self._format_tools(list(self._tools_by_id.values()), format=format)
 
     async def list_agents(self, format: str = "internal", agent_registry: Any | None = None) -> list[Any]:
         """
@@ -193,30 +175,32 @@ class ToolManager:
         if tool_filter is None:
             return self.list_tools(format=format)
 
-        # Filter tools by both name and ID for flexibility
-        filtered_tools = []
-        tool_filter_set = set(tool_filter)  # Convert to set for O(1) lookup
+        filter_set = set(tool_filter)
+        filtered_tools = [
+            tool for tool in self._tools_by_id.values() if tool.name in filter_set or tool.id in filter_set
+        ]
 
-        for tool in self._tools_by_id.values():
-            if tool.name in tool_filter_set or tool.id in tool_filter_set:
-                filtered_tools.append(tool)
-
-        # Log filtering results for debugging
         if tool_filter:
-            total_tools = len(self._tools_by_id)
-            filtered_count = len(filtered_tools)
             self.logger.debug(
-                f"Filtered tools for agent '{self.agent_name}': {filtered_count}/{total_tools} tools selected",
+                f"Filtered tools for agent '{self.agent_name}': "
+                f"{len(filtered_tools)}/{len(self._tools_by_id)} tools selected",
                 agent=self.agent_name,
                 tool_filter=tool_filter,
-                selected_count=filtered_count,
-                total_count=total_tools,
+                selected_count=len(filtered_tools),
+                total_count=len(self._tools_by_id),
             )
 
-        # Format the filtered results
+        return self._format_tools(filtered_tools, format=format)
+
+    def _format_tools(self, tools: list[Tool], *, format: str) -> list[Any]:
+        """Shared formatter used by list_tools and get_filtered_tools.
+
+        The uncached OpenAI path (filtered results) builds fresh definitions on
+        every call; the unfiltered cached path lives in ``get_openai_tools``.
+        """
         if format == "openai":
-            return [tool.get_tool_definition() for tool in self._sorted_tool_list(filtered_tools)]
-        elif format == "internal":
+            return [tool.get_tool_definition() for tool in self._sorted_tool_list(tools)]
+        if format == "internal":
             return [
                 {
                     "id": tool.id,
@@ -229,17 +213,15 @@ class ToolManager:
                     "group": tool.group,
                     "icon": tool.icon,
                 }
-                for tool in filtered_tools
+                for tool in tools
             ]
-        elif format == "api":
-            # Preserve existing external behavior: this path historically omitted `role`.
-            return [self._tool_to_api_dict(tool, include_role=False) for tool in filtered_tools]
-        elif format == "names":
-            return [tool.name for tool in filtered_tools]
-        elif format == "objects":
-            return filtered_tools
-        else:
-            raise ValueError(f"Unsupported format for get_filtered_tools: {format}")
+        if format == "api":
+            return [self._tool_to_api_dict(tool, include_role=True) for tool in tools]
+        if format == "names":
+            return [tool.name for tool in tools]
+        if format == "objects":
+            return list(tools)
+        raise ValueError(f"Unsupported format for tools: {format}")
 
     def get_filtered_tool_definitions(self, tool_filter: list[str] | None = None) -> list[dict[str, Any]]:
         """

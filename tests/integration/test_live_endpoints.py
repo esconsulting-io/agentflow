@@ -215,18 +215,17 @@ class TestPromptEndpoints:
         data = resp.json()
         validate_response_structure(
             data,
-            ["agent_name", "selected_blocks"],
+            ["agent_name", "block_ids"],
             context="prompt_config",
         )
-        # Selected blocks should be a list
-        assert isinstance(data["selected_blocks"], list)
+        assert isinstance(data["block_ids"], list)
 
     def test_prompt_preview(self, agent_id):
         """Should generate a prompt preview."""
         resp = post(
             f"/agent/{agent_id}/prompts/preview",
             json={
-                "selected_blocks": ["role", "communication", "instructions"],
+                "block_ids": ["role", "communication", "instructions"],
                 "custom_instructions": "Test custom instructions",
             },
         )
@@ -252,7 +251,7 @@ class TestPromptEndpoints:
         """Should validate prompt configuration."""
         resp = post(
             f"/agent/{agent_id}/prompts/validate",
-            json={"selected_blocks": ["role", "communication"]},
+            json={"block_ids": ["role", "communication"]},
         )
         assert resp.status_code == 200
 
@@ -268,7 +267,7 @@ class TestPromptEndpoints:
         """Empty blocks should fail validation."""
         resp = post(
             f"/agent/{agent_id}/prompts/validate",
-            json={"selected_blocks": []},
+            json={"block_ids": []},
         )
         assert resp.status_code == 200
 
@@ -280,7 +279,7 @@ class TestPromptEndpoints:
         """Should analyze prompt configuration for dynamic content."""
         resp = post(
             f"/agent/{agent_id}/prompts/analyze",
-            json={"selected_blocks": ["role", "communication", "datetime"]},
+            json={"block_ids": ["role", "communication", "datetime"]},
         )
         assert resp.status_code == 200
 
@@ -415,7 +414,7 @@ class TestResponseQuality:
         resp = post(
             f"/agent/{agent_id}/prompts/preview",
             json={
-                "selected_blocks": ["role", "communication", "instructions", "tool_guidance"],
+                "block_ids": ["role", "communication", "instructions", "tool_guidance"],
             },
         )
         assert resp.status_code == 200

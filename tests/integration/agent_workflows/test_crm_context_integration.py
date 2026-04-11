@@ -1,36 +1,36 @@
 """
 Integration tests for the CRM context engine.
 
-Tests the @context_block and @entity_resolver systems for CRM context.
+Tests the @prompt_block and @entity_resolver systems for CRM context.
 """
 
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.engine import (
-    ContextBlockRegistration,
-    ContextBlockRegistry,
-    context_block,
-    global_context_registry,
-)
 from framework.context.entity_resolvers import (
     resolve_entities,
+)
+from framework.prompts.block_registry import (
+    PromptBlockRegistration,
+    PromptBlockRegistry,
+    global_prompt_block_registry,
+    prompt_block,
 )
 
 
 @pytest.fixture
 def fresh_registry():
     """Provide a clean registry for each test."""
-    registry = ContextBlockRegistry()
+    registry = PromptBlockRegistry()
     return registry
 
 
-class TestContextBlockRegistry:
-    """Tests for the context block registry and @context_block decorator."""
+class TestPromptBlockRegistry:
+    """Tests for the prompt block registry and @prompt_block decorator."""
 
     async def test_register_and_retrieve_block(self, fresh_registry):
-        reg = ContextBlockRegistration(
+        reg = PromptBlockRegistration(
             name="test_block",
             builder=AsyncMock(return_value="<test>content</test>"),
             agents=["MainAgent"],
@@ -43,21 +43,21 @@ class TestContextBlockRegistry:
 
     async def test_agent_filtering(self, fresh_registry):
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="main_only",
                 builder=AsyncMock(return_value="a"),
                 agents=["MainAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="sfdc_only",
                 builder=AsyncMock(return_value="b"),
                 agents=["RecordsAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="shared",
                 builder=AsyncMock(return_value="c"),
                 agents=["MainAgent", "RecordsAgent"],
@@ -82,14 +82,14 @@ class TestContextBlockRegistry:
             return "<b>content</b>"
 
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="block_a",
                 builder=builder_a,
                 agents=["TestAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="block_b",
                 builder=builder_b,
                 agents=["TestAgent"],
@@ -111,14 +111,14 @@ class TestContextBlockRegistry:
             raise RuntimeError("GraphQL unavailable")
 
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="good",
                 builder=good_builder,
                 agents=["TestAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="bad",
                 builder=bad_builder,
                 agents=["TestAgent"],
@@ -138,14 +138,14 @@ class TestContextBlockRegistry:
             return None
 
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="empty",
                 builder=empty_builder,
                 agents=["TestAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="none",
                 builder=none_builder,
                 agents=["TestAgent"],
@@ -157,14 +157,14 @@ class TestContextBlockRegistry:
 
     async def test_build_blocks_filters_by_names(self, fresh_registry):
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="block_a",
                 builder=AsyncMock(return_value="<a>content</a>"),
                 agents=["TestAgent"],
             )
         )
         fresh_registry.register(
-            ContextBlockRegistration(
+            PromptBlockRegistration(
                 name="block_b",
                 builder=AsyncMock(return_value="<b>content</b>"),
                 agents=["TestAgent"],
@@ -176,11 +176,11 @@ class TestContextBlockRegistry:
         assert result == {"block_b": "<b>content</b>"}
 
     async def test_decorator_registers_globally(self):
-        @context_block(agent="TestDecoratorAgent", name="decorator_test")
+        @prompt_block(name="decorator_test", agent="TestDecoratorAgent", tier="session")
         async def my_block() -> str:
             return "<test>decorator</test>"
 
-        blocks = global_context_registry.get_blocks_for_agent("TestDecoratorAgent")
+        blocks = global_prompt_block_registry.get_blocks_for_agent("TestDecoratorAgent")
         found = [b for b in blocks if b.name == "decorator_test"]
         assert len(found) == 1
 

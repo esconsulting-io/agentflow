@@ -10,7 +10,7 @@ import asyncio
 from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.engine import context_block
+from framework.prompts.block_registry import prompt_block
 from tools.internal.graphql_helper import execute_graphql
 
 _TASKS_COUNT_QUERY = """\
@@ -36,9 +36,10 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
     return (data or {}).get("tasks", {}).get("pagination", {}).get("total", 0)
 
 
-@context_block(
-    agent=[MAIN_AGENT_NAME, "TasksAgent"],
+@prompt_block(
     name="tasks_overview",
+    agent=[MAIN_AGENT_NAME, "TasksAgent"],
+    tier="session",
 )
 async def build_tasks_overview_block() -> str:
     """Outstanding and overdue task counts for the current user."""

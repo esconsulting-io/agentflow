@@ -394,6 +394,32 @@ class UserSettings(Base):
     __table_args__ = (Index("idx_user_settings_user_id", "user_id", unique=True),)
 
 
+class PromptConfig(Base):
+    """Per-agent persisted prompt assembly config. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "prompt_configs"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=True)  # NULL means tenant default
+    block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    custom_instructions = Column(Text, nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("idx_prompt_configs_agent_user", "agent_id", "user_id", unique=True),
+        Index(
+            "idx_prompt_configs_tenant_default",
+            "agent_id",
+            unique=True,
+            postgresql_where=sa.text("user_id IS NULL"),
+        ),
+        Index("idx_prompt_configs_user_id", "user_id"),
+    )
+
+
 class MemoryBlock(Base):
     """Agent-maintained memory blocks. FOR MIGRATIONS ONLY.
 

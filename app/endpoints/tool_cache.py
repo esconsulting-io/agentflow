@@ -101,10 +101,10 @@ class ToolCacheWarmResponse(BaseModel):
     cache_hit: bool  # Whether this selection was already cached
 
 
-@router.post("/{agent_id}/warm-tools")
+@router.post("/{id}/warm-tools")
 async def warm_tool_cache(
     request: ToolCacheWarmRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> ToolCacheWarmResponse:
     """
@@ -132,15 +132,15 @@ async def warm_tool_cache(
     """
     try:
         # Rate limiting check
-        if not rate_limiter.can_warm(agent_id):
-            remaining = rate_limiter.get_remaining_requests(agent_id)
-            logger.warning(f"Cache warming rate limited for agent {agent_id}, remaining: {remaining}")
+        if not rate_limiter.can_warm(id):
+            remaining = rate_limiter.get_remaining_requests(id)
+            logger.warning(f"Cache warming rate limited for agent {id}, remaining: {remaining}")
             raise HTTPException(
                 status_code=429,
                 detail=f"Cache warming rate limit exceeded. Try again later. Remaining requests: {remaining}",
             )
 
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Check if already cached
         cache_key = "|".join(sorted(request.selected_tools)) if request.selected_tools else "all_tools"
@@ -149,24 +149,22 @@ async def warm_tool_cache(
         if hasattr(agent, "_tool_definitions_cache") and cache_key in agent._tool_definitions_cache:
             cache_hit = True
             tools = agent._tool_definitions_cache[cache_key]
-            logger.debug(f"Cache hit for agent {agent_id}, key: {cache_key}")
+            logger.debug(f"Cache hit for agent {id}, key: {cache_key}")
         else:
             # Pre-warm the cache for this selection
             tools = agent.get_filtered_tool_definitions(request.selected_tools)
-            logger.info(f"Warmed cache for agent {agent_id} with {len(tools)} tools, key: {cache_key}")
+            logger.info(f"Warmed cache for agent {id} with {len(tools)} tools, key: {cache_key}")
 
-        return ToolCacheWarmResponse(
-            agent_id=agent_id, tools_warmed=len(tools), cache_key=cache_key, cache_hit=cache_hit
-        )
+        return ToolCacheWarmResponse(agent_id=id, tools_warmed=len(tools), cache_key=cache_key, cache_hit=cache_hit)
 
     except Exception as e:
-        logger.error(f"Error warming tool cache for agent {agent_id}: {e}")
+        logger.error(f"Error warming tool cache for agent {id}: {e}")
         raise HTTPException(status_code=500, detail=f"Cache warming failed: {str(e)}") from e
 
 
-@router.post("/{agent_id}/invalidate-cache")
+@router.post("/{id}/invalidate-cache")
 async def invalidate_tool_cache(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
@@ -175,13 +173,13 @@ async def invalidate_tool_cache(
     Useful for development or when tool configurations change.
     """
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
         agent.invalidate_tool_cache()
 
-        logger.info(f"Invalidated tool cache for agent {agent_id}")
+        logger.info(f"Invalidated tool cache for agent {id}")
 
-        return {"agent_id": agent_id, "cache_invalidated": True}
+        return {"agent_id": id, "cache_invalidated": True}
 
     except Exception as e:
-        logger.error(f"Error invalidating cache for agent {agent_id}: {e}")
+        logger.error(f"Error invalidating cache for agent {id}: {e}")
         raise HTTPException(status_code=500, detail=f"Cache invalidation failed: {str(e)}") from e

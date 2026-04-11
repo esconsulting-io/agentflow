@@ -8,10 +8,11 @@ from the personalization contextvar set at request time.
 from __future__ import annotations
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.engine import context_block
+from framework.prompts.block_registry import prompt_block
 
 
-@context_block(
+@prompt_block(
+    name="personalization",
     agent=[
         MAIN_AGENT_NAME,
         "RecordsAgent",
@@ -20,7 +21,7 @@ from framework.context.engine import context_block
         "TasksAgent",
         "EmailsAgent",
     ],
-    name="personalization",
+    tier="session",
     ttl=600,
 )
 async def build_personalization_block() -> str:

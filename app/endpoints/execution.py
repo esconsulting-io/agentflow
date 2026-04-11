@@ -30,6 +30,14 @@ from app.execution.attachments import (
     format_message_with_attachments,
     gather_attachment_contents,
 )
+from app.execution.request_preparation import (
+    _build_request_context,
+    _extract_personalization,
+    _fetch_user_profile,
+    _load_prompt_configs,
+    _load_user_settings,
+    _update_vision_message_text,
+)
 
 # Third-party / framework imports
 from config.settings import (
@@ -42,7 +50,6 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
-from framework.context.engine import global_context_registry
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
@@ -50,11 +57,11 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.prompts.block_registry import global_prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget
 
 # Import execution utilities directly
@@ -77,115 +84,7 @@ security = HTTPBearer(auto_error=False)
 # Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
 
-# Constants
-IMAGE_FILE_TYPES = {
-    FileType.JPG.value,
-    FileType.JPEG.value,
-    FileType.PNG.value,
-    FileType.WEBP.value,
-}
-
-
-def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
-    """Update or insert the text part in a vision message parts list.
-
-    Args:
-        vision_parts: List of vision message parts (text, image_url, etc.)
-        text: The text content to set
-
-    Returns:
-        Updated list with the text part replaced or inserted at the beginning
-    """
-    updated_parts: list[dict[str, Any]] = []
-    text_part_updated = False
-    for part in vision_parts:
-        if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-            updated_parts.append({"type": "text", "text": text})
-            text_part_updated = True
-        else:
-            updated_parts.append(part)
-    if not text_part_updated:
-        updated_parts.insert(0, {"type": "text", "text": text})
-    return updated_parts
-
-
-async def _load_user_settings(user_id: str) -> dict[str, Any]:
-    """Load merged user settings as a dictionary."""
-    settings_service = await get_settings_service()
-    settings = await settings_service.get_settings(user_id=user_id)
-    return settings if isinstance(settings, dict) else {}
-
-
-def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:
-    """Extract personalization data from user settings, or None if absent."""
-    personalization = user_settings.get("personalization")
-    if not isinstance(personalization, dict):
-        return None
-    return {
-        "baseStyleTone": personalization.get("baseStyleTone", "default"),
-        "customInstructions": personalization.get("customInstructions", ""),
-        "aboutUser": personalization.get("aboutUser", ""),
-    }
-
-
-_user_profile_cache: dict[str, tuple[dict[str, Any], float]] = {}
-_USER_PROFILE_CACHE_TTL_SEC = 300
-_USER_PROFILE_CACHE_MAX_ENTRIES = 500
-
-
-async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API (cached 5min per tenant+user)."""
-    import time
-
-    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
-
-    user_id = get_user_id()
-    tenant_id = get_tenant_id()
-    cache_key = f"{tenant_id}:{user_id}" if tenant_id and user_id else user_id
-
-    if cache_key:
-        cached = _user_profile_cache.get(cache_key)
-        if cached is not None:
-            profile, cached_at = cached
-            if time.time() - cached_at < _USER_PROFILE_CACHE_TTL_SEC:
-                return dict(profile)
-            del _user_profile_cache[cache_key]
-
-    try:
-        from tools.graphql.client_singleton import get_graphql_client
-
-        client = await get_graphql_client()
-        if client is None:
-            return {}
-        data = await client.execute(
-            "MeProfile",
-            "query MeProfile { me { title department managedReps { userId } } }",
-            bearer_token_override=get_bearer_token(),
-        )
-        me = (data or {}).get("me") if isinstance(data, dict) else None
-        if not isinstance(me, dict):
-            return {}
-        profile: dict[str, Any] = {}
-        for key in ("title", "department"):
-            val = me.get(key)
-            if isinstance(val, str) and val.strip():
-                profile[key] = val.strip()
-        managed_reps = me.get("managedReps")
-        if isinstance(managed_reps, list) and len(managed_reps) > 0:
-            profile["is_manager"] = True
-
-        if cache_key:
-            if len(_user_profile_cache) >= _USER_PROFILE_CACHE_MAX_ENTRIES:
-                # Evict oldest half by insertion order instead of clearing
-                # all entries (which would thrash other tenants' caches).
-                to_evict = list(_user_profile_cache.keys())[: _USER_PROFILE_CACHE_MAX_ENTRIES // 2]
-                for k in to_evict:
-                    del _user_profile_cache[k]
-            _user_profile_cache[cache_key] = (profile, time.time())
-        return profile
-    except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
-        logger.debug("Failed to load user profile", exc_info=True)
-        return {}
+IMAGE_FILE_TYPES = FileType.image_types()
 
 
 async def _init_authenticated_request(
@@ -204,104 +103,6 @@ async def _init_authenticated_request(
         get_agent_by_id(agent_id),
     )
     return user_settings, agent
-
-
-def _render_page_context(data: dict[str, Any]) -> str | None:
-    """Render the 'page' session context key into an XML-ish prompt block."""
-    page_id = data.get("page_id")
-    if not isinstance(page_id, str) or not page_id.strip():
-        return None
-
-    page_label = data.get("page_label", page_id)
-    lines: list[str] = ["<page_context>"]
-    lines.append(f"  page: {page_label} ({page_id})")
-
-    route = data.get("route")
-    if isinstance(route, dict):
-        path = route.get("path", "")
-        query = route.get("query")
-        if isinstance(query, dict) and query:
-            qs = "&".join(f"{k}={v}" for k, v in query.items())
-            lines.append(f"  route: {path}?{qs}")
-        elif path:
-            lines.append(f"  route: {path}")
-
-    docs_url = data.get("docs_url")
-    if isinstance(docs_url, str) and docs_url.strip():
-        lines.append(f"  docs: {docs_url.strip()}")
-
-    llm_context = data.get("llm_context")
-    if isinstance(llm_context, str) and llm_context.strip():
-        lines.append("")
-        lines.append(f"  {llm_context.strip()}")
-
-    visible_data = data.get("data")
-    if isinstance(visible_data, dict) and visible_data:
-        lines.append("")
-        lines.append("  <visible_data>")
-        for key, value in visible_data.items():
-            if isinstance(value, list):
-                lines.append(f"    {key}: {', '.join(str(v) for v in value)}")
-            else:
-                lines.append(f"    {key}: {value}")
-        lines.append("  </visible_data>")
-
-    lines.append("</page_context>")
-    return "\n".join(lines)
-
-
-def _build_request_context(
-    *,
-    current_user: Auth0User,
-    user_settings: dict[str, Any],
-    client_timezone: str | None,
-    user_profile: dict[str, Any] | None = None,
-    session_context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build per-request context used for system prompt injection.
-
-    Does NOT call set_personalization(); callers that need the contextvar
-    for context-block building must call it explicitly before build_blocks().
-    """
-    request_context: dict[str, Any] = {
-        "user_name": current_user.name,
-        "user_email": current_user.email,
-        "user_company": current_user.tenant_name,
-        "user_timezone": client_timezone,
-    }
-
-    if isinstance(user_profile, dict):
-        if user_profile.get("title"):
-            request_context["user_title"] = user_profile["title"]
-        if user_profile.get("department"):
-            request_context["user_department"] = user_profile["department"]
-        if user_profile.get("is_manager"):
-            request_context["user_is_manager"] = True
-
-    personalization_data = _extract_personalization(user_settings)
-    if personalization_data is not None:
-        request_context["personalization"] = personalization_data
-
-    model_settings = user_settings.get("model", {})
-    sub_agent_model = model_settings.get("subAgentModel")
-    if sub_agent_model is not None:
-        request_context["sub_agent_model"] = sub_agent_model
-    sub_agent_reasoning_effort = model_settings.get("subAgentReasoningEffort")
-    if sub_agent_reasoning_effort is not None:
-        request_context["sub_agent_reasoning_effort"] = sub_agent_reasoning_effort
-
-    prompt_configurations = user_settings.get("prompt_configurations")
-    if isinstance(prompt_configurations, dict):
-        request_context["prompt_configurations"] = prompt_configurations
-
-    if isinstance(session_context, dict) and session_context:
-        page_data = session_context.get("page")
-        if isinstance(page_data, dict):
-            rendered = _render_page_context(page_data)
-            if rendered:
-                request_context.setdefault("runtime_prompt_blocks", {})["page"] = rendered
-
-    return request_context
 
 
 async def _persist_user_message(
@@ -608,7 +409,7 @@ async def warm_context(
     if personalization_data is not None:
         set_personalization(personalization_data)
 
-    await global_context_registry.build_blocks(MAIN_AGENT_NAME)
+    await global_prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session")
     return {"status": "ok"}
 
 
@@ -617,10 +418,10 @@ async def warm_context(
 # =============================================================================
 
 
-@router.post("/{agent_id}/chat")
+@router.post("/{id}/chat")
 async def chat_with_agent(
     request: BaseAgentRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
@@ -636,7 +437,7 @@ async def chat_with_agent(
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
-            agent_id=agent_id,
+            agent_id=id,
         )
 
         # Apply user defaults from DB settings (only when request doesn't override)
@@ -686,7 +487,7 @@ async def chat_with_agent(
             is_new, conversation = await _ensure_conversation_exists(
                 conversation_id=conversation_id,
                 current_user=current_user,
-                agent_id=agent_id,
+                agent_id=id,
                 agent_config=agent_config,
                 metadata=conv_metadata,
             )
@@ -762,16 +563,18 @@ async def chat_with_agent(
             kb_results,
             context_blocks_snapshot,
             user_profile,
+            prompt_configs,
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
-            global_context_registry.build_blocks(agent.name),
+            global_prompt_block_registry.build_blocks(agent.name, tier="session"),
             _fetch_user_profile(),
-        )
+            _load_prompt_configs(current_user.auth0_user_id),
+        )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
 
-        is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result
+        is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -780,7 +583,7 @@ async def chat_with_agent(
         vision_message_parts = None
 
         # Auto-select vision model if images present
-        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
+        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)  # type: ignore[union-attr]
         if has_images and not request.model_override:
             request.model_override = get_default_vision_model()
 
@@ -838,6 +641,7 @@ async def chat_with_agent(
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
             user_profile=user_profile,
+            prompt_configs=prompt_configs,
             session_context=getattr(request, "session_context", None),
         )
         if context_blocks_snapshot:
@@ -924,10 +728,10 @@ async def chat_with_agent(
 # =============================================================================
 
 
-@router.post("/{agent_id}/tools/{tool_id}/run", name="run_tool")
+@router.post("/{id}/tools/{tool_id}/run", name="run_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -939,7 +743,7 @@ async def run_tool_directly(
             credentials=credentials,
         )
 
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Try to look up tool by ID (UUID) first, then by name
         tool = None
@@ -1001,10 +805,10 @@ async def run_tool_directly(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@router.post("/{agent_id}/subagents/{subagent_id}/run", name="run_sub_agent")
+@router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -1016,7 +820,7 @@ async def run_sub_agent_directly(
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
-            agent_id=agent_id,
+            agent_id=id,
         )
 
         sub_agent = await agent.get_sub_agent(subagent_id)
@@ -1031,7 +835,7 @@ async def run_sub_agent_directly(
         await _ensure_conversation_exists(
             conversation_id=conversation_id,
             current_user=current_user,
-            agent_id=agent_id,
+            agent_id=id,
             metadata={
                 "auto_created": True,
                 "first_message_at": datetime.now(timezone.utc).isoformat(),
@@ -1061,7 +865,7 @@ async def run_sub_agent_directly(
         if personalization_data is not None:
             set_personalization(personalization_data)
 
-        initial_seq, user_profile = await asyncio.gather(
+        initial_seq, user_profile, prompt_configs = await asyncio.gather(
             _reserve_seq_and_persist_user_message(
                 conversation_id=conversation_id,
                 message_id=message_id,
@@ -1070,6 +874,7 @@ async def run_sub_agent_directly(
                 turn_input=build_turn_input_artifact(request.message),
             ),
             _fetch_user_profile(),
+            _load_prompt_configs(current_user.auth0_user_id),
         )
         _persisted_conversation_id = conversation_id
 
@@ -1078,6 +883,7 @@ async def run_sub_agent_directly(
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
             user_profile=user_profile,
+            prompt_configs=prompt_configs,
             session_context=getattr(request, "session_context", None),
         )
 
@@ -1341,9 +1147,9 @@ async def generate_conversation_title(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@router.post("/{agent_id}/conversations/{conversation_id}/compress")
+@router.post("/{id}/conversations/{conversation_id}/compress")
 async def compress_conversation_history(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -1369,7 +1175,7 @@ async def compress_conversation_history(
         ctx = ExecutionContext(call_id=call_id)
         try:
             # Get agent
-            agent = await get_agent_by_id(agent_id)
+            agent = await get_agent_by_id(id)
 
             # Emit start event
             yield Event.start(

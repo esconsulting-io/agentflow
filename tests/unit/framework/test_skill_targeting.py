@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from framework.prompts import build_prompt
+from framework.prompts.block_registry import global_prompt_block_registry
 from framework.prompts.builder import PromptBuilder
 from framework.skills import global_skill_registry
 from framework.skills.registry import Skill, SkillRegistry
@@ -133,8 +134,7 @@ class TestPromptSkillTargeting:
 
     def test_prompt_builder_build_uses_agent_name_for_skill_filtering(self, seeded_global_skills):  # noqa: ARG002
         builder = PromptBuilder("MainAgent")
-        for block_id in builder.blocks:
-            builder.blocks[block_id].enabled = block_id == "available_skills"
+        builder.set_enabled_blocks(["available_skills"], allow_missing_known_blocks=True)
 
         result = builder.build(
             additional_context={"agent_name": "RecordsAgent"}  # should be overridden
@@ -170,3 +170,19 @@ class TestPromptSkillTargeting:
         assert "<name>main-only-skill</name>" not in result.prompt
         assert "<name>meetings-only-skill</name>" not in result.prompt
         assert "<name>salesforce-only-skill</name>" not in result.prompt
+
+    @pytest.mark.asyncio
+    async def test_session_available_skills_block_uses_requested_agent_name(
+        self,
+        seeded_global_skills,  # noqa: ARG002
+    ):
+        blocks = await global_prompt_block_registry.build_blocks(
+            "MainAgent",
+            tier="session",
+            names=["available_skills"],
+        )
+
+        content = blocks["available_skills"]
+        assert "<name>general-skill</name>" in content
+        assert "<name>main-only-skill</name>" in content
+        assert "<name>salesforce-only-skill</name>" not in content

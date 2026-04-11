@@ -8,6 +8,7 @@ full conversation_parts for UI rendering and debugging.
 
 import asyncio
 import json
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
@@ -78,25 +79,31 @@ class ConversationMemoryManager:
     ):
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
-        self._conversation_locks: dict[str, asyncio.Lock] = {}
+        # Per-conversation LRU of asyncio.Locks. Bounded so it cannot grow
+        # unbounded under sustained high concurrency. See _get_conversation_lock.
+        self._conversation_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
-        """Get or create a per-conversation lock.
+        """Get or create a per-conversation lock (LRU-bounded).
 
-        Evicts oldest unlocked entries when the dict exceeds MAX_CONVERSATION_LOCKS.
-        Only idle locks are evicted — held locks are skipped to prevent concurrent
-        access to the same conversation's history management.
+        When the lock map is at ``MAX_CONVERSATION_LOCKS``, the oldest entry is
+        evicted regardless of held state. In-flight holders still have a strong
+        reference to the evicted Lock via their await frame, so their ongoing
+        operation completes correctly. The eviction only affects *new* requests
+        for that conversation — they get a fresh Lock, which briefly sacrifices
+        the serialization invariant for that conversation. Under normal load
+        this path is unreachable; under spike load it prevents unbounded memory
+        growth at the cost of a short serialization window for cold-evicted
+        conversations.
         """
         lock = self._conversation_locks.get(conversation_id)
-        if lock is None:
-            if len(self._conversation_locks) >= self.MAX_CONVERSATION_LOCKS:
-                to_evict = [key for key, lk in self._conversation_locks.items() if not lk.locked()][
-                    : self.MAX_CONVERSATION_LOCKS // 4
-                ]
-                for key in to_evict:
-                    del self._conversation_locks[key]
-            lock = asyncio.Lock()
-            self._conversation_locks[conversation_id] = lock
+        if lock is not None:
+            self._conversation_locks.move_to_end(conversation_id)
+            return lock
+        while len(self._conversation_locks) >= self.MAX_CONVERSATION_LOCKS:
+            self._conversation_locks.popitem(last=False)
+        lock = asyncio.Lock()
+        self._conversation_locks[conversation_id] = lock
         return lock
 
     async def manage_conversation_history(

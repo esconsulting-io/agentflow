@@ -23,7 +23,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 from framework.agents._capability_mixin import CapabilityMixin
-from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder, TurnState
+from framework.agents._models import ChatTurnResult, TurnState
 from framework.agents._persistence_mixin import PersistenceMixin
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
@@ -70,9 +70,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
     - Database records (via AgentFactory)
     """
 
-    # Class-level config from decorator (set by @agent decorator)
     _agent_config: ClassVar[AgentConfig | None] = None
-    runtime_prompt_block_builders: ClassVar[dict[str, RuntimePromptBlockBuilder]] = {}
 
     def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
         """Validate required LLM configuration."""
@@ -1012,9 +1010,16 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
-        **kwargs,
+        conversation_history_seq_map: list[int | None] | None = None,
+        history_preloaded: bool = False,
+        **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
-        """Main agent orchestration: LLM conversation, tool execution, memory management."""
+        """Main agent orchestration: LLM conversation, tool execution, memory management.
+
+        ``conversation_history_seq_map`` and ``history_preloaded`` are internal
+        fast-path flags the endpoint layer uses to skip the DB history rebuild
+        when it has already loaded history via the parallel gather upstream.
+        """
         self._ensure_initialized()
         execution_start = time.perf_counter()
 
@@ -1053,8 +1058,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Reconstruct history from conversation_parts if we have a conversation_id
         # but no pre-populated history. Only for root-level agents; sub-agents
         # receive scoped history from call_sub_agent().
-        history_seq_map = kwargs.pop("conversation_history_seq_map", None)
-        history_preloaded = kwargs.pop("history_preloaded", False)
+        history_seq_map = conversation_history_seq_map
         if not isinstance(history_seq_map, list):
             existing_seq_map = context.conversation_history_seq_map
             history_seq_map = existing_seq_map if isinstance(existing_seq_map, list) else None
@@ -1130,9 +1134,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         ts = TurnState()
 
         effective_capabilities = {
-            "retrieval": enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval,
-            "planning": enable_planning if enable_planning is not None else self.config.enable_planning,
-            "reflection": enable_reflection if enable_reflection is not None else self.config.enable_reflection,
+            name: override if override is not None else getattr(self.config, f"enable_{name}")
+            for name, override in (
+                ("retrieval", enable_retrieval),
+                ("planning", enable_planning),
+                ("reflection", enable_reflection),
+            )
         }
 
         if effective_capabilities["retrieval"]:

@@ -1,12 +1,5 @@
-from functools import partial
-
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from framework.prompts import build_prompt
-from framework.prompts.blocks import build_available_skills_runtime_block
-from framework.prompts.registry import get_agent_blocks
-
-_build_tasks_available_skills_block = partial(build_available_skills_runtime_block, "TasksAgent")
 
 TASKS_ROLE = (
     "You are an expert task manager. Your goal is to quickly manage "
@@ -27,20 +20,12 @@ TASKS_ROLE = (
     "</tasks_routing>"
 )
 
-_tasks_base_blocks = [b for b in get_agent_blocks("TasksAgent") if b != "available_skills"]
-_prompt_result = build_prompt(
-    blocks=_tasks_base_blocks,
-    agent_name="TasksAgent",
-    block_overrides={"role": {"content": TASKS_ROLE}},
-)
-TASKS_PROMPT = _prompt_result.prompt
-
 
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
     parent_agents=["MainAgent"],
     description="Handles task creation, listing, assignment, status updates, and due-date tracking.",
-    system_prompt=TASKS_PROMPT,
+    role=TASKS_ROLE,
     enable_reflection=True,
     icon="clipboard-document-check",
     icon_type="heroicon",
@@ -48,7 +33,3 @@ TASKS_PROMPT = _prompt_result.prompt
 )
 class TasksAgent(SubAgent):
     """Handles task creation, tracking, updates, and completion workflows."""
-
-    runtime_prompt_block_builders = {
-        "available_skills": _build_tasks_available_skills_block,
-    }

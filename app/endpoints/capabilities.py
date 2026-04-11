@@ -74,14 +74,14 @@ async def _load_capability_history(
         return []
 
 
-@router.post("/{agent_id}/capability/retrieve")
+@router.post("/{id}/capability/retrieve")
 async def call_retrieval_capability(
     request: CapabilityRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Call the retrieval capability of an agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,
@@ -92,7 +92,7 @@ async def call_retrieval_capability(
         "enable_retrieval",
         "Agent does not have retrieval capability enabled",
     )
-    call_id = _build_capability_call_id(request.call_id, "retrieve", agent_id)
+    call_id = _build_capability_call_id(request.call_id, "retrieve", id)
     result = await _collect_capability_result(
         agent.retrieve(
             query=request.query,
@@ -105,14 +105,14 @@ async def call_retrieval_capability(
     return {"result": result}
 
 
-@router.post("/{agent_id}/capability/plan")
+@router.post("/{id}/capability/plan")
 async def call_planning_capability(
     request: CapabilityRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Call the planning capability of an agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,
@@ -123,7 +123,7 @@ async def call_planning_capability(
         "enable_planning",
         "Agent does not have planning capability enabled",
     )
-    call_id = _build_capability_call_id(request.call_id, "plan", agent_id)
+    call_id = _build_capability_call_id(request.call_id, "plan", id)
     result = await _collect_capability_result(
         agent.plan(
             query=request.query,
@@ -136,14 +136,14 @@ async def call_planning_capability(
     return {"result": result}
 
 
-@router.post("/{agent_id}/capability/reflect")
+@router.post("/{id}/capability/reflect")
 async def call_reflection_capability(
     request: CapabilityRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Call the reflection capability of an agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,
@@ -154,7 +154,7 @@ async def call_reflection_capability(
         "enable_reflection",
         "Agent does not have reflection capability enabled",
     )
-    call_id = _build_capability_call_id(request.call_id, "reflect", agent_id)
+    call_id = _build_capability_call_id(request.call_id, "reflect", id)
 
     # Reflection requires original query and response.
     if not request.original_query or not request.response:

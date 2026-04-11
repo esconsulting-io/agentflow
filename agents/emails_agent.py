@@ -1,14 +1,6 @@
-from functools import partial
-
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from framework.prompts import build_prompt
-from framework.prompts.blocks import build_available_skills_runtime_block
-from framework.prompts.registry import get_agent_blocks
 
-_build_emails_available_skills_block = partial(build_available_skills_runtime_block, "EmailsAgent")
-
-# Custom role for emails agent
 EMAILS_ROLE = (
     "You are an expert email assistant. Answer in one tool call when "
     "possible. Infer reasonable defaults (recent emails, current "
@@ -49,21 +41,12 @@ EMAILS_ROLE = (
     "</emails_output>"
 )
 
-# Build the system prompt without available_skills.
-_emails_base_blocks = [b for b in get_agent_blocks("EmailsAgent") if b != "available_skills"]
-_prompt_result = build_prompt(
-    blocks=_emails_base_blocks,
-    agent_name="EmailsAgent",
-    block_overrides={"role": {"content": EMAILS_ROLE}},
-)
-EMAILS_PROMPT = _prompt_result.prompt
-
 
 @sub_agent(
     agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     parent_agents=["MainAgent"],
     description="Handles email search, threads, drafting, and sending.",
-    system_prompt=EMAILS_PROMPT,
+    role=EMAILS_ROLE,
     enable_reflection=True,
     icon="gmail",
     icon_type="custom",
@@ -71,7 +54,3 @@ EMAILS_PROMPT = _prompt_result.prompt
 )
 class EmailsAgent(SubAgent):
     """Handles email search, threads, drafting, and sending."""
-
-    runtime_prompt_block_builders = {
-        "available_skills": _build_emails_available_skills_block,
-    }

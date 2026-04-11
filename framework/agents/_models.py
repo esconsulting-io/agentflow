@@ -1,10 +1,7 @@
 """Shared data models for the agent module."""
 
 import dataclasses
-from collections.abc import Awaitable, Callable
 from typing import Any
-
-RuntimePromptBlockBuilder = Callable[[], Awaitable[str]]
 
 
 @dataclasses.dataclass

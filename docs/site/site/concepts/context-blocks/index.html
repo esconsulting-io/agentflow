@@ -1548,10 +1548,10 @@
 <p>Context blocks are <strong>live data feeds</strong> for agent prompts. Before every agent request, registered context blocks run in parallel to fetch real-time data — CRM profiles, active tasks, user memory, knowledge base summaries — and inject it into the system prompt. The agent sees your live organizational context without you pasting it into every message.</p>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <ol>
-<li>Context blocks are registered with the <code>@context_block</code> decorator, declaring which agent(s) they apply to</li>
+<li>Context blocks are registered with the <code>@prompt_block</code> decorator, declaring which agent(s) they apply to</li>
 <li>Before a chat request, all blocks for the target agent run <strong>in parallel</strong></li>
 <li>Each block returns a text string (or empty to skip)</li>
-<li>The rendered strings are injected into the agent's system prompt as <code>runtime_prompt_blocks</code></li>
+<li>The rendered strings are injected into the agent's session prompt layer inside the single system message</li>
 <li>Results are <strong>cached per-user</strong> with a 5-minute TTL to avoid redundant data fetches</li>
 </ol>
 <h2 id="built-in-context-blocks">Built-in context blocks<a class="headerlink" href="#built-in-context-blocks" title="Permanent link">&para;</a></h2>

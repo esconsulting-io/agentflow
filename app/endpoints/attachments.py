@@ -107,10 +107,10 @@ def _to_attachment_response(att: dict) -> AttachmentResponse:
     )
 
 
-@router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
+@router.post("/{id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
@@ -125,12 +125,12 @@ async def upload_attachment(
 
     # Validate agent exists
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
         logger.debug(f"Upload for agent: {agent.name}")
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     # Validate file type
     if not file.filename:
@@ -181,7 +181,7 @@ async def upload_attachment(
             result = await ingest_file(
                 file_path=file_path,
                 original_filename=file.filename,
-                agent_id=agent_id,
+                agent_id=id,
                 conversation_id=conversation_id,
                 tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
@@ -213,10 +213,10 @@ async def upload_attachment(
         raise HTTPException(status_code=500, detail="Failed to upload file. Please try again.") from e
 
 
-@router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
+@router.get("/{id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
     query: str | None = None,
@@ -228,11 +228,11 @@ async def list_attachments(
 
     # Validate agent exists
     try:
-        await get_agent_by_id(agent_id)
+        await get_agent_by_id(id)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     try:
         # Search attachments
@@ -240,7 +240,7 @@ async def list_attachments(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
             conversation_id=conversation_id if conversation_id is not None else "",
-            agent_id=agent_id,
+            agent_id=id,
             limit=limit,
             tenant=current_user.tenant_name,
         )
@@ -252,7 +252,7 @@ async def list_attachments(
             attachments=attachments,
             total_count=len(attachments),
             query_params={
-                "agent_id": agent_id,
+                "agent_id": id,
                 "conversation_id": conversation_id,
                 "file_type": file_type,
                 "query": query,
@@ -268,21 +268,21 @@ async def list_attachments(
         raise HTTPException(status_code=500, detail="Failed to list attachments") from e
 
 
-@router.get("/{agent_id}/attachments/{file_id}")
+@router.get("/{id}/attachments/{file_id}")
 async def get_attachment_details(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
 
     # Validate agent exists
     try:
-        await get_agent_by_id(agent_id)
+        await get_agent_by_id(id)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     try:
         # Get attachment content
@@ -295,7 +295,7 @@ async def get_attachment_details(
         content = file_content["content"]
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != agent_id:
+        if metadata["agent_id"] != id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         return {
@@ -323,10 +323,10 @@ async def get_attachment_details(
         raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
 
 
-@router.put("/{agent_id}/attachments/{file_id}")
+@router.put("/{id}/attachments/{file_id}")
 async def update_attachment_metadata_endpoint(
     request: AttachmentUpdateRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -341,21 +341,21 @@ async def update_attachment_metadata_endpoint(
     )
 
 
-@router.delete("/{agent_id}/attachments/{file_id}", response_model=MessageResponse)
+@router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
 async def delete_attachment_endpoint(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
 
     # Validate agent exists
     try:
-        await get_agent_by_id(agent_id)
+        await get_agent_by_id(id)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     try:
         # Get attachment metadata to verify ownership
@@ -367,7 +367,7 @@ async def delete_attachment_endpoint(
         metadata = file_content["metadata"]
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != agent_id:
+        if metadata["agent_id"] != id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Delete the attachment
@@ -376,7 +376,7 @@ async def delete_attachment_endpoint(
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
 
-        logger.info(f"Deleted attachment {file_id} for agent {agent_id}")
+        logger.info(f"Deleted attachment {file_id} for agent {id}")
 
         return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
@@ -387,21 +387,21 @@ async def delete_attachment_endpoint(
         raise HTTPException(status_code=500, detail="Failed to delete attachment") from e
 
 
-@router.get("/{agent_id}/attachments/{file_id}/content")
+@router.get("/{id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
 
     # Validate agent exists
     try:
-        await get_agent_by_id(agent_id)
+        await get_agent_by_id(id)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     try:
         # Get attachment content
@@ -414,7 +414,7 @@ async def get_attachment_content_endpoint(
         content = file_content["content"]
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != agent_id:
+        if metadata["agent_id"] != id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Return full content in DocumentViewerModal format
@@ -436,21 +436,21 @@ async def get_attachment_content_endpoint(
         raise HTTPException(status_code=500, detail="Failed to get attachment content") from e
 
 
-@router.get("/{agent_id}/attachments/{file_id}/download")
+@router.get("/{id}/attachments/{file_id}/download")
 async def download_attachment(
     current_user: Auth0User = Depends(get_current_user),
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Download the original attachment file."""
 
     # Validate agent exists
     try:
-        await get_agent_by_id(agent_id)
+        await get_agent_by_id(id)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
+        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
@@ -462,7 +462,7 @@ async def download_attachment(
         metadata = file_content
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != agent_id:
+        if metadata["agent_id"] != id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Get file from S3 (no local fallback)

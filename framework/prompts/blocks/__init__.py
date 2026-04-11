@@ -148,6 +148,28 @@ async def build_available_skills_runtime_block(agent_name: str) -> str:
     return get_available_skills_context({"agent_name": agent_name})
 
 
+def _register_available_skills_prompt_block() -> None:
+    """Register available_skills as a session-tier prompt block for all agents."""
+    from framework.prompts.block_registry import PromptBlockRegistration, global_prompt_block_registry
+
+    async def _build_available_skills(agent_name: str) -> str:
+        return get_available_skills_context({"agent_name": agent_name})
+
+    global_prompt_block_registry.register(
+        PromptBlockRegistration(
+            name="available_skills",
+            tier="session",
+            agents=[],
+            builder=_build_available_skills,
+            ttl=600,
+            category="context",
+        )
+    )
+
+
+_register_available_skills_prompt_block()
+
+
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
     "cached_results": CACHED_RESULTS,
@@ -229,5 +251,4 @@ __all__ = [
     "get_custom_context",
     "get_knowledge_bases_context",
     "get_available_skills_context",
-    "build_available_skills_runtime_block",
 ]

@@ -1,12 +1,5 @@
-from functools import partial
-
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from framework.prompts import build_prompt
-from framework.prompts.blocks import build_available_skills_runtime_block
-from framework.prompts.registry import get_agent_blocks
-
-_build_meetings_available_skills_block = partial(build_available_skills_runtime_block, "MeetingsAgent")
 
 MEETINGS_ROLE = (
     "You are a fast, precise meetings assistant. Do your best to "
@@ -32,20 +25,12 @@ MEETINGS_ROLE = (
     "</meetings_output>"
 )
 
-_meetings_base_blocks = [b for b in get_agent_blocks("MeetingsAgent") if b != "available_skills"]
-_prompt_result = build_prompt(
-    blocks=_meetings_base_blocks,
-    agent_name="MeetingsAgent",
-    block_overrides={"role": {"content": MEETINGS_ROLE}},
-)
-MEETINGS_PROMPT = _prompt_result.prompt
-
 
 @sub_agent(
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     parent_agents=["MainAgent"],
     description="Handles meeting search, scheduling, transcripts, and calendar operations.",
-    system_prompt=MEETINGS_PROMPT,
+    role=MEETINGS_ROLE,
     enable_reflection=True,
     icon="google_calendar",
     icon_type="custom",
@@ -53,7 +38,3 @@ MEETINGS_PROMPT = _prompt_result.prompt
 )
 class MeetingsAgent(SubAgent):
     """Handles calendar scheduling, meeting lookup, and transcript workflows."""
-
-    runtime_prompt_block_builders = {
-        "available_skills": _build_meetings_available_skills_block,
-    }

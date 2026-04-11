@@ -459,10 +459,14 @@ class Tool(Executable):
         }
 
     def get_tool_definition(self) -> dict[str, Any]:
-        """Return a copy of the tool definition in OpenAI function calling format."""
-        import copy
+        """Return the cached OpenAI function-calling definition.
 
-        return copy.deepcopy(self._tool_definition)
+        Callers MUST treat the returned structure as immutable. It is shared
+        across every LLM call that lists this tool, so mutation would poison
+        the cache. LiteLLM and ToolManager both honour this contract, which is
+        why we skip the per-turn deepcopy.
+        """
+        return self._tool_definition
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:

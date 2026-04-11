@@ -186,21 +186,15 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
-def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
-    """
-    Normalize LLM parameters based on model-specific requirements.
+def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
+    """Normalize LLM parameters based on model-specific requirements.
 
-    Uses MODEL_REGISTRY from model_registry.py as the single source of truth
-    for temperature and other model-specific configurations.
+    Currently only normalizes temperature via the model registry — kept as a
+    function so both the chat-completions and responses code paths (and tests
+    that patch it) share one entry point for future parameter coercions.
     """
-    from framework.llm.model_registry import normalize_temperature_for_model
-
     normalized = dict(params)
-
-    # Normalize temperature using model registry
-    temp = normalized.get("temperature")
-    normalized["temperature"] = normalize_temperature_for_model(model_name, temp)
-
+    normalized["temperature"] = normalize_temperature_for_model(model_name, normalized.get("temperature"))
     return normalized
 
 
@@ -286,11 +280,6 @@ def _normalize_messages_for_model(messages: list[dict[str, Any]], model_name: st
                 next_message["content"] = [_normalize_content_part_for_openai_responses(part) for part in content]
         normalized.append(next_message)
     return normalized
-
-
-def _should_retry_as_responses_format(error: Exception) -> bool:
-    text = str(error)
-    return "Invalid value: 'text'" in text and "input_text" in text
 
 
 class LiteLLMService:
@@ -779,33 +768,14 @@ class LiteLLMService:
             f"{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
-        # GPT-5 may accept either legacy chat content (text/image_url) or Responses
-        # parts (input_text/input_image) depending on provider/runtime. We try legacy first
-        # and only retry once with Responses-shaped parts when the error indicates that
-        # shape is required (see _should_retry_as_responses_format). There is no third
-        # attempt: the "responses" entry is always last, so bidirectional retries are not used.
-        request_attempts: list[tuple[str, list[dict[str, Any]]]] = [("legacy", normalized_messages)]
-        if _uses_openai_responses_content_schema(target_model):
-            request_attempts.append(
-                ("responses", _normalize_messages_for_model(normalized_messages, target_model)),
-            )
-
-        async def _acompletion_with_format_retries() -> Any:
-            for idx, (format_name, attempt_messages) in enumerate(request_attempts):
-                litellm_params["messages"] = attempt_messages
-                try:
-                    return await litellm.acompletion(**litellm_params)
-                except Exception as e:
-                    is_last_attempt = idx == len(request_attempts) - 1
-                    if is_last_attempt:
-                        raise
-                    if format_name == "legacy" and _should_retry_as_responses_format(e):
-                        logger.warning(
-                            f"Retrying LiteLLM request with Responses content parts (from {format_name}) due to: {e}",
-                        )
-                        continue
-                    raise
-            raise RuntimeError("LiteLLM request produced no result")
+        # GPT-5 accepted the legacy chat content shape unreliably during its early
+        # public release, which used to require a "legacy → responses format"
+        # retry. That retry path is no longer exercised against current OpenAI
+        # or litellm versions, so create_chat_completion sends the normalized
+        # legacy shape directly. If you ever see "Invalid value: 'text'" errors
+        # from OpenAI again, reintroduce the responses-shape fallback via
+        # _normalize_messages_for_model(messages, target_model).
+        litellm_params["messages"] = normalized_messages
 
         from framework.observability.metrics import MetricsClient as _ObsMetricsClient
         from framework.observability.tracing import start_span as _obs_start_span
@@ -869,7 +839,7 @@ class LiteLLMService:
                         tags=_cc_llmobs_tags,
                     )
                     async with self._llm_semaphore:
-                        result = await _acompletion_with_format_retries()
+                        result = await litellm.acompletion(**litellm_params)
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
@@ -933,7 +903,7 @@ class LiteLLMService:
                             tags=_cc_llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            result = await _acompletion_with_format_retries()
+                            result = await litellm.acompletion(**litellm_params)
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start

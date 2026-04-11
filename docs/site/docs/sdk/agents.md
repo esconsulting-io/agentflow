@@ -163,13 +163,13 @@ config = await agent.get_prompt_config()
 
 # Save custom prompt config
 await agent.save_prompt_config(
-    selected_blocks=["soul", "role", "communication", "tool_guidance"],
+    block_ids=["soul", "role", "communication", "tool_guidance"],
     custom_instructions="Always respond in bullet points.",
 )
 
 # Preview without saving
 preview = await agent.preview_prompt(
-    selected_blocks=["soul", "role", "tool_guidance"],
+    block_ids=["soul", "role", "tool_guidance"],
 )
 print(f"Tokens: {preview['estimated_tokens']}")
 

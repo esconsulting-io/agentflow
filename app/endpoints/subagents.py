@@ -24,7 +24,7 @@ logger = get_logger()
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/agent/{agent_id}/subagents",
+    prefix="/agent/{id}/subagents",
     tags=["Sub-Agents"],
 )
 
@@ -93,7 +93,7 @@ class SubAgentResponse(BaseModel):
 
 @router.get("", response_model=list[SubAgentResponse])
 async def list_sub_agents(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
@@ -103,11 +103,13 @@ async def list_sub_agents(
     System sub-agents have implementation_type='system' (is_system_agent derived from this).
     """
     try:
+        from app.endpoints.shared import get_agent_by_id
         from framework.utils.icon_resolver import IconResolver
 
+        await get_agent_by_id(id)
         db = await get_database()
         sub_agents = await SubAgentService.list_sub_agents(
-            parent_agent_id=agent_id,
+            parent_agent_id=id,
             include_system_agents=True,
         )
 
@@ -155,6 +157,8 @@ async def list_sub_agents(
             )
 
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}", exc_info=True)
         raise HTTPException(
@@ -165,7 +169,7 @@ async def list_sub_agents(
 @router.post("", response_model=SubAgentResponse, status_code=status.HTTP_201_CREATED)
 async def create_sub_agent(
     request: SubAgentCreateRequest,
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
@@ -175,7 +179,7 @@ async def create_sub_agent(
     """
     try:
         created = await SubAgentService.create_sub_agent(
-            parent_agent_id=agent_id,
+            parent_agent_id=id,
             user_id=current_user.auth0_user_id,
             name=request.name,
             description=request.description,
@@ -197,7 +201,7 @@ async def create_sub_agent(
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
-        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(id)
         # Invalidate tenant tool state in case tool_assignments were included
         global_tool_registry.invalidate_tenant_state()
 
@@ -239,7 +243,7 @@ async def create_sub_agent(
 
 @router.get("/{subagent_id}", response_model=SubAgentResponse)
 async def get_sub_agent(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -294,7 +298,7 @@ async def get_sub_agent(
 
 @router.get("/{subagent_id}/config")
 async def get_sub_agent_config(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -307,7 +311,7 @@ async def get_sub_agent_config(
         from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
 
         # Get parent agent
-        parent_agent = await get_agent_by_id(agent_id)
+        parent_agent = await get_agent_by_id(id)
 
         # Get sub-agent instance
         sub_agent = await get_sub_agent_by_id(parent_agent, subagent_id)
@@ -351,7 +355,7 @@ async def get_sub_agent_config(
 @router.patch("/{subagent_id}", response_model=SubAgentResponse)
 async def update_sub_agent(
     request: SubAgentUpdateRequest,
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -375,7 +379,7 @@ async def update_sub_agent(
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
-        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(id)
         await registry.invalidate_cache(subagent_id)
         # Invalidate tenant tool state in case tool_assignments changed
         global_tool_registry.invalidate_tenant_state()
@@ -413,7 +417,7 @@ async def update_sub_agent(
 
 @router.delete("/{subagent_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_sub_agent(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -434,7 +438,7 @@ async def delete_sub_agent(
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
-        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(id)
         await registry.invalidate_cache(subagent_id)
 
         return None
@@ -449,7 +453,7 @@ async def delete_sub_agent(
 
 @router.get("/{subagent_id}/tools")
 async def list_subagent_tools(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -462,7 +466,7 @@ async def list_subagent_tools(
         from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
 
         # Get parent agent
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Get sub-agent
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -493,7 +497,7 @@ class ToolAssignmentRequest(BaseModel):
 @router.post("/{subagent_id}/tools")
 async def assign_tool_to_subagent(
     request: ToolAssignmentRequest,
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -506,7 +510,7 @@ async def assign_tool_to_subagent(
         from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
 
         # Get parent agent
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Get sub-agent
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -562,7 +566,7 @@ async def assign_tool_to_subagent(
 
 @router.delete("/{subagent_id}/tools/{tool_identifier}")
 async def remove_tool_from_subagent(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     tool_identifier: str = Path(..., description="Tool ID"),
     current_user: Auth0User = Depends(get_current_user),
@@ -576,7 +580,7 @@ async def remove_tool_from_subagent(
         from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
 
         # Get parent agent
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Get sub-agent
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -629,7 +633,7 @@ async def remove_tool_from_subagent(
 
 @router.get("/{subagent_id}/available-tools")
 async def get_available_tools(
-    agent_id: str = Path(..., description="Parent agent ID"),
+    id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):

@@ -7,7 +7,7 @@ registry so agents always know which tags render as dedicated UI components.
 
 from __future__ import annotations
 
-from framework.context.engine import context_block
+from framework.prompts.block_registry import prompt_block
 
 
 def _build_artifact_catalog() -> str:
@@ -29,9 +29,10 @@ def _build_artifact_catalog() -> str:
     )
 
 
-@context_block(
-    agent=[],
+@prompt_block(
     name="artifact_catalog",
+    agent=[],
+    tier="session",
     ttl=3600,
 )
 async def build_artifact_catalog_block() -> str:

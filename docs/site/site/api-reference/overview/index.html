@@ -1406,6 +1406,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Questions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#artifacts" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1784,6 +1795,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Questions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#artifacts" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2045,6 +2067,11 @@
 <td>Get agent details</td>
 </tr>
 <tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/config</code></td>
+<td>Get agent configuration</td>
+</tr>
+<tr>
 <td><code>PATCH</code></td>
 <td><code>/agent/{id}/config</code></td>
 <td>Update agent configuration</td>
@@ -2108,6 +2135,46 @@
 <td><code>/agent/{id}/subagents</code></td>
 <td>Create a sub-agent</td>
 </tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}</code></td>
+<td>Get sub-agent details</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/config</code></td>
+<td>Get sub-agent configuration</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}</code></td>
+<td>Update sub-agent</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}</code></td>
+<td>Delete sub-agent</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/tools</code></td>
+<td>List sub-agent tools</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/tools</code></td>
+<td>Assign tool to sub-agent</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/tools/{tool}</code></td>
+<td>Remove tool from sub-agent</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/agent/{id}/subagents/{sub_id}/available-tools</code></td>
+<td>List available tools for assignment</td>
+</tr>
 </tbody>
 </table>
 <h3 id="tools">Tools<a class="headerlink" href="#tools" title="Permanent link">&para;</a></h3>
@@ -2134,6 +2201,21 @@
 <td><code>POST</code></td>
 <td><code>/agent/{id}/tools</code></td>
 <td>Register a new tool</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/tools/generate</code></td>
+<td>Generate tool code from description</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/tools/dry-run</code></td>
+<td>Test tool execution in sandbox</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/agent/{id}/tools/persist</code></td>
+<td>Save generated tool permanently</td>
 </tr>
 <tr>
 <td><code>PUT</code></td>
@@ -2222,7 +2304,7 @@
 <tr>
 <td><code>POST</code></td>
 <td><code>/agent/{id}/prompts/full-preview</code></td>
-<td>Preview with dynamic context (KB, attachments)</td>
+<td>Preview outbound LLM messages with dynamic context</td>
 </tr>
 <tr>
 <td><code>POST</code></td>
@@ -2318,18 +2400,33 @@
 </tr>
 <tr>
 <td><code>POST</code></td>
-<td><code>/api/knowledge-bases</code></td>
-<td>Create a knowledge base</td>
-</tr>
-<tr>
-<td><code>POST</code></td>
 <td><code>/api/knowledge-bases/create-from-url</code></td>
 <td>Create KB from URL</td>
 </tr>
 <tr>
 <td><code>POST</code></td>
+<td><code>/api/knowledge-bases/create-from-files</code></td>
+<td>Create KB from uploaded files</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/search</code></td>
+<td>Search across multiple knowledge bases</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
 <td><code>/api/knowledge-bases/{id}/search</code></td>
 <td>Search a knowledge base</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/{id}/documents</code></td>
+<td>Add documents to KB</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/{id}/documents/filter</code></td>
+<td>Filter documents by metadata</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -2347,6 +2444,26 @@
 <td>Get KB summary</td>
 </tr>
 <tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/metadata-schema</code></td>
+<td>Get KB metadata schema</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/content</code></td>
+<td>Browse KB content</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/{id}/chunks/{chunk_id}</code></td>
+<td>Get chunk details</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/knowledge-bases/search-defaults</code></td>
+<td>Get search parameter defaults</td>
+</tr>
+<tr>
 <td><code>PUT</code></td>
 <td><code>/api/knowledge-bases/{id}</code></td>
 <td>Update KB metadata</td>
@@ -2355,6 +2472,16 @@
 <td><code>POST</code></td>
 <td><code>/api/knowledge-bases/{id}/refresh</code></td>
 <td>Re-index KB</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/{id}/documents/{doc_id}/refresh</code></td>
+<td>Refresh a specific document</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/knowledge-bases/preview</code></td>
+<td>Preview chunking (SSE supported)</td>
 </tr>
 <tr>
 <td><code>DELETE</code></td>
@@ -2504,6 +2631,23 @@
 </tr>
 </tbody>
 </table>
+<h3 id="questions">Questions<a class="headerlink" href="#questions" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/questions/{question_id}/respond</code></td>
+<td>Respond to an agent question</td>
+</tr>
+</tbody>
+</table>
 <h3 id="artifacts">Artifacts<a class="headerlink" href="#artifacts" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2569,6 +2713,11 @@
 <td><code>/artifacts/{artifact_id}/interaction</code></td>
 <td>Record user interaction with artifact</td>
 </tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/artifacts/{artifact_id}/download</code></td>
+<td>Download artifact as DOCX</td>
+</tr>
 </tbody>
 </table>
 <h3 id="cancellation">Cancellation<a class="headerlink" href="#cancellation" title="Permanent link">&para;</a></h3>
@@ -2595,6 +2744,11 @@
 <td><code>POST</code></td>
 <td><code>/cancel/all</code></td>
 <td>Cancel all executions</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/cancel/background-task/{task_id}</code></td>
+<td>Cancel a background task</td>
 </tr>
 </tbody>
 </table>
@@ -2623,6 +2777,31 @@
 <td><code>/api/llm/recommend</code></td>
 <td>Content recommendations</td>
 </tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/llm/config</code></td>
+<td>Get LLM configuration</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/llm/config</code></td>
+<td>Save LLM configuration</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/llm/config/{config_uuid}</code></td>
+<td>Delete LLM configuration</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/llm/cache/stats</code></td>
+<td>Get LLM cache statistics</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/llm/cache/clear</code></td>
+<td>Clear LLM cache</td>
+</tr>
 </tbody>
 </table>
 <h3 id="email">Email<a class="headerlink" href="#email" title="Permanent link">&para;</a></h3>
@@ -2642,11 +2821,21 @@
 </tr>
 <tr>
 <td><code>POST</code></td>
+<td><code>/api/emails/draft-reply</code></td>
+<td>Draft a reply email</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/emails/draft-email</code></td>
+<td>Draft a new email</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
 <td><code>/api/emails/send</code></td>
 <td>Send an email</td>
 </tr>
 <tr>
-<td><code>GET</code></td>
+<td><code>POST</code></td>
 <td><code>/api/emails/query</code></td>
 <td>Search emails</td>
 </tr>
@@ -2663,9 +2852,9 @@
 </thead>
 <tbody>
 <tr>
-<td><code>GET</code></td>
-<td><code>/api/meetings</code></td>
-<td>List meetings</td>
+<td><code>POST</code></td>
+<td><code>/api/meetings/summarize-transcript</code></td>
+<td>Summarize a meeting transcript</td>
 </tr>
 </tbody>
 </table>
@@ -2688,6 +2877,26 @@
 <td><code>POST</code></td>
 <td><code>/tasks</code></td>
 <td>Create a task</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/tasks/{uuid}</code></td>
+<td>Get task details</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/tasks/{uuid}</code></td>
+<td>Update a task</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/tasks/{uuid}/toggle</code></td>
+<td>Toggle task active/inactive</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/tasks/{uuid}</code></td>
+<td>Delete a task</td>
 </tr>
 </tbody>
 </table>
@@ -2720,13 +2929,33 @@
 <tbody>
 <tr>
 <td><code>POST</code></td>
-<td><code>/api/attachments/upload</code></td>
+<td><code>/api/attachments</code></td>
 <td>Upload an attachment</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
 <td><code>/api/attachments</code></td>
 <td>List attachments</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/attachments/{file_id}</code></td>
+<td>Get attachment metadata</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/attachments/{file_id}/content</code></td>
+<td>Get attachment content</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/attachments/{file_id}/download</code></td>
+<td>Download attachment</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/attachments/{file_id}</code></td>
+<td>Delete an attachment</td>
 </tr>
 <tr>
 <td><code>POST</code></td>
@@ -2868,18 +3097,23 @@
 <tbody>
 <tr>
 <td><code>GET</code></td>
-<td><code>/memory</code></td>
-<td>Get user memory blocks</td>
+<td><code>/memory/blocks</code></td>
+<td>List all memory blocks</td>
 </tr>
 <tr>
-<td><code>PATCH</code></td>
-<td><code>/memory</code></td>
-<td>Update memory</td>
+<td><code>GET</code></td>
+<td><code>/memory/blocks/{type}</code></td>
+<td>Get a specific memory block</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/memory/blocks/{type}</code></td>
+<td>Update a memory block</td>
 </tr>
 <tr>
 <td><code>DELETE</code></td>
-<td><code>/memory</code></td>
-<td>Clear memory</td>
+<td><code>/memory/blocks/{type}</code></td>
+<td>Delete a memory block</td>
 </tr>
 </tbody>
 </table>

@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.engine import context_block
+from framework.prompts.block_registry import prompt_block
 from tools.internal.graphql_helper import execute_graphql
 
 
@@ -170,9 +170,10 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
     return lines
 
 
-@context_block(
-    agent=[MAIN_AGENT_NAME, "RecordsAgent"],
+@prompt_block(
     name="crm_context",
+    agent=[MAIN_AGENT_NAME, "RecordsAgent"],
+    tier="session",
     ttl=1800,
 )
 async def build_crm_context_block() -> str:
@@ -192,9 +193,10 @@ async def build_crm_context_block() -> str:
     return "\n".join(lines).strip()
 
 
-@context_block(
-    agent="RecordsAgent",
+@prompt_block(
     name="crm_field_mappings",
+    agent="RecordsAgent",
+    tier="session",
     ttl=3600,
 )
 async def build_crm_field_mappings_block() -> str:

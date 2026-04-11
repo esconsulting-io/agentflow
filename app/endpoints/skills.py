@@ -58,12 +58,12 @@ async def get_skill_content(
 
 
 @router.get(
-    "/agent/{agent_id}/skills",
+    "/agent/{id}/skills",
     summary="List Agent Skills",
     dependencies=[Depends(get_current_user)],
 )
-async def list_agent_skills(agent_id: str = Path(..., description="The agent ID")):
+async def list_agent_skills(id: str = Path(..., description="The agent ID")):
     """List skills assigned to a specific agent."""
-    agent = await get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(id)
     catalog = global_skill_registry.get_catalog(agent_name=agent.name)
     return [_skill_to_dict(s) for s in catalog]

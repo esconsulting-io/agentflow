@@ -1,7 +1,6 @@
 # pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 """System prompt building, personalization, reminders, and datetime injection."""
 
-import asyncio
 import hashlib
 import json
 import time
@@ -31,8 +30,6 @@ class PromptMixin:
             agent_name=self.name,
             context=self.config.additional_context,
             custom_instructions=self.config.custom_instructions,
-            # Datetime is injected per-request in `_build_system_messages` so it stays fresh.
-            include_datetime=False,
         )
         return result.prompt
 
@@ -41,20 +38,20 @@ class PromptMixin:
         if not isinstance(request_context, dict):
             return None
 
-        prompt_configurations = request_context.get("prompt_configurations")
-        if not isinstance(prompt_configurations, dict):
+        prompt_configs = request_context.get("prompt_configs")
+        if not isinstance(prompt_configs, dict):
             return None
 
         if not isinstance(self._db_agent_id, str) or not self._db_agent_id:
             return None
 
-        config = prompt_configurations.get(self._db_agent_id)
+        config = prompt_configs.get(self._db_agent_id)
         return config if isinstance(config, dict) else None
 
     def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
-        selected_blocks = prompt_config.get("selected_blocks")
-        if not isinstance(selected_blocks, list) or not selected_blocks:
+        block_ids = prompt_config.get("block_ids")
+        if not isinstance(block_ids, list) or not block_ids:
             return None
 
         # Cache keyed on config hash — prompt_config is stable within a conversation.
@@ -65,24 +62,7 @@ class PromptMixin:
 
         try:
             builder = PromptBuilder(self.name)
-            selected_block_ids = {b for b in selected_blocks if isinstance(b, str)}
-            for block_id in builder.blocks:
-                builder.blocks[block_id].enabled = block_id in selected_block_ids
-
-            # Datetime is injected per-request in _build_system_messages.
-            builder.set_datetime(False)
-
-            block_overrides = prompt_config.get("block_overrides")
-            if isinstance(block_overrides, dict):
-                builder.set_block_overrides(block_overrides)
-
-            custom_blocks = prompt_config.get("custom_blocks")
-            if isinstance(custom_blocks, list):
-                builder.set_custom_blocks(custom_blocks)
-
-            block_order = prompt_config.get("block_order")
-            if isinstance(block_order, list):
-                builder.set_block_order([b for b in block_order if isinstance(b, str)])
+            builder.set_enabled_blocks(block_ids)
 
             custom_instructions = prompt_config.get("custom_instructions")
             if isinstance(custom_instructions, str):
@@ -102,32 +82,33 @@ class PromptMixin:
             return None
 
     def _build_system_messages(self, *, request_context: dict[str, Any] | None) -> list[dict[str, Any]]:
-        """
-        Build the system message(s) to prepend for an LLM call.
+        """Build a single system message combining agent prompt and session context.
 
-        We intentionally keep the base agent system prompt as its own system message
-        so LiteLLM prompt caching can remain effective even when we add per-user or
-        per-request context in a second system message.
+        Uses one system message for cross-provider compatibility (Anthropic only
+        supports a single system parameter). Internal structure separates
+        agent-static content from session-static content so provider-level cache
+        breakpoints can be added later without changing the message contract.
+
+        Tier 1 (agent static): base prompt blocks, custom instructions
+        Tier 2 (session static): user identity, personalization, runtime blocks
+        Tier 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
         base_prompt = (request_context or {}).get("system_prompt_override") or configured_prompt or self.system_prompt
-        messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
-        extra_blocks: list[str] = []
-        request_context_block = self._build_request_context_block(request_context)
-        if request_context_block:
-            extra_blocks.append(request_context_block)
+        parts: list[str] = [base_prompt]
+
+        session_context = self._build_session_context_block(request_context)
+        if session_context:
+            parts.append(session_context)
 
         if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
-            extra_blocks.append(
+            parts.append(
                 f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
             )
 
-        if extra_blocks:
-            messages.append({"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)})
-
-        return messages
+        return [{"role": MessageRole.SYSTEM, "content": "\n\n".join(parts)}]
 
     def _should_include_datetime(self, request_context: dict[str, Any] | None) -> bool:
         """
@@ -135,19 +116,12 @@ class PromptMixin:
 
         Precedence:
         1) Explicit per-request override via request_context["include_datetime"] (if provided)
-        2) Agent prompt configuration store (include_datetime flag)
-        3) Default True
+        2) Default True
         """
         if isinstance(request_context, dict):
             override = request_context.get("include_datetime")
             if isinstance(override, bool):
                 return override
-
-        prompt_config = self._get_runtime_prompt_configuration(request_context)
-        if isinstance(prompt_config, dict):
-            config_include_datetime = prompt_config.get("include_datetime")
-            if isinstance(config_include_datetime, bool):
-                return config_include_datetime
 
         if isinstance(self._include_datetime, bool):
             return self._include_datetime
@@ -160,14 +134,10 @@ class PromptMixin:
     ) -> dict[str, Any]:
         """Prepare per-request prompt context before LLM execution.
 
-        Runs the context engine first (registered @context_block builders for
-        this agent), then fills any remaining gaps from the agent's own
-        runtime_prompt_block_builders dict.
-
-        Context engine blocks are built once per agent per execution and
-        reused within the same tool-call loop (keyed by agent name in
-        request_context["_context_snapshots"]). Each agent gets its own
-        snapshot so sub-agents receive their own registered blocks.
+        Builds all session-tier prompt blocks for this agent from the unified
+        prompt block registry. Blocks are cached per-agent per-execution and
+        reused within the same tool-call loop so sub-agents get their own
+        snapshot.
         """
         prepare_start = time.perf_counter()
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
@@ -183,13 +153,9 @@ class PromptMixin:
             else {}
         )
 
-        # Phase 1: Context engine blocks (per-agent snapshot).
-        # Keyed by agent name so sub-agents build their own blocks
-        # instead of inheriting the parent agent's snapshot.
-        phase1_start = time.perf_counter()
         cache_hit = False
         try:
-            from framework.context.engine import global_context_registry
+            from framework.prompts.block_registry import global_prompt_block_registry
 
             all_snapshots = ctx.get("_context_snapshots")
             if not isinstance(all_snapshots, dict):
@@ -198,50 +164,28 @@ class PromptMixin:
 
             snapshot = all_snapshots.get(self.name)
             if isinstance(snapshot, dict):
-                engine_blocks = snapshot
+                registry_blocks = snapshot
                 cache_hit = True
             else:
-                engine_blocks = await global_context_registry.build_blocks(self.name)
-                all_snapshots[self.name] = engine_blocks
+                registry_blocks = await global_prompt_block_registry.build_blocks(self.name, tier="session")
+                all_snapshots[self.name] = registry_blocks
 
-            for key, value in engine_blocks.items():
+            for key, value in registry_blocks.items():
                 if key not in blocks:
                     blocks[key] = value
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
-            logger.warning(f"Context engine failed for agent '{self.name}': {exc}")
-        phase1_ms = (time.perf_counter() - phase1_start) * 1000
-
-        # Phase 2: Run agent-specific runtime_prompt_block_builders for any
-        # keys still missing (e.g. available_skills).
-        phase2_start = time.perf_counter()
-        block_builders = (
-            self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
-        )
-        missing_keys = [key for key in block_builders if key not in blocks]
-        if missing_keys:
-            results = await asyncio.gather(
-                *(block_builders[key]() for key in missing_keys),
-                return_exceptions=True,
-            )
-            for key, result in zip(missing_keys, results, strict=False):
-                if isinstance(result, Exception):
-                    logger.warning(f"Runtime prompt block '{key}' failed for agent '{self.name}': {result}")
-                    continue
-                if isinstance(result, str) and result.strip():
-                    blocks[key] = result.strip()
-        phase2_ms = (time.perf_counter() - phase2_start) * 1000
+            logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
 
         ctx["runtime_prompt_blocks"] = blocks
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
-            f"_prepare_request_context({self.name}): {total_ms:.0f}ms total "
-            f"[engine={phase1_ms:.0f}ms {'hit' if cache_hit else 'miss'}, "
-            f"runtime_builders={phase2_ms:.0f}ms keys={','.join(missing_keys) if missing_keys else 'none'}]"
+            f"_prepare_request_context({self.name}): {total_ms:.0f}ms total [registry={'hit' if cache_hit else 'miss'}]"
         )
         return ctx
 
-    def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:
+    def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
+        """Build tier-2 (session static) content: user identity, personalization, runtime blocks."""
         if not isinstance(request_context, dict):
             return None
 

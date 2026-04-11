@@ -182,6 +182,19 @@ class UserSettingsData(BaseModel):
     updated_at: datetime
 
 
+class PromptConfigData(BaseModel):
+    """Data structure for persisted prompt assembly config."""
+
+    id: str
+    agent_id: str
+    user_id: str | None = None
+    block_ids: list[str]
+    custom_instructions: str | None = None
+    created_by_user_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class MemoryBlockData(BaseModel):
     """Data structure for memory block records."""
 
@@ -466,6 +479,40 @@ class DatabaseInterface(ABC):
             user_id: Auth0 user ID string
             settings: Settings dictionary
         """
+        pass
+
+    # Prompt config operations
+    @abstractmethod
+    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+        """Get a prompt config row for an agent/user scope."""
+        pass
+
+    @abstractmethod
+    async def list_prompt_configs_for_user(self, user_id: str) -> list[PromptConfigData]:
+        """List user-specific prompt configs."""
+        pass
+
+    @abstractmethod
+    async def list_prompt_default_configs(self) -> list[PromptConfigData]:
+        """List tenant-default prompt configs."""
+        pass
+
+    @abstractmethod
+    async def upsert_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        user_id: str | None,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        created_by_user_id: str | None,
+    ) -> PromptConfigData:
+        """Create or update a prompt config row."""
+        pass
+
+    @abstractmethod
+    async def delete_prompt_config(self, agent_id: str, user_id: str | None) -> bool:
+        """Delete a prompt config row for an agent/user scope."""
         pass
 
     # Access control operations

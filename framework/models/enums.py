@@ -130,6 +130,11 @@ class FileType(str, Enum):
     WEBP = ".webp"
 
     @classmethod
+    def image_types(cls) -> frozenset[str]:
+        """File-type values that represent images (for vision model auto-selection)."""
+        return frozenset({cls.JPG.value, cls.JPEG.value, cls.PNG.value, cls.WEBP.value})
+
+    @classmethod
     def is_supported(cls, extension: str) -> bool:
         """Check if a file extension is supported."""
         return extension.lower() in cls._value2member_map_

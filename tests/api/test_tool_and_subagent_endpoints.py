@@ -9,6 +9,7 @@ from app.asgi import app
 from app.endpoints import capabilities as capabilities_endpoints
 from app.endpoints import execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
+from app.execution import request_preparation as request_preparation_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
@@ -61,7 +62,12 @@ def test_registry(monkeypatch):
     async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 0
 
-    monkeypatch.setattr(execution_endpoints, "get_settings_service", _mock_get_settings_service)
+    async def _mock_load_prompt_configs(_user_id: str):
+        return {}
+
+    monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     try:

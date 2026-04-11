@@ -4,6 +4,7 @@ import pytest
 
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
+from framework.middleware.auth0_middleware import Auth0User
 
 # Mark all tests in this module
 pytestmark = [
@@ -15,25 +16,39 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+TEST_USER = Auth0User(
+    auth0_user_id="test-user",
+    email="prompt.tester@example.com",
+    tenant_name="syncly",
+    name="Prompt Tester",
+)
+
 
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
     from framework.context.tool_context import set_full_context
 
-    async def _fake_init_auth(*, _current_user, _credentials, _agent_id):
+    async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
         set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
         return {}, fake_agent
 
     async def _fake_ensure_conversation(
-        *, _conversation_id, _current_user, _agent_id, _title="New Conversation", _agent_config=None, _metadata=None
+        *,
+        conversation_id,
+        current_user,
+        agent_id,
+        title="New Conversation",
+        agent_config=None,
+        metadata=None,
     ):
+        _ = (conversation_id, current_user, agent_id, title, agent_config, metadata)
         return True, None
 
     async def _fake_fetch_user_profile():
         return {}
 
-    def _fake_build_request_context(**_kwargs):
+    async def _fake_build_request_context(**_kwargs):
         return {}
 
     async def _fake_reserve_seq(**_kwargs):
@@ -80,13 +95,14 @@ class FakeAgent:
         self,
         input: str,
         stream: bool,
-        _verbose: bool,
-        _call_id: str,
-        _conversation_id: str,
-        _message_id: str,
+        verbose: bool,
+        call_id: str,
+        conversation_id: str,
+        message_id: str,
         conversation_history: list,
         **_kwargs,
     ):
+        _ = (verbose, call_id, conversation_id, message_id)
         self.last_input = input
         self.last_conversation_history = conversation_history
         if stream:
@@ -156,7 +172,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["file123"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
@@ -218,7 +234,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["file-docx-1"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
@@ -276,7 +292,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         stream=False,
         attachment_ids=["file-big"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
     assert "Processing..." in fake_agent.last_input
@@ -347,7 +363,7 @@ and more widgets.
             stream=False,
             knowledge_base_ids=[kb.id],
         )
-        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
         assert isinstance(resp, dict) and "events" in resp
         assert fake_agent.last_input is not None
@@ -444,7 +460,7 @@ This ensures combined context formatting includes a knowledge_base_context block
             attachment_ids=["fileA"],
             knowledge_base_ids=[kb.id],
         )
-        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
         assert isinstance(resp, dict) and "events" in resp
         assert fake_agent.last_input is not None
@@ -533,7 +549,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         attachment_ids=["img1"],
         image_detail="high",
     )
-    await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
     # Assert multimodal content was appended to conversation history
     assert fake_agent.last_conversation_history is not None
@@ -633,7 +649,7 @@ results.
         knowledge_base_ids=[kb.id],
     )
 
-    await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
     # Assert the mock LLM saw the combined context message
     assert mock_llm.calls_made, "Mock LLM should have been called"

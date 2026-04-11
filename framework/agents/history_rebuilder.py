@@ -8,7 +8,6 @@ and readability.  The public interface is the module-level ``rebuild()``
 coroutine which Agent delegates to.
 """
 
-import copy
 import json
 import time
 from collections import OrderedDict
@@ -105,9 +104,14 @@ async def rebuild(
             if not new_parts:
                 if conversation_id in _history_cache:
                     _history_cache.move_to_end(conversation_id)
+                # Return fresh list/seq_map containers so caller mutations (append,
+                # insert) don't leak into the cached snapshot. The message dicts
+                # themselves are shared-by-reference — callers must not mutate
+                # them in place (they never do; new messages are appended as
+                # fresh dicts, existing ones are only read).
                 if include_seq_map:
-                    return copy.deepcopy(snapshot.history), list(snapshot.seq_map)
-                return copy.deepcopy(snapshot.history)
+                    return list(snapshot.history), list(snapshot.seq_map)
+                return list(snapshot.history)
         else:
             _history_cache.pop(conversation_id, None)
 
@@ -126,8 +130,11 @@ async def rebuild(
     if use_cache and history:
         max_seq_val = _compute_max_seq(all_parts)
         if max_seq_val is not None:
+            # Snapshot holds an independent list so caller appends don't grow
+            # the cached entry. Message dicts are shared-by-reference (see
+            # read-side contract above).
             _history_cache[conversation_id] = _HistorySnapshot(
-                history=copy.deepcopy(history),
+                history=list(history),
                 seq_map=list(seq_map),
                 max_seq=max_seq_val,
                 cached_at=time.time(),
@@ -332,114 +339,125 @@ class _HistoryRebuilder:
     # -- Stage 4: validate integrity -------------------------------------------
 
     def _validate_integrity(self) -> None:
-        """Check tool_call / tool result pairing and repair broken turns in-place.
+        """Strip malformed or unpaired tool turns so the LLM sees a clean history.
 
-        Rather than raising on data inconsistencies (which would drop ALL
-        history for the conversation), this method logs warnings and strips
-        the broken messages so the LLM sees a clean — if incomplete — history.
+        Enforces three invariants on the output, logging warnings (not
+        raising) when any are violated so a single bad turn doesn't drop the
+        entire conversation:
+
+        1. Every assistant message with ``tool_calls`` has non-empty, unique
+           tool_call ids (unique across the whole history).
+        2. Every assistant-declared tool_call id has a matching tool-result
+           message downstream.
+        3. Every tool-result message references a tool_call id declared by
+           some kept assistant message.
+
+        The method is structured as two passes: one to index valid
+        declarations/results and mark malformed messages, one to resolve
+        cross-message pairing and decide the final set of indices to drop.
         """
         conv = self._conversation_id
         parent = self._parent_call_id
 
-        declared_set: set[str] = set()
-        seen_results: set[str] = set()
-        messages_to_remove: set[int] = set()
+        # Pass 1: index valid tool-call declarations and tool-result references,
+        # marking malformed assistant and tool messages for removal.
+        removable: set[int] = set()
+        tool_call_parent: dict[str, int] = {}  # tc_id -> assistant message index
+        tool_call_result: dict[str, int] = {}  # tc_id -> tool-result message index
 
         for idx, msg in enumerate(self._history):
             role = _normalize_role(msg.get("role"))
-            if role != "assistant":
-                continue
-            tool_calls = msg.get("tool_calls")
-            if not isinstance(tool_calls, list) or not tool_calls:
-                continue
-            for tc in tool_calls:
-                if not isinstance(tc, dict):
-                    messages_to_remove.add(idx)
-                    break
-                tc_id = tc.get("id")
+
+            if role == "assistant":
+                tool_calls = msg.get("tool_calls")
+                if not isinstance(tool_calls, list) or not tool_calls:
+                    continue
+
+                declared_here: list[str] = []
+                seen_in_msg: set[str] = set()
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        removable.add(idx)
+                        declared_here.clear()
+                        break
+                    tc_id = tc.get("id")
+                    if not isinstance(tc_id, str) or not tc_id.strip():
+                        logger.warning(
+                            "Stripping assistant message with tool call missing id "
+                            "(conversation_id=%s, parent_call_id=%s)",
+                            conv,
+                            parent,
+                        )
+                        removable.add(idx)
+                        declared_here.clear()
+                        break
+                    if tc_id in seen_in_msg or tc_id in tool_call_parent:
+                        logger.warning(
+                            "Stripping assistant message with duplicate tool call id '%s' "
+                            "(conversation_id=%s, parent_call_id=%s)",
+                            tc_id,
+                            conv,
+                            parent,
+                        )
+                        removable.add(idx)
+                        declared_here.clear()
+                        break
+                    seen_in_msg.add(tc_id)
+                    declared_here.append(tc_id)
+
+                for tc_id in declared_here:
+                    tool_call_parent[tc_id] = idx
+
+            elif role == "tool":
+                tc_id = msg.get("tool_call_id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
                     logger.warning(
-                        "Stripping assistant message with tool call missing id (conversation_id=%s, parent_call_id=%s)",
+                        "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
                         conv,
                         parent,
                     )
-                    messages_to_remove.add(idx)
-                    break
-                if tc_id in declared_set:
-                    logger.warning(
-                        "Stripping assistant message with duplicate tool call id '%s' "
-                        "(conversation_id=%s, parent_call_id=%s)",
-                        tc_id,
-                        conv,
-                        parent,
-                    )
-                    messages_to_remove.add(idx)
-                    break
-                declared_set.add(tc_id)
+                    removable.add(idx)
+                    continue
+                tool_call_result[tc_id] = idx
 
-        kept_ids: set[str] = set()
-        for idx, msg in enumerate(self._history):
-            if idx in messages_to_remove or _normalize_role(msg.get("role")) != "assistant":
-                continue
-            for tc in msg.get("tool_calls") or []:
-                tc_id = tc.get("id")
-                if isinstance(tc_id, str) and tc_id.strip():
-                    kept_ids.add(tc_id)
-        for idx in messages_to_remove:
-            msg = self._history[idx]
-            for tc in msg.get("tool_calls") or []:
-                tc_id = tc.get("id")
-                if tc_id and tc_id not in kept_ids:
-                    declared_set.discard(tc_id)
-
-        for idx, msg in enumerate(self._history):
-            role = _normalize_role(msg.get("role"))
-            if role != "tool":
-                continue
-            tc_id = msg.get("tool_call_id")
-            if not isinstance(tc_id, str) or not tc_id.strip():
-                logger.warning(
-                    "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
-                    conv,
-                    parent,
-                )
-                messages_to_remove.add(idx)
-                continue
-            if tc_id not in declared_set:
+        # Pass 2: resolve pairing.
+        # - Orphan tool results (no matching declared parent) → drop.
+        # - Assistant messages whose declared tool_calls lack results → drop
+        #   the parent *and* any tool-result messages it co-declared.
+        for tc_id, result_idx in tool_call_result.items():
+            if tc_id not in tool_call_parent:
                 logger.warning(
                     "Stripping orphan tool result '%s' (conversation_id=%s, parent_call_id=%s)",
                     tc_id,
                     conv,
                     parent,
                 )
-                messages_to_remove.add(idx)
-                continue
-            seen_results.add(tc_id)
+                removable.add(result_idx)
 
-        missing = declared_set - seen_results
-        if missing:
+        incomplete_parents: set[int] = {
+            parent_idx
+            for tc_id, parent_idx in tool_call_parent.items()
+            if parent_idx not in removable and tc_id not in tool_call_result
+        }
+        if incomplete_parents:
+            missing_ids = sorted(
+                tc_id for tc_id, parent_idx in tool_call_parent.items() if parent_idx in incomplete_parents
+            )
             logger.warning(
                 "Tool calls %s missing results — stripping those tool turns (conversation_id=%s, parent_call_id=%s)",
-                sorted(missing),
+                missing_ids,
                 conv,
                 parent,
             )
-            all_ids_to_strip: set[str] = set()
-            for idx, msg in enumerate(self._history):
-                role = _normalize_role(msg.get("role"))
-                tcs = msg.get("tool_calls")
-                if role == "assistant" and isinstance(tcs, list) and tcs:
-                    tc_ids = {tc.get("id") for tc in tcs if isinstance(tc, dict)}
-                    if tc_ids & missing:
-                        messages_to_remove.add(idx)
-                        all_ids_to_strip.update(tc_ids)
-            for idx, msg in enumerate(self._history):
-                if _normalize_role(msg.get("role")) == "tool" and msg.get("tool_call_id") in all_ids_to_strip:
-                    messages_to_remove.add(idx)
+            removable.update(incomplete_parents)
+            # Also strip any sibling tool-result messages declared by the now-stripped parents.
+            for tc_id, parent_idx in tool_call_parent.items():
+                if parent_idx in incomplete_parents and tc_id in tool_call_result:
+                    removable.add(tool_call_result[tc_id])
 
-        if messages_to_remove:
-            self._history = [msg for i, msg in enumerate(self._history) if i not in messages_to_remove]
-            self._seq_map = [seq for i, seq in enumerate(self._seq_map) if i not in messages_to_remove]
+        if removable:
+            self._history = [msg for i, msg in enumerate(self._history) if i not in removable]
+            self._seq_map = [seq for i, seq in enumerate(self._seq_map) if i not in removable]
 
     # -- Orchestrator ----------------------------------------------------------
 

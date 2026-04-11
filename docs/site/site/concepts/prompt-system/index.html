@@ -816,21 +816,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#custom-blocks" class="md-nav__link">
+  <a href="#custom-instructions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Custom blocks
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#block-overrides" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Block overrides
+        Custom instructions
       
     </span>
   </a>
@@ -1484,21 +1473,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#custom-blocks" class="md-nav__link">
+  <a href="#custom-instructions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Custom blocks
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#block-overrides" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Block overrides
+        Custom instructions
       
     </span>
   </a>
@@ -1523,14 +1501,14 @@
 
 
 <h1 id="prompt-system">Prompt System<a class="headerlink" href="#prompt-system" title="Permanent link">&para;</a></h1>
-<p>AgentFlow uses a <strong>modular prompt system</strong> where agent behavior is assembled from composable <strong>prompt blocks</strong>. Instead of writing monolithic system prompts, you select, order, override, and preview individual blocks — each controlling a specific aspect of agent behavior.</p>
+<p>AgentFlow uses a <strong>modular prompt system</strong> where agent behavior is assembled from composable <strong>prompt blocks</strong>. Instead of writing monolithic system prompts, you choose an ordered list of block IDs and optionally append per-agent <code>custom_instructions</code>.</p>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
-<p>Every agent's system prompt is built from an ordered list of blocks. Each block is an independent unit — a set of instructions for a specific concern (personality, tool usage, artifact formatting, error handling, etc.). Blocks can be:</p>
+<p>Every agent's system prompt is built from an ordered list of blocks. Each block is an independent unit — a set of instructions for a specific concern (personality, tool usage, artifact formatting, error handling, etc.). Users can:</p>
 <ul>
-<li><strong>Enabled or disabled</strong> per agent or per user</li>
-<li><strong>Reordered</strong> to change priority</li>
-<li><strong>Overridden</strong> with custom content</li>
-<li><strong>Previewed</strong> before saving to see the assembled prompt and token count</li>
+<li>Choose which built-in blocks are active</li>
+<li>Reorder those blocks</li>
+<li>Preview the assembled prompt before saving</li>
+<li>Add one freeform <code>custom_instructions</code> string at the end of the static prompt</li>
 </ul>
 <h2 id="block-categories">Block categories<a class="headerlink" href="#block-categories" title="Permanent link">&para;</a></h2>
 <table>
@@ -1559,14 +1537,14 @@
 </tr>
 <tr>
 <td><strong>Dynamic</strong></td>
-<td><code>datetime</code>, <code>available_skills</code>, <code>custom</code></td>
-<td>Injected at request time — current timestamp, skill catalog, custom content</td>
+<td><code>datetime</code>, <code>available_skills</code></td>
+<td>Injected at request time — current timestamp and skill catalog</td>
 </tr>
 </tbody>
 </table>
 <p>Different agents have different default block lists. <code>MainAgent</code> includes artifact blocks and skill awareness; <code>EmailsAgent</code> only includes email-specific artifact blocks; <code>ResearchAgent</code> has no artifact blocks at all.</p>
 <h2 id="per-user-prompt-configuration">Per-user prompt configuration<a class="headerlink" href="#per-user-prompt-configuration" title="Permanent link">&para;</a></h2>
-<p>Users can customize which blocks are active for any agent, saving their configuration via the API. This enables power users to tune agent behavior without modifying the underlying agent code.</p>
+<p>Users can customize which built-in blocks are active for any agent, saving an ordered <code>block_ids</code> list plus optional <code>custom_instructions</code> via the API. This enables power users to tune agent behavior without modifying the underlying agent code.</p>
 <h3 id="sdk">SDK<a class="headerlink" href="#sdk" title="Permanent link">&para;</a></h3>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">agent</span> <span class="o">=</span> <span class="k">await</span> <span class="n">af</span><span class="o">.</span><span class="n">Agent</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;MainAgent&quot;</span><span class="p">)</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
@@ -1577,17 +1555,17 @@
 </span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="c1"># Get current configuration</span>
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="n">config</span> <span class="o">=</span> <span class="k">await</span> <span class="n">agent</span><span class="o">.</span><span class="n">get_prompt_config</span><span class="p">()</span>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Active blocks: </span><span class="si">{</span><span class="n">config</span><span class="p">[</span><span class="s1">&#39;selected_blocks&#39;</span><span class="p">]</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Active blocks: </span><span class="si">{</span><span class="n">config</span><span class="p">[</span><span class="s1">&#39;block_ids&#39;</span><span class="p">]</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
 </span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># Save a custom configuration</span>
 </span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">await</span> <span class="n">agent</span><span class="o">.</span><span class="n">save_prompt_config</span><span class="p">(</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">selected_blocks</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">,</span> <span class="s2">&quot;error_handling&quot;</span><span class="p">],</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">block_ids</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">,</span> <span class="s2">&quot;error_handling&quot;</span><span class="p">],</span>
 </span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="n">custom_instructions</span><span class="o">=</span><span class="s2">&quot;Always respond in bullet points. Focus on actionable insights.&quot;</span><span class="p">,</span>
 </span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">)</span>
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="c1"># Preview the assembled prompt (without saving)</span>
 </span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">preview</span> <span class="o">=</span> <span class="k">await</span> <span class="n">agent</span><span class="o">.</span><span class="n">preview_prompt</span><span class="p">(</span>
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    <span class="n">selected_blocks</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">],</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    <span class="n">block_ids</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">],</span>
 </span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    <span class="n">custom_instructions</span><span class="o">=</span><span class="s2">&quot;Be concise.&quot;</span><span class="p">,</span>
 </span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="p">)</span>
 </span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Token count: </span><span class="si">{</span><span class="n">preview</span><span class="p">[</span><span class="s1">&#39;estimated_tokens&#39;</span><span class="p">]</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
@@ -1609,28 +1587,27 @@
 </span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="c1"># Save prompt configuration</span>
 </span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/config
 </span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="o">{</span>
-</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">  </span><span class="s2">&quot;selected_blocks&quot;</span>:<span class="w"> </span><span class="o">[</span><span class="s2">&quot;soul&quot;</span>,<span class="w"> </span><span class="s2">&quot;role&quot;</span>,<span class="w"> </span><span class="s2">&quot;communication&quot;</span>,<span class="w"> </span><span class="s2">&quot;tool_guidance&quot;</span><span class="o">]</span>,
-</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">  </span><span class="s2">&quot;include_datetime&quot;</span>:<span class="w"> </span>true,
-</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">  </span><span class="s2">&quot;custom_instructions&quot;</span>:<span class="w"> </span><span class="s2">&quot;Always respond in bullet points.&quot;</span>
-</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="o">}</span>
-</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>
-</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="c1"># Update prompt configuration</span>
-</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>PUT<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/config
-</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>
-</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a><span class="c1"># Reset to defaults</span>
-</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>DELETE<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/config
-</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a>
-</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a><span class="c1"># Preview assembled prompt</span>
-</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/preview
-</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a>
-</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a><span class="c1"># Preview with full dynamic context (KB results, attachments)</span>
-</span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/full-preview
-</span><span id="__span-1-29"><a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a>
-</span><span id="__span-1-30"><a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a><span class="c1"># Validate a configuration</span>
-</span><span id="__span-1-31"><a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/validate
-</span><span id="__span-1-32"><a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a>
-</span><span id="__span-1-33"><a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a><span class="c1"># Analyze static vs dynamic content</span>
-</span><span id="__span-1-34"><a id="__codelineno-1-34" name="__codelineno-1-34" href="#__codelineno-1-34"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/analyze
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">  </span><span class="s2">&quot;block_ids&quot;</span>:<span class="w"> </span><span class="o">[</span><span class="s2">&quot;soul&quot;</span>,<span class="w"> </span><span class="s2">&quot;role&quot;</span>,<span class="w"> </span><span class="s2">&quot;communication&quot;</span>,<span class="w"> </span><span class="s2">&quot;tool_guidance&quot;</span><span class="o">]</span>,
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">  </span><span class="s2">&quot;custom_instructions&quot;</span>:<span class="w"> </span><span class="s2">&quot;Always respond in bullet points.&quot;</span>
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="o">}</span>
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="c1"># Update prompt configuration</span>
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>PUT<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/config
+</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>
+</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="c1"># Reset to defaults</span>
+</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>DELETE<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/config
+</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>
+</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a><span class="c1"># Preview assembled prompt</span>
+</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/preview
+</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>
+</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a><span class="c1"># Preview outbound LLM messages with dynamic context (KB results, attachments)</span>
+</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/full-preview
+</span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a>
+</span><span id="__span-1-29"><a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a><span class="c1"># Validate a configuration</span>
+</span><span id="__span-1-30"><a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/validate
+</span><span id="__span-1-31"><a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a>
+</span><span id="__span-1-32"><a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a><span class="c1"># Analyze static vs dynamic content</span>
+</span><span id="__span-1-33"><a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a>POST<span class="w"> </span>/agent/<span class="o">{</span>agent_id<span class="o">}</span>/prompts/analyze
 </span></code></pre></div>
 <p>All prompt endpoints also have sub-agent variants at <code>/agent/{id}/subagents/{sub_id}/prompts/*</code>.</p>
 <h2 id="block-types">Block types<a class="headerlink" href="#block-types" title="Permanent link">&para;</a></h2>
@@ -1641,32 +1618,13 @@
 <ul>
 <li><strong><code>datetime</code></strong> — injects the current date and time for temporal awareness</li>
 <li><strong><code>available_skills</code></strong> — injects the skill catalog (name + description for each available skill)</li>
-<li><strong><code>custom</code></strong> — injects user-provided custom context</li>
 </ul>
-<h2 id="custom-blocks">Custom blocks<a class="headerlink" href="#custom-blocks" title="Permanent link">&para;</a></h2>
-<p>In addition to selecting from the built-in block library, you can inject entirely custom blocks:</p>
+<h2 id="custom-instructions">Custom instructions<a class="headerlink" href="#custom-instructions" title="Permanent link">&para;</a></h2>
+<p>If built-in blocks are not enough, add one per-agent <code>custom_instructions</code> string:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">await</span> <span class="n">agent</span><span class="o">.</span><span class="n">save_prompt_config</span><span class="p">(</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="n">selected_blocks</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">],</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="n">custom_blocks</span><span class="o">=</span><span class="p">[</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>        <span class="p">{</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>            <span class="s2">&quot;id&quot;</span><span class="p">:</span> <span class="s2">&quot;company_context&quot;</span><span class="p">,</span>
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>            <span class="s2">&quot;name&quot;</span><span class="p">:</span> <span class="s2">&quot;Company Context&quot;</span><span class="p">,</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>            <span class="s2">&quot;content&quot;</span><span class="p">:</span> <span class="s2">&quot;Our fiscal year ends in March. Q4 means Jan-Mar.&quot;</span><span class="p">,</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>            <span class="s2">&quot;priority&quot;</span><span class="p">:</span> <span class="mi">10</span><span class="p">,</span>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>        <span class="p">}</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>    <span class="p">],</span>
-</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="p">)</span>
-</span></code></pre></div>
-<h2 id="block-overrides">Block overrides<a class="headerlink" href="#block-overrides" title="Permanent link">&para;</a></h2>
-<p>Override the content of any built-in block without removing it from the block list:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">await</span> <span class="n">agent</span><span class="o">.</span><span class="n">save_prompt_config</span><span class="p">(</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="n">selected_blocks</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">],</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">block_overrides</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>        <span class="s2">&quot;communication&quot;</span><span class="p">:</span> <span class="p">{</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>            <span class="s2">&quot;content&quot;</span><span class="p">:</span> <span class="s2">&quot;Communicate in a formal, executive-briefing style.&quot;</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        <span class="p">}</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    <span class="p">},</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="p">)</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="n">block_ids</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;soul&quot;</span><span class="p">,</span> <span class="s2">&quot;role&quot;</span><span class="p">,</span> <span class="s2">&quot;communication&quot;</span><span class="p">,</span> <span class="s2">&quot;tool_guidance&quot;</span><span class="p">],</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="n">custom_instructions</span><span class="o">=</span><span class="s2">&quot;Communicate in a formal, executive-briefing style.&quot;</span><span class="p">,</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="p">)</span>
 </span></code></pre></div>
 
 

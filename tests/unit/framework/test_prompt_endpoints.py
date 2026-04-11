@@ -14,7 +14,7 @@ from app.endpoints.prompts import (
     _get_default_blocks,
     _get_default_config,
     _load_config,
-    _save_config,
+    _validate_prompt_config,
     get_prompt_blocks,
     get_prompt_configuration,
     get_prompt_preview,
@@ -88,8 +88,7 @@ class TestPromptConfigurationEndpoints:
     @pytest.fixture
     def sample_configuration_request(self):
         return PromptConfigurationRequest(
-            selected_blocks=["role", "ui"],
-            include_datetime=True,
+            block_ids=["role", "ui"],
             custom_instructions="Test instructions",
         )
 
@@ -112,8 +111,7 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.selected_blocks == ["role", "background"]
-            assert result.include_datetime is True
+            assert result.block_ids == ["role", "background"]
             assert result.custom_instructions is None
 
     @pytest.mark.asyncio
@@ -122,18 +120,18 @@ class TestPromptConfigurationEndpoints:
         mock_user = Mock()
         mock_user.auth0_user_id = "user_123"
 
-        mock_settings_svc = AsyncMock()
-        mock_settings_svc.get_settings.return_value = {}
+        mock_prompt_config_svc = AsyncMock()
+        mock_prompt_config_svc.get_effective_prompt_config.return_value = None
 
         with (
-            patch("app.endpoints.prompts.get_settings_service", return_value=mock_settings_svc),
+            patch("app.endpoints.prompts.get_prompt_config_service", return_value=mock_prompt_config_svc),
             patch("app.endpoints.prompts._get_default_blocks", return_value=["role", "background"]),
         ):
             result = await _load_config("agent123", "TestAgent", mock_user)
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.selected_blocks == ["role", "background"]
+            assert result.block_ids == ["role", "background"]
 
     @pytest.mark.asyncio
     async def test_load_config_with_saved(self):
@@ -141,41 +139,30 @@ class TestPromptConfigurationEndpoints:
         mock_user = Mock()
         mock_user.auth0_user_id = "user_123"
 
-        mock_settings_svc = AsyncMock()
-        mock_settings_svc.get_settings.return_value = {
-            "prompt_configurations": {
-                "agent123": {
-                    "selected_blocks": ["role", "ui"],
-                    "include_datetime": False,
-                    "custom_instructions": "Saved instructions",
-                    "last_updated": "2024-01-15T10:30:00Z",
-                }
-            }
+        mock_prompt_config_svc = AsyncMock()
+        mock_prompt_config_svc.get_effective_prompt_config.return_value = {
+            "block_ids": ["role", "ui"],
+            "custom_instructions": "Saved instructions",
+            "last_updated": "2024-01-15T10:30:00Z",
         }
 
-        with patch("app.endpoints.prompts.get_settings_service", return_value=mock_settings_svc):
+        with patch("app.endpoints.prompts.get_prompt_config_service", return_value=mock_prompt_config_svc):
             result = await _load_config("agent123", "TestAgent", mock_user)
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.selected_blocks == ["role", "ui"]
-            assert result.include_datetime is False
+            assert result.block_ids == ["role", "ui"]
             assert result.custom_instructions == "Saved instructions"
 
-    @pytest.mark.asyncio
-    async def test_save_config_success(self, sample_configuration_request):
+    def test_validate_prompt_config_success(self, sample_configuration_request):
         with patch("app.endpoints.prompts.validate_prompt_configuration") as mock_validate:
             mock_validate.return_value = {"valid": True, "errors": [], "warnings": []}
 
-            result = await _save_config("TestAgent", sample_configuration_request)
+            result = _validate_prompt_config("TestAgent", sample_configuration_request)
 
-            assert isinstance(result, dict)
-            assert result["selected_blocks"] == ["role", "ui"]
-            assert result["custom_instructions"] == "Test instructions"
-            assert result["last_updated"] is not None
+            assert result is None
 
-    @pytest.mark.asyncio
-    async def test_save_config_validation_failure(self, sample_configuration_request):
+    def test_validate_prompt_config_validation_failure(self, sample_configuration_request):
         with patch("app.endpoints.prompts.validate_prompt_configuration") as mock_validate:
             mock_validate.return_value = {
                 "valid": False,
@@ -184,7 +171,7 @@ class TestPromptConfigurationEndpoints:
             }
 
             with pytest.raises(HTTPException) as exc_info:
-                await _save_config("TestAgent", sample_configuration_request)
+                _validate_prompt_config("TestAgent", sample_configuration_request)
 
             assert exc_info.value.status_code == 400
             assert "Missing required block" in str(exc_info.value.detail)
@@ -223,8 +210,7 @@ class TestPromptConfigurationEndpoints:
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                selected_blocks=["role", "background"],
-                include_datetime=True,
+                block_ids=["role", "background"],
                 custom_instructions=None,
                 last_updated=None,
             )
@@ -244,8 +230,7 @@ class TestPromptConfigurationEndpoints:
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                selected_blocks=["role", "ui"],
-                include_datetime=True,
+                block_ids=["role", "ui"],
                 custom_instructions="Test instructions",
                 last_updated="2024-01-15T10:30:00Z",
             )
@@ -318,8 +303,7 @@ class TestPromptConfigurationEndpoints:
             records_agent.get_sub_agent.return_value = None
 
             request = PromptConfigurationRequest(
-                selected_blocks=["available_skills"],
-                include_datetime=False,
+                block_ids=["available_skills"],
             )
 
             with (
@@ -396,13 +380,21 @@ class TestPromptConfigurationEndpoints:
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts._reset_config") as mock_reset,
-            patch("app.endpoints.prompts._get_default_blocks", return_value=["role", "background"]),
+            patch("app.endpoints.prompts._load_config") as mock_load,
         ):
             mock_get_agent.return_value = mock_agent
             mock_reset.return_value = None
+            mock_load.return_value = PromptConfigurationResponse(
+                agent_name="TestAgent",
+                block_ids=["role", "background"],
+                custom_instructions=None,
+                last_updated=None,
+            )
 
-            result = await reset_prompt_configuration("agent123")
+            mock_user = Mock()
+            mock_user.auth0_user_id = "user_123"
+            result = await reset_prompt_configuration("agent123", current_user=mock_user)
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.selected_blocks == ["role", "background"]
+            assert result.block_ids == ["role", "background"]

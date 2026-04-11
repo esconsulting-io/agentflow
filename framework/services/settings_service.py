@@ -2,15 +2,17 @@
 Settings service for application and user settings.
 """
 
-import copy
 import time
-from typing import Any
+from typing import Any, Final
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+# Sentinel used by _deep_merge to distinguish "missing key" from "explicit None".
+_SENTINEL: Final[object] = object()
 
 # In-memory TTL cache for user settings (per-process, reduces DB load on every chat request).
 _settings_cache: dict[str, tuple[dict[str, Any], float]] = {}
@@ -82,11 +84,16 @@ class SettingsService:
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
 
+        The returned dict is shared across callers in the process — treat it
+        as immutable. ``_deep_merge`` produces a fully owned structure with
+        no references into DEFAULT_SETTINGS, so the module-level constant is
+        safe from mutation even if a caller misbehaves.
+
         Args:
             user_id: Auth0 user ID string
 
         Returns:
-            Merged settings dictionary
+            Merged settings dictionary (treat as immutable)
         """
         # Cache key includes tenant to prevent cross-tenant hits in shared process
         tenant = get_current_tenant() or ""
@@ -98,26 +105,25 @@ class SettingsService:
             age_sec = time.time() - cached_at
             if age_sec < _SETTINGS_CACHE_TTL_SEC:
                 logger.debug(f"Settings cache HIT for {user_id} (age={age_sec:.1f}s)")
-                return copy.deepcopy(cached_settings)  # Return copy to avoid mutation
+                return cached_settings
 
         if not self._db:
             await self.initialize()
         try:
-            merged = copy.deepcopy(DEFAULT_SETTINGS)
             user_settings = await self._db.get_user_settings(user_id)
-            if user_settings:
-                merged = self._deep_merge(merged, user_settings.settings)
+            override = user_settings.settings if user_settings else {}
+            merged = self._deep_merge(DEFAULT_SETTINGS, override)
 
-            # Cache the result. `merged` is freshly built — store it directly and
-            # return a copy to the caller so the cached reference stays unmodified.
             _maybe_evict_lru_settings()
             _settings_cache[cache_key] = (merged, time.time())
             logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
 
-            return copy.deepcopy(merged)
+            return merged
         except (ValueError, TypeError, RuntimeError) as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
-            return copy.deepcopy(DEFAULT_SETTINGS)
+            # Return a freshly owned copy rather than DEFAULT_SETTINGS directly
+            # so accidental mutation by the caller doesn't poison the constant.
+            return self._deep_merge(DEFAULT_SETTINGS, {})
 
     async def update_user_settings(self, user_id: str, settings: dict[str, Any]) -> dict[str, Any]:
         """
@@ -153,8 +159,7 @@ class SettingsService:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                merged = self._deep_merge(copy.deepcopy(DEFAULT_SETTINGS), settings)
-                return merged
+                return self._deep_merge(DEFAULT_SETTINGS, settings)
             logger.error(f"Error updating user settings for {user_id}: {e}")
             raise
 
@@ -178,17 +183,41 @@ class SettingsService:
         return await self.get_settings(user_id)
 
     def get_default_settings(self) -> dict[str, Any]:
-        """Get default application settings."""
-        return copy.deepcopy(DEFAULT_SETTINGS)
+        """Get default application settings (freshly owned copy)."""
+        return self._deep_merge(DEFAULT_SETTINGS, {})
 
-    def _deep_merge(self, base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-        """Deep merge dictionaries, with override taking precedence."""
-        result = base.copy()
-        for key, value in override.items():
-            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = self._deep_merge(result[key], value)
+    @staticmethod
+    def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+        """Deep merge two dicts, returning a structure with no shared dict/list
+        references with ``base``.
+
+        Nested dicts are always freshly constructed. Nested lists are shallow
+        copied. Primitive/immutable values (str, int, float, bool, None) are
+        passed through by reference since they cannot be mutated.
+
+        Override values always win; override-only keys are added last.
+        """
+        result: dict[str, Any] = {}
+        for key, base_value in base.items():
+            override_value = override.get(key, _SENTINEL)
+            if isinstance(base_value, dict):
+                nested_override = override_value if isinstance(override_value, dict) else {}
+                result[key] = SettingsService._deep_merge(base_value, nested_override)
+            elif override_value is _SENTINEL:
+                # No override: clone lists so caller mutation doesn't touch base.
+                result[key] = list(base_value) if isinstance(base_value, list) else base_value
             else:
-                result[key] = value
+                result[key] = list(override_value) if isinstance(override_value, list) else override_value
+
+        for key, override_value in override.items():
+            if key in result:
+                continue
+            if isinstance(override_value, dict):
+                result[key] = SettingsService._deep_merge(override_value, {})
+            elif isinstance(override_value, list):
+                result[key] = list(override_value)
+            else:
+                result[key] = override_value
         return result
 
 

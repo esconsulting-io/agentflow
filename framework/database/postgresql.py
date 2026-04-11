@@ -31,6 +31,7 @@ from framework.database.base import (
     DatabaseInterface,
     ExecutionMetricData,
     MemoryBlockData,
+    PromptConfigData,
     UserSettingsData,
 )
 from framework.database.migration_models import (
@@ -41,6 +42,7 @@ from framework.database.migration_models import (
     ConversationPart,
     ExecutionMetric,
     MemoryBlock,
+    PromptConfig,
     ToolModel,
     UserSettings,
 )
@@ -1984,6 +1986,107 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to upsert user settings for {user_id}: {e}")
             raise
 
+    # Prompt config operations
+    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+        """Get a prompt config row for an agent/user scope."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
+                if user_id is None:
+                    stmt = stmt.where(PromptConfig.user_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptConfig.user_id == user_id)
+                result = await session.execute(stmt)
+                db_config = result.scalar_one_or_none()
+                return self._prompt_config_to_data(db_config) if db_config else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get prompt config for agent_id={agent_id} user_id={user_id}: {e}")
+            raise
+
+    async def list_prompt_configs_for_user(self, user_id: str) -> list[PromptConfigData]:
+        """List user-specific prompt configs."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptConfig).where(PromptConfig.user_id == user_id)
+                result = await session.execute(stmt)
+                return [self._prompt_config_to_data(row) for row in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list prompt configs for user_id={user_id}: {e}")
+            raise
+
+    async def list_prompt_default_configs(self) -> list[PromptConfigData]:
+        """List tenant-default prompt configs."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptConfig).where(PromptConfig.user_id.is_(None))
+                result = await session.execute(stmt)
+                return [self._prompt_config_to_data(row) for row in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list tenant-default prompt configs: {e}")
+            raise
+
+    async def upsert_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        user_id: str | None,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        created_by_user_id: str | None,
+    ) -> PromptConfigData:
+        """Create or update a prompt config row."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
+                if user_id is None:
+                    stmt = stmt.where(PromptConfig.user_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptConfig.user_id == user_id)
+                result = await session.execute(stmt)
+                db_config = result.scalar_one_or_none()
+
+                if db_config:
+                    db_config.block_ids = block_ids
+                    db_config.custom_instructions = custom_instructions
+                    db_config.created_by_user_id = created_by_user_id
+                    db_config.updated_at = utc_now_naive()
+                else:
+                    db_config = PromptConfig(
+                        agent_id=agent_id,
+                        user_id=user_id,
+                        block_ids=block_ids,
+                        custom_instructions=custom_instructions,
+                        created_by_user_id=created_by_user_id,
+                    )
+                    session.add(db_config)
+
+                await session.commit()
+                await session.refresh(db_config)
+                return self._prompt_config_to_data(db_config)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert prompt config for agent_id={agent_id} user_id={user_id}: {e}")
+            raise
+
+    async def delete_prompt_config(self, agent_id: str, user_id: str | None) -> bool:
+        """Delete a prompt config row for an agent/user scope."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
+                if user_id is None:
+                    stmt = stmt.where(PromptConfig.user_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptConfig.user_id == user_id)
+                result = await session.execute(stmt)
+                db_config = result.scalar_one_or_none()
+                if db_config is None:
+                    return False
+                await session.delete(db_config)
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete prompt config for agent_id={agent_id} user_id={user_id}: {e}")
+            raise
+
     # Access control operations
     async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
         """Verify user has access to conversation within this tenant's database."""
@@ -2101,6 +2204,19 @@ class PostgreSQLDatabase(DatabaseInterface):
             settings=db_settings.settings,
             created_at=db_settings.created_at,
             updated_at=db_settings.updated_at,
+        )
+
+    def _prompt_config_to_data(self, db_config: PromptConfig) -> PromptConfigData:
+        """Convert SQLAlchemy PromptConfig to PromptConfigData."""
+        return PromptConfigData(
+            id=str(db_config.id),
+            agent_id=db_config.agent_id,
+            user_id=db_config.user_id,
+            block_ids=list(db_config.block_ids or []),
+            custom_instructions=db_config.custom_instructions,
+            created_by_user_id=db_config.created_by_user_id,
+            created_at=db_config.created_at,
+            updated_at=db_config.updated_at,
         )
 
     # Memory block operations

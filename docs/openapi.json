@@ -1984,9 +1984,6 @@
         "security": [
           {
             "HTTPBearer": []
-          },
-          {
-            "HTTPBearer": []
           }
         ]
       }
@@ -2000,9 +1997,6 @@
         "description": "Execute an agent with the given message (tenant-scoped with bearer token).\n\nRequires authentication. Bearer token is propagated to tools that need user context.",
         "operationId": "chat_with_agent_agent__agent_id__chat_post",
         "security": [
-          {
-            "HTTPBearer": []
-          },
           {
             "HTTPBearer": []
           }
@@ -2061,9 +2055,6 @@
         "description": "Run a tool directly with the given arguments (tenant-scoped with bearer token).",
         "operationId": "run_tool_agent__agent_id__tools__tool_id__run_post",
         "security": [
-          {
-            "HTTPBearer": []
-          },
           {
             "HTTPBearer": []
           }
@@ -2133,9 +2124,6 @@
         "description": "Run a sub-agent directly with the given message (tenant-scoped with bearer token).",
         "operationId": "run_sub_agent_agent__agent_id__subagents__subagent_id__run_post",
         "security": [
-          {
-            "HTTPBearer": []
-          },
           {
             "HTTPBearer": []
           }
@@ -4550,7 +4538,7 @@
           "prompt-configuration"
         ],
         "summary": "Preview System Prompt",
-        "description": "Get the complete, finalized system prompt for an agent, including all\ndynamic context from attachments and knowledge bases.",
+        "description": "Preview the outbound LLM messages for an agent request.",
         "operationId": "preview_system_prompt_agent__agent_id__prompts_full_preview_post",
         "security": [
           {
@@ -6314,6 +6302,52 @@
                 "schema": {
                   "$ref": "#/components/schemas/SuccessResponse"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/llm/config/resolve-key/{provider}": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Resolve Llm Api Key",
+        "description": "Resolve the effective API key for a provider inside the current tenant scope.",
+        "operationId": "resolve_llm_api_key_internal_llm_config_resolve_key__provider__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -9969,9 +10003,6 @@
         "description": "Build all context blocks for an agent and return the rendered content.\n\nRequires authentication so context blocks can access tenant-scoped data\n(CRM, tasks, memory, etc.) via the bearer token.",
         "operationId": "build_context_blocks_agent__agent_id__context_blocks_build_post",
         "security": [
-          {
-            "HTTPBearer": []
-          },
           {
             "HTTPBearer": []
           }
@@ -15135,17 +15166,12 @@
       },
       "PromptConfigurationRequest": {
         "properties": {
-          "selected_blocks": {
+          "block_ids": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Selected Blocks"
-          },
-          "include_datetime": {
-            "type": "boolean",
-            "title": "Include Datetime",
-            "default": true
+            "title": "Block Ids"
           },
           "custom_instructions": {
             "anyOf": [
@@ -15157,55 +15183,11 @@
               }
             ],
             "title": "Custom Instructions"
-          },
-          "block_overrides": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Block Overrides"
-          },
-          "block_order": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Block Order"
-          },
-          "custom_blocks": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Custom Blocks"
           }
         },
         "type": "object",
         "required": [
-          "selected_blocks"
+          "block_ids"
         ],
         "title": "PromptConfigurationRequest",
         "description": "Request model for saving prompt configuration."
@@ -15216,16 +15198,12 @@
             "type": "string",
             "title": "Agent Name"
           },
-          "selected_blocks": {
+          "block_ids": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Selected Blocks"
-          },
-          "include_datetime": {
-            "type": "boolean",
-            "title": "Include Datetime"
+            "title": "Block Ids"
           },
           "custom_instructions": {
             "anyOf": [
@@ -15248,57 +15226,12 @@
               }
             ],
             "title": "Last Updated"
-          },
-          "block_overrides": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Block Overrides"
-          },
-          "block_order": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Block Order"
-          },
-          "custom_blocks": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Custom Blocks"
           }
         },
         "type": "object",
         "required": [
           "agent_name",
-          "selected_blocks",
-          "include_datetime"
+          "block_ids"
         ],
         "title": "PromptConfigurationResponse",
         "description": "Response model for prompt configuration."
@@ -17138,7 +17071,24 @@
             ],
             "title": "Knowledge Base Ids"
           },
-          "custom_instructions": {
+          "context_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Refs"
+          },
+          "model_override": {
             "anyOf": [
               {
                 "type": "string"
@@ -17147,9 +17097,32 @@
                 "type": "null"
               }
             ],
-            "title": "Custom Instructions"
+            "title": "Model Override"
           },
-          "additional_context": {
+          "image_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Detail",
+            "default": "auto"
+          },
+          "client_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Timezone"
+          },
+          "session_context": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -17159,7 +17132,7 @@
                 "type": "null"
               }
             ],
-            "title": "Additional Context"
+            "title": "Session Context"
           }
         },
         "type": "object",
@@ -17172,6 +17145,14 @@
             "type": "string",
             "title": "System Prompt"
           },
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
           "tokens_estimated": {
             "type": "integer",
             "title": "Tokens Estimated"
@@ -17180,10 +17161,11 @@
         "type": "object",
         "required": [
           "system_prompt",
+          "messages",
           "tokens_estimated"
         ],
         "title": "SystemPromptPreviewResponse",
-        "description": "Response model for the full system prompt."
+        "description": "Response model for the outbound LLM prompt preview."
       },
       "TaskAssigneeInput": {
         "properties": {

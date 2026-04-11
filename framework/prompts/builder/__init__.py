@@ -8,7 +8,6 @@ from framework.prompts.builder.prompt_builder import (
     get_agent_defaults,
     get_block_details,
     list_available_blocks,
-    # API functions
     list_prompt_blocks,
     validate_prompt_configuration,
 )
@@ -18,7 +17,6 @@ __all__ = [
     "PromptBuilder",
     "build_prompt",
     "list_available_blocks",
-    # API functions
     "list_prompt_blocks",
     "get_agent_defaults",
     "build_prompt_preview",

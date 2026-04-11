@@ -1,12 +1,5 @@
-from functools import partial
-
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from framework.prompts import build_prompt
-from framework.prompts.blocks import build_available_skills_runtime_block
-from framework.prompts.registry import get_agent_blocks
-
-_build_records_available_skills_block = partial(build_available_skills_runtime_block, "RecordsAgent")
 
 RECORDS_ROLE = (
     "You are a precise records assistant for Syncly accounts, "
@@ -76,28 +69,16 @@ RECORDS_ROLE = (
     "</records_output>"
 )
 
-_records_base_blocks = [block for block in get_agent_blocks("RecordsAgent") if block != "available_skills"]
-_prompt_result = build_prompt(
-    blocks=_records_base_blocks,
-    agent_name="RecordsAgent",
-    block_overrides={"role": {"content": RECORDS_ROLE}},
-)
-RECORDS_PROMPT = _prompt_result.prompt
-
 
 @sub_agent(
     agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
     parent_agents=["MainAgent"],
     description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",
-    system_prompt=RECORDS_PROMPT,
+    role=RECORDS_ROLE,
     icon="table_cells",
     icon_type="heroicon",
     label="Records",
 )
 class RecordsAgent(SubAgent):
     """Handles warehouse-backed account, opportunity, and contact workflows."""
-
-    runtime_prompt_block_builders = {
-        "available_skills": _build_records_available_skills_block,
-    }

@@ -1,9 +1,9 @@
 """
 Context module discovery.
 
-Mirrors ``framework.tools.discovery.import_tool_modules`` — scans
+Mirrors ``framework.tools.discovery.import_tool_modules`` -- scans
 ``framework/context/blocks/`` and ``framework/context/resolvers/`` to
-trigger ``@context_block`` and ``@entity_resolver`` decorators.
+trigger ``@prompt_block`` and ``@entity_resolver`` decorators.
 """
 
 from __future__ import annotations

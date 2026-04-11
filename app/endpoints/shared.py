@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from framework.agents.agent import Agent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
 from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
 
 logger = get_logger()
@@ -387,29 +388,27 @@ class AgentConfigUpdate(BaseModel):
 class PromptConfigurationRequest(BaseModel):
     """Request model for saving prompt configuration."""
 
-    selected_blocks: list[str]
-    include_datetime: bool = True
+    block_ids: list[str]
     custom_instructions: str | None = None
 
-    # Enhanced fields for block editing and reordering
-    block_overrides: dict[str, dict[str, Any]] | None = None  # Modified block content
-    block_order: list[str] | None = None  # Explicit block ordering
-    custom_blocks: list[dict[str, Any]] | None = None  # User-created blocks
+    @field_validator("block_ids")
+    @classmethod
+    def normalize_block_ids(cls, value: list[str]) -> list[str]:
+        return normalize_prompt_block_ids(value)
+
+    @field_validator("custom_instructions")
+    @classmethod
+    def normalize_custom_instructions(cls, value: str | None) -> str | None:
+        return normalize_prompt_custom_instructions(value)
 
 
 class PromptConfigurationResponse(BaseModel):
     """Response model for prompt configuration."""
 
     agent_name: str
-    selected_blocks: list[str]
-    include_datetime: bool
+    block_ids: list[str]
     custom_instructions: str | None = None
     last_updated: str | None = None
-
-    # Enhanced fields for block editing and reordering
-    block_overrides: dict[str, dict[str, Any]] | None = None
-    block_order: list[str] | None = None
-    custom_blocks: list[dict[str, Any]] | None = None
 
 
 class SystemPromptPreviewRequest(BaseModel):
@@ -418,14 +417,18 @@ class SystemPromptPreviewRequest(BaseModel):
     message: str | None = ""
     attachment_ids: list[str] | None = None
     knowledge_base_ids: list[str] | None = None
-    custom_instructions: str | None = None
-    additional_context: dict[str, Any] | None = None
+    context_refs: list[dict[str, str]] | None = None
+    model_override: str | None = None
+    image_detail: str | None = "auto"
+    client_timezone: str | None = None
+    session_context: dict[str, Any] | None = None
 
 
 class SystemPromptPreviewResponse(BaseModel):
-    """Response model for the full system prompt."""
+    """Response model for the outbound LLM prompt preview."""
 
     system_prompt: str
+    messages: list[dict[str, Any]]
     tokens_estimated: int
 
 

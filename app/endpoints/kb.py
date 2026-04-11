@@ -30,24 +30,24 @@ router = APIRouter(
 # =============================================================================
 
 
-@router.get("/{agent_id}/kb")
+@router.get("/{id}/kb")
 async def list_agent_knowledge_bases(
-    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
+    id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """List all knowledge bases available to an agent."""
     # Verify agent exists
-    await get_agent_by_id(agent_id)
+    await get_agent_by_id(id)
 
     db = await get_database()
-    kb_ids = await db.get_agent_kb_ids(agent_id)
-    logger.debug(f"Agent {agent_id} has {len(kb_ids)} knowledge bases from junction table")
+    kb_ids = await db.get_agent_kb_ids(id)
+    logger.debug(f"Agent {id} has {len(kb_ids)} knowledge bases from junction table")
 
     async def _load_kb(kb_id: str) -> dict | None:
         try:
             kb = await get_kb_from_database(kb_id)
             return await serialize_kb_summary(kb)
         except Exception:  # noqa: BLE001
-            logger.warning(f"Could not load KB '{kb_id}' for agent {agent_id}, skipping")
+            logger.warning(f"Could not load KB '{kb_id}' for agent {id}, skipping")
             return None
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
@@ -60,25 +60,25 @@ async def list_agent_knowledge_bases(
     knowledge_bases = [r for r in results if r is not None]
 
     return {
-        "agent_id": agent_id,
+        "agent_id": id,
         "knowledge_bases": knowledge_bases,
         "total_count": len(knowledge_bases),
     }
 
 
-@router.post("/{agent_id}/kb/{kb_id}/search")
+@router.post("/{id}/kb/{kb_id}/search")
 async def search_agent_knowledge_base(
     request: KBSearchRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Search a specific knowledge base available to an agent."""
     # Verify agent exists
-    await get_agent_by_id(agent_id)
+    await get_agent_by_id(id)
 
     db = await get_database()
-    agent_kb_ids = await db.get_agent_kb_ids(agent_id)
+    agent_kb_ids = await db.get_agent_kb_ids(id)
 
     if not agent_kb_ids:
         raise HTTPException(status_code=404, detail="Agent has no knowledge bases configured")
@@ -117,7 +117,7 @@ async def search_agent_knowledge_base(
 
     documents = search_documents_payload(docs)
     return {
-        "agent_id": agent_id,
+        "agent_id": id,
         "kb_id": kb_id,
         "query": request.query,
         "documents": documents,
@@ -126,32 +126,32 @@ async def search_agent_knowledge_base(
     }
 
 
-@router.post("/{agent_id}/kb/{kb_id}", status_code=201)
+@router.post("/{id}/kb/{kb_id}", status_code=201)
 async def assign_kb_to_agent(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Assign a knowledge base to an agent."""
-    await get_agent_by_id(agent_id)
+    await get_agent_by_id(id)
     await get_kb_from_database(kb_id)
 
     db = await get_database()
-    await db.assign_kb_to_agent(agent_id, kb_id)
+    await db.assign_kb_to_agent(id, kb_id)
 
-    return {"agent_id": agent_id, "kb_id": kb_id, "assigned": True}
+    return {"agent_id": id, "kb_id": kb_id, "assigned": True}
 
 
-@router.delete("/{agent_id}/kb/{kb_id}")
+@router.delete("/{id}/kb/{kb_id}")
 async def unassign_kb_from_agent(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Remove a knowledge base assignment from an agent."""
-    await get_agent_by_id(agent_id)
+    await get_agent_by_id(id)
 
     db = await get_database()
-    await db.unassign_kb_from_agent(agent_id, kb_id)
+    await db.unassign_kb_from_agent(id, kb_id)
 
-    return {"agent_id": agent_id, "kb_id": kb_id, "assigned": False}
+    return {"agent_id": id, "kb_id": kb_id, "assigned": False}

@@ -5,16 +5,10 @@ Agent decorator for configuring Agent classes with common settings.
 
 import inspect
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
-
-if TYPE_CHECKING:
-    pass
-
-logger = get_logger()
 
 
 # === Main Decorator ===
@@ -25,6 +19,9 @@ def agent(
     name: str | None = None,
     description: str | None = None,
     system_prompt: str | None = None,
+    role: str | None = None,
+    blocks: list[str] | None = None,
+    block_overrides: dict[str, dict[str, Any]] | None = None,
     llm_config: dict[str, Any] | None = None,
     max_tokens: int | None = None,
     top_p: float | None = None,
@@ -124,11 +121,20 @@ def agent(
                 max_attempts=max_reflection_attempts or 3,
             )
 
-        # Build AgentConfig instance with all provided values
+        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
+
+        resolved_system_prompt = build_system_prompt_from_decorator(
+            agent_name=agent_name,
+            system_prompt=system_prompt,
+            role=role,
+            blocks=blocks,
+            block_overrides=block_overrides,
+        )
+
         config_kwargs: dict[str, Any] = {
             "name": agent_name,
             "description": agent_description,
-            "system_prompt": system_prompt,
+            "system_prompt": resolved_system_prompt,
             "icon": icon,
             "icon_type": icon_type or "heroicon",
             "enable_planning": enable_planning,

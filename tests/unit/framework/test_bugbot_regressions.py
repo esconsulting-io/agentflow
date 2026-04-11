@@ -81,33 +81,16 @@ def test_approval_escalated_event_type_is_backward_compatible():
     assert EventType.APPROVAL_ESCALATED in USER_INTERACTION_EVENT_TYPES
 
 
-def test_records_available_skills_is_registered_for_runtime_injection():
-    from agents import records_agent as records_agent_module
-    from agents import research_agent as research_agent_module
+def test_available_skills_is_session_tier_prompt_block():
+    from framework.prompts.block_registry import global_prompt_block_registry
 
-    assert "available_skills" in get_agent_blocks("RecordsAgent")
-    assert "available_skills" not in records_agent_module._records_base_blocks
-    assert "available_skills" in records_agent_module.RecordsAgent.runtime_prompt_block_builders
-    assert records_agent_module._prompt_result.metadata.get("agent_name") == "RecordsAgent"
-    assert research_agent_module._prompt_result.metadata.get("agent_name") == "ResearchAgent"
-
-
-def test_meetings_available_skills_is_registered_for_runtime_injection():
-    from agents import meetings_agent as meetings_agent_module
-
-    assert "available_skills" in get_agent_blocks("MeetingsAgent")
-    assert "available_skills" not in meetings_agent_module._meetings_base_blocks
-    assert "available_skills" in meetings_agent_module.MeetingsAgent.runtime_prompt_block_builders
-    assert meetings_agent_module._prompt_result.metadata.get("agent_name") == "MeetingsAgent"
-
-
-def test_emails_available_skills_is_registered_for_runtime_injection():
-    from agents import emails_agent as emails_agent_module
-
-    assert "available_skills" in get_agent_blocks("EmailsAgent")
-    assert "available_skills" not in emails_agent_module._emails_base_blocks
-    assert "available_skills" in emails_agent_module.EmailsAgent.runtime_prompt_block_builders
-    assert emails_agent_module._prompt_result.metadata.get("agent_name") == "EmailsAgent"
+    reg = global_prompt_block_registry.get_block("available_skills")
+    assert reg is not None
+    assert reg.tier == "session"
+    assert reg.builder is not None
+    assert "available_skills" not in get_agent_blocks("RecordsAgent")
+    assert "available_skills" not in get_agent_blocks("MeetingsAgent")
+    assert "available_skills" not in get_agent_blocks("EmailsAgent")
 
 
 @pytest.mark.asyncio
@@ -247,7 +230,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
 
     result = await management_endpoints.register_tool(
         request=request,
-        agent_id="primary-agent",
+        id="primary-agent",
         current_user=SimpleNamespace(auth0_user_id="auth0|tester"),
     )
 

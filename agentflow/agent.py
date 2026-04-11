@@ -66,6 +66,76 @@ class AgentConfig:
         )
 
 
+class _PromptResource:
+    """Namespace for prompt configuration operations on an agent.
+
+    Usage:
+        agent = await Agent.get("MainAgent")
+        blocks = await agent.prompts.list_blocks()
+        config = await agent.prompts.get_config()
+        await agent.prompts.save(block_ids=["role", "communication"], custom_instructions="Be concise.")
+        await agent.prompts.reset()
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    @property
+    def _client(self):
+        return self._agent._client
+
+    @property
+    def _agent_id(self) -> str:
+        return self._agent.id
+
+    async def list_blocks(self) -> list[dict[str, Any]]:
+        """List available prompt blocks for this agent."""
+        response = await self._client.get(f"/agent/{self._agent_id}/prompts/blocks")
+        return response.get("blocks", [])
+
+    async def get_config(self) -> dict[str, Any]:
+        """Get the current prompt configuration."""
+        return await self._client.get(f"/agent/{self._agent_id}/prompts/config")
+
+    async def save(
+        self,
+        block_ids: list[str],
+        *,
+        custom_instructions: str | None = None,
+    ) -> dict[str, Any]:
+        """Save a prompt configuration.
+
+        Args:
+            block_ids: Ordered list of block IDs to include
+            custom_instructions: Custom instructions to append
+        """
+        payload: dict[str, Any] = {"block_ids": block_ids}
+        if custom_instructions is not None:
+            payload["custom_instructions"] = custom_instructions
+        return await self._client.post(f"/agent/{self._agent_id}/prompts/config", payload)
+
+    async def preview(
+        self,
+        block_ids: list[str],
+        *,
+        custom_instructions: str | None = None,
+    ) -> dict[str, Any]:
+        """Preview the assembled prompt without saving.
+
+        Args:
+            block_ids: Ordered list of block IDs to include
+            custom_instructions: Custom instructions to append
+        """
+        payload: dict[str, Any] = {"block_ids": block_ids}
+        if custom_instructions is not None:
+            payload["custom_instructions"] = custom_instructions
+        return await self._client.post(f"/agent/{self._agent_id}/prompts/preview", payload)
+
+    async def reset(self) -> dict[str, Any]:
+        """Reset prompt configuration to agent defaults."""
+        return await self._client.delete(f"/agent/{self._agent_id}/prompts/config")
+
+
 class Agent:
     """
     SDK interface for AgentFlow agents.
@@ -105,6 +175,7 @@ class Agent:
         """
         self.config = config
         self._client = client or Client.get_instance()
+        self.prompts = _PromptResource(self)
 
     @property
     def id(self) -> str:
@@ -904,102 +975,34 @@ class Agent:
     # === Prompt Configuration ===
 
     async def get_prompt_blocks(self) -> list[dict[str, Any]]:
-        """
-        List available prompt blocks for this agent.
-
-        Returns:
-            List of block metadata (id, name, category, type, content)
-        """
-        response = await self._client.get(f"/agent/{self.id}/prompts/blocks")
-        return response.get("blocks", [])
+        """List available prompt blocks. Prefer agent.prompts.list_blocks()."""
+        return await self.prompts.list_blocks()
 
     async def get_prompt_config(self) -> dict[str, Any]:
-        """
-        Get the current prompt configuration for this agent.
-
-        Returns:
-            Configuration dict with selected_blocks, custom_instructions, etc.
-        """
-        return await self._client.get(f"/agent/{self.id}/prompts/config")
+        """Get current prompt config. Prefer agent.prompts.get_config()."""
+        return await self.prompts.get_config()
 
     async def save_prompt_config(
         self,
-        selected_blocks: list[str],
+        block_ids: list[str],
         *,
-        include_datetime: bool = True,
         custom_instructions: str | None = None,
-        block_overrides: dict[str, dict[str, Any]] | None = None,
-        custom_blocks: list[dict[str, Any]] | None = None,
-        block_order: list[str] | None = None,
     ) -> dict[str, Any]:
-        """
-        Save a prompt configuration for this agent.
-
-        Args:
-            selected_blocks: List of block IDs to include
-            include_datetime: Whether to include datetime block
-            custom_instructions: Custom instructions to append
-            block_overrides: Override content for specific blocks
-            custom_blocks: Custom blocks to inject
-            block_order: Explicit block ordering
-
-        Returns:
-            Saved configuration
-        """
-        payload: dict[str, Any] = {
-            "selected_blocks": selected_blocks,
-            "include_datetime": include_datetime,
-        }
-        if custom_instructions is not None:
-            payload["custom_instructions"] = custom_instructions
-        if block_overrides is not None:
-            payload["block_overrides"] = block_overrides
-        if custom_blocks is not None:
-            payload["custom_blocks"] = custom_blocks
-        if block_order is not None:
-            payload["block_order"] = block_order
-
-        return await self._client.post(f"/agent/{self.id}/prompts/config", payload)
+        """Save prompt config. Prefer agent.prompts.save()."""
+        return await self.prompts.save(block_ids, custom_instructions=custom_instructions)
 
     async def preview_prompt(
         self,
-        selected_blocks: list[str],
+        block_ids: list[str],
         *,
-        include_datetime: bool = True,
         custom_instructions: str | None = None,
-        block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """
-        Preview the assembled prompt without saving.
-
-        Args:
-            selected_blocks: List of block IDs to include
-            include_datetime: Whether to include datetime block
-            custom_instructions: Custom instructions to append
-            block_overrides: Override content for specific blocks
-
-        Returns:
-            Preview dict with full_prompt, blocks_used, estimated_tokens
-        """
-        payload: dict[str, Any] = {
-            "selected_blocks": selected_blocks,
-            "include_datetime": include_datetime,
-        }
-        if custom_instructions is not None:
-            payload["custom_instructions"] = custom_instructions
-        if block_overrides is not None:
-            payload["block_overrides"] = block_overrides
-
-        return await self._client.post(f"/agent/{self.id}/prompts/preview", payload)
+        """Preview prompt. Prefer agent.prompts.preview()."""
+        return await self.prompts.preview(block_ids, custom_instructions=custom_instructions)
 
     async def reset_prompt_config(self) -> dict[str, Any]:
-        """
-        Reset prompt configuration to agent defaults.
-
-        Returns:
-            Default configuration
-        """
-        return await self._client.delete(f"/agent/{self.id}/prompts/config")
+        """Reset prompt config. Prefer agent.prompts.reset()."""
+        return await self.prompts.reset()
 
     # === Context Blocks ===
 

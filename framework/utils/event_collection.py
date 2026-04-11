@@ -32,11 +32,13 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
     try:
         async for event in event_generator:
             if isinstance(event, Event):
-                # Filter internal orchestration marker events from outbound responses:
-                # root delta with {final_response, tool_calls}
+                # Filter internal orchestration marker events from outbound responses.
+                # These are delta events carrying {final_response, tool_calls}; they are
+                # consumed by _process_chat_turn and should never reach clients. The
+                # same filter lives in sse.py so both streaming and non-streaming
+                # endpoints behave identically.
                 if (
                     event.type.value == "delta"
-                    and event.parent_call_id is None
                     and isinstance(event.content, dict)
                     and "final_response" in event.content
                     and "tool_calls" in event.content

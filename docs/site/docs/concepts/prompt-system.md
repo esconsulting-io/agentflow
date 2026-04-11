@@ -1,15 +1,15 @@
 # Prompt System
 
-AgentFlow uses a **modular prompt system** where agent behavior is assembled from composable **prompt blocks**. Instead of writing monolithic system prompts, you select, order, override, and preview individual blocks — each controlling a specific aspect of agent behavior.
+AgentFlow uses a **modular prompt system** where agent behavior is assembled from composable **prompt blocks**. Instead of writing monolithic system prompts, you choose an ordered list of block IDs and optionally append per-agent `custom_instructions`.
 
 ## How it works
 
-Every agent's system prompt is built from an ordered list of blocks. Each block is an independent unit — a set of instructions for a specific concern (personality, tool usage, artifact formatting, error handling, etc.). Blocks can be:
+Every agent's system prompt is built from an ordered list of blocks. Each block is an independent unit — a set of instructions for a specific concern (personality, tool usage, artifact formatting, error handling, etc.). Users can:
 
-- **Enabled or disabled** per agent or per user
-- **Reordered** to change priority
-- **Overridden** with custom content
-- **Previewed** before saving to see the assembled prompt and token count
+- Choose which built-in blocks are active
+- Reorder those blocks
+- Preview the assembled prompt before saving
+- Add one freeform `custom_instructions` string at the end of the static prompt
 
 ## Block categories
 
@@ -18,13 +18,13 @@ Every agent's system prompt is built from an ordered list of blocks. Each block 
 | **Core** | `soul`, `role`, `constitution`, `communication`, `instructions`, `answer_format` | Agent identity, personality, communication style, response format |
 | **Capabilities** | `tool_guidance`, `error_handling`, `cached_results`, `sub_agent_context` | How the agent uses tools, handles errors, leverages cached data |
 | **Artifacts** | `artifact_draft_email`, `artifact_draft_meeting_invite`, `artifact_draft_task`, `artifact_draft_slack_message` | Output formatting for structured artifacts |
-| **Dynamic** | `datetime`, `available_skills`, `custom` | Injected at request time — current timestamp, skill catalog, custom content |
+| **Dynamic** | `datetime`, `available_skills` | Injected at request time — current timestamp and skill catalog |
 
 Different agents have different default block lists. `MainAgent` includes artifact blocks and skill awareness; `EmailsAgent` only includes email-specific artifact blocks; `ResearchAgent` has no artifact blocks at all.
 
 ## Per-user prompt configuration
 
-Users can customize which blocks are active for any agent, saving their configuration via the API. This enables power users to tune agent behavior without modifying the underlying agent code.
+Users can customize which built-in blocks are active for any agent, saving an ordered `block_ids` list plus optional `custom_instructions` via the API. This enables power users to tune agent behavior without modifying the underlying agent code.
 
 ### SDK
 
@@ -38,17 +38,17 @@ for block in blocks:
 
 # Get current configuration
 config = await agent.get_prompt_config()
-print(f"Active blocks: {config['selected_blocks']}")
+print(f"Active blocks: {config['block_ids']}")
 
 # Save a custom configuration
 await agent.save_prompt_config(
-    selected_blocks=["soul", "role", "communication", "tool_guidance", "error_handling"],
+    block_ids=["soul", "role", "communication", "tool_guidance", "error_handling"],
     custom_instructions="Always respond in bullet points. Focus on actionable insights.",
 )
 
 # Preview the assembled prompt (without saving)
 preview = await agent.preview_prompt(
-    selected_blocks=["soul", "role", "communication", "tool_guidance"],
+    block_ids=["soul", "role", "communication", "tool_guidance"],
     custom_instructions="Be concise.",
 )
 print(f"Token count: {preview['estimated_tokens']}")
@@ -73,8 +73,7 @@ GET /agent/{agent_id}/prompts/config
 # Save prompt configuration
 POST /agent/{agent_id}/prompts/config
 {
-  "selected_blocks": ["soul", "role", "communication", "tool_guidance"],
-  "include_datetime": true,
+  "block_ids": ["soul", "role", "communication", "tool_guidance"],
   "custom_instructions": "Always respond in bullet points."
 }
 
@@ -87,7 +86,7 @@ DELETE /agent/{agent_id}/prompts/config
 # Preview assembled prompt
 POST /agent/{agent_id}/prompts/preview
 
-# Preview with full dynamic context (KB results, attachments)
+# Preview outbound LLM messages with dynamic context (KB results, attachments)
 POST /agent/{agent_id}/prompts/full-preview
 
 # Validate a configuration
@@ -111,37 +110,14 @@ Dynamic blocks generate content at request time:
 
 - **`datetime`** — injects the current date and time for temporal awareness
 - **`available_skills`** — injects the skill catalog (name + description for each available skill)
-- **`custom`** — injects user-provided custom context
 
-## Custom blocks
+## Custom instructions
 
-In addition to selecting from the built-in block library, you can inject entirely custom blocks:
-
-```python
-await agent.save_prompt_config(
-    selected_blocks=["soul", "role", "tool_guidance"],
-    custom_blocks=[
-        {
-            "id": "company_context",
-            "name": "Company Context",
-            "content": "Our fiscal year ends in March. Q4 means Jan-Mar.",
-            "priority": 10,
-        }
-    ],
-)
-```
-
-## Block overrides
-
-Override the content of any built-in block without removing it from the block list:
+If built-in blocks are not enough, add one per-agent `custom_instructions` string:
 
 ```python
 await agent.save_prompt_config(
-    selected_blocks=["soul", "role", "communication", "tool_guidance"],
-    block_overrides={
-        "communication": {
-            "content": "Communicate in a formal, executive-briefing style."
-        }
-    },
+    block_ids=["soul", "role", "communication", "tool_guidance"],
+    custom_instructions="Communicate in a formal, executive-briefing style.",
 )
 ```

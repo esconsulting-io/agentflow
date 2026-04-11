@@ -64,79 +64,79 @@ Interactive API documentation is available on every AgentFlow deployment:
 |---|---|---|
 | `GET` | `/agents` | List all agents |
 | `GET` | `/agent/` | List all agents (management router) |
-| `GET` | `/agent/{agent_id}` | Get agent details |
-| `GET` | `/agent/{agent_id}/config` | Get agent configuration |
-| `PATCH` | `/agent/{agent_id}/config` | Update agent configuration |
-| `DELETE` | `/agent/{agent_id}` | Delete an agent |
+| `GET` | `/agent/{id}` | Get agent details |
+| `GET` | `/agent/{id}/config` | Get agent configuration |
+| `PATCH` | `/agent/{id}/config` | Update agent configuration |
+| `DELETE` | `/agent/{id}` | Delete an agent |
 
 ### Agent execution
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/agent/{agent_id}/chat` | Chat with an agent (streaming or non-streaming) |
-| `POST` | `/agent/{agent_id}/tools/{tool_id}/run` | Execute a specific tool |
-| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/run` | Run a sub-agent directly |
+| `POST` | `/agent/{id}/chat` | Chat with an agent (streaming or non-streaming) |
+| `POST` | `/agent/{id}/tools/{tool_id}/run` | Execute a specific tool |
+| `POST` | `/agent/{id}/subagents/{subagent_id}/run` | Run a sub-agent directly |
 | `POST` | `/agent/context/warm` | Pre-warm context blocks |
 
 ### Sub-agents
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{agent_id}/subagents` | List sub-agents |
-| `POST` | `/agent/{agent_id}/subagents` | Create a sub-agent |
-| `GET` | `/agent/{agent_id}/subagents/{subagent_id}` | Get sub-agent details |
-| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/config` | Get sub-agent configuration |
-| `PATCH` | `/agent/{agent_id}/subagents/{subagent_id}` | Update sub-agent |
-| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}` | Delete sub-agent |
-| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | List sub-agent tools |
-| `POST` | `/agent/{agent_id}/subagents/{subagent_id}/tools` | Assign tool to sub-agent |
-| `DELETE` | `/agent/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}` | Remove tool from sub-agent |
-| `GET` | `/agent/{agent_id}/subagents/{subagent_id}/available-tools` | List available tools for assignment |
+| `GET` | `/agent/{id}/subagents` | List sub-agents |
+| `POST` | `/agent/{id}/subagents` | Create a sub-agent |
+| `GET` | `/agent/{id}/subagents/{subagent_id}` | Get sub-agent details |
+| `GET` | `/agent/{id}/subagents/{subagent_id}/config` | Get sub-agent configuration |
+| `PATCH` | `/agent/{id}/subagents/{subagent_id}` | Update sub-agent |
+| `DELETE` | `/agent/{id}/subagents/{subagent_id}` | Delete sub-agent |
+| `GET` | `/agent/{id}/subagents/{subagent_id}/tools` | List sub-agent tools |
+| `POST` | `/agent/{id}/subagents/{subagent_id}/tools` | Assign tool to sub-agent |
+| `DELETE` | `/agent/{id}/subagents/{subagent_id}/tools/{tool_identifier}` | Remove tool from sub-agent |
+| `GET` | `/agent/{id}/subagents/{subagent_id}/available-tools` | List available tools for assignment |
 
 ### Tools
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{agent_id}/tools` | List agent tools |
-| `GET` | `/agent/{agent_id}/tools/{tool_identifier}` | Get tool details |
-| `POST` | `/agent/{agent_id}/tools` | Register a new tool |
-| `POST` | `/agent/{agent_id}/tools/generate` | Generate tool code from description |
-| `POST` | `/agent/{agent_id}/tools/dry-run` | Test tool execution in sandbox |
-| `POST` | `/agent/{agent_id}/tools/persist` | Save generated tool permanently |
-| `PUT` | `/agent/{agent_id}/tools/{tool_identifier}/approval` | Configure tool approval |
-| `DELETE` | `/agent/{agent_id}/tools/{tool_identifier}` | Remove a tool |
+| `GET` | `/agent/{id}/tools` | List agent tools |
+| `GET` | `/agent/{id}/tools/{tool_identifier}` | Get tool details |
+| `POST` | `/agent/{id}/tools` | Register a new tool |
+| `POST` | `/agent/{id}/tools/generate` | Generate tool code from description |
+| `POST` | `/agent/{id}/tools/dry-run` | Test tool execution in sandbox |
+| `POST` | `/agent/{id}/tools/persist` | Save generated tool permanently |
+| `PUT` | `/agent/{id}/tools/{tool_identifier}/approval` | Configure tool approval |
+| `DELETE` | `/agent/{id}/tools/{tool_identifier}` | Remove a tool |
 
 ### Capabilities
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/agent/{agent_id}/capability/retrieve` | Invoke retrieval capability |
-| `POST` | `/agent/{agent_id}/capability/plan` | Invoke planning capability |
-| `POST` | `/agent/{agent_id}/capability/reflect` | Invoke reflection capability |
+| `POST` | `/agent/{id}/capability/retrieve` | Invoke retrieval capability |
+| `POST` | `/agent/{id}/capability/plan` | Invoke planning capability |
+| `POST` | `/agent/{id}/capability/reflect` | Invoke reflection capability |
 
 ### Prompt configuration
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{agent_id}/prompts/blocks` | List available prompt blocks with metadata |
-| `GET` | `/agent/{agent_id}/prompts/blocks/{block_id}` | Get block details (content, type, category) |
-| `GET` | `/agent/{agent_id}/prompts/config` | Get current prompt configuration |
-| `POST` | `/agent/{agent_id}/prompts/config` | Save prompt configuration |
-| `PUT` | `/agent/{agent_id}/prompts/config` | Update prompt configuration |
-| `DELETE` | `/agent/{agent_id}/prompts/config` | Reset to agent defaults |
-| `POST` | `/agent/{agent_id}/prompts/preview` | Preview assembled prompt |
-| `POST` | `/agent/{agent_id}/prompts/full-preview` | Preview with dynamic context (KB, attachments) |
-| `POST` | `/agent/{agent_id}/prompts/validate` | Validate a configuration |
-| `POST` | `/agent/{agent_id}/prompts/analyze` | Analyze static vs dynamic content |
+| `GET` | `/agent/{id}/prompts/blocks` | List available prompt blocks with metadata |
+| `GET` | `/agent/{id}/prompts/blocks/{block_id}` | Get block details (content, type, category) |
+| `GET` | `/agent/{id}/prompts/config` | Get current prompt configuration |
+| `POST` | `/agent/{id}/prompts/config` | Save prompt configuration |
+| `PUT` | `/agent/{id}/prompts/config` | Update prompt configuration |
+| `DELETE` | `/agent/{id}/prompts/config` | Reset to agent defaults |
+| `POST` | `/agent/{id}/prompts/preview` | Preview assembled prompt |
+| `POST` | `/agent/{id}/prompts/full-preview` | Preview outbound LLM messages with dynamic context |
+| `POST` | `/agent/{id}/prompts/validate` | Validate a configuration |
+| `POST` | `/agent/{id}/prompts/analyze` | Analyze static vs dynamic content |
 
-Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/prompts/*`.
+Sub-agent variants available at `/agent/{id}/subagents/{subagent_id}/prompts/*`.
 
 ### Context blocks
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{agent_id}/context/blocks` | List registered context blocks for an agent |
-| `POST` | `/agent/{agent_id}/context/blocks/build` | Build and return rendered context block content |
+| `GET` | `/agent/{id}/context/blocks` | List registered context blocks for an agent |
+| `POST` | `/agent/{id}/context/blocks/build` | Build and return rendered context block content |
 | `POST` | `/agent/context/warm` | Pre-warm context blocks (cache for faster first message) |
 
 ### Skills
@@ -146,7 +146,7 @@ Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/promp
 | `GET` | `/skills` | List all discovered skills |
 | `GET` | `/skills/{name}` | Get skill by name (includes full playbook body) |
 | `GET` | `/skills/{name}/content` | Get skill content or support file |
-| `GET` | `/agent/{agent_id}/skills` | List skills assigned to a specific agent |
+| `GET` | `/agent/{id}/skills` | List skills assigned to a specific agent |
 
 ### Knowledge bases
 
@@ -178,9 +178,9 @@ Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/promp
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/agent/{agent_id}/kb` | List KBs bound to agent |
-| `GET` | `/agent/{agent_id}/kb/{kb_id}` | Get an agent-bound KB by id |
-| `POST` | `/agent/{agent_id}/kb/{kb_id}/search` | Search KB through agent |
+| `GET` | `/agent/{id}/kb` | List KBs bound to agent |
+| `GET` | `/agent/{id}/kb/{kb_id}` | Get an agent-bound KB by id |
+| `POST` | `/agent/{id}/kb/{kb_id}/search` | Search KB through agent |
 
 ### Conversations
 
@@ -199,7 +199,7 @@ Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/promp
 | `POST` | `/api/conversations/{conversation_id}/scheduled-wakeups/{wakeup_id}/cancel` | Cancel scheduled wakeup |
 | `PUT` | `/api/conversations/{conversation_id}` | Update conversation |
 | `DELETE` | `/api/conversations/{conversation_id}` | Delete conversation |
-| `POST` | `/agent/{agent_id}/conversations/{conversation_id}/compress` | Compress memory |
+| `POST` | `/agent/{id}/conversations/{conversation_id}/compress` | Compress memory |
 
 ### Approvals
 
@@ -362,7 +362,7 @@ Sub-agent variants available at `/agent/{agent_id}/subagents/{subagent_id}/promp
 This section is generated from [`docs/openapi.json`](./openapi.json) by `python3 scripts/docs/update_api_reference_index.py`.
 
 <!-- OPENAPI_ENDPOINT_INDEX:START -->
-_Generated from `docs/openapi.json` (196 operations)._
+_Generated from `docs/openapi.json` (197 operations)._
 
 | Method | Path | Summary |
 |---|---|---|
@@ -542,6 +542,7 @@ _Generated from `docs/openapi.json` (196 operations)._
 | `GET` | `/health` | Health Check Endpoint |
 | `POST` | `/internal/journey/chat` | Execute Journey Agentflow Chat |
 | `POST` | `/internal/journey/scheduled-task` | Execute Scheduled Task |
+| `GET` | `/internal/llm/config/resolve-key/{provider}` | Resolve Llm Api Key |
 | `GET` | `/knowledge/document` | Get Document |
 | `GET` | `/memory/blocks` | List Memory Blocks |
 | `GET` | `/memory/blocks/{block_type}` | Get Memory Block |

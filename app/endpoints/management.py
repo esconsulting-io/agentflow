@@ -124,15 +124,15 @@ async def _apply_agent_config_updates(
 # =============================================================================
 
 
-@router.get("/{agent_id}", response_model=AgentInfo)
+@router.get("/{id}", response_model=AgentInfo)
 async def get_agent_info(
-    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
+    id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """Get basic information about an agent."""
     try:
         from framework.utils.icon_resolver import IconResolver
 
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Get counts
         tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
@@ -144,7 +144,7 @@ async def get_agent_info(
         )
 
         return AgentInfo(
-            id=agent_id,  # Use the agent_id from the URL path
+            id=id,
             name=agent.name,
             label=getattr(agent, "label", None),
             description=getattr(agent, "description", None),
@@ -156,6 +156,8 @@ async def get_agent_info(
             sub_agent_count=sub_agent_count,
             capabilities=agent.get_capabilities(),
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -196,8 +198,8 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.delete("/{agent_id}")
-async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
+@router.delete("/{id}")
+async def remove_agent(id: str = Path(..., description="The agent ID")):
     """
     Delete an agent from the database.
 
@@ -207,49 +209,49 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     """
     try:
         db = await get_database()
-        agent = await db.get_agent(agent_id)
+        agent = await db.get_agent(id)
         if not agent:
-            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
 
         if getattr(agent, "implementation_type", "system") == "system":
             raise HTTPException(
-                status_code=403, detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
+                status_code=403, detail=f"Cannot delete system agent '{id}'. System agents are protected."
             )
 
         # Delete from database
-        success = await db.delete_agent(agent_id)
+        success = await db.delete_agent(id)
 
         if not success:
-            raise HTTPException(status_code=500, detail=f"Failed to delete agent '{agent_id}'")
+            raise HTTPException(status_code=500, detail=f"Failed to delete agent '{id}'")
 
         # Invalidate cache in registry
         registry = get_agent_registry()
-        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(id)
 
-        logger.info(f"Deleted agent: {agent.name} ({agent_id})")
+        logger.info(f"Deleted agent: {agent.name} ({id})")
 
-        return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": agent_id}
+        return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": id}
 
     except Exception as e:
         logger.error(f"Error deleting agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.get("/{agent_id}/config", response_model=AgentConfigResponse)
-async def get_agent_config(agent_id: str) -> AgentConfigResponse:
+@router.get("/{id}/config", response_model=AgentConfigResponse)
+async def get_agent_config(id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
     db = await get_database()
     agent, kb_ids = await asyncio.gather(
-        get_agent_by_id(agent_id),
-        db.get_agent_kb_ids(agent_id),
+        get_agent_by_id(id),
+        db.get_agent_kb_ids(id),
     )
     return _build_agent_config_response(agent, kb_ids)
 
 
-@router.patch("/{agent_id}/config", response_model=AgentConfigResponse)
+@router.patch("/{id}/config", response_model=AgentConfigResponse)
 async def patch_agent_config(
     config_update: AgentConfigUpdate,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> AgentConfigResponse:
     """
@@ -259,7 +261,7 @@ async def patch_agent_config(
     Requires authentication.
     """
     try:
-        return await _apply_agent_config_updates(agent_id, config_update)
+        return await _apply_agent_config_updates(id, config_update)
     except HTTPException:
         raise
     except Exception as e:
@@ -272,9 +274,9 @@ async def patch_agent_config(
 # =============================================================================
 
 
-@router.get("/{agent_id}/tools", response_model=list[ToolInfo])
+@router.get("/{id}/tools", response_model=list[ToolInfo])
 async def list_tools(
-    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
+    id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """List all tools available to an agent.
 
@@ -285,7 +287,7 @@ async def list_tools(
     to MainAgent during application startup.
     """
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
         logger.debug(f"Listing tools for agent: {agent.name}")
 
         # Use the API format to get data matching ToolInfo model
@@ -300,25 +302,27 @@ async def list_tools(
             except (RuntimeError, OSError) as e:
                 logger.debug("Could not determine requires_approval for tool '%s': %s", td.get("name"), e)
             # Ensure agent context is present for frontend grouping
-            td["agent_id"] = td.get("agent_id") or agent_id
+            td["agent_id"] = td.get("agent_id") or id
             td["agent_name"] = td.get("agent_name") or getattr(agent, "name", None)
             enriched.append(ToolInfo(**td))
 
         logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")
         return enriched
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error listing tools for agent {agent_id}: {e}")
+        logger.error(f"Error listing tools for agent {id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.get("/{agent_id}/tools/{tool_identifier}")
+@router.get("/{id}/tools/{tool_identifier}")
 async def get_tool_info(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Get detailed information about a specific tool."""
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         tool = _get_tool_by_identifier(agent, tool_identifier)
 
@@ -351,10 +355,10 @@ class ToolApprovalUpdate(BaseModel):
     timeout_seconds: int = Field(300, ge=30, le=3600)
 
 
-@router.put("/{agent_id}/tools/{tool_identifier}/approval")
-async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
+@router.put("/{id}/tools/{tool_identifier}/approval")
+async def update_tool_approval(id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
         tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -381,10 +385,10 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
 # =============================================================================
 
 
-@router.post("/{agent_id}/tools")
+@router.post("/{id}/tools")
 async def register_tool(
     request: ToolRegistrationRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
@@ -399,7 +403,7 @@ async def register_tool(
 
         # Create tool in database first (with persistence)
         tool_data = await ToolService.create_tool(
-            agent_id=agent_id,
+            agent_id=id,
             user_id=current_user.auth0_user_id,
             name=request.name,
             description=request.description,
@@ -421,10 +425,10 @@ async def register_tool(
 
         # Assign tool to agent via junction table (required for DB persistence)
         db = await get_database()
-        await db.assign_tool_to_agent(agent_id, request.name)
+        await db.assign_tool_to_agent(id, request.name)
 
         # Now register tool instance with agent for runtime use
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
         tool_kwargs = {}
@@ -501,9 +505,9 @@ async def register_tool(
         # Invalidate tenant tool state so next agent creation picks up new assignments
         global_tool_registry.invalidate_tenant_state()
 
-        logger.info(f"Registered tool '{request.name}' with agent '{agent_id}' (persisted to DB)")
+        logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
         return {
-            "message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'",
+            "message": f"Tool '{request.name}' registered successfully with agent '{id}'",
             "tool_id": tool.id,
             "persisted_tool_id": tool_data.tool_id,
             "persisted": True,
@@ -573,10 +577,10 @@ def _build_args_schema_from_code(code_str: str) -> dict:
         return {}
 
 
-@router.post("/{agent_id}/tools/generate")
+@router.post("/{id}/tools/generate")
 async def generate_tool_code(
     request: ToolGenerationRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
 ):
     """Generate Python function code for a tool using the configured LLM service."""
     try:
@@ -692,8 +696,8 @@ async def generate_tool_code(
 # -----------------------------------------------------------------------------
 
 
-@router.post("/{agent_id}/tools/dry-run")
-async def dry_run_tool(request: ToolDryRunRequest, agent_id: str = Path(..., description="The agent ID")):
+@router.post("/{id}/tools/dry-run")
+async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., description="The agent ID")):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     try:
         # Build a temporary Tool instance with secure execution enabled
@@ -727,10 +731,10 @@ async def dry_run_tool(request: ToolDryRunRequest, agent_id: str = Path(..., des
 # -----------------------------------------------------------------------------
 
 
-@router.post("/{agent_id}/tools/persist")
+@router.post("/{id}/tools/persist")
 async def persist_tool(
     request: ToolPersistenceRequest,
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     try:
@@ -758,14 +762,14 @@ async def persist_tool(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.delete("/{agent_id}/tools/{tool_identifier}", response_model=MessageResponse)
+@router.delete("/{id}/tools/{tool_identifier}", response_model=MessageResponse)
 async def unregister_tool(
-    agent_id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Unregister a tool from an agent."""
     try:
-        agent = await get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(id)
 
         # Get the tool first to find its name for removal
         tool = _get_tool_by_identifier(agent, tool_identifier)
@@ -778,7 +782,7 @@ async def unregister_tool(
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
             global_tool_registry.invalidate_tenant_state()
-            return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'")
+            return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{id}'")
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:

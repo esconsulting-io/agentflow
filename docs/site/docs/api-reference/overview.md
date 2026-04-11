@@ -59,6 +59,7 @@ Interactive API documentation is available on every AgentFlow deployment:
 |---|---|---|
 | `GET` | `/agents` | List all agents |
 | `GET` | `/agent/{id}` | Get agent details |
+| `GET` | `/agent/{id}/config` | Get agent configuration |
 | `PATCH` | `/agent/{id}/config` | Update agent configuration |
 | `DELETE` | `/agent/{id}` | Delete an agent |
 
@@ -77,6 +78,14 @@ Interactive API documentation is available on every AgentFlow deployment:
 |---|---|---|
 | `GET` | `/agent/{id}/subagents` | List sub-agents |
 | `POST` | `/agent/{id}/subagents` | Create a sub-agent |
+| `GET` | `/agent/{id}/subagents/{sub_id}` | Get sub-agent details |
+| `GET` | `/agent/{id}/subagents/{sub_id}/config` | Get sub-agent configuration |
+| `PATCH` | `/agent/{id}/subagents/{sub_id}` | Update sub-agent |
+| `DELETE` | `/agent/{id}/subagents/{sub_id}` | Delete sub-agent |
+| `GET` | `/agent/{id}/subagents/{sub_id}/tools` | List sub-agent tools |
+| `POST` | `/agent/{id}/subagents/{sub_id}/tools` | Assign tool to sub-agent |
+| `DELETE` | `/agent/{id}/subagents/{sub_id}/tools/{tool}` | Remove tool from sub-agent |
+| `GET` | `/agent/{id}/subagents/{sub_id}/available-tools` | List available tools for assignment |
 
 ### Tools
 
@@ -85,6 +94,9 @@ Interactive API documentation is available on every AgentFlow deployment:
 | `GET` | `/agent/{id}/tools` | List agent tools |
 | `GET` | `/agent/{id}/tools/{tool}` | Get tool details |
 | `POST` | `/agent/{id}/tools` | Register a new tool |
+| `POST` | `/agent/{id}/tools/generate` | Generate tool code from description |
+| `POST` | `/agent/{id}/tools/dry-run` | Test tool execution in sandbox |
+| `POST` | `/agent/{id}/tools/persist` | Save generated tool permanently |
 | `PUT` | `/agent/{id}/tools/{tool}/approval` | Configure tool approval |
 | `DELETE` | `/agent/{id}/tools/{tool}` | Remove a tool |
 
@@ -107,7 +119,7 @@ Interactive API documentation is available on every AgentFlow deployment:
 | `PUT` | `/agent/{id}/prompts/config` | Update prompt configuration |
 | `DELETE` | `/agent/{id}/prompts/config` | Reset to agent defaults |
 | `POST` | `/agent/{id}/prompts/preview` | Preview assembled prompt |
-| `POST` | `/agent/{id}/prompts/full-preview` | Preview with dynamic context (KB, attachments) |
+| `POST` | `/agent/{id}/prompts/full-preview` | Preview outbound LLM messages with dynamic context |
 | `POST` | `/agent/{id}/prompts/validate` | Validate a configuration |
 | `POST` | `/agent/{id}/prompts/analyze` | Analyze static vs dynamic content |
 
@@ -136,14 +148,23 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 |---|---|---|
 | `GET` | `/api/knowledge-bases` | List all knowledge bases |
 | `GET` | `/api/knowledge-bases/{id}` | Get KB details |
-| `POST` | `/api/knowledge-bases` | Create a knowledge base |
 | `POST` | `/api/knowledge-bases/create-from-url` | Create KB from URL |
+| `POST` | `/api/knowledge-bases/create-from-files` | Create KB from uploaded files |
+| `POST` | `/api/knowledge-bases/search` | Search across multiple knowledge bases |
 | `POST` | `/api/knowledge-bases/{id}/search` | Search a knowledge base |
+| `POST` | `/api/knowledge-bases/{id}/documents` | Add documents to KB |
+| `POST` | `/api/knowledge-bases/{id}/documents/filter` | Filter documents by metadata |
 | `GET` | `/api/knowledge-bases/{id}/files` | List files in KB |
 | `GET` | `/api/knowledge-bases/{id}/documents` | List documents (chunks) |
 | `GET` | `/api/knowledge-bases/{id}/summary` | Get KB summary |
+| `GET` | `/api/knowledge-bases/{id}/metadata-schema` | Get KB metadata schema |
+| `GET` | `/api/knowledge-bases/{id}/content` | Browse KB content |
+| `GET` | `/api/knowledge-bases/{id}/chunks/{chunk_id}` | Get chunk details |
+| `GET` | `/api/knowledge-bases/search-defaults` | Get search parameter defaults |
 | `PUT` | `/api/knowledge-bases/{id}` | Update KB metadata |
 | `POST` | `/api/knowledge-bases/{id}/refresh` | Re-index KB |
+| `POST` | `/api/knowledge-bases/{id}/documents/{doc_id}/refresh` | Refresh a specific document |
+| `POST` | `/api/knowledge-bases/preview` | Preview chunking (SSE supported) |
 | `DELETE` | `/api/knowledge-bases/{id}` | Delete KB |
 | `DELETE` | `/api/knowledge-bases/{id}/documents/{doc_id}` | Delete document |
 
@@ -182,6 +203,12 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `GET` | `/api/approvals/dashboard/summary` | Dashboard summary |
 | `POST` | `/api/approvals/cleanup-expired` | Clean up expired requests |
 
+### Questions
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/questions/{question_id}/respond` | Respond to an agent question |
+
 ### Artifacts
 
 | Method | Path | Description |
@@ -197,6 +224,7 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `POST` | `/artifacts/{artifact_id}/scheduled-task/active` | Toggle scheduled task active/inactive |
 | `DELETE` | `/artifacts/{artifact_id}/scheduled-task` | Delete scheduled task |
 | `POST` | `/artifacts/{artifact_id}/interaction` | Record user interaction with artifact |
+| `GET` | `/artifacts/{artifact_id}/download` | Download artifact as DOCX |
 
 ### Cancellation
 
@@ -205,6 +233,7 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `GET` | `/cancel/active-calls` | List active executions |
 | `POST` | `/cancel/{call_id}` | Cancel specific execution |
 | `POST` | `/cancel/all` | Cancel all executions |
+| `POST` | `/cancel/background-task/{task_id}` | Cancel a background task |
 
 ### LLM
 
@@ -213,20 +242,27 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 | `POST` | `/api/llm/chat` | Direct LLM chat (SSE supported) |
 | `POST` | `/api/llm/autocomplete` | Text autocomplete |
 | `POST` | `/api/llm/recommend` | Content recommendations |
+| `GET` | `/api/llm/config` | Get LLM configuration |
+| `POST` | `/api/llm/config` | Save LLM configuration |
+| `DELETE` | `/api/llm/config/{config_uuid}` | Delete LLM configuration |
+| `GET` | `/api/llm/cache/stats` | Get LLM cache statistics |
+| `POST` | `/api/llm/cache/clear` | Clear LLM cache |
 
 ### Email
 
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/emails/draft` | Draft an email |
+| `POST` | `/api/emails/draft-reply` | Draft a reply email |
+| `POST` | `/api/emails/draft-email` | Draft a new email |
 | `POST` | `/api/emails/send` | Send an email |
-| `GET` | `/api/emails/query` | Search emails |
+| `POST` | `/api/emails/query` | Search emails |
 
 ### Meetings
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/meetings` | List meetings |
+| `POST` | `/api/meetings/summarize-transcript` | Summarize a meeting transcript |
 
 ### Tasks
 
@@ -234,6 +270,10 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 |---|---|---|
 | `GET` | `/tasks` | List tasks |
 | `POST` | `/tasks` | Create a task |
+| `GET` | `/tasks/{uuid}` | Get task details |
+| `PATCH` | `/tasks/{uuid}` | Update a task |
+| `POST` | `/tasks/{uuid}/toggle` | Toggle task active/inactive |
+| `DELETE` | `/tasks/{uuid}` | Delete a task |
 
 ### Activity timeline
 
@@ -245,8 +285,12 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/attachments/upload` | Upload an attachment |
+| `POST` | `/api/attachments` | Upload an attachment |
 | `GET` | `/api/attachments` | List attachments |
+| `GET` | `/api/attachments/{file_id}` | Get attachment metadata |
+| `GET` | `/api/attachments/{file_id}/content` | Get attachment content |
+| `GET` | `/api/attachments/{file_id}/download` | Download attachment |
+| `DELETE` | `/api/attachments/{file_id}` | Delete an attachment |
 | `POST` | `/api/s3/upload` | Upload file to S3 |
 | `POST` | `/api/files` | Upload file for batch processing (CSV/JSON, up to 100MB) |
 
@@ -285,9 +329,10 @@ Sub-agent variants available at `/agent/{id}/subagents/{sub_id}/prompts/*`.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/memory` | Get user memory blocks |
-| `PATCH` | `/memory` | Update memory |
-| `DELETE` | `/memory` | Clear memory |
+| `GET` | `/memory/blocks` | List all memory blocks |
+| `GET` | `/memory/blocks/{type}` | Get a specific memory block |
+| `PUT` | `/memory/blocks/{type}` | Update a memory block |
+| `DELETE` | `/memory/blocks/{type}` | Delete a memory block |
 
 ### Voice (Vapi)
 
