@@ -289,6 +289,66 @@ def _is_anthropic_model(model_name: str | None) -> bool:
     return extract_provider(model_name, default=None) == "anthropic"
 
 
+# OpenAI / xAI Responses-API ``service_tier`` controls.
+#
+# OpenAI exposes a ``service_tier`` parameter with the following values:
+# - ``auto`` (provider default): implicit routing based on account settings
+# - ``default``: baseline priority and cost
+# - ``flex``: cheaper, slower, best-effort capacity — well suited to
+#   background jobs (title generation, summarization, planning, etc.)
+# - ``priority``: higher capacity at higher cost — well suited to
+#   interactive chat where TTFT matters more than marginal cost
+#
+# We expose two env vars so deployments can tune the tier per call
+# pattern without touching code:
+#
+#   AGENTFLOW_CHAT_SERVICE_TIER       — used for interactive chat turns
+#   AGENTFLOW_BACKGROUND_SERVICE_TIER — used for non-interactive LLM calls
+#
+# Both default to unset (None) so existing behaviour is preserved. xAI
+# Grok accepts the same parameter and behaves similarly via its
+# Responses API implementation. Non-OpenAI/xAI providers drop the field
+# via LiteLLM's ``drop_params=True``.
+_VALID_SERVICE_TIERS: frozenset[str] = frozenset({"auto", "default", "flex", "priority"})
+
+
+def _resolve_service_tier(env_var: str) -> str | None:
+    """Read and validate a service_tier env var, returning the value when
+    set to a recognised tier, else None (provider default applies).
+
+    Unknown values log a warn-once message and fall through to None so
+    misconfigured deployments don't silently break every LLM call.
+    """
+    raw = os.environ.get(env_var, "").strip().lower()
+    if not raw:
+        return None
+    if raw in _VALID_SERVICE_TIERS:
+        return raw
+    global _LOGGED_INVALID_SERVICE_TIERS
+    if env_var not in _LOGGED_INVALID_SERVICE_TIERS:
+        logger.warning(
+            "%s=%r is not a supported service_tier (valid: %s); leaving provider default",
+            env_var,
+            raw,
+            sorted(_VALID_SERVICE_TIERS),
+        )
+        _LOGGED_INVALID_SERVICE_TIERS.add(env_var)
+    return None
+
+
+_LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
+
+
+def get_chat_service_tier() -> str | None:
+    """Return the configured ``service_tier`` for interactive chat calls."""
+    return _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
+
+
+def get_background_service_tier() -> str | None:
+    """Return the configured ``service_tier`` for background / capability LLM calls."""
+    return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
+
+
 # Anthropic extended prompt-cache TTL controls.
 #
 # Anthropic's prompt cache defaults to a 5-minute ephemeral TTL when
@@ -856,6 +916,7 @@ class LiteLLMService:
         context: Any | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
+        service_tier: str | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -963,6 +1024,13 @@ class LiteLLMService:
             litellm_params["stop"] = stop
         if seed is not None:
             litellm_params["seed"] = seed
+
+        # OpenAI chat-completions ``service_tier``: auto | default | flex
+        # | priority. Only forwarded when set so other providers see the
+        # default. ``drop_params=True`` strips it for providers that don't
+        # understand the field.
+        if service_tier is not None:
+            litellm_params["service_tier"] = service_tier
 
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
@@ -1717,6 +1785,8 @@ class LiteLLMService:
         reasoning_summary: str | None = None,
         tenant_id: str | None = None,
         response_metadata: ResponseMetadata | None = None,
+        service_tier: str | None = None,
+        store: bool | None = None,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for all providers.
@@ -1842,6 +1912,23 @@ class LiteLLMService:
             params["stop"] = stop
         if seed is not None:
             params["seed"] = seed
+
+        # OpenAI/xAI Responses API tier control. ``service_tier`` accepts
+        # ``auto`` (default), ``default``, ``flex`` (cheaper, slower — good
+        # for background jobs), or ``priority`` (higher capacity, higher
+        # cost — good for interactive chat). Only forwarded when explicitly
+        # set so non-OpenAI providers don't receive an unsupported field
+        # (LiteLLM's ``drop_params=True`` would strip it anyway, but skipping
+        # the write avoids the translation layer entirely).
+        if service_tier is not None:
+            params["service_tier"] = service_tier
+
+        # ``store`` controls whether OpenAI retains the response for
+        # ``previous_response_id`` chaining. The provider default is True.
+        # Expose it so deployments can force-disable for debugging or
+        # compliance without touching LiteLLM internals.
+        if store is not None:
+            params["store"] = store
 
         # Only send reasoning params when explicitly requested by the caller.
         # Each model has its own default

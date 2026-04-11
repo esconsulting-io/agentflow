@@ -93,6 +93,10 @@ class ConversationTitleService:
                 f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
             )
 
+            # Title generation is a background / non-interactive LLM call,
+            # so use the cheaper ``flex`` service tier when configured.
+            from framework.llm.litellm_service import get_background_service_tier
+
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
                 model=DEFAULT_TITLE_LLM_MODEL,
@@ -102,6 +106,7 @@ class ConversationTitleService:
                 tools=None,
                 tool_choice="auto",
                 tenant_id=get_tenant_id(),
+                service_tier=get_background_service_tier(),
             )
 
             # Extract title from response

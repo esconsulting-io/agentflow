@@ -659,6 +659,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # re-creating it every turn.
         chain = response_chain or ResponseChainManager(context=context, provider=_resolve_provider(target_model))
         response_metadata: ResponseMetadata = chain.prepare_metadata()  # type: ignore[assignment]
+
+        # Interactive chat opts into OpenAI/xAI ``priority`` service tier
+        # (or whatever AGENTFLOW_CHAT_SERVICE_TIER resolves to) so the
+        # provider prioritises TTFT on user-facing traffic. Background /
+        # capability calls elsewhere should call the background helper.
+        from framework.llm.litellm_service import get_chat_service_tier
+
         create_response_kwargs = {
             "messages": working_messages,
             "model": target_model,
@@ -675,6 +682,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "reasoning_summary": reasoning_summary,
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
+            "service_tier": get_chat_service_tier(),
         }
         try:
             stream_generator = await asyncio.wait_for(
