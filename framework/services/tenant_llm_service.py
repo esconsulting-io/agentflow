@@ -20,6 +20,27 @@ _CUSTOM_KEYS_CACHE_TTL = 60  # seconds
 _KEY_CACHE_TTL = 30  # seconds — short TTL for decrypted API keys (security-sensitive)
 
 
+def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
+    """Emit a hit/miss counter for a TenantLLMService internal cache layer.
+
+    Fire-and-forget: any DataDog client failure is swallowed so tenant key
+    resolution never fails due to observability plumbing. Used by the
+    ``_custom_keys_cache`` and ``_key_cache`` read paths to give us
+    per-layer hit-rate data in production, confirming the short TTLs
+    (60s / 30s) are still earning their keep on agent chat traffic.
+    """
+    try:
+        from framework.observability.metrics import MetricsClient
+
+        outcome = "hit" if hit else "miss"
+        MetricsClient.get().increment(
+            "tenant_llm.cache",
+            tags=[f"cache:{cache_name}", f"outcome:{outcome}"],
+        )
+    except Exception:  # noqa: BLE001 — fire-and-forget: a broken metrics client must never break tenant key resolution
+        pass
+
+
 class TenantLLMService:
     """Manages tenant-specific LLM configurations and API keys"""
 
@@ -118,8 +139,10 @@ class TenantLLMService:
         if cached is not None:
             result, expiry = cached
             if time.monotonic() < expiry:
+                _emit_cache_metric("custom_keys", hit=True)
                 return result
 
+        _emit_cache_metric("custom_keys", hit=False)
         db = await get_database()
 
         try:
@@ -171,8 +194,10 @@ class TenantLLMService:
         if cached is not None:
             value, expiry = cached
             if time.monotonic() < expiry:
+                _emit_cache_metric("tenant_key", hit=True)
                 return value
 
+        _emit_cache_metric("tenant_key", hit=False)
         key_value = await self._fetch_and_decrypt_tenant_key(tenant_id, provider)
         self._key_cache[cache_key] = (key_value, time.monotonic() + _KEY_CACHE_TTL)
         return key_value
