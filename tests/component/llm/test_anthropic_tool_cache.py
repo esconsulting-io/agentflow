@@ -1,0 +1,371 @@
+"""Unit tests for ``_apply_anthropic_tool_cache`` and ``_extract_cache_tokens``.
+
+These guard the tool-definition cache breakpoint that stacks on top of the
+system-message breakpoint shipped in PR #204, and the provider-usage
+parsing that feeds per-turn cache-hit metrics.
+"""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from framework.llm.litellm_service import (
+    LiteLLMService,
+    _apply_anthropic_tool_cache,
+    _extract_cache_tokens,
+    _is_anthropic_model,
+)
+from framework.models.executable import ExecutionContext
+
+pytestmark = pytest.mark.unit
+
+
+# ---------------------------------------------------------------------------
+# _apply_anthropic_tool_cache
+# ---------------------------------------------------------------------------
+
+
+def _openai_tool(name: str) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": f"Tool {name}",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    }
+
+
+def _responses_tool(name: str) -> dict:
+    return {
+        "type": "function",
+        "name": name,
+        "description": f"Tool {name}",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    }
+
+
+def test_tool_cache_noop_for_openai_preserves_reference():
+    tools = [_openai_tool("a"), _openai_tool("b")]
+    result = _apply_anthropic_tool_cache(tools, "openai/gpt-5.4")
+    assert result is tools  # reference preserved, no allocation
+
+
+def test_tool_cache_noop_for_xai_preserves_reference():
+    tools = [_openai_tool("a")]
+    result = _apply_anthropic_tool_cache(tools, "xai/grok-4")
+    assert result is tools
+
+
+def test_tool_cache_noop_for_gemini_preserves_reference():
+    tools = [_openai_tool("a")]
+    result = _apply_anthropic_tool_cache(tools, "google/gemini-2.5-pro")
+    assert result is tools
+
+
+def test_tool_cache_noop_for_empty_list():
+    assert _apply_anthropic_tool_cache([], "anthropic/claude-sonnet-4-5-20250929") == []
+
+
+def test_tool_cache_noop_for_none():
+    assert _apply_anthropic_tool_cache(None, "anthropic/claude-sonnet-4-5-20250929") is None
+
+
+def test_tool_cache_marks_last_tool_for_anthropic_openai_shape():
+    tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
+    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+
+    # A new list is returned so the caller's tools aren't mutated.
+    assert result is not tools
+    assert len(result) == 3
+
+    # First two tools keep their original dict references — zero-copy.
+    assert result[0] is tools[0]
+    assert result[1] is tools[1]
+
+    # Last tool is a fresh dict carrying cache_control plus original fields.
+    assert result[2] is not tools[2]
+    assert result[2]["type"] == "function"
+    assert result[2]["function"] == tools[2]["function"]
+    assert result[2]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_tool_cache_marks_last_tool_for_anthropic_responses_shape():
+    tools = [_responses_tool("alpha"), _responses_tool("beta")]
+    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-haiku-4-5-20251101")
+
+    assert result is not tools
+    assert result[0] is tools[0]
+    assert result[1] is not tools[1]
+    assert result[1]["name"] == "beta"
+    assert result[1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_tool_cache_does_not_mutate_original_tool_dict():
+    """The helper must never poison the shared Tool._tool_definition cache."""
+    original = _openai_tool("stable")
+    snapshot = {
+        "type": original["type"],
+        "function_name": original["function"]["name"],
+    }
+    tools = [original]
+
+    _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+
+    assert "cache_control" not in original
+    assert original["type"] == snapshot["type"]
+    assert original["function"]["name"] == snapshot["function_name"]
+
+
+def test_tool_cache_single_entry_list():
+    tools = [_openai_tool("only")]
+    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    assert len(result) == 1
+    assert result[0]["cache_control"] == {"type": "ephemeral"}
+    assert result[0] is not tools[0]
+
+
+def test_tool_cache_skips_non_dict_last_entry():
+    """Defensive: if a malformed list ends with a non-dict, leave untouched."""
+    malformed: list = [_openai_tool("a"), "not_a_dict"]
+    result = _apply_anthropic_tool_cache(malformed, "anthropic/claude-sonnet-4-5-20250929")
+    assert result is malformed
+
+
+def test_is_anthropic_model_still_used_consistently():
+    # Sanity: both helpers agree on the predicate.
+    assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _is_anthropic_model("openai/gpt-5.4") is False
+
+
+# ---------------------------------------------------------------------------
+# _extract_cache_tokens
+# ---------------------------------------------------------------------------
+
+
+def test_extract_cache_tokens_handles_none():
+    assert _extract_cache_tokens(None) == (0, 0)
+
+
+def test_extract_cache_tokens_anthropic_flat_attrs():
+    usage = SimpleNamespace(
+        input_tokens=1000,
+        output_tokens=200,
+        cache_read_input_tokens=800,
+        cache_creation_input_tokens=50,
+    )
+    assert _extract_cache_tokens(usage) == (800, 50)
+
+
+def test_extract_cache_tokens_anthropic_flat_dict():
+    usage = {
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_input_tokens": 900,
+        "cache_creation_input_tokens": 100,
+    }
+    assert _extract_cache_tokens(usage) == (900, 100)
+
+
+def test_extract_cache_tokens_openai_nested_prompt_tokens_details():
+    usage = SimpleNamespace(
+        prompt_tokens=500,
+        completion_tokens=200,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=400),
+    )
+    assert _extract_cache_tokens(usage) == (400, 0)
+
+
+def test_extract_cache_tokens_openai_nested_dict_shape():
+    usage = {
+        "prompt_tokens": 500,
+        "completion_tokens": 200,
+        "prompt_tokens_details": {"cached_tokens": 320},
+    }
+    assert _extract_cache_tokens(usage) == (320, 0)
+
+
+def test_extract_cache_tokens_openai_responses_input_tokens_details():
+    """OpenAI Responses API uses ``input_tokens_details`` instead of
+    ``prompt_tokens_details``.
+    """
+    usage = SimpleNamespace(
+        input_tokens=500,
+        output_tokens=200,
+        input_tokens_details=SimpleNamespace(cached_tokens=410),
+    )
+    assert _extract_cache_tokens(usage) == (410, 0)
+
+
+def test_extract_cache_tokens_no_cache_fields():
+    usage = SimpleNamespace(input_tokens=100, output_tokens=50)
+    assert _extract_cache_tokens(usage) == (0, 0)
+
+
+def test_extract_cache_tokens_invalid_types_coerce_to_zero():
+    usage = SimpleNamespace(
+        cache_read_input_tokens="not-a-number",
+        cache_creation_input_tokens=None,
+    )
+    assert _extract_cache_tokens(usage) == (0, 0)
+
+
+def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():
+    """Mixed shapes (defensive): Anthropic flat fields win since they are the
+    more authoritative signal when both exist, and Anthropic's usage never
+    includes the OpenAI nested details struct in practice.
+    """
+    usage = SimpleNamespace(
+        cache_read_input_tokens=900,
+        cache_creation_input_tokens=100,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=111),
+    )
+    assert _extract_cache_tokens(usage) == (900, 100)
+
+
+# ---------------------------------------------------------------------------
+# Integration: create_chat_completion forwards tool caching + metrics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_tags_last_tool_for_anthropic():
+    """End-to-end: non-stream create_chat_completion with Anthropic + tools
+    stamps cache_control on the last tool in the list forwarded to
+    litellm.acompletion, extracts cache-token usage, and records it on the
+    execution context via custom metrics.
+    """
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "anthropic/claude-sonnet-4-5-20250929"
+    svc.request_timeout = 60
+    svc.enable_token_counting = True
+    svc.enable_cost_tracking = False
+    svc.enable_overhead_monitoring = False
+    svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
+
+    tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
+    messages = [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "ping"},
+    ]
+
+    # Usage payload with Anthropic-style flat cache counters.
+    fake_usage = SimpleNamespace(
+        prompt_tokens=1200,
+        completion_tokens=40,
+        cache_read_input_tokens=1000,
+        cache_creation_input_tokens=50,
+    )
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="pong", tool_calls=None))],
+        usage=fake_usage,
+    )
+
+    context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service._finish_llmobs_span"),
+        patch("framework.llm.litellm_service._llmobs_annotate"),
+        patch("framework.llm.litellm_service._llmobs_annotation_context"),
+        patch("framework.llm.litellm_service._build_llmobs_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service._build_llmobs_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.get_model_context_window",
+            return_value=200000,
+        ),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await svc.create_chat_completion(
+            messages=messages,
+            model="anthropic/claude-sonnet-4-5-20250929",
+            temperature=1.0,
+            stream=False,
+            tools=tools,
+            context=context,
+            tenant_id="tenant-x",
+        )
+
+    # Verify litellm.acompletion was called with the tool list carrying
+    # cache_control on the LAST tool only.
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    forwarded_tools = call_kwargs.get("tools")
+    assert forwarded_tools is not None
+    assert len(forwarded_tools) == 3
+    assert "cache_control" not in forwarded_tools[0]
+    assert "cache_control" not in forwarded_tools[1]
+    assert forwarded_tools[2]["cache_control"] == {"type": "ephemeral"}
+    # Original caller list is unmodified.
+    assert "cache_control" not in tools[2]
+
+    # Verify cache-token metrics landed on the context's custom metrics.
+    assert context.custom_metrics["primary_cache_read_tokens"] == 1000
+    assert context.custom_metrics["primary_cache_creation_tokens"] == 50
+    assert context.custom_metrics["primary_input_tokens"] == 1200
+    assert context.custom_metrics["primary_output_tokens"] == 40
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
+    """Non-stream OpenAI completion with no cache hit records zero cache-read
+    tokens (cache miss is still a valid signal to graph).
+    """
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-5.4"
+    svc.request_timeout = 60
+    svc.enable_token_counting = True
+    svc.enable_cost_tracking = False
+    svc.enable_overhead_monitoring = False
+    svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.Semaphore(1)
+
+    fake_usage = SimpleNamespace(
+        prompt_tokens=500,
+        completion_tokens=100,
+        # No prompt_tokens_details / cached_tokens → cache miss (turn 1).
+    )
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="answer", tool_calls=None))],
+        usage=fake_usage,
+    )
+
+    context = ExecutionContext(call_id="call_no_cache", conversation_id="conv_no_cache")
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service._start_llmobs_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service._finish_llmobs_span"),
+        patch("framework.llm.litellm_service._llmobs_annotate"),
+        patch("framework.llm.litellm_service._llmobs_annotation_context"),
+        patch("framework.llm.litellm_service._build_llmobs_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service._build_llmobs_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=False,
+            context=context,
+            tenant_id="tenant-x",
+        )
+
+    assert context.custom_metrics["primary_cache_read_tokens"] == 0
+    assert context.custom_metrics["primary_cache_creation_tokens"] == 0

@@ -329,10 +329,10 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
       so a single 5-minute ephemeral cache breakpoint captures ~100% of the
       reusable token budget on turn 2+ of a conversation.
 
-    Anthropic supports up to 4 breakpoints. We deliberately keep this to one
-    for now — any additional breakpoints (last assistant turn, tool defs,
-    etc.) can be layered in via a separate PR once we have cache-hit metrics
-    to justify them.
+    Anthropic supports up to 4 breakpoints total. We layer in additional
+    breakpoints (tool definitions via ``_apply_anthropic_tool_cache``, prior
+    conversation turns via future work) separately so each lives or dies on
+    its own measurable hit rate.
 
     The returned list is a shallow copy with the system/developer entry
     replaced if caching applied; other entries keep their original dict
@@ -361,6 +361,83 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
         updated.append(new_msg)
         applied = True
     return updated
+
+
+def _apply_anthropic_tool_cache(
+    tools: list[dict[str, Any]] | None,
+    model_name: str,
+) -> list[dict[str, Any]] | None:
+    """Mark the last tool definition with ``cache_control: ephemeral`` for
+    Anthropic, caching the entire tools array as one stable prefix.
+
+    Anthropic honours a single cache breakpoint set on the last tool in the
+    array: cache_control placed there covers tools[0] through tools[-1] as
+    one content-hash-keyed block. LiteLLM preserves the ``cache_control``
+    field when translating through the ``anthropic/*`` bridge in both the
+    chat-completions and Responses-API code paths.
+
+    The input list must be shape-agnostic (OpenAI chat-completions
+    ``{"type": "function", "function": {...}}`` and the Responses API
+    ``{"type": "function", "name": ..., ...}`` shapes both work): we add
+    ``cache_control`` to the top-level tool dict without touching the nested
+    ``function`` sub-dict, which matches LiteLLM's expected location.
+
+    Tool-definition caching is especially valuable because the tool block is
+    typically the *largest* stable segment of the request (often 10-25k
+    tokens for a full agent) — the biggest win after caching the system
+    prompt in ``_apply_anthropic_prompt_cache``.
+
+    Never mutates the input list or shared ``Tool._tool_definition``
+    references: the last entry is shallow-copied into a fresh dict with
+    ``cache_control`` added. Earlier entries keep their original references.
+    Returns ``None`` / empty lists unchanged; returns the input reference
+    unchanged for non-Anthropic models.
+    """
+    if not tools or not _is_anthropic_model(model_name):
+        return tools
+    updated = list(tools)
+    last = updated[-1]
+    if not isinstance(last, dict):
+        return tools
+    updated[-1] = {**last, "cache_control": {"type": "ephemeral"}}
+    return updated
+
+
+def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
+    """Extract ``(cache_read_tokens, cache_creation_tokens)`` from a provider
+    usage payload, handling both Anthropic and OpenAI naming conventions.
+
+    Anthropic exposes flat counters on the usage object or dict:
+    ``cache_read_input_tokens`` and ``cache_creation_input_tokens``.
+
+    OpenAI (both chat-completions and Responses API) nests the cache counter
+    under ``prompt_tokens_details.cached_tokens`` or
+    ``input_tokens_details.cached_tokens`` and reports no creation counter
+    (caching is automatic, not explicit).
+
+    Unknown shapes and missing fields return ``(0, 0)``. Always safe on
+    arbitrary usage payloads including ``None``.
+    """
+    if usage is None:
+        return 0, 0
+
+    def _getfield(obj: Any, name: str) -> Any:
+        if isinstance(obj, dict):
+            return obj.get(name)
+        return getattr(obj, name, None)
+
+    cache_read = _getfield(usage, "cache_read_input_tokens")
+    cache_create = _getfield(usage, "cache_creation_input_tokens")
+
+    if cache_read is None:
+        details = _getfield(usage, "prompt_tokens_details") or _getfield(usage, "input_tokens_details")
+        if details is not None:
+            cache_read = _getfield(details, "cached_tokens")
+
+    try:
+        return int(cache_read or 0), int(cache_create or 0)
+    except (TypeError, ValueError):
+        return 0, 0
 
 
 class LiteLLMService:
@@ -555,9 +632,13 @@ class LiteLLMService:
         finally:
             # Extract usage from the response.completed event (set by _adapt_responses_stream).
             provider_usage = (response_metadata or {}).get("_usage")
+            cache_read_tokens = 0
+            cache_creation_tokens = 0
             if provider_usage:
                 input_tokens = provider_usage.get("input_tokens", 0)
                 output_tokens = provider_usage.get("output_tokens", 0)
+                cache_read_tokens = int(provider_usage.get("cache_read_tokens", 0) or 0)
+                cache_creation_tokens = int(provider_usage.get("cache_creation_tokens", 0) or 0)
             elif last_chunk_usage:
                 input_tokens = (
                     getattr(last_chunk_usage, "prompt_tokens", 0) or getattr(last_chunk_usage, "input_tokens", 0) or 0
@@ -567,6 +648,7 @@ class LiteLLMService:
                     or getattr(last_chunk_usage, "output_tokens", 0)
                     or 0
                 )
+                cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(last_chunk_usage)
             else:
                 input_tokens = 0
                 output_tokens = 0
@@ -619,6 +701,8 @@ class LiteLLMService:
                     context_usage_percentage=context_usage_percentage,
                     reasoning_effort=reasoning_effort,
                     label="streaming",
+                    cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                 )
 
             try:
@@ -632,6 +716,17 @@ class LiteLLMService:
                     _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
                 if first_token_time is not None:
                     _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
+                # Emit cache-token counters unconditionally so dashboards can
+                # chart zero-hit streams too — a turn that returns 0 cached
+                # tokens is a cache miss and worth graphing.
+                _sm.histogram("llm.cache_read_tokens", cache_read_tokens, tags=_sm_tags)
+                _sm.histogram("llm.cache_creation_tokens", cache_creation_tokens, tags=_sm_tags)
+                if input_tokens > 0:
+                    _sm.histogram(
+                        "llm.cache_hit_ratio",
+                        cache_read_tokens / input_tokens,
+                        tags=_sm_tags,
+                    )
             except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                 pass
 
@@ -791,9 +886,13 @@ class LiteLLMService:
             "stream_timeout": 60 if stream else None,
         }
 
-        # Add optional parameters
+        # Add optional parameters. Tool definitions get Anthropic cache_control
+        # stamped on the last entry so the tools array is cached as a single
+        # stable prefix; no-op for non-Anthropic providers and for empty
+        # lists. The helper never mutates the shared Tool._tool_definition
+        # references.
         if tools:
-            litellm_params["tools"] = tools
+            litellm_params["tools"] = _apply_anthropic_tool_cache(tools, target_model)
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
@@ -999,6 +1098,7 @@ class LiteLLMService:
                     input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
                     output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
                     total_tokens = input_tokens + output_tokens
+                    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
 
                     cost = 0.0
                     input_cost_val: float | None = None
@@ -1035,6 +1135,8 @@ class LiteLLMService:
                             context_usage_percentage=context_usage_pct,
                             reasoning_effort=litellm_params.get("reasoning_effort"),
                             label="non-stream",
+                            cache_read_tokens=cache_read_tokens,
+                            cache_creation_tokens=cache_creation_tokens,
                         )
 
                     # Annotate and close the LLMObs span unconditionally — this must
@@ -1096,6 +1198,16 @@ class LiteLLMService:
                         _obs_m.histogram("llm.input_tokens", _ctx_llm.get("input_tokens", 0), tags=_m_tags)
                         _obs_m.histogram("llm.output_tokens", _ctx_llm.get("output_tokens", 0), tags=_m_tags)
                         _obs_m.histogram("llm.cost", _ctx_llm.get("total_cost", 0.0), tags=_m_tags)
+                    # Prompt cache counters: emit unconditionally so dashboards
+                    # see zero-hit calls as cache misses (important signal).
+                    _obs_m.histogram("llm.cache_read_tokens", cache_read_tokens, tags=_m_tags)
+                    _obs_m.histogram("llm.cache_creation_tokens", cache_creation_tokens, tags=_m_tags)
+                    if input_tokens > 0:
+                        _obs_m.histogram(
+                            "llm.cache_hit_ratio",
+                            cache_read_tokens / input_tokens,
+                            tags=_m_tags,
+                        )
 
                     # Monitor LiteLLM overhead from headers (conditionally)
                     if self.enable_overhead_monitoring:
@@ -1121,8 +1233,18 @@ class LiteLLMService:
         context_usage_percentage: float | None,
         reasoning_effort: str | None,
         label: str,
+        cache_read_tokens: int = 0,
+        cache_creation_tokens: int = 0,
     ) -> None:
-        """Record primary token/context metrics on *context* for frontend and persistence."""
+        """Record primary token/context metrics on *context* for frontend and persistence.
+
+        ``cache_read_tokens`` / ``cache_creation_tokens`` are the provider-
+        reported prompt cache counters (Anthropic: flat ``cache_read_input_tokens``
+        / ``cache_creation_input_tokens``; OpenAI: nested ``cached_tokens``).
+        Zero-valued calls still emit — a call that reads 0 cached tokens is
+        a cache miss and worth graphing. Default to 0 so callers that do not
+        know their provider's usage shape can skip passing them.
+        """
         if context_window_size is None or context_usage_percentage is None:
             logger.warning(
                 "Missing context window info for model '%s' in %s completion — metrics will be partial",
@@ -1135,6 +1257,8 @@ class LiteLLMService:
         context.add_custom_metric("primary_model", model)
         context.add_custom_metric("primary_context_window_size", context_window_size or 0)
         context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage or 0.0)
+        context.add_custom_metric("primary_cache_read_tokens", cache_read_tokens)
+        context.add_custom_metric("primary_cache_creation_tokens", cache_creation_tokens)
         if reasoning_effort is not None:
             context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
 
@@ -1460,9 +1584,14 @@ class LiteLLMService:
                     response_metadata["response_id"] = resp.id
                     self._extract_reasoning_from_output(resp.output or [], response_metadata)
                     # Surface provider-reported usage so _wrap_stream_with_metrics
-                    # can use it instead of manually counting tokens.
+                    # can use it instead of manually counting tokens. Cache
+                    # counters come from the same payload: Anthropic exposes
+                    # flat ``cache_{read,creation}_input_tokens`` fields, and
+                    # OpenAI nests ``cached_tokens`` under a details sub-object.
+                    # See ``_extract_cache_tokens`` for the normalised reader.
                     usage = getattr(resp, "usage", None)
                     if usage:
+                        cache_read, cache_create = _extract_cache_tokens(usage)
                         response_metadata["_usage"] = {  # type: ignore[misc]
                             "input_tokens": getattr(usage, "input_tokens", 0)
                             or getattr(usage, "prompt_tokens", 0)
@@ -1470,6 +1599,8 @@ class LiteLLMService:
                             "output_tokens": getattr(usage, "output_tokens", 0)
                             or getattr(usage, "completion_tokens", 0)
                             or 0,
+                            "cache_read_tokens": cache_read,
+                            "cache_creation_tokens": cache_create,
                         }
 
         # After stream exhaustion, emit accumulated tool calls as a final chunk
@@ -1635,7 +1766,15 @@ class LiteLLMService:
             params["previous_response_id"] = previous_response_id
 
         if tools:
-            params["tools"] = self._tools_to_responses_format(tools)
+            # Convert OpenAI chat-completions tool shape to Responses-API
+            # shape, then mark the last entry with Anthropic ``cache_control``
+            # so the tools array is cached as a single stable prefix when
+            # talking to Claude via LiteLLM's Responses → Anthropic bridge.
+            # No-op for non-Anthropic providers.
+            params["tools"] = _apply_anthropic_tool_cache(
+                self._tools_to_responses_format(tools),
+                target_model,
+            )
             if tool_choice:
                 params["tool_choice"] = tool_choice
 
