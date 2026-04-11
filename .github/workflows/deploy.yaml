@@ -17,15 +17,47 @@ permissions:
   packages: write
   contents: read
 
+# Debounce rapid merges to dev: only one deploy per ref runs at a time, and a
+# newer push cancels any in-flight older run (including the debounce wait
+# below). Combined with the `debounce` job, rapid PR merges coalesce into a
+# single deploy of the latest SHA instead of one deploy per merge.
+concurrency:
+  group: deploy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   AWS_DEFAULT_REGION: us-east-1
   DEV_URL: https://agent.next.syncly-dev.net
   PROD_NEXT_URL: https://agent.next.syncly.us
+  # Seconds the debounce job waits before kicking off build+deploy. A newer
+  # push arriving within this window cancels the current run via the
+  # workflow-level `concurrency.cancel-in-progress`, so only the newest SHA
+  # proceeds. Tune here without touching job logic.
+  DEPLOY_DEBOUNCE_SECONDS: "300"
 
 jobs:
+  # Debounce rapid merges. This job does nothing but sleep; if a newer push
+  # lands to the same ref while it is sleeping, the workflow-level concurrency
+  # policy cancels this run and the newer one takes over. Manual
+  # workflow_dispatch runs skip the wait so on-demand deploys stay snappy.
+  debounce:
+    name: Debounce Rapid Merges
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wait for potential newer pushes
+        if: github.event_name == 'push'
+        run: |
+          echo "Debouncing for ${DEPLOY_DEBOUNCE_SECONDS}s — a newer push to ${{ github.ref }} will cancel this run."
+          sleep "${DEPLOY_DEBOUNCE_SECONDS}"
+      - name: Skip debounce for manual dispatch
+        if: github.event_name != 'push'
+        run: echo "Manual trigger (${{ github.event_name }}) — skipping debounce."
+
   # Determine deployment context based on trigger type
   determine-context:
     name: Determine Deployment Context
+    needs: [debounce]
     runs-on: ubuntu-latest
     outputs:
       environment: ${{ steps.context.outputs.environment }}
