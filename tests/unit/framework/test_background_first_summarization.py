@@ -23,7 +23,16 @@ class _FakeLLMService:
     def __init__(self) -> None:
         self.prompts: list[str] = []
 
-    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
+    async def create_chat_completion(
+        self,
+        *,
+        messages,
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
+    ):
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
         summary_text = f"summary-{len(self.prompts)}"

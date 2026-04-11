@@ -627,6 +627,11 @@ class ConversationMemoryManager:
                 temperature=0.0,
                 stream=False,
                 max_tokens=self.config.summary_max_tokens,
+                # Pin reasoning_effort explicitly so a future change to
+                # DEFAULT_CHAT_REASONING_EFFORT can't silently raise the
+                # summary latency budget. Summarization is background
+                # work — fastest reasoning wins.
+                reasoning_effort="minimal",
             ),
             timeout=self.config.summary_timeout_seconds,
         )
@@ -653,6 +658,9 @@ Condensed summary:"""
                 temperature=0.0,
                 stream=False,
                 max_tokens=min(self.config.summary_max_tokens, 2_000),
+                # See _build_summary: pin minimal reasoning for the
+                # background compaction path for the same reason.
+                reasoning_effort="minimal",
             ),
             timeout=self.config.summary_timeout_seconds,
         )

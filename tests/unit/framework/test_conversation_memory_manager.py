@@ -9,10 +9,21 @@ from framework.services.conversation_service import ConversationService
 class _FakeLLMService:
     def __init__(self):
         self.prompts: list[str] = []
+        self.reasoning_efforts: list[str | None] = []
 
-    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
+    async def create_chat_completion(
+        self,
+        *,
+        messages,
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,
+    ):
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
+        self.reasoning_efforts.append(reasoning_effort)
         summary_text = f"summary-{len(self.prompts)}"
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
@@ -20,7 +31,16 @@ class _FakeLLMService:
 
 
 class _FailingLLMService:
-    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
+    async def create_chat_completion(
+        self,
+        *,
+        messages,  # noqa: ARG002
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
+    ):
         raise RuntimeError("simulated llm failure")
 
 
@@ -90,6 +110,9 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     assert len(llm.prompts) == 1
     assert "<conversation_summary>" in pruned_v1[1]["content"]
     assert checkpoint_store[conv_id]["covered_until_seq"] == 3
+    # Background summarization must explicitly pin minimal reasoning so a
+    # future global default change can't inflate the summary latency.
+    assert llm.reasoning_efforts == ["minimal"]
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.manage_conversation_history(
