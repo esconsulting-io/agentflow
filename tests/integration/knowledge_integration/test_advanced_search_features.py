@@ -433,7 +433,7 @@ class TestAdvancedSearchFeatures:
                 "score": 0.78,
                 "metadata": {
                     "filename": "api_docs.md",
-                    "source_file": "docs/api_docs.md",
+                    "source_file": "references/api_docs.md",
                     "file_size": 512000,  # 512KB
                     "modified_date": "2024-01-18T09:45:00Z",
                     "ml_processing_applied": False,
@@ -460,7 +460,7 @@ class TestAdvancedSearchFeatures:
                 "score": 0.45,
                 "metadata": {
                     "filename": "code_review.md",
-                    "source_file": "docs/code_review.md",
+                    "source_file": "references/code_review.md",
                     "file_size": 256000,  # 256KB
                     "modified_date": "2024-01-05T11:30:00Z",
                     "ml_processing_applied": False,

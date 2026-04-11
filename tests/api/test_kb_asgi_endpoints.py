@@ -199,7 +199,7 @@ def kb_catalog(monkeypatch):
     public_listing_docs = [
         {
             "document_id": "public-alpha-doc",
-            "source_file": "docs/alpha.txt",
+            "source_file": "kb/alpha.txt",
             "chunk_count": 2,
             "file_hash": "hash-alpha",
             "s3_key": "knowledge_bases/public/alpha.txt",
@@ -208,7 +208,7 @@ def kb_catalog(monkeypatch):
         },
         {
             "document_id": "public-beta-doc",
-            "source_file": "docs/beta.txt",
+            "source_file": "kb/beta.txt",
             "chunk_count": 3,
             "file_hash": "hash-beta",
             "s3_key": "knowledge_bases/public/beta.txt",
@@ -221,7 +221,7 @@ def kb_catalog(monkeypatch):
             id="public-alpha-chunk",
             content="Alpha chunk body",
             metadata={
-                "source_file": "docs/alpha.txt",
+                "source_file": "kb/alpha.txt",
                 "chunk_number": 1,
                 "llm_summary": "Alpha summary",
                 "chunk_quality": {"token_count": 11},
@@ -232,7 +232,7 @@ def kb_catalog(monkeypatch):
             id="public-beta-chunk",
             content="Beta chunk body",
             metadata={
-                "source_file": "docs/beta.txt",
+                "source_file": "kb/beta.txt",
                 "chunk_number": 2,
                 "description": "Beta description",
                 "chunk_quality": {"token_count": 13},
@@ -259,7 +259,7 @@ def kb_catalog(monkeypatch):
     private_listing_docs = [
         {
             "document_id": "private-gamma-doc",
-            "source_file": "docs/gamma.txt",
+            "source_file": "kb/gamma.txt",
             "chunk_count": 4,
             "file_hash": "hash-gamma",
             "s3_key": "knowledge_bases/private/gamma.txt",
@@ -272,7 +272,7 @@ def kb_catalog(monkeypatch):
             id="private-gamma-chunk",
             content="Gamma chunk body",
             metadata={
-                "source_file": "docs/gamma.txt",
+                "source_file": "kb/gamma.txt",
                 "chunk_number": 3,
                 "description": "Gamma description",
                 "chunk_quality": {"token_count": 17},
@@ -494,7 +494,7 @@ async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, 
         assert payload["page_size"] == 10
         assert payload["has_next"] is False
         assert payload["has_previous"] is False
-        assert [chunk["source_file"] for chunk in payload["chunks"]] == ["docs/alpha.txt", "docs/beta.txt"]
+        assert [chunk["source_file"] for chunk in payload["chunks"]] == ["kb/alpha.txt", "kb/beta.txt"]
         assert [chunk["chunk_index"] for chunk in payload["chunks"]] == [1, 2]
         assert payload["chunks"][0]["content"] == "Alpha chunk body"
         assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")

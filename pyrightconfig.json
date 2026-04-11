@@ -19,7 +19,6 @@
     "tests",
     "tools",
     "scripts",
-    "docs",
     "migrations"
   ]
 }

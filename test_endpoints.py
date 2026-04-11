@@ -153,7 +153,7 @@ def main():
         print("1. Start the server: uvicorn main:app --reload")
         print("2. Get an Auth0 token")
         print("3. Use curl or httpx to call endpoints")
-        print("4. See docs/API_TESTING_GUIDE.md for examples")
+        print("4. Use /docs or /openapi.json for endpoint schemas and payload shapes")
 
     except Exception as e:
         print(f"\n❌ Test failed: {e}")

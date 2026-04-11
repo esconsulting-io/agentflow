@@ -189,7 +189,6 @@ make dev-db  # Development with database
 ```
 
 **Documentation:**
-- **Complete Setup Guide**: `docs/DEPLOYMENT.md`
 - **Operational Reference**: `AGENTS.md`
 
 ## 🏗️ **Architecture Overview**

@@ -81,7 +81,6 @@ scripts/                   # DB migration, seeding, diagnostics, evaluation scri
 migrations/versions/       # Alembic: 0001_baseline_schema through 0014_scheduled_jobs
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
-docs/                      # DEPLOYMENT.md and other documentation
 assets/icons/              # Provider and tool icons (SVG)
 credentials/               # Service account credentials (SHOULD be gitignored)
 knowledge_bases/           # Top-level KB data files
