@@ -1014,6 +1014,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
+        allow_background_cold_start_summary: bool = False,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management.
@@ -1029,6 +1030,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         window, so it can forward the ``(provider, response_id)`` tuple (or
         None when the metadata was absent) and set ``prechecked=True`` so the
         response-chain layer trusts the seed without re-querying.
+
+        ``allow_background_cold_start_summary`` opts into deferred first-time
+        summarization: the first time a conversation crosses
+        ``max_conversation_messages`` the manager returns tail + notice
+        immediately and builds the summary in the background, so TTFT stays
+        flat. The chat endpoint sets this; other call sites (webhooks, batch
+        jobs, sub-agent direct execution) keep the synchronous behaviour.
         """
         self._ensure_initialized()
         execution_start = time.perf_counter()
@@ -1138,6 +1146,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 context.conversation_history,
                 conversation_id=(context.conversation_id if not context.parent_call_id else None),
                 seq_map=history_seq_map,
+                allow_background_cold_start=allow_background_cold_start_summary,
             )
 
         _, context.conversation_history = await asyncio.gather(

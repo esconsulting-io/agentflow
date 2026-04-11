@@ -697,6 +697,11 @@ async def chat_with_agent(
             # extracted last_response tuple through instead.
             preloaded_last_response=preloaded_last_response,
             last_response_prechecked=True,
+            # Interactive chat: push the first-time cold-start summarization
+            # off the critical path so TTFT stays flat the first time this
+            # conversation crosses max_conversation_messages. The user sees a
+            # tail + notice for one turn; the next turn hits the checkpoint.
+            allow_background_cold_start_summary=True,
             **kwargs,
         )
 

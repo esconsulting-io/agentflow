@@ -1,0 +1,228 @@
+"""Unit tests for the cold-start background summarization path.
+
+These guard the TTFT optimisation that defers the *first* summarization of
+a conversation to a background task. The existing behaviour (synchronous
+cold-start) is preserved when ``allow_background_cold_start=False`` — which
+is the default for every caller other than the interactive chat endpoint.
+"""
+
+import asyncio
+import types
+
+import pytest
+
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.services.conversation_service import ConversationService
+
+pytestmark = pytest.mark.unit
+
+
+class _FakeLLMService:
+    """Records every summarization prompt so tests can assert on call count."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):  # noqa: ARG002
+        prompt = messages[0]["content"]
+        self.prompts.append(prompt)
+        summary_text = f"summary-{len(self.prompts)}"
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
+        )
+
+
+def _history(*pairs: tuple[str, str]) -> list[dict]:
+    result: list[dict] = [{"role": "system", "content": "system prompt"}]
+    for role, content in pairs:
+        result.append({"role": role, "content": content})
+    return result
+
+
+def _seq_map_for(history: list[dict]) -> list[int | None]:
+    seq_map: list[int | None] = []
+    counter = 0
+    for msg in history:
+        if msg.get("role") == "system":
+            seq_map.append(None)
+        else:
+            counter += 1
+            seq_map.append(counter)
+    return seq_map
+
+
+def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
+    store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        store[conversation_id] = checkpoint
+        return True
+
+    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
+        return None
+
+    async def _noop_add_context_part(**kwargs):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
+    monkeypatch.setattr(ConversationService, "add_system_context_part", staticmethod(_noop_add_context_part))
+    return store
+
+
+def _build_manager() -> tuple[ConversationMemoryManager, _FakeLLMService]:
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=llm,
+    )
+    return manager, llm
+
+
+def _long_history() -> list[dict]:
+    return _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_cold_start_background_returns_notice_without_blocking(monkeypatch):
+    """When opt-in flag is set, cold-start summarization is deferred."""
+    store = _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+
+    history = _long_history()
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_cold_bg",
+        seq_map=_seq_map_for(history),
+        allow_background_cold_start=True,
+    )
+
+    # The synchronous call does NOT summarize — no LLM prompt yet.
+    assert llm.prompts == []
+
+    # Returned history is system + cold-start notice + recent tail.
+    assert len(pruned) == 4
+    assert pruned[0]["content"] == "system prompt"
+    assert "being summarized in the background" in pruned[1]["content"]
+    assert pruned[2]["content"] == "a2"
+    assert pruned[3]["content"] == "u3"
+
+    # Background task runs on its own; wait for it.
+    for _ in range(20):
+        if llm.prompts:
+            break
+        await asyncio.sleep(0.05)
+    assert len(llm.prompts) == 1
+    assert "conv_cold_bg" in store
+    assert store["conv_cold_bg"]["covered_until_seq"] > 0
+
+
+@pytest.mark.asyncio
+async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
+    """Default flag preserves the old synchronous behaviour."""
+    _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+
+    history = _long_history()
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_sync_default",
+        seq_map=_seq_map_for(history),
+        # allow_background_cold_start defaults to False
+    )
+
+    assert len(llm.prompts) == 1
+    assert "<conversation_summary>" in pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_cold_start_background_noop_without_seq_map(monkeypatch):
+    """Without seq_map, can_persist is False so the background path cannot run."""
+    _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+
+    history = _long_history()
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_no_seq",
+        seq_map=None,
+        allow_background_cold_start=True,
+    )
+
+    # Fell through to the synchronous path — LLM fired.
+    assert len(llm.prompts) == 1
+    assert "<conversation_summary>" in pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_cold_start_background_noop_when_force_refresh(monkeypatch):
+    """force_refresh_summary=True bypasses the deferred path."""
+    _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+
+    history = _long_history()
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_force",
+        seq_map=_seq_map_for(history),
+        allow_background_cold_start=True,
+        force_refresh_summary=True,
+    )
+
+    assert len(llm.prompts) == 1
+    assert "<conversation_summary>" in pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatch):
+    """After the background task lands, the next call reuses the checkpoint."""
+    store = _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+
+    history = _long_history()
+
+    # First call: returns immediately, schedules background task
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_second_turn",
+        seq_map=_seq_map_for(history),
+        allow_background_cold_start=True,
+    )
+
+    # Wait for background
+    for _ in range(20):
+        if "conv_second_turn" in store:
+            break
+        await asyncio.sleep(0.05)
+    assert "conv_second_turn" in store
+    assert len(llm.prompts) == 1
+
+    # Second call with the same history: should hit the checkpoint fast path
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_second_turn",
+        seq_map=_seq_map_for(history),
+        allow_background_cold_start=True,
+    )
+    # No new summarization prompt
+    assert len(llm.prompts) == 1
+    # The checkpoint's existing summary is prepended as a system message
+    assert "<conversation_summary>" in pruned[1]["content"]

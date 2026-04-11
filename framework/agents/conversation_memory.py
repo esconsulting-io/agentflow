@@ -114,6 +114,7 @@ class ConversationMemoryManager:
         seq_map: list[int | None] | None = None,
         persist_checkpoint: bool = True,
         force_refresh_summary: bool = False,
+        allow_background_cold_start: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Prepare LLM-ready history from full conversation history.
@@ -126,6 +127,14 @@ class ConversationMemoryManager:
                      still works but checkpoints are not read or written.
             persist_checkpoint: Whether to persist checkpoint updates.
             force_refresh_summary: Rebuild summary from scratch.
+            allow_background_cold_start: Opt-in flag for the background-first
+                summarization path. When True AND we have a persistable
+                conversation AND there is no existing checkpoint AND the caller
+                did not request a forced rebuild, the manager returns the tail
+                with a "being summarized" notice immediately and schedules the
+                first summary off the critical path. The next turn will hit
+                the checkpoint fast path. Defaults to False so existing call
+                sites keep their synchronous semantics.
         """
         if not history:
             return history
@@ -138,6 +147,7 @@ class ConversationMemoryManager:
                     seq_map=seq_map,
                     persist_checkpoint=True,
                     force_refresh_summary=force_refresh_summary,
+                    allow_background_cold_start=allow_background_cold_start,
                 )
 
         return await self._manage_history_core(
@@ -146,6 +156,7 @@ class ConversationMemoryManager:
             seq_map=seq_map,
             persist_checkpoint=persist_checkpoint,
             force_refresh_summary=force_refresh_summary,
+            allow_background_cold_start=allow_background_cold_start,
         )
 
     async def _manage_history_core(
@@ -156,6 +167,7 @@ class ConversationMemoryManager:
         seq_map: list[int | None] | None,
         persist_checkpoint: bool,
         force_refresh_summary: bool,
+        allow_background_cold_start: bool = False,
     ) -> list[dict[str, Any]]:
         if len(history) <= self.config.max_conversation_messages and not force_refresh_summary:
             return history
@@ -255,6 +267,31 @@ class ConversationMemoryManager:
                 }
                 return system_msgs + [summary_msg] + recent_msgs
 
+        # Cold-start path: no usable checkpoint, not a forced refresh, caller
+        # opted in, and we have a conversation to persist against. Return tail
+        # + notice immediately and build the first summary in the background so
+        # TTFT stays flat the first time this conversation crosses
+        # ``max_conversation_messages``. The next turn will hit the checkpoint
+        # fast path. When the caller has not opted in (default), fall through
+        # to the synchronous summarization path below.
+        if allow_background_cold_start and can_persist and not force_refresh_summary and existing_checkpoint is None:
+            self._schedule_background_summarization(
+                old_msgs=old_msgs,
+                conversation_seqs=conversation_seqs,
+                target_covered_count=target_covered_count,
+                target_covered_seq=target_covered_seq,
+                existing_checkpoint=None,
+                conversation_id=conversation_id,
+            )
+            notice = (
+                f"[Note: {len(old_msgs)} earlier messages in this conversation are being "
+                "summarized in the background and are not included in this turn's context. "
+                "If the user references something from earlier that's not in your view, "
+                "let them know you may need to check back in a moment, or use conversation "
+                "search tools to look it up. The summary will be available for the next turn.]"
+            )
+            return system_msgs + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
+
         try:
             summary_text = await self._resolve_summary_text(
                 old_msgs=old_msgs,
@@ -309,10 +346,17 @@ class ConversationMemoryManager:
         conversation_seqs: list[int],
         target_covered_count: int,
         target_covered_seq: int,
-        existing_checkpoint: MemoryCheckpoint,
+        existing_checkpoint: MemoryCheckpoint | None,
         conversation_id: str,
     ) -> None:
-        """Fire-and-forget background task to update a stale summary checkpoint."""
+        """Fire-and-forget background task to build or refresh a summary checkpoint.
+
+        Handles both paths:
+        - ``existing_checkpoint`` given → incremental update over the delta.
+        - ``existing_checkpoint`` None → fresh full summary (cold start). This
+          runs off the critical path so TTFT stays flat the first time a
+          conversation crosses ``max_conversation_messages``.
+        """
 
         async def _background_summarize():
             try:
