@@ -11,7 +11,7 @@ cryptography  # AES-GCM encryption utilities
 beautifulsoup4>=4.0.0
 trafilatura>=2.0.0
 requests
-httpx
+httpx[http2]  # http2 extra pulls in 'h2' so LiteLLM's shared client can multiplex over HTTP/2
 brotli  # Enables brotli (br) Accept-Encoding for httpx and aiohttp response decompression
 pydantic-settings>=2.0.0
 tenacity>=8.2.3

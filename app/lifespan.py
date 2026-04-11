@@ -37,6 +37,11 @@ async def lifespan(app: FastAPI):
 
     application = await get_application()
 
+    # Prewarm provider connections so the first real user request doesn't
+    # pay the TCP+TLS handshake. Fire-and-forget with an internal timeout
+    # budget — slow/unreachable providers must not block startup.
+    app.state.prewarm_task = asyncio.create_task(_prewarm_llm_providers())
+
     # Store application instance globally for cleanup
     app.state.application = application
 
@@ -86,18 +91,39 @@ async def lifespan(app: FastAPI):
         if app.state.worker_tasks:
             logger.info(f"All {len(app.state.worker_tasks)} worker tasks stopped")
 
+        prewarm_task = getattr(app.state, "prewarm_task", None)
+        if prewarm_task is not None and not prewarm_task.done():
+            prewarm_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(prewarm_task, timeout=SHUTDOWN_TASK_TIMEOUT)
+
         try:
             await application.shutdown()
             await _cleanup_knowledge_bases()
             # Note: application.shutdown() already invalidates the registry cache
             # and closes the database connection, so we don't repeat those here.
             await _cleanup_services()
-            logger.info("Application shutdown cleanup complete.")
         except Exception as cleanup_error:
             logger.error(
                 f"Error during shutdown cleanup: {cleanup_error}",
                 exc_info=True,
             )
+
+        # Close the shared HTTP client in its own try block so it always
+        # runs even if an earlier shutdown step (application.shutdown,
+        # _cleanup_knowledge_bases, _cleanup_services) threw. ``h2``
+        # connections left dangling can hold TCP sockets open past the
+        # worker's exit and trigger provider-side "too many connections"
+        # alerts during rolling deploys.
+        try:
+            await _close_shared_http_client()
+        except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
+            logger.error(
+                f"Error closing shared HTTP client: {http_close_error}",
+                exc_info=True,
+            )
+
+        logger.info("Application shutdown cleanup complete.")
 
 
 async def _cleanup_knowledge_bases():
@@ -107,6 +133,31 @@ async def _cleanup_knowledge_bases():
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
         logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)
+
+
+async def _prewarm_llm_providers() -> None:
+    """Warm TCP+TLS to LLM providers so the first real request is fast.
+
+    Runs as a background task so a slow or unreachable provider can't
+    delay startup. ``prewarm_provider_connections`` has its own internal
+    timeout budget; this outer try/except is purely defensive.
+    """
+    try:
+        from framework.llm.http_client import prewarm_provider_connections
+
+        await prewarm_provider_connections()
+    except Exception:  # noqa: BLE001 — prewarm is best-effort, never fatal
+        logger.debug("Provider connection prewarm failed", exc_info=True)
+
+
+async def _close_shared_http_client() -> None:
+    """Close the shared LiteLLM httpx client at shutdown."""
+    try:
+        from framework.llm.http_client import close_shared_http_client
+
+        await close_shared_http_client()
+    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
+        logger.debug(f"Error closing shared HTTP client: {e}")
 
 
 def _get_all_tenant_names() -> set[str]:

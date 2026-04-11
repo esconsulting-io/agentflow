@@ -731,6 +731,13 @@ class LiteLLMService:
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
+        # Install shared HTTP/2-enabled client on LiteLLM so all provider
+        # calls reuse a single connection pool. Idempotent across service
+        # instances; first caller wins and subsequent services inherit.
+        from framework.llm.http_client import install_shared_http_client
+
+        install_shared_http_client(_litellm_any)
+
         # Cap concurrent outbound LLM calls to avoid flooding provider rate
         # limits. Sourced from config.settings so ops can tune via
         # LLM_CONCURRENCY_LIMIT env var and see the effective value at
