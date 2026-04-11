@@ -52,6 +52,7 @@ from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.compression_middleware import SelectiveGZipMiddleware
 from framework.middleware.tracing_middleware import TracingMiddleware
 from framework.services import ServiceRegistry
 
@@ -111,6 +112,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Gzip-compress JSON and text responses over 1KB for clients that advertise
+# ``Accept-Encoding: gzip``. SSE (``text/event-stream``) is explicitly
+# skipped so per-event flushes stay uncompressed — compressing SSE adds
+# buffering latency and burns CPU on tiny events for near-zero savings.
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 
 app.add_middleware(TracingMiddleware)
 
