@@ -435,16 +435,17 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
     longest stable prefix, or the input unchanged when the model is not
     Anthropic.
 
-    Strategy (conservative, single cache breakpoint):
+    Strategy (first cache breakpoint):
 
     - Mark the first system/developer message. This is typically the largest
       stable segment (base system prompt + session context + runtime blocks),
-      so a single 5-minute ephemeral cache breakpoint captures ~100% of the
-      reusable token budget on turn 2+ of a conversation.
+      so a single ephemeral cache breakpoint captures ~100% of the reusable
+      token budget on turn 2+ of a conversation.
 
-    Anthropic supports up to 4 breakpoints total. We layer in additional
-    breakpoints (tool definitions via ``_apply_anthropic_tool_cache``, prior
-    conversation turns via future work) separately so each lives or dies on
+    Anthropic supports up to 4 breakpoints total. Other breakpoints layer
+    in via dedicated helpers: tool definitions via
+    ``_apply_anthropic_tool_cache``, prior conversation turns via
+    ``_apply_anthropic_prior_turn_cache`` (opt-in). Each lives or dies on
     its own measurable hit rate.
 
     The returned list is a shallow copy with the system/developer entry
@@ -551,6 +552,142 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
         return int(cache_read or 0), int(cache_create or 0)
     except (TypeError, ValueError):
         return 0, 0
+
+
+def _is_message_user_role(msg: dict[str, Any]) -> bool:
+    """Return True when an outbound message dict represents a user turn.
+
+    Works for both chat-completions shape (``role`` key present) and
+    Responses-API shape (some items have ``type`` instead of ``role`` —
+    those are ``function_call`` / ``function_call_output`` helpers and are
+    NOT user turns).
+    """
+    role = msg.get("role")
+    if role is None:
+        return False
+    role_str = role.value if hasattr(role, "value") else str(role)
+    return role_str == "user"
+
+
+def _prior_turn_cache_enabled() -> bool:
+    """Return True when the opt-in prior-turn cache breakpoint is turned on.
+
+    Gated by ``ANTHROPIC_PRIOR_TURN_CACHE=1`` (accepts ``1``, ``true``,
+    ``yes``, ``on``, case-insensitive). Defaults to off so deployments can
+    review cache-hit metrics from the system + tools breakpoints first, then
+    opt into the prior-turn breakpoint once metrics confirm the other two
+    are actually landing.
+    """
+    raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _content_already_cache_marked(content: Any) -> bool:
+    """Return True when *content* already carries a ``cache_control`` marker
+    on any text-like part.
+
+    Used by ``_apply_anthropic_prior_turn_cache`` to detect messages that
+    ``_apply_anthropic_prompt_cache`` (or a previous pass) has already
+    tagged, so the prior-turn walk doesn't redundantly re-mark the same
+    position and waste the breakpoint budget.
+
+    A bare string is never "already marked" — only list-shaped content
+    carries cache_control markers.
+    """
+    if not isinstance(content, list):
+        return False
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") in ("text", "input_text") and "cache_control" in part:
+            return True
+    return False
+
+
+def _apply_anthropic_prior_turn_cache(
+    messages: list[dict[str, Any]],
+    model_name: str,
+) -> list[dict[str, Any]]:
+    """Mark the last stable non-user message before the active user turn
+    with a ``cache_control`` breakpoint, caching the ENTIRE conversation
+    history up to turn N-1.
+
+    Strategy (second/third cache breakpoint):
+
+    - Walks backwards past the trailing user message(s) — those are the
+      "active turn" and must not be cached (they're the new input).
+    - Finds the last non-user message and marks its content with
+      ``cache_control``. On turn N+1, Anthropic hits this breakpoint and
+      pays ~10% cached-token cost on the ENTIRE prior history, not just
+      the system+tools prefix.
+    - If the last non-user message has no markable text content (e.g. an
+      assistant entry with only tool_calls), walks further back — still
+      skipping user messages — until it finds one. Function-call and
+      function-call-output items in the Responses-API shape are skipped
+      since they don't carry a text content block.
+    - Skips any position whose content is already cache-marked by an
+      earlier helper (typically the system message tagged by
+      ``_apply_anthropic_prompt_cache``). Placing a second breakpoint at
+      the same position as the first doesn't give us a new cache layer
+      — Anthropic treats it as one — so we'd be wasting the prior-turn
+      breakpoint on a no-op.
+
+    Feature-flagged behind ``ANTHROPIC_PRIOR_TURN_CACHE`` since each turn
+    creates a new cache entry (higher write cost). Break-even depends on
+    conversation length × cache TTL; worth enabling only once cache-hit
+    metrics from the system+tools breakpoints confirm Anthropic is
+    actually honouring our markers in production.
+
+    Coexists with ``_apply_anthropic_prompt_cache`` and
+    ``_apply_anthropic_tool_cache`` — Anthropic supports up to 4 cache
+    breakpoints per request. Safe to chain all three helpers.
+
+    Returns the input unchanged for non-Anthropic models, conversations
+    shorter than 3 messages, when the feature flag is off, and when no
+    markable non-user content exists distinct from the system breakpoint.
+    """
+    if not _is_anthropic_model(model_name) or len(messages) < 3:
+        return messages
+    if not _prior_turn_cache_enabled():
+        return messages
+
+    # Walk back past trailing user messages; the LAST non-user message is
+    # the end of the stable prior-turn segment.
+    idx = len(messages) - 1
+    while idx >= 0 and _is_message_user_role(messages[idx]):
+        idx -= 1
+
+    if idx < 0 or idx == len(messages) - 1:
+        # No prior turn (either all-user, or the conversation doesn't end
+        # on a user message — unusual state, skip to avoid double-marking).
+        return messages
+
+    # Walk back to find the last NON-USER message with markable text
+    # content that isn't already cache-marked. Skipping already-marked
+    # content avoids re-placing the breakpoint on the same position that
+    # prompt_cache owns (wasted slot). Skipping users matches the
+    # "non-user" intent in the docstring — a mid-conversation user turn
+    # is still part of a prior turn but we prefer marking the assistant
+    # or tool output that ends that turn.
+    while idx >= 0:
+        target = messages[idx]
+        if _is_message_user_role(target):
+            idx -= 1
+            continue
+        target_content = target.get("content")
+        if _content_already_cache_marked(target_content):
+            idx -= 1
+            continue
+        marked_content = _mark_content_parts_for_cache(target_content)
+        if marked_content is not target_content:
+            updated = list(messages)
+            updated[idx] = {**target, "content": marked_content}
+            return updated
+        idx -= 1
+
+    # Walked all the way back without finding markable non-user content
+    # distinct from the system breakpoint — nothing to do.
+    return messages
 
 
 class LiteLLMService:
@@ -1018,8 +1155,11 @@ class LiteLLMService:
 
         # Anthropic prompt caching: tag the system message with an ephemeral
         # cache_control marker so multi-turn conversations pay ~10% cached-token
-        # cost on turn 2+. No-op for non-Anthropic providers.
+        # cost on turn 2+, then (opt-in) tag the last stable non-user message
+        # so the entire conversation history up to turn N-1 is cached too.
+        # Both helpers are no-ops for non-Anthropic providers.
         cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
+        cache_tagged_messages = _apply_anthropic_prior_turn_cache(cache_tagged_messages, target_model)
 
         litellm_params = {
             "model": target_model,
@@ -1891,14 +2031,17 @@ class LiteLLMService:
             api_input = self._messages_to_responses_input(messages, model=target_model)
 
         # Anthropic prompt caching on the Responses path: tag the developer
-        # (system) role item with an ephemeral cache_control marker. LiteLLM's
-        # Responses→Anthropic bridge forwards the marker into the Messages API
-        # request so multi-turn conversations hit the server-side cache on
-        # turn 2+. No-op for non-Anthropic providers and no-op when
-        # ``previous_response_id`` chains state server-side instead
-        # (OpenAI/xAI).
+        # (system) role item with an ephemeral cache_control marker so
+        # multi-turn conversations hit the server-side cache on turn 2+, and
+        # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) tag the last stable message
+        # from the prior turn so the entire conversation history up to turn
+        # N-1 is cached too. LiteLLM's Responses→Anthropic bridge forwards
+        # cache_control markers into the Messages API request. No-op for
+        # non-Anthropic providers and no-op when ``previous_response_id``
+        # chains state server-side instead (OpenAI/xAI).
         if not use_previous:
             api_input = _apply_anthropic_prompt_cache(api_input, target_model)
+            api_input = _apply_anthropic_prior_turn_cache(api_input, target_model)
 
         params: dict[str, Any] = {
             "model": target_model,
