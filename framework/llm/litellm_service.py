@@ -612,15 +612,31 @@ class LiteLLMService:
         self.enable_cost_tracking = enable_cost_tracking
         self.enable_overhead_monitoring = enable_overhead_monitoring
 
-        # Semantic caching — uses LiteLLM's built-in key generation.
-        enable_semantic_cache = (
+        # LiteLLM request cache — exact-match (hash-based), NOT semantic.
+        #
+        # This is LiteLLM's built-in ``type="redis"`` cache, which keys by
+        # a hash of the full request parameters. It is distinct from
+        # ``type="redis-semantic"`` (true embedding-based similarity
+        # matching, which we don't wire up here).
+        #
+        # We intentionally DO NOT cache ``completion``/``acompletion`` calls:
+        # chat turns include conversation history and per-request overrides
+        # that change on every call, so the hash never collides and every
+        # request would pay a wasted Redis round-trip on the miss path.
+        # Provider-level prompt caching (Anthropic cache_control, OpenAI
+        # automatic cache) is the right mechanism for chat turns and runs
+        # independently of this layer.
+        #
+        # Embeddings and rerank calls, on the other hand, are deterministic
+        # on their inputs — the same text always produces the same
+        # embedding, so exact-match caching is genuinely useful and
+        # directly cuts latency and provider spend.
+        enable_llm_request_cache = (
             os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         )
 
-        if enable_semantic_cache:
+        if enable_llm_request_cache:
             cache_call_types = [
-                "completion",
-                "acompletion",
                 "embedding",
                 "aembedding",
                 "rerank",
@@ -640,12 +656,20 @@ class LiteLLMService:
                             password=parsed.password or None,
                             supported_call_types=cache_call_types,
                         )
-                        logger.info("LiteLLM cache: Redis (%s:%s)", parsed.hostname, parsed.port)
+                        logger.info(
+                            "LiteLLM request cache: Redis (%s:%s) for %s",
+                            parsed.hostname,
+                            parsed.port,
+                            ",".join(cache_call_types),
+                        )
                     else:
                         enable_cache(type="local", supported_call_types=cache_call_types)
-                        logger.warning("LiteLLM cache: in-memory (set REDIS_URL for cross-replica sharing)")
+                        logger.warning(
+                            "LiteLLM request cache: in-memory for %s (set REDIS_URL for cross-replica sharing)",
+                            ",".join(cache_call_types),
+                        )
             except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                logger.warning(f"Failed to enable LiteLLM cache: {e}")
+                logger.warning(f"Failed to enable LiteLLM request cache: {e}")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 

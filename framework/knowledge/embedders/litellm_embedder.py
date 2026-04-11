@@ -74,6 +74,24 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
+    def _emit_cache_metric(self, *, hit: bool) -> None:
+        """Emit a hit/miss counter for the per-embedder query LRU cache.
+
+        Fire-and-forget: any failure in the metrics pipeline must not break
+        an embedding call, so every exception path is swallowed. Tagged with
+        the configured model so dashboards can split hit rate by provider.
+        """
+        try:
+            from framework.observability.metrics import MetricsClient
+
+            outcome = "hit" if hit else "miss"
+            MetricsClient.get().increment(
+                "embedder.query_cache",
+                tags=[f"model:{self.model}", f"outcome:{outcome}"],
+            )
+        except Exception:  # noqa: BLE001 — fire-and-forget: a broken metrics client must never break embeddings
+            pass
+
     def _check_input_type_support(self, model: str) -> bool:
         """
         Check if model supports input_type parameter for asymmetric embeddings.
@@ -230,7 +248,9 @@ class LiteLLMEmbedder(BaseEmbedder):
         cached = self._query_cache.get(query)
         if cached is not None:
             self._query_cache.move_to_end(query)
+            self._emit_cache_metric(hit=True)
             return list(cached)
+        self._emit_cache_metric(hit=False)
 
         try:
             kwargs = {
