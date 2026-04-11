@@ -184,8 +184,23 @@ class PromptMixin:
         )
         return ctx
 
+    # Runtime prompt blocks whose content varies within a single conversation
+    # (e.g. the user navigates to a different page) and therefore should NOT
+    # land in the system message — that would invalidate OpenAI's automatic
+    # prompt cache and our Anthropic ``cache_control`` breakpoint every time
+    # the value changes. These keys are routed through
+    # ``_build_runtime_system_reminders`` so the content is injected as a
+    # per-turn reminder on the latest user message instead, leaving the
+    # system prefix stable across navigation.
+    _RUNTIME_REMINDER_ONLY_BLOCK_KEYS: frozenset[str] = frozenset({"page"})
+
     def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
-        """Build tier-2 (session static) content: user identity, personalization, runtime blocks."""
+        """Build tier-2 (session static) content: user identity, personalization, runtime blocks.
+
+        Runtime blocks whose keys are in ``_RUNTIME_REMINDER_ONLY_BLOCK_KEYS``
+        are intentionally excluded so the system prefix stays stable across
+        turns that would otherwise invalidate provider prompt caches.
+        """
         if not isinstance(request_context, dict):
             return None
 
@@ -211,7 +226,9 @@ class PromptMixin:
 
         runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
         if isinstance(runtime_prompt_blocks, dict):
-            for block in runtime_prompt_blocks.values():
+            for key, block in runtime_prompt_blocks.items():
+                if key in self._RUNTIME_REMINDER_ONLY_BLOCK_KEYS:
+                    continue
                 if isinstance(block, str) and block.strip():
                     parts.append(block)
 
@@ -256,7 +273,34 @@ class PromptMixin:
             if reminder:
                 reminders.append(reminder)
 
+        page_reminder = self._try_build_reminder("page", self._build_page_reminder_block, request_context)
+        if page_reminder:
+            reminders.append(page_reminder)
+
         return reminders
+
+    @staticmethod
+    def _build_page_reminder_block(request_context: dict[str, Any] | None) -> str | None:
+        """Extract the per-request page_context block from runtime_prompt_blocks.
+
+        The page block is produced upstream by ``_build_request_context`` /
+        ``_render_page_context`` and lives in ``runtime_prompt_blocks["page"]``
+        so ``_prepare_request_context`` can still propagate it through the
+        existing merge path. We route it to the reminder layer here rather
+        than the session-context block so that user navigation does not
+        invalidate the stable system-message prefix used by provider prompt
+        caches.
+        """
+        if not isinstance(request_context, dict):
+            return None
+        runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
+        if not isinstance(runtime_prompt_blocks, dict):
+            return None
+        page_block = runtime_prompt_blocks.get("page")
+        if not isinstance(page_block, str):
+            return None
+        stripped = page_block.strip()
+        return stripped or None
 
     @staticmethod
     def _try_build_reminder(reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
