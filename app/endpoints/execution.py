@@ -71,6 +71,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_ids,
 )
+from framework.utils.request_dedup import release_request_lock, try_acquire_request_lock
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 from framework.vision import get_default_vision_model
 
@@ -433,6 +434,8 @@ async def chat_with_agent(
     # Streaming and non-streaming paths share most prep logic
     _persisted_conversation_id: str | None = None
     _execution_handed_off = False
+    _request_lock_acquired = False
+    _request_lock_key: tuple[str, str] | None = None
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -453,6 +456,29 @@ async def chat_with_agent(
             if settings_summary is not None:
                 request.reasoning_summary = settings_summary
         conversation_id, message_id = extract_client_ids(request)
+
+        # Request-level idempotency: reject duplicate (conv_id, message_id)
+        # submissions while the original is still processing, so a client
+        # retry (network hiccup mid-stream, double-click, etc.) does NOT
+        # trigger a second LLM call with full cost. The lock auto-expires
+        # via TTL, and is released explicitly in the finally block below
+        # so legitimate quick retries after completion are not blocked.
+        _request_lock_acquired = await try_acquire_request_lock(
+            tenant_id=current_user.tenant_name,
+            conversation_id=conversation_id,
+            message_id=message_id,
+        )
+        if not _request_lock_acquired:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Duplicate request: a previous chat submission with this "
+                    "conversation_id and message_id is still processing. Wait "
+                    "for it to complete or fetch the conversation state via "
+                    "GET /agent/conversations/{conversation_id}."
+                ),
+            )
+        _request_lock_key = (conversation_id, message_id)
 
         # Set personalization contextvar early so context blocks can read it
         # during the parallel gather below.
@@ -717,6 +743,11 @@ async def chat_with_agent(
                     )
                 schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
                 _execution_handed_off = True
+                # Intentionally keep the request-dedup lock held for the
+                # duration of streaming — the SSE generator runs beyond
+                # this return, and releasing here would let concurrent
+                # retries trigger a second LLM call mid-stream. The lock
+                # auto-expires via TTL after the short window.
                 return create_sse_response(event_generator)
             except Exception:
                 release_sse_slot()
@@ -730,9 +761,30 @@ async def chat_with_agent(
                     description="generate conversation title",
                 )
             schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+            # Non-stream path: the LLM work is fully done by the time we
+            # return, so release the dedup lock immediately so fast-follow
+            # retries or idempotent client reruns aren't blocked by a TTL
+            # that has nothing left to protect.
+            if _request_lock_acquired and _request_lock_key is not None:
+                await release_request_lock(
+                    current_user.tenant_name,
+                    _request_lock_key[0],
+                    _request_lock_key[1],
+                )
             return {"events": events}
 
     except HTTPException as http_exc:
+        # Release the dedup lock on any *post-acquisition* failure so the
+        # client can retry without waiting out the TTL. The 409 duplicate
+        # path has ``_request_lock_acquired=False`` so it's a no-op here
+        # by construction — we never hold the lock for the request that
+        # triggered the 409.
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -742,6 +794,12 @@ async def chat_with_agent(
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
