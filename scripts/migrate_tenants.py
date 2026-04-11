@@ -16,7 +16,9 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote_plus, urlparse, urlunparse
 
 from dotenv import load_dotenv
@@ -27,7 +29,13 @@ load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
 DEFAULT_TENANT_REGISTRY_TABLE = "tenants-next"
 DEFAULT_AWS_REGION = "us-east-1"
+DEFAULT_ADMIN_DATABASE = "postgres"
 TENANT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+# Callable that opens a psycopg-style connection context manager to an admin
+# database. Exposed as a parameter on ensure_tenant_database so tests can
+# inject a fake without importing psycopg.
+AdminConnector = Callable[[str], AbstractContextManager[Any]]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -134,6 +142,64 @@ def resolve_tenants(
     return tenants
 
 
+def build_admin_database_url(env: Mapping[str, str] | None = None) -> str:
+    """
+    Build a DATABASE_URL pointing at the PostgreSQL admin database.
+
+    Used by ensure_tenant_database to connect as an admin user and create
+    per-tenant databases on demand. The connection reuses the same host and
+    credentials as tenant connections — the only thing that changes is the
+    database name at the path. Override the admin DB name with
+    POSTGRES_ADMIN_DB (defaults to 'postgres').
+    """
+    env_map = env or os.environ
+    admin_db = env_map.get("POSTGRES_ADMIN_DB", DEFAULT_ADMIN_DATABASE).strip() or DEFAULT_ADMIN_DATABASE
+    # Reuse the tenant URL builder: the admin DB name satisfies the same
+    # identifier constraints (alphanumeric, underscore, hyphen).
+    return build_tenant_database_url(admin_db, env=env_map)
+
+
+def _default_admin_connector(url: str) -> AbstractContextManager[Any]:
+    """Default psycopg connector used by ensure_tenant_database."""
+    import psycopg  # Lazy import so unit tests with an injected connector don't pay for it.
+
+    # CREATE DATABASE cannot run inside a transaction block, so autocommit is required.
+    return psycopg.connect(url, autocommit=True)
+
+
+def ensure_tenant_database(
+    tenant: str,
+    env: Mapping[str, str] | None = None,
+    connector: AdminConnector | None = None,
+) -> bool:
+    """
+    Ensure a PostgreSQL database exists for the tenant, creating it if missing.
+
+    Returns True if the database was created, False if it already existed.
+    Raises on connection or permission errors so the caller can mark the
+    tenant as failed.
+
+    Tenant names are validated via normalize_tenant_name before the CREATE
+    DATABASE statement is built, so embedding the name inside a quoted
+    identifier is safe (no injection surface).
+    """
+    tenant = normalize_tenant_name(tenant)
+    admin_url = build_admin_database_url(env=env)
+    open_connection = connector or _default_admin_connector
+
+    with open_connection(admin_url) as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (tenant,))
+        if cur.fetchone() is not None:
+            logger.info("Database already exists for tenant: %s", tenant)
+            return False
+
+        # normalize_tenant_name restricts characters to [a-z0-9_-], so the
+        # double-quoted identifier below cannot contain a closing quote.
+        cur.execute(f'CREATE DATABASE "{tenant}"')
+        logger.info("Created database for tenant: %s", tenant)
+        return True
+
+
 def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None) -> str:
     """
     Build a tenant-scoped DATABASE_URL where database name equals tenant slug.
@@ -166,12 +232,28 @@ def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None)
     return urlunparse(parsed._replace(path=f"/{tenant}"))
 
 
-def run_tenant_migration(tenant: str, env: Mapping[str, str] | None = None) -> bool:
-    """Run db_migrate.py for a single tenant."""
+def run_tenant_migration(
+    tenant: str,
+    env: Mapping[str, str] | None = None,
+    database_ensurer: Callable[[str, Mapping[str, str]], bool] | None = None,
+) -> bool:
+    """Run db_migrate.py for a single tenant, creating the database if missing."""
     tenant = normalize_tenant_name(tenant)
     child_env = dict(env or os.environ)
     child_env["TENANT"] = tenant
     child_env["DATABASE_URL"] = build_tenant_database_url(tenant, env=child_env)
+
+    # Ensure the tenant database exists before Alembic tries to connect.
+    # Alembic has no "create if missing" mode; without this step a brand new
+    # tenant would fail with a "database does not exist" error on first deploy.
+    # Opt out via SKIP_ENSURE_DATABASE=true if provisioning is handled elsewhere.
+    if child_env.get("SKIP_ENSURE_DATABASE", "").lower() != "true":
+        ensure = database_ensurer or (lambda t, e: ensure_tenant_database(t, env=e))
+        try:
+            ensure(tenant, child_env)
+        except Exception as exc:
+            logger.error("Failed to ensure database exists for tenant '%s': %s", tenant, exc, exc_info=True)
+            return False
 
     logger.info("Running migration for tenant: %s", tenant)
     result = subprocess.run(
