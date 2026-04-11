@@ -289,9 +289,61 @@ def _is_anthropic_model(model_name: str | None) -> bool:
     return extract_provider(model_name, default=None) == "anthropic"
 
 
+# Anthropic extended prompt-cache TTL controls.
+#
+# Anthropic's prompt cache defaults to a 5-minute ephemeral TTL when
+# ``cache_control`` specifies ``{"type": "ephemeral"}`` with no explicit TTL.
+# The 2025-10 API added an opt-in 1-hour TTL via
+# ``{"type": "ephemeral", "ttl": "1h"}``. The 1h option is billed at a higher
+# write rate but keeps the cache hot across longer idle gaps — interactive
+# sessions where a user steps away for 10-30 minutes and comes back.
+#
+# We leave the default at 5m (unchanged behaviour from #204) and let
+# deployments opt into 1h via ``ANTHROPIC_CACHE_TTL=1h``. "5m" and unset are
+# both treated as the 5-minute default so configs can be explicit without
+# changing billing.
+_VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
+
+
+def _cache_control_marker() -> dict[str, Any]:
+    """Return the current ``cache_control`` marker dict for Anthropic prompt
+    caching, honouring the ``ANTHROPIC_CACHE_TTL`` environment override.
+
+    Reads the env var on every call rather than caching at import time so
+    deployments can rotate the setting without a process restart, and so
+    tests can monkeypatch the environment between cases. The cost is a
+    single ``os.environ.get`` — negligible on the LLM hot path.
+
+    Unknown values fall back to the 5-minute default (omitting the ``ttl``
+    field entirely, which is Anthropic's documented default behaviour).
+    """
+    raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
+    if raw == "1h":
+        return {"type": "ephemeral", "ttl": "1h"}
+    if raw and raw != "5m" and raw not in _VALID_ANTHROPIC_CACHE_TTLS:
+        # Log once per process at warn level so misconfigs are visible
+        # without spamming the hot path; subsequent invalid reads fall
+        # through to the default silently.
+        global _LOGGED_INVALID_CACHE_TTL
+        if not _LOGGED_INVALID_CACHE_TTL:
+            logger.warning(
+                "ANTHROPIC_CACHE_TTL=%r is not supported (valid: %s); defaulting to 5m",
+                raw,
+                sorted(_VALID_ANTHROPIC_CACHE_TTLS),
+            )
+            _LOGGED_INVALID_CACHE_TTL = True
+    return {"type": "ephemeral"}
+
+
+_LOGGED_INVALID_CACHE_TTL: bool = False
+
+
 def _mark_content_parts_for_cache(content: Any) -> Any:
-    """Return a content value with a ``cache_control: ephemeral`` marker on the
-    last text-like part, converting a bare string into a single text part.
+    """Return a content value with a ``cache_control`` marker on the last
+    text-like part, converting a bare string into a single text part.
+
+    The marker shape is resolved by :func:`_cache_control_marker` so the
+    caller doesn't need to think about 5m vs 1h TTL configuration.
 
     Returns the content unchanged when it is empty/whitespace-only or when no
     text-typed part exists (non-text single parts are left alone — tool output
@@ -300,14 +352,14 @@ def _mark_content_parts_for_cache(content: Any) -> Any:
     if isinstance(content, str):
         if not content.strip():
             return content
-        return [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+        return [{"type": "text", "text": content, "cache_control": _cache_control_marker()}]
 
     if isinstance(content, list):
         new_parts: list[Any] = []
         marked = False
         for part in reversed(content):
             if not marked and isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                new_parts.append({**part, "cache_control": {"type": "ephemeral"}})
+                new_parts.append({**part, "cache_control": _cache_control_marker()})
                 marked = True
                 continue
             new_parts.append(part)
