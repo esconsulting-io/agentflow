@@ -135,11 +135,6 @@ DEFAULT_ENABLE_RETRIEVAL = False
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
-# Keep synchronous cold-start summarization as the default until the
-# deferred path is explicitly rolled out for interactive chat.
-DEFAULT_ENABLE_BACKGROUND_COLD_START_SUMMARY = os.getenv(
-    "AGENTFLOW_ENABLE_BACKGROUND_COLD_START_SUMMARY", ""
-).strip().lower() in {"1", "true", "yes"}
 
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10
@@ -300,7 +295,6 @@ __all__ = [
     "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_ENABLE_RETRIEVAL",
-    "DEFAULT_ENABLE_BACKGROUND_COLD_START_SUMMARY",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "DEFAULT_MAX_TURNS",
     # Title generation

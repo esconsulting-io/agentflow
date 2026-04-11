@@ -54,8 +54,7 @@ def _noop_schedule_memory_creation(conversation_id: str, user_id: str, tenant_na
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("rollout_enabled", "expected"), [(False, False), (True, True)])
-async def test_chat_endpoint_threads_background_cold_start_rollout(monkeypatch, rollout_enabled, expected):
+async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
@@ -106,7 +105,6 @@ async def test_chat_endpoint_threads_background_cold_start_rollout(monkeypatch, 
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(exec_mod, "DEFAULT_ENABLE_BACKGROUND_COLD_START_SUMMARY", rollout_enabled)
 
     request = exec_mod.BaseAgentRequest(
         message="Need earlier context",
@@ -117,4 +115,4 @@ async def test_chat_endpoint_threads_background_cold_start_rollout(monkeypatch, 
     response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     assert response == {"events": []}
-    assert fake_agent.last_allow_background_cold_start_summary is expected
+    assert fake_agent.last_allow_background_cold_start_summary is False
