@@ -28,6 +28,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "MeetingsAgent": [
         "role",
         "sub_agent_context",
+        "communication",
         "instructions",
         "answer_format",
         "tool_guidance",
@@ -39,6 +40,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "EmailsAgent": [
         "role",
         "sub_agent_context",
+        "communication",
         "instructions",
         "answer_format",
         "tool_guidance",
@@ -50,6 +52,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "RecordsAgent": [
         "role",
         "sub_agent_context",
+        "communication",
         "instructions",
         "answer_format",
         "tool_guidance",
@@ -61,6 +64,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "TasksAgent": [
         "role",
         "sub_agent_context",
+        "communication",
         "instructions",
         "answer_format",
         "tool_guidance",
@@ -72,6 +76,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "ResearchAgent": [
         "role",
         "sub_agent_context",
+        "communication",
         "instructions",
         "answer_format",
         "tool_guidance",
@@ -80,6 +85,9 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "citations",
         "error_handling",
     ],
+    # GeneralSubAgent — autonomous delegated agent with MainAgent-like capabilities.
+    # Has soul + constitution (like MainAgent) but no instructions/answer_format
+    # because it receives task-specific instructions via delegation messages.
     "SubAgent": [
         "soul",
         "role",

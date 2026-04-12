@@ -2,8 +2,12 @@
 Structured Output Enforcement prompt block - ensures strict schema compliance.
 """
 
+from framework.prompts.block_registry import static_block
+
 # Structured output enforcement for JSON schema compliance
-STRUCTURED_OUTPUT_ENFORCEMENT = """<structured_output_enforcement>
+STRUCTURED_OUTPUT_ENFORCEMENT = static_block(
+    "structured_output_enforcement",
+    """<structured_output_enforcement>
 <goal>Always return output that exactly matches a target schema.</goal>
 <schema_contract>
   - You MUST output ONLY valid JSON (no markdown fences) matching this schema:
@@ -21,7 +25,10 @@ STRUCTURED_OUTPUT_ENFORCEMENT = """<structured_output_enforcement>
   - Use lowercase snake_case keys unless schema specifies otherwise.
 </formatting_rules>
 <example_hint>If unsure, emit the minimal valid instance per schema.</example_hint>
-</structured_output_enforcement>"""
+</structured_output_enforcement>""",
+    category="capabilities",
+    description="Schema validation for strict JSON output",
+)
 
 
 def get_structured_output_enforcement(schema_json: str) -> str:

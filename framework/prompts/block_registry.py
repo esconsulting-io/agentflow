@@ -33,6 +33,7 @@ SyncRenderer = Callable[..., str]
 @dataclass(slots=True)
 class PromptBlockRegistration:
     name: str
+    description: str = ""
     tier: Tier = "session"
     agents: list[str] = field(default_factory=list)
     content: str | None = None
@@ -65,12 +66,14 @@ class PromptBlockRegistry:
         name: str,
         content: str,
         *,
+        description: str = "",
         category: str = "core",
         agents: list[str] | None = None,
     ) -> None:
         self.register(
             PromptBlockRegistration(
                 name=name,
+                description=description,
                 tier="agent",
                 agents=agents or [],
                 content=content,
@@ -84,6 +87,7 @@ class PromptBlockRegistry:
         name: str,
         renderer: SyncRenderer,
         *,
+        description: str = "",
         needs_agent_name: bool = False,
         category: str = "context",
         agents: list[str] | None = None,
@@ -93,6 +97,7 @@ class PromptBlockRegistry:
         self.register(
             PromptBlockRegistration(
                 name=name,
+                description=description,
                 tier="agent",
                 agents=agents or [],
                 sync_renderer=renderer,
@@ -296,6 +301,43 @@ global_prompt_block_registry = PromptBlockRegistry()
 
 def invalidate_user_prompt_block_cache() -> None:
     global_prompt_block_registry.invalidate_user_cache()
+
+
+def static_block(
+    name: str,
+    content: str,
+    *,
+    category: str = "core",
+    description: str = "",
+) -> str:
+    """Register a static prompt block and return the content string.
+
+    Self-registering: importing the module triggers registration.
+    The returned string is the same content passed in, so block
+    constants remain importable.
+
+    Usage::
+
+        from framework.prompts.block_registry import static_block
+
+        ERROR_HANDLING = static_block(
+            "error_handling",
+            \"\"\"When a tool call fails, recover intelligently...\"\"\",
+            category="capabilities",
+            description="Recovery strategies for tool failures and error types",
+        )
+
+    This replaces the old 3-file pattern (define string, register in
+    blocks/__init__.py, add to agent_blocks.py) with a 2-file pattern
+    (define + register here, add to agent_blocks.py).
+    """
+    global_prompt_block_registry.register_static_block(
+        name,
+        content,
+        category=category,
+        description=description,
+    )
+    return content
 
 
 def prompt_block(

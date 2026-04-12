@@ -8,6 +8,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 import asyncio
 import os
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from functools import cached_property
 from types import SimpleNamespace
@@ -194,8 +195,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: dict[str, Agent] = {}
         self._registered_knowledge_bases: list[str] = []
-        # Cache for _build_configured_system_prompt keyed on prompt config hash.
-        self._configured_prompt_cache: dict[str, str] = {}
+        # LRU cache for _build_configured_system_prompt keyed on prompt config hash.
+        # OrderedDict so .move_to_end() and .popitem(last=False) give LRU eviction.
+        self._configured_prompt_cache: OrderedDict[str, str] = OrderedDict()
         # Cached JSON serialization of agent config (stable per process).
         self._config_json_cache: dict[str, Any] | None = None
 
@@ -1071,6 +1073,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         try:
             request_context = await self._prepare_request_context(request_context, context)
+            # Record which context blocks were injected for debugging/observability
+            injected = request_context.get("_context_blocks_injected")
+            if injected:
+                context.add_custom_metric("context_blocks_injected", injected)
         except (ValueError, TypeError, RuntimeError, KeyError) as e:
             logger.warning(
                 "Runtime request context preparation failed for agent '%s': %s",

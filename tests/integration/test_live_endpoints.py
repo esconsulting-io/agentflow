@@ -275,21 +275,6 @@ class TestPromptEndpoints:
         # Empty blocks should not be valid
         assert data["valid"] is False or len(data.get("warnings", [])) > 0
 
-    def test_analyze_prompt_configuration(self, agent_id):
-        """Should analyze prompt configuration for dynamic content."""
-        resp = post(
-            f"/agent/{agent_id}/prompts/analyze",
-            json={"block_ids": ["role", "communication", "datetime"]},
-        )
-        assert resp.status_code == 200
-
-        data = resp.json()
-        validate_response_structure(
-            data,
-            ["agent_id", "configuration_summary"],
-            context="analyze_config",
-        )
-
 
 class TestPromptBlockDetails:
     """Test individual block detail endpoints."""

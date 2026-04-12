@@ -2,7 +2,11 @@
 Tool Guidance prompt block - concise rules for tool usage.
 """
 
-TOOL_GUIDANCE = """**Tool Usage Rules:**
+from framework.prompts.block_registry import static_block
+
+TOOL_GUIDANCE = static_block(
+    "tool_guidance",
+    """**Tool Usage Rules:**
 
 1. **Think, then act** — before each tool call, briefly reason about: what \
 information do I need, which tool gets it most directly, and do I already have it? \
@@ -51,6 +55,9 @@ then pass the resolved UUID.
 `<available_skills>` catalog, call `load_skill` with the skill name before \
 proceeding. Skills provide domain-specific workflows, tool contracts, and decision \
 trees. To access reference files mentioned in a loaded skill, call `load_skill` \
-again with both the skill name and a relative `file_path`."""
+again with both the skill name and a relative `file_path`.""",
+    category="capabilities",
+    description="Meta-rules for tool usage and schema compliance",
+)
 
 __all__ = ["TOOL_GUIDANCE"]

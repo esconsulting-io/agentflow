@@ -96,34 +96,6 @@ class FakeAgent:
         return updated
 
 
-class FakePromptBuilder:
-    last_instance: FakePromptBuilder | None = None
-
-    def __init__(self, agent_name: str):
-        self.agent_name = agent_name
-        self.blocks = {
-            "role": SimpleNamespace(enabled=True),
-            "communication": SimpleNamespace(enabled=True),
-        }
-        self.custom_instructions: str | None = None
-        self.build_called = False
-        FakePromptBuilder.last_instance = self
-
-    def set_enabled_blocks(self, block_ids: list[str]) -> None:
-        selected = set(normalize_prompt_block_ids(block_ids))
-        for block_id in self.blocks:
-            self.blocks[block_id].enabled = block_id in selected
-
-    def build(self) -> SimpleNamespace:
-        self.build_called = True
-        enabled_blocks = [block_id for block_id, block in self.blocks.items() if block.enabled]
-        return SimpleNamespace(
-            token_count=77,
-            metadata={"build_timestamp": "2026-04-10T12:00:00Z"},
-            blocks_used=enabled_blocks,
-        )
-
-
 class InMemorySettingsService:
     def __init__(self) -> None:
         self._settings: dict[str, dict[str, Any]] = {}
@@ -487,7 +459,6 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "validate_prompt_configuration", _validate_prompt_configuration)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_preview", _build_prompt_preview)
     monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
-    monkeypatch.setattr(prompts_endpoints, "PromptBuilder", FakePromptBuilder)
     monkeypatch.setattr(prompts_endpoints, "gather_attachment_contents", _gather_attachment_contents)
     monkeypatch.setattr(prompts_endpoints, "format_message_with_attachments", _format_message_with_attachments)
     monkeypatch.setattr(prompts_endpoints, "search_knowledge_bases_by_ids", _search_knowledge_bases_by_ids)
@@ -525,7 +496,6 @@ def prompt_api_harness(monkeypatch):
             app.dependency_overrides.pop(get_current_user, None)
         else:
             app.dependency_overrides[get_current_user] = previous_user_override
-        FakePromptBuilder.last_instance = None
 
 
 async def _request(method: str, path: str, **kwargs):
@@ -677,28 +647,7 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness):
     assert invalid_validate.json()["valid"] is False
     assert invalid_validate.json()["errors"] == ["No blocks selected"]
 
-    analyze_payload = {
-        "block_ids": ["communication", "role"],
-        "custom_instructions": "Analyze instructions",
-    }
-    analyze_resp = await _request("POST", f"/agent/{agent_id}/prompts/analyze", json=analyze_payload)
-    assert analyze_resp.status_code == 200
-    analyzed = analyze_resp.json()
-    assert analyzed["agent_id"] == agent_id
-    assert analyzed["configuration_summary"] == {
-        "total_blocks": 2,
-        "has_custom_instructions": True,
-    }
-    assert analyzed["estimated_tokens"] == 77
-    assert analyzed["build_timestamp"] == "2026-04-10T12:00:00Z"
-
-    builder = FakePromptBuilder.last_instance
-    assert builder is not None
-    assert builder.agent_name == "PromptAgent"
-    assert builder.custom_instructions == "Analyze instructions"
-    assert builder.blocks["role"].enabled is True
-    assert builder.blocks["communication"].enabled is True
-    assert builder.build_called is True
+    # /analyze endpoint was removed — use /full-preview for token estimation
 
 
 async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):

@@ -8,10 +8,10 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 )
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
-from framework.prompts.blocks.capabilities.ui import UI
+from framework.prompts.blocks.capabilities.ui import UI_CORE
 
 __all__ = [
-    "UI",
+    "UI_CORE",
     "TOOL_GUIDANCE",
     "ERROR_HANDLING",
     "CRM_OPERATIONS",

@@ -4,7 +4,11 @@ Shared citation format block — single source of truth for citation syntax.
 Used by both UI_CORE (MainAgent) and SUB_AGENT_CONTEXT (sub-agents).
 """
 
-CITATIONS = """**Source citations:**
+from framework.prompts.block_registry import static_block
+
+CITATIONS = static_block(
+    "citations",
+    """**Source citations:**
 `<cite type="TYPE" url="..." ...attrs></cite>`
 Cite inline each time a distinct source is referenced. Never output bare URLs — \
 always wrap them in a `<cite>` tag.
@@ -27,6 +31,9 @@ when available
 Wrap attribute values in double quotes. UI components are self-contained — do not \
 restate their content as text or citations.
 Do NOT use cite tags for entity references (accounts, contacts, opportunities, \
-channels) — use <mention> tags for those instead."""
+channels) — use <mention> tags for those instead.""",
+    category="capabilities",
+    description="XML syntax for citing sources in responses",
+)
 
 __all__ = ["CITATIONS"]

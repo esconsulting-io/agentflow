@@ -187,36 +187,39 @@ async def _sync_prompt_defaults(db: Any) -> int:
     For each system agent, inserts a tenant-default prompt_config row (user_id=NULL)
     with the code-defined block_ids from AGENT_BLOCKS + artifact auto-append.
     Existing tenant defaults are preserved (ON CONFLICT DO NOTHING).
-
-    This makes the DB the single source of truth for block assignments while
-    keeping code as the initial seed.
     """
     from framework.prompts.agent_blocks import get_agent_blocks
 
     implementations = AgentFactory.list_implementations()
+
+    # Collect agent names from decorator configs
+    agent_names: list[str] = []
+    for _name, cls in implementations.items():
+        agent_config = getattr(cls, "_agent_config", None)
+        if agent_config is None:
+            continue
+        agent_names.append(agent_config.name or cls.__name__)
+
+    if not agent_names:
+        return 0
+
     seeded = 0
-
     async with db.async_session_factory() as session:
-        for _name, cls in implementations.items():
-            agent_config = getattr(cls, "_agent_config", None)
-            if agent_config is None:
+        # Batch lookup: one query for all agent IDs
+        rows = await session.execute(
+            text(
+                "SELECT agent_id, name FROM agents "
+                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+            ),
+            {"names": agent_names},
+        )
+        name_to_id = {r.name: r.agent_id for r in rows}
+
+        # Batch insert with ON CONFLICT DO NOTHING
+        for agent_name in agent_names:
+            agent_id = name_to_id.get(agent_name)
+            if not agent_id:
                 continue
-            agent_name = agent_config.name or cls.__name__
-
-            # Look up the agent's DB ID
-            row = await session.execute(
-                text(
-                    "SELECT agent_id FROM agents "
-                    "WHERE name = :name AND implementation_type = 'system' AND is_active = true"
-                ),
-                {"name": agent_name},
-            )
-            agent_row = row.first()
-            if not agent_row:
-                continue
-
-            block_ids = get_agent_blocks(agent_name)
-
             result = await session.execute(
                 text(
                     "INSERT INTO prompt_configs "
@@ -225,10 +228,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     ":block_ids::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                     "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
                 ),
-                {
-                    "agent_id": agent_row.agent_id,
-                    "block_ids": json.dumps(block_ids),
-                },
+                {"agent_id": agent_id, "block_ids": json.dumps(get_agent_blocks(agent_name))},
             )
             seeded += result.rowcount or 0
 
@@ -273,7 +273,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
 
     try:
         result.prompt_defaults_seeded = await _sync_prompt_defaults(db)
-    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"Prompt default sync failed: {e}")
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 

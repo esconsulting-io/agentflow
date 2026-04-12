@@ -164,7 +164,6 @@ def test_runtime_system_reminders_includes_page_when_present():
     )
     # No datetime reminder (disabled), only the page reminder.
     assert len(reminders) == 1
-    assert '<system_reminder type="page">' in reminders[0]
     assert "<page_context>dash</page_context>" in reminders[0]
 
 
@@ -177,8 +176,8 @@ def test_runtime_system_reminders_includes_both_datetime_and_page():
         }
     )
     assert len(reminders) == 2
-    datetime_reminder = next(r for r in reminders if 'type="datetime"' in r)
-    page_reminder = next(r for r in reminders if 'type="page"' in r)
+    datetime_reminder = next(r for r in reminders if "<datetime>" in r)
+    page_reminder = next(r for r in reminders if "<page_context>" in r)
     assert "<datetime>" in datetime_reminder
     assert "<page_context>dash</page_context>" in page_reminder
 
@@ -219,5 +218,4 @@ def test_inject_system_reminders_puts_page_in_latest_user_message():
     user_content = updated[1]["content"]
     assert "what's on this page?" in user_content
     assert "<system_reminders>" in user_content
-    assert 'type="page"' in user_content
     assert "<page_context>home</page_context>" in user_content

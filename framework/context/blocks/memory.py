@@ -5,7 +5,7 @@ from __future__ import annotations
 from framework.prompts.block_registry import prompt_block
 
 
-@prompt_block(name="user_memory", agent=[], tier="session")
+@prompt_block(name="user_memory", agent=[], tier="session", ttl=600)
 async def build_user_memory_block() -> str:
     from framework.context.tool_context import get_user_id
     from framework.memory.memory_service import get_memory_block

@@ -23,31 +23,15 @@ class PromptResult(BaseModel):
 
 
 class PromptBlock(BaseModel):
-    """
-    Unified prompt block model for both configuration and metadata.
+    """Prompt block metadata returned by the API and used by PromptBuilder."""
 
-    Used for:
-    - Block configuration in PromptBuilder (with enabled, priority)
-    - Block metadata listing (with generator_function, is_dynamic)
-    """
-
-    id: str = Field(..., description="Block identifier")
-    name: str = Field(..., description="Human-readable name")
-    description: str = Field("", description="Block description")
-    category: str = Field("core", description="Block category")
+    id: str = Field(..., description="Block identifier (used as XML tag name)")
+    name: str = Field(..., description="Human-readable display name")
+    description: str = Field("", description="What this block controls — shown in the prompt config UI")
+    category: str = Field("core", description="Block category: core, capabilities, or context")
     content: str = Field("", description="Block content (empty for dynamic blocks)")
-    block_type: str = Field("static", description="Block type: static or dynamic")
-    tags: list[str] = Field(default_factory=list, description="Tags for filtering")
-
-    # Generator info (for dynamic blocks)
-    generator: str | None = Field(None, description="Generator function name")
-    generator_function: str | None = Field(None, description="Generator function name")
-
-    # Builder configuration fields
-    priority: int = Field(0, description="Priority for ordering")
-    enabled: bool = Field(True, description="Whether enabled in builder")
-
-    model_config = ConfigDict(extra="allow")
+    block_type: str = Field("static", description="static or dynamic")
+    enabled: bool = Field(True, description="Whether this block is active in the current configuration")
 
     @property
     def is_dynamic(self) -> bool:

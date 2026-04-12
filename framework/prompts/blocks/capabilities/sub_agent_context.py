@@ -6,7 +6,11 @@ response structure, error handling, mentions, and citations are composed
 via separate blocks in the registry.
 """
 
-SUB_AGENT_CONTEXT = """You are a specialized sub-agent called by a main \
+from framework.prompts.block_registry import static_block
+
+SUB_AGENT_CONTEXT = static_block(
+    "sub_agent_context",
+    """You are a specialized sub-agent called by a main \
 orchestrating agent to execute a specific task.
 
 Use the provided input message plus any entity context, IDs, or prior \
@@ -38,6 +42,9 @@ Use only payload tables like `<table data='[{"col":"val"}]' \
 columns='["col"]' />`.
 Never use raw HTML `<table>...</table>` or markdown pipe tables.
 Never output bare URLs — wrap every source URL in a `<cite>` tag \
-using attributes from tool output."""
+using attributes from tool output.""",
+    category="capabilities",
+    description="Delegation semantics and output syntax for sub-agents",
+)
 
 __all__ = ["SUB_AGENT_CONTEXT"]

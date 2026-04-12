@@ -40,6 +40,7 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
     name="tasks_overview",
     agent=[MAIN_AGENT_NAME, "TasksAgent"],
     tier="session",
+    ttl=300,
 )
 async def build_tasks_overview_block() -> str:
     """Outstanding and overdue task counts for the current user."""

@@ -5,7 +5,11 @@ This block provides a high-level overview of what the agent can do,
 helping the LLM quickly route user requests to appropriate tools.
 """
 
-CAPABILITIES = """**Your Capabilities:**
+from framework.prompts.block_registry import static_block
+
+CAPABILITIES = static_block(
+    "capabilities",
+    """**Your Capabilities:**
 
 **Specialized Sub-Agents** (stateless, domain-specific):
 - **TasksAgent**: Create, list, update, complete, and manage tasks
@@ -37,6 +41,9 @@ based on a provided objective. The user sees a live call artifact showing \
 real-time status (ringing, in-progress, ended), streaming transcript, call \
 summary, recording playback, and a retry button. Always use blocking=false \
 for calls.
-"""
+""",
+    category="capabilities",
+    description="Quick reference of available sub-agents and capabilities",
+)
 
 __all__ = ["CAPABILITIES"]

@@ -12,7 +12,7 @@ from framework.prompts.builder import (
     get_block_details,
     validate_prompt_configuration,
 )
-from framework.prompts.models import PromptResult, UserContext
+from framework.prompts.models import PromptResult
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
@@ -51,32 +51,15 @@ class TestBuildPrompt:
 class TestPromptBuilder:
     """Test the PromptBuilder class."""
 
-    def test_add_remove_blocks_and_build(self):
-        """Test adding/removing blocks and building a prompt."""
+    def test_build_with_disabled_block(self):
+        """Disabled blocks are excluded from build output."""
         builder = PromptBuilder("test_agent")
-        initial_count = len(builder.blocks)
-
-        builder.add_block("test_block", "Test Block", "core", content="Test content")
-        assert len(builder.blocks) == initial_count + 1
-
-        builder.remove_block("test_block")
-        assert len(builder.blocks) == initial_count
-
-        # Build with a disabled block
         if "role" in builder.blocks:
             builder.blocks["role"].enabled = False
         result = builder.build()
         assert isinstance(result, PromptResult)
         assert result.token_count > 0
         assert "role" not in result.blocks_used
-
-    def test_context_injection(self):
-        """Test adding context data."""
-        builder = PromptBuilder("test_agent")
-        user_context = UserContext(name="John", title="CSM", use_case="Testing")
-
-        builder.add_context("user", user_context)
-        assert "user" in builder.context_data
 
 
 class TestPromptValidation:
@@ -114,9 +97,8 @@ class TestPromptValidation:
 
         assert details is not None
         assert details["block_type"] == "static"
-        assert details["type"] == "static"
         assert "description" in details
-        assert "tags" in details
+        assert len(details["description"]) > 0  # Descriptions are now populated
 
     def test_decorator_role_requires_role_block(self):
         from framework.decorators._prompt_assembly import build_system_prompt_from_decorator

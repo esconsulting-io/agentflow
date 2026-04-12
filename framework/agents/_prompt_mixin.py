@@ -58,6 +58,8 @@ class PromptMixin:
         cache_key = hashlib.md5(json.dumps(prompt_config, sort_keys=True).encode()).hexdigest()
         cached = self._configured_prompt_cache.get(cache_key)
         if cached is not None:
+            # LRU touch: move to end so eviction targets least-recently-used
+            self._configured_prompt_cache.move_to_end(cache_key)
             return cached
 
         try:
@@ -71,10 +73,8 @@ class PromptMixin:
                 builder.set_custom_instructions(self.config.custom_instructions)
 
             result = builder.build(additional_context=self.config.additional_context)
-            # Evict oldest entries if cache exceeds 10 entries.
             if len(self._configured_prompt_cache) >= 10:
-                oldest_key = next(iter(self._configured_prompt_cache))
-                del self._configured_prompt_cache[oldest_key]
+                self._configured_prompt_cache.popitem(last=False)  # Evict LRU (oldest access)
             self._configured_prompt_cache[cache_key] = result.prompt
             return result.prompt
         except (ValueError, TypeError, RuntimeError) as e:
@@ -177,6 +177,10 @@ class PromptMixin:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
 
         ctx["runtime_prompt_blocks"] = blocks
+
+        # Surface which context blocks were injected — useful for debugging
+        # "why doesn't the agent know about X?" Persisted via execution metrics.
+        ctx["_context_blocks_injected"] = list(blocks.keys())
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
@@ -303,15 +307,15 @@ class PromptMixin:
         return stripped or None
 
     @staticmethod
-    def _try_build_reminder(reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
+    def _try_build_reminder(_reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
         try:
             content = builder(request_context)
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.debug(f"Failed to build system reminder '{reminder_type}': {e}")
+            logger.debug(f"Failed to build system reminder '{_reminder_type}': {e}")
             return None
         if not isinstance(content, str) or not content.strip():
             return None
-        return f'<system_reminder type="{reminder_type}">\n{content.strip()}\n</system_reminder>'
+        return content.strip()
 
     def _inject_system_reminders_into_messages(
         self,

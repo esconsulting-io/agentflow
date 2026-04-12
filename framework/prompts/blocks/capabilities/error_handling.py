@@ -2,7 +2,11 @@
 Error Handling prompt block - defines how to handle failures and errors.
 """
 
-ERROR_HANDLING = """**When a tool call fails, recover intelligently — do not retry \
+from framework.prompts.block_registry import static_block
+
+ERROR_HANDLING = static_block(
+    "error_handling",
+    """**When a tool call fails, recover intelligently — do not retry \
 blindly with the same parameters.**
 
 - **Record not found** → Search by name first (use `search_records`), then retry \
@@ -17,4 +21,7 @@ the same data differently.
 - **Multiple failures on the same tool** → Switch strategies. Use a different tool, \
 break the task into smaller parts, or ask the user for clarification.
 - Do not stop until all reasonable options are exhausted or the user asks you to \
-stop."""
+stop.""",
+    category="capabilities",
+    description="Recovery strategies for tool failures and error types",
+)

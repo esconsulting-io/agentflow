@@ -10,6 +10,7 @@ are now co-located with their artifact registrations in
 ``artifact(..., prompt=..., agent=[...])``.
 """
 
+from framework.prompts.block_registry import static_block
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
@@ -57,7 +58,7 @@ language context around it."""
 # Does NOT include domain-specific artifact blocks.
 # ---------------------------------------------------------------------------
 
-UI_CORE = (
+_UI_CORE_CONTENT = (
     """<ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
@@ -175,6 +176,9 @@ Guidance:
 </ui>"""
 )
 
-# Legacy alias — UI_CORE is the canonical block. All new registrations should
-# use "ui_core". This alias exists only so old imports don't break at runtime.
-UI = UI_CORE
+UI_CORE = static_block(
+    "ui_core",
+    _UI_CORE_CONTENT,
+    category="capabilities",
+    description="Tables, charts, artifacts, mentions, and citations",
+)

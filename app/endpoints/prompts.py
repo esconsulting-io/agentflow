@@ -47,7 +47,6 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.prompts.block_registry import global_prompt_block_registry
 from framework.prompts.builder import (
-    PromptBuilder,
     build_prompt_preview,
     get_agent_defaults,
     get_block_details,
@@ -421,28 +420,6 @@ async def get_prompt_block_details(id: str, block_id: str):
     if not details:
         raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
     return details
-
-
-@router.post("/{id}/prompts/analyze")
-async def analyze_prompt_configuration(id: str, request: PromptConfigurationRequest):
-    """Analyze a prompt configuration to determine dynamic vs static content."""
-    agent = await get_agent_by_id(id)
-
-    builder = PromptBuilder(agent.name)
-    builder.custom_instructions = request.custom_instructions
-    builder.set_enabled_blocks(request.block_ids)
-
-    result = builder.build()
-
-    return {
-        "agent_id": id,
-        "configuration_summary": {
-            "total_blocks": len(request.block_ids),
-            "has_custom_instructions": bool(request.custom_instructions),
-        },
-        "estimated_tokens": result.token_count,
-        "build_timestamp": result.metadata.get("build_timestamp"),
-    }
 
 
 # =============================================================================
