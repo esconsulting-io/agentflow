@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents import history_rebuilder
 from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
 from framework.prompts.context_aggregation import (
@@ -19,11 +20,33 @@ from framework.prompts.context_aggregation import (
     build_turn_input_artifact,
 )
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.shared_cache import SharedCache
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.sub_agents,
 ]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_history_cache(monkeypatch):
+    """Give every test a fresh history-snapshot cache so prior tests'
+    ``conv_test`` snapshots don't poison later tests that expect empty
+    histories. The shared module-level cache would otherwise persist
+    across tests in file order.
+
+    Also forces ``REDIS_URL`` to ``None`` so the SharedCache falls back
+    to the in-process LRU. Without this, CI (which runs a real Redis)
+    would persist cache entries across tests via the shared Redis
+    namespace, poisoning later tests with earlier tests' data.
+    """
+    from config import settings as config_settings
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+
+    fresh = SharedCache(cache_name="conversation_history_test", ttl_sec=60)
+    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
+    yield
 
 
 def _make_part(

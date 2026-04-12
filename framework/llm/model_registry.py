@@ -50,72 +50,7 @@ class ModelSpec:
 # Canonical model registry — one entry per model, keyed by provider-prefixed ID.
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
-    # === OpenAI GPT-5 Series ===
-    "openai/gpt-5": ModelSpec(
-        "GPT-5",
-        400000,
-        "openai",
-        "OpenAI's latest flagship model",
-        ["minimal", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
-        max_tokens=8192,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-    ),
-    "openai/gpt-5.1": ModelSpec(
-        "GPT-5.1",
-        450000,
-        "openai",
-        "Enhanced GPT-5 with improved capabilities",
-        ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
-        max_tokens=8192,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-    ),
-    "openai/gpt-5.2": ModelSpec(
-        "GPT-5.2",
-        400000,
-        "openai",
-        "Latest GPT-5 series model",
-        ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00175, "output": 0.014},
-        max_tokens=8192,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-    ),
-    "openai/gpt-5-mini": ModelSpec(
-        "GPT-5 mini",
-        400000,
-        "openai",
-        "Smaller, cost-optimized GPT-5",
-        ["minimal", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00025, "output": 0.002},
-        max_tokens=8192,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-    ),
-    "openai/gpt-5-nano": ModelSpec(
-        "GPT-5 nano",
-        400000,
-        "openai",
-        "Fastest, most efficient GPT-5",
-        ["minimal", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00005, "output": 0.0004},
-        max_tokens=8192,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-    ),
+    # === OpenAI GPT-5.4 Series ===
     "openai/gpt-5.4": ModelSpec(
         "GPT-5.4",
         1050000,
@@ -134,7 +69,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         400000,
         "openai",
         "Strongest mini model for coding, computer use, and subagents",
-        ["low", "medium", "high"],
+        ["none", "low", "medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.00075, "output": 0.0045},
         max_tokens=128000,
         default_temperature=1.0,
@@ -147,7 +82,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         400000,
         "openai",
         "Cheapest GPT-5.4-class model for high-volume tasks",
-        ["low", "medium", "high"],
+        ["none", "low", "medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.0002, "output": 0.00125},
         max_tokens=128000,
         default_temperature=1.0,
@@ -503,54 +438,33 @@ def get_context_info(messages: list, model: str | None = None) -> dict[str, Any]
 
 def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None:
     """
-    Map reasoning effort value to model-compatible value based on model capabilities.
+    Validate reasoning effort against model capabilities.
+
+    Returns the effort unchanged if supported, None if the model doesn't
+    accept reasoning_effort at all, or raises ValueError on mismatch.
     """
     if effort is None:
         return None
 
-    # Normalize the model identifier for lookup
     normalized_model = model
     if "/" in model:
-        # Try with prefix first
         spec = MODEL_REGISTRY.get(model)
         if not spec:
-            # Try without prefix
             normalized_model = model.split("/", 1)[1]
             spec = MODEL_REGISTRY.get(normalized_model)
     else:
         spec = MODEL_REGISTRY.get(model)
 
-    # If model spec explicitly sets supported_reasoning_efforts to None, don't use the parameter
-    # This applies to OpenAI/xAI models that don't support it (e.g. grok-3, grok-4)
     if spec is not None and spec.supported_reasoning_efforts is None and spec.provider in ("openai", "xai"):
         return None
 
-    # If we have a model spec with defined supported efforts, use it
     if spec and spec.supported_reasoning_efforts is not None:
         if effort in spec.supported_reasoning_efforts:
             return effort
-
-        # Map to closest supported value
-        effort_lower = effort.lower()
-        if effort_lower == "minimal":
-            # For models that don't support minimal, prefer low over none.
-            # "low" still does some reasoning; "none" skips it entirely.
-            if "low" in spec.supported_reasoning_efforts:
-                return "low"
-            elif "none" in spec.supported_reasoning_efforts:
-                return "none"
-        elif effort_lower == "none":
-            # For models that don't support none
-            if "minimal" in spec.supported_reasoning_efforts:
-                return "minimal"
-            elif "low" in spec.supported_reasoning_efforts:
-                return "low"
-
-        # Default to medium if supported, otherwise return first available
-        if "medium" in spec.supported_reasoning_efforts:
-            return "medium"
-        return spec.supported_reasoning_efforts[0] if spec.supported_reasoning_efforts else None
+        raise ValueError(
+            f"reasoning_effort='{effort}' is not supported by model '{model}'. "
+            f"Supported values: {spec.supported_reasoning_efforts}"
+        )
 
     # Unknown model — don't send reasoning_effort to avoid provider errors.
-    # LiteLLM's drop_params=True handles most cases, but not all providers honor it.
     return None

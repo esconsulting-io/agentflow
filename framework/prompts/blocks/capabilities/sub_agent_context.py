@@ -13,6 +13,11 @@ Use the provided input message plus any entity context, IDs, or prior \
 data included in the delegation. Infer reasonable defaults (today's date, \
 current user, etc.) when not explicitly specified.
 
+**Preserve IDs from tool results:**
+Always include real IDs (UUIDs, record IDs, email IDs, etc.) from tool \
+results in your response. The parent agent needs them to render \
+interactive UI — without IDs, users cannot click through to details.
+
 **Cache-Ref Passthrough:**
 When a tool result includes a `cache_id`, the result you see is already \
 a summary — the full dataset is stored and shared with the parent agent. \

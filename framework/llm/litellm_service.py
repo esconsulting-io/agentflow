@@ -189,9 +189,9 @@ def _get_budget_redis() -> Any:
         import redis.asyncio as aioredis
 
         _budget_redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-        logger.info("Budget enforcement: Redis-backed (%s)", REDIS_URL.split("@")[-1])
+        logger.info(f"Budget enforcement: Redis-backed ({REDIS_URL.split('@')[-1]})")
     except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
-        logger.warning("Budget enforcement: Redis unavailable (%s), using in-memory", e)
+        logger.warning(f"Budget enforcement: Redis unavailable ({e}), using in-memory")
     return _budget_redis
 
 
@@ -215,7 +215,7 @@ async def check_tenant_budget(tenant_id: str | None) -> None:
         try:
             current = float(await r.get(key) or 0.0)
         except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
-            logger.warning("Redis budget read failed, using in-memory fallback: %s", e)
+            logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
             current = _tenant_spend.get(key, 0.0)
     else:
         current = _tenant_spend.get(key, 0.0)
@@ -238,7 +238,7 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
             await pipe.execute()
             return
         except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
-            logger.warning("Redis budget write failed, using in-memory fallback: %s", e)
+            logger.warning(f"Redis budget write failed, using in-memory fallback: {e}")
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
@@ -798,10 +798,7 @@ class LiteLLMService:
         # LLM_CONCURRENCY_LIMIT env var and see the effective value at
         # init time (logged below) without digging into the service code.
         self._llm_semaphore = asyncio.Semaphore(DEFAULT_LLM_CONCURRENCY_LIMIT)
-        logger.info(
-            "LiteLLM concurrency limit: %d (tune via LLM_CONCURRENCY_LIMIT)",
-            DEFAULT_LLM_CONCURRENCY_LIMIT,
-        )
+        logger.info(f"LiteLLM concurrency limit: {DEFAULT_LLM_CONCURRENCY_LIMIT} (tune via LLM_CONCURRENCY_LIMIT)")
 
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":
@@ -855,17 +852,19 @@ class LiteLLMService:
                             password=parsed.password or None,
                             supported_call_types=cache_call_types,
                         )
+                        call_types_str = ",".join(cache_call_types)
                         logger.info(
                             "LiteLLM request cache: Redis (%s:%s) for %s",
                             parsed.hostname,
                             parsed.port,
-                            ",".join(cache_call_types),
+                            call_types_str,
                         )
                     else:
                         enable_cache(type="local", supported_call_types=cache_call_types)
+                        call_types_str = ",".join(cache_call_types)
                         logger.warning(
                             "LiteLLM request cache: in-memory for %s (set REDIS_URL for cross-replica sharing)",
-                            ",".join(cache_call_types),
+                            call_types_str,
                         )
             except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.warning(f"Failed to enable LiteLLM request cache: {e}")

@@ -1,0 +1,161 @@
+"""Tests for the SharedCache migration in ``SettingsService``.
+
+Covers:
+- ``get_settings`` returns a cached dict on hit (skipping the DB call)
+- ``get_settings`` writes through the cache on miss
+- ``update_user_settings`` writes the merged result through the cache
+- ``reset_user_settings`` writes DEFAULT_SETTINGS through the cache
+- Cache keys are tenant-scoped so cross-tenant hits are impossible
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.services import settings_service as settings_service_module
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_cache(monkeypatch):
+    """Swap in a fresh SharedCache per test so state doesn't leak.
+
+    Also forces ``REDIS_URL`` to ``None`` so the SharedCache falls back
+    to the in-process LRU. Without this, CI (which runs a real Redis)
+    would persist cache entries across tests via the shared Redis
+    namespace, poisoning later tests with earlier tests' data.
+    """
+    from config import settings as config_settings
+    from framework.utils.shared_cache import SharedCache
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+
+    fresh = SharedCache(cache_name="user_settings_test", ttl_sec=300)
+    monkeypatch.setattr(settings_service_module, "_settings_cache", fresh)
+    yield fresh
+
+
+class _StubDB:
+    """Minimal async DB that records calls and returns a fixed override."""
+
+    def __init__(self, override: dict[str, Any] | None = None) -> None:
+        self._override = override
+        self.get_calls = 0
+        self.upserts: list[tuple[str, dict[str, Any]]] = []
+
+    async def get_user_settings(self, user_id: str) -> Any:
+        self.get_calls += 1
+        if self._override is None:
+            return None
+        return type("UserSettings", (), {"settings": self._override})()
+
+    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> None:
+        self.upserts.append((user_id, settings))
+
+
+async def _make_service(override: dict[str, Any] | None = None) -> tuple[SettingsService, _StubDB]:
+    svc = SettingsService()
+    stub_db = _StubDB(override=override)
+    svc._db = stub_db
+    return svc, stub_db
+
+
+@pytest.mark.asyncio
+async def test_get_settings_writes_miss_through_to_cache(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+
+    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "Justin"}})
+
+    first = await svc.get_settings("user-1")
+    assert first["personalization"]["aboutUser"] == "Justin"
+    assert stub_db.get_calls == 1
+
+    # Second call should hit the cache and skip the DB entirely.
+    second = await svc.get_settings("user-1")
+    assert second["personalization"]["aboutUser"] == "Justin"
+    assert stub_db.get_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_keys_are_tenant_scoped(monkeypatch, _isolate_settings_cache):
+    tenant_ctx = {"current": "tenant-a"}
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: tenant_ctx["current"])
+
+    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "A"}})
+
+    await svc.get_settings("user-1")
+    assert stub_db.get_calls == 1
+
+    # Switching tenants must force a fresh DB fetch even with the same user id.
+    tenant_ctx["current"] = "tenant-b"
+    await svc.get_settings("user-1")
+    assert stub_db.get_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+
+    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "old"}})
+
+    # Prime the cache with the initial value.
+    await svc.get_settings("user-1")
+    assert stub_db.get_calls == 1
+
+    # Now update — the new merged value should appear on the next cache read
+    # without a second DB fetch.
+    await svc.update_user_settings("user-1", {"personalization": {"aboutUser": "new"}})
+    assert stub_db.upserts, "update_user_settings must hit the DB"
+
+    fresh = await svc.get_settings("user-1")
+    assert fresh["personalization"]["aboutUser"] == "new"
+    # get_settings after update must have served from the cache (no extra get_calls)
+    assert stub_db.get_calls == 2  # one for update's existing lookup, none for final read
+
+
+@pytest.mark.asyncio
+async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+
+    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "bob"}})
+
+    # Prime with the custom value.
+    custom = await svc.get_settings("user-1")
+    assert custom["personalization"]["aboutUser"] == "bob"
+
+    # Reset — cache should now return defaults.
+    await svc.reset_user_settings("user-1")
+    reset = await svc.get_settings("user-1")
+    assert reset["personalization"]["aboutUser"] == DEFAULT_SETTINGS["personalization"]["aboutUser"]
+
+
+@pytest.mark.asyncio
+async def test_get_settings_handles_db_error_without_caching_defaults(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+
+    svc = SettingsService()
+    svc._db = type(
+        "BrokenDB",
+        (),
+        {
+            "get_user_settings": AsyncMock(side_effect=RuntimeError("db down")),
+        },
+    )()
+
+    first = await svc.get_settings("user-1")
+    # Defaults come back on error but should NOT be cached — next call still
+    # hits the DB so recovery is immediate once the backend comes back.
+    assert first["personalization"]["aboutUser"] == DEFAULT_SETTINGS["personalization"]["aboutUser"]
+
+    svc._db.get_user_settings.assert_awaited()  # type: ignore[attr-defined]
+    first_call_count = svc._db.get_user_settings.await_count  # type: ignore[attr-defined]
+
+    # Second call: should try the DB again (broken DB means error-path was
+    # not cached).
+    await svc.get_settings("user-1")
+    assert svc._db.get_user_settings.await_count == first_call_count + 1  # type: ignore[attr-defined]

@@ -53,6 +53,8 @@ from framework.agents.conversation_memory import (
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.memory.memory_service import get_memory_block
+from framework.memory.recall import search_archival_memory
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
@@ -604,12 +606,19 @@ async def chat_with_agent(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        async def _recall_archival_memory():
+            block = await get_memory_block(current_user.auth0_user_id, "archival")
+            if not block or not block.content:
+                return None
+            return search_archival_memory(block.content, request.message or "") or None
+
         (
             conv_history_result,
             file_contents,
             all_entities,
             kb_results,
             context_blocks_snapshot,
+            archival_recall_results,
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
@@ -618,6 +627,7 @@ async def chat_with_agent(
             _resolve_context_refs(),
             _search_kb(),
             global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+            _recall_archival_memory(),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
         )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
@@ -660,6 +670,13 @@ async def chat_with_agent(
             )
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
+
+        if archival_recall_results:
+            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
+            llm_input = recall_block + "\n\n" + llm_input
+            if enrichment_data is None:
+                enrichment_data = {}
+            enrichment_data["archival_recall"] = {"count": len(archival_recall_results)}
 
         updated_vision_parts = None
         if vision_message_parts:

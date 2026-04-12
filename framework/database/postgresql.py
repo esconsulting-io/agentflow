@@ -452,13 +452,23 @@ class PostgreSQLDatabase(DatabaseInterface):
                 If a string, return parts with that specific parent_call_id.
             limit: Max number of parts to return. `None` returns all parts.
             offset: Offset for pagination.
-            min_seq: If provided, only return parts with seq >= min_seq.
+            min_seq: If provided, only return parts with seq > min_seq
+                (strict greater, matching the ``DatabaseBackend`` contract
+                and the "parts newer than what's cached" semantics the
+                history rebuilder and memory-checkpoint callers expect).
         """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
                 if min_seq is not None:
-                    stmt = stmt.where(ConversationPart.seq >= min_seq)
+                    # Strict greater: callers pass ``min_seq = max_covered_seq``
+                    # and expect parts *newer* than that boundary. Using
+                    # ``>=`` silently returns the boundary part too, which
+                    # (a) makes the history rebuilder's incremental cache
+                    # check never see an empty result and always fall
+                    # through to a full rebuild, and (b) duplicates the
+                    # last summarized part in the memory-checkpoint window.
+                    stmt = stmt.where(ConversationPart.seq > min_seq)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))

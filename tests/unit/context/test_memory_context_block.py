@@ -38,7 +38,7 @@ async def test_returns_wrapped_content():
     mock_db = AsyncMock()
     mock_db.get_memory_block = AsyncMock(return_value=_make_block("User prefers concise answers."))
 
-    with patch("framework.database.connection.get_database", return_value=mock_db):
+    with patch("framework.memory.memory_service.get_database", return_value=mock_db):
         result = await build_user_memory_block()
 
     assert result == "<user_memory>\nUser prefers concise answers.\n</user_memory>"

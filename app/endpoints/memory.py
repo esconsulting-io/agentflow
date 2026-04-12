@@ -4,7 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
 
 from framework.database.connection import get_database
-from framework.memory.memory_service import delete_user_memory, update_user_memory
+from framework.memory.memory_service import (
+    BLOCK_SIZE_LIMITS,
+    delete_memory_block,
+    get_memory_block,
+    update_memory_block,
+)
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 router = APIRouter(prefix="/memory", tags=["Memory"])
@@ -35,12 +40,11 @@ async def list_memory_blocks(current_user: Auth0User = Depends(get_current_user)
 
 
 @router.get("/blocks/{block_type}")
-async def get_memory_block(
+async def get_memory_block_endpoint(
     block_type: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    db = await get_database()
-    block = await db.get_memory_block(current_user.auth0_user_id, "user", current_user.auth0_user_id, block_type)
+    block = await get_memory_block(current_user.auth0_user_id, block_type)
     if not block:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory block not found")
     return MemoryBlockResponse(
@@ -51,15 +55,18 @@ async def get_memory_block(
 
 
 @router.put("/blocks/{block_type}")
-async def update_memory_block(
+async def update_memory_block_endpoint(
     request: MemoryBlockUpdateRequest,
     block_type: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    if block_type != "core":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only 'core' block type is supported")
+    if block_type not in BLOCK_SIZE_LIMITS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid block type. Must be one of: {', '.join(sorted(BLOCK_SIZE_LIMITS))}",
+        )
     try:
-        result = await update_user_memory(current_user.auth0_user_id, request.content)
+        result = await update_memory_block(current_user.auth0_user_id, request.content, block_type)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return MemoryBlockResponse(
@@ -74,9 +81,12 @@ async def delete_memory_block_endpoint(
     block_type: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    if block_type != "core":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only 'core' block type is supported")
-    deleted = await delete_user_memory(current_user.auth0_user_id)
+    if block_type not in BLOCK_SIZE_LIMITS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid block type. Must be one of: {', '.join(sorted(BLOCK_SIZE_LIMITS))}",
+        )
+    deleted = await delete_memory_block(current_user.auth0_user_id, block_type)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory block not found")
     return {"status": "deleted"}

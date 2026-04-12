@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import time
-from collections import OrderedDict
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
+from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
@@ -14,47 +13,14 @@ _USER_PROFILE_CACHE_TTL_SEC = 300
 _USER_PROFILE_CACHE_MAX_ENTRIES = 500
 
 
-class _TTLLRUCache:
-    """Tiny per-process TTL + LRU cache backed by OrderedDict.
-
-    Bounded and self-evicting: oldest entry drops when size hits the cap, and
-    an individual entry is treated as missing once it exceeds ``ttl_sec``.
-    Thread/async safety is inherited from CPython dict atomicity — reads and
-    writes are individually atomic, but callers should not interleave a read
-    with a write on the same key expecting linearizability.
-    """
-
-    __slots__ = ("_store", "_max_size", "_ttl_sec")
-
-    def __init__(self, *, max_size: int, ttl_sec: float) -> None:
-        self._store: OrderedDict[str, tuple[Any, float]] = OrderedDict()
-        self._max_size = max_size
-        self._ttl_sec = ttl_sec
-
-    def get(self, key: str) -> Any | None:
-        entry = self._store.get(key)
-        if entry is None:
-            return None
-        value, written_at = entry
-        if time.time() - written_at > self._ttl_sec:
-            self._store.pop(key, None)
-            return None
-        self._store.move_to_end(key)
-        return value
-
-    def set(self, key: str, value: Any) -> None:
-        if key in self._store:
-            self._store[key] = (value, time.time())
-            self._store.move_to_end(key)
-            return
-        while len(self._store) >= self._max_size:
-            self._store.popitem(last=False)
-        self._store[key] = (value, time.time())
-
-
-_user_profile_cache = _TTLLRUCache(
-    max_size=_USER_PROFILE_CACHE_MAX_ENTRIES,
+# Shared cache for per-(tenant, user) GraphQL profile lookups. Backed by
+# Redis when ``REDIS_URL`` is configured so every replica pays one cold
+# GraphQL fetch per TTL window instead of one per worker per TTL window.
+# Falls back to in-process TTL+LRU when Redis is unavailable.
+_user_profile_cache = SharedCache(
+    cache_name="user_profile",
     ttl_sec=_USER_PROFILE_CACHE_TTL_SEC,
+    max_local_entries=_USER_PROFILE_CACHE_MAX_ENTRIES,
 )
 
 
@@ -93,7 +59,12 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
 
 
 async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API (cached 5min per tenant+user)."""
+    """Fetch title, department, and manager status from core API.
+
+    Cached for 5 minutes per ``(tenant, user)`` key via the shared cache —
+    Redis-backed when ``REDIS_URL`` is set so the cold GraphQL fetch runs
+    once per TTL window per cluster instead of once per worker.
+    """
     from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 
     user_id = get_user_id()
@@ -101,8 +72,8 @@ async def _fetch_user_profile() -> dict[str, Any]:
     cache_key = f"{tenant_id}:{user_id}" if tenant_id and user_id else user_id
 
     if cache_key:
-        cached = _user_profile_cache.get(cache_key)
-        if cached is not None:
+        cached = await _user_profile_cache.get(cache_key)
+        if isinstance(cached, dict):
             return dict(cached)
 
     try:
@@ -129,7 +100,7 @@ async def _fetch_user_profile() -> dict[str, Any]:
             profile["is_manager"] = True
 
         if cache_key:
-            _user_profile_cache.set(cache_key, profile)
+            await _user_profile_cache.set(cache_key, profile)
         return profile
     except Exception:  # noqa: BLE001
         logger.debug("Failed to load user profile", exc_info=True)

@@ -92,3 +92,36 @@ async def test_postgresql_reader_omits_limit_clause_when_unbounded():
     assert parts == []
     stmt = captured["stmt"]
     assert getattr(stmt, "_limit_clause", None) is None
+
+
+@pytest.mark.asyncio
+async def test_postgresql_reader_min_seq_uses_strict_greater_than():
+    """Regression for the Bugbot finding on #216: ``min_seq`` must filter
+    with strict ``>``, not ``>=``. Callers pass ``min_seq=cached_max_seq``
+    expecting parts *newer* than the boundary; using ``>=`` silently
+    returns the boundary part too, which:
+    - Makes the history rebuilder's incremental cache check never see an
+      empty result and always fall through to a full rebuild.
+    - Duplicates the last summarized part in the memory-checkpoint window.
+
+    We assert on the generated SQL expression so the contract is enforced
+    at the lowest level.
+    """
+    captured: dict[str, object] = {}
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://example/db",
+        )
+    )
+    db._async_session_factory = _FakeSessionFactory(captured)
+
+    await db.get_conversation_parts("conv_test", min_seq=42)
+
+    # The SQL statement should contain ``seq > 42`` (strict greater), not
+    # ``seq >= 42``. Compile the where clause and inspect the operator.
+    stmt = captured["stmt"]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    # Accept either "seq > 42" or "conversation_parts.seq > 42" etc.
+    assert "seq > 42" in compiled, f"Expected strict '>' filter, got: {compiled}"
+    assert "seq >= 42" not in compiled, f"Must NOT use '>=' filter, got: {compiled}"

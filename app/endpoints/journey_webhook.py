@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, set_full_context, set_scoped_kb_ids
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal
@@ -235,11 +235,6 @@ async def execute_journey_agentflow_chat(
 
     try:
         set_current_tenant(tenant_name)
-        set_full_context(
-            bearer_token=None,
-            tenant_id=tenant_name,
-            user_id=user_id,
-        )
 
         registry = get_agent_registry()
         main_agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
@@ -248,6 +243,13 @@ async def execute_journey_agentflow_chat(
         agent_id = getattr(main_agent, "_db_agent_id", None)
         if not agent_id:
             return NodeExecutionResponse(success=False, error="MainAgent is missing _db_agent_id")
+
+        set_full_context(
+            bearer_token=None,
+            tenant_id=tenant_name,
+            user_id=user_id,
+            agent_id=str(agent_id),
+        )
 
         runtime_call_id = _journey_chat_call_id(payload.correlationId)
         message_id = _journey_chat_part_id(payload.correlationId)
@@ -360,19 +362,40 @@ async def execute_journey_agentflow_chat(
 
         request_context = _build_journey_request_context(payload)
 
+        kb_ids = config.get("knowledge_base_ids")
+        if isinstance(kb_ids, list) and kb_ids:
+            set_scoped_kb_ids(kb_ids)
+
+        run_kwargs: dict[str, Any] = {}
+        for key in (
+            "model_override",
+            "temperature_override",
+            "max_tokens_override",
+            "max_turns",
+            "selected_tools",
+            "enable_retrieval",
+            "enable_planning",
+            "enable_reflection",
+            "reasoning_effort",
+        ):
+            val = config.get(key)
+            if val is not None:
+                run_kwargs[key] = val
+
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(
             collect_events_to_json(
                 main_agent.run(
                     input=rendered_prompt,
-                    stream=False,
-                    verbose=False,
+                    stream=config.get("stream", False),
+                    verbose=config.get("verbose", False),
                     call_id=runtime_call_id,
                     conversation_id=conversation_id,
                     message_id=message_id,
                     conversation_history=[],
                     initial_seq=initial_seq + 1,
                     request_context=request_context,
+                    **run_kwargs,
                 )
             ),
             timeout=timeout,

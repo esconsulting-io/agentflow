@@ -2,46 +2,40 @@
 Settings service for application and user settings.
 """
 
-import time
 from typing import Any, Final
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
 # Sentinel used by _deep_merge to distinguish "missing key" from "explicit None".
 _SENTINEL: Final[object] = object()
 
-# In-memory TTL cache for user settings (per-process, reduces DB load on every chat request).
-_settings_cache: dict[str, tuple[dict[str, Any], float]] = {}
+# Shared-cache for merged user settings. Backed by Redis when ``REDIS_URL``
+# is configured so every worker doesn't independently pay the DB fetch +
+# deep-merge cost once per TTL window. Falls back to in-process TTL+LRU
+# when Redis is unavailable.
+#
+# Cache key: ``{tenant}:{user_id}`` — same scheme the per-process cache
+# used, so the cross-worker sharing is transparent to callers.
 _SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
-_SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process
+_SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process (local fallback)
 
-
-def _evict_expired_settings():
-    """Remove expired entries from settings cache."""
-    now = time.time()
-    expired = [k for k, (_, ts) in _settings_cache.items() if now - ts > _SETTINGS_CACHE_TTL_SEC]
-    for k in expired:
-        _settings_cache.pop(k, None)
-
-
-def _maybe_evict_lru_settings():
-    """If cache exceeds max size, evict oldest 20%."""
-    if len(_settings_cache) > _SETTINGS_CACHE_MAX_SIZE:
-        sorted_items = sorted(_settings_cache.items(), key=lambda x: x[1][1])
-        to_remove = max(1, len(sorted_items) // 5)
-        for k, _ in sorted_items[:to_remove]:
-            _settings_cache.pop(k, None)
+_settings_cache = SharedCache(
+    cache_name="user_settings",
+    ttl_sec=_SETTINGS_CACHE_TTL_SEC,
+    max_local_entries=_SETTINGS_CACHE_MAX_SIZE,
+)
 
 
 DEFAULT_SETTINGS = {
     "general": {
         "streamingEnabled": True,
         "verboseEnabled": True,
-        "reasoningEffort": "minimal",
+        "reasoningEffort": "low",
         "reasoningSummary": "auto",
         "followUpEnabled": True,
         "titleRegenerationInterval": 10,
@@ -84,10 +78,13 @@ class SettingsService:
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
 
-        The returned dict is shared across callers in the process — treat it
-        as immutable. ``_deep_merge`` produces a fully owned structure with
-        no references into DEFAULT_SETTINGS, so the module-level constant is
-        safe from mutation even if a caller misbehaves.
+        Results are cached in a ``SharedCache`` keyed by
+        ``{tenant}:{user_id}``. Redis-backed when ``REDIS_URL`` is set so
+        multi-worker deployments share hits across replicas; falls back to
+        in-process TTL+LRU otherwise. Every call returns a freshly owned
+        dict (Redis deserialization guarantees no shared references; local
+        fallback returns the same stored reference), so callers must still
+        treat the result as immutable.
 
         Args:
             user_id: Auth0 user ID string
@@ -98,14 +95,11 @@ class SettingsService:
         # Cache key includes tenant to prevent cross-tenant hits in shared process
         tenant = get_current_tenant() or ""
         cache_key = f"{tenant}:{user_id}"
-        _evict_expired_settings()
 
-        if cache_key in _settings_cache:
-            cached_settings, cached_at = _settings_cache[cache_key]
-            age_sec = time.time() - cached_at
-            if age_sec < _SETTINGS_CACHE_TTL_SEC:
-                logger.debug(f"Settings cache HIT for {user_id} (age={age_sec:.1f}s)")
-                return cached_settings
+        cached = await _settings_cache.get(cache_key)
+        if isinstance(cached, dict):
+            logger.debug(f"Settings cache HIT for {user_id}")
+            return cached
 
         if not self._db:
             await self.initialize()
@@ -114,8 +108,7 @@ class SettingsService:
             override = user_settings.settings if user_settings else {}
             merged = self._deep_merge(DEFAULT_SETTINGS, override)
 
-            _maybe_evict_lru_settings()
-            _settings_cache[cache_key] = (merged, time.time())
+            await _settings_cache.set(cache_key, merged)
             logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
 
             return merged
@@ -148,12 +141,13 @@ class SettingsService:
             # Upsert to database
             await self._db.upsert_user_settings(user_id, updated_settings)
 
-            # Invalidate cache for this user
+            # Write the fresh merged view through the cache so every worker
+            # sees the update on its next read. We recompute locally rather
+            # than round-tripping the DB + cache.get() chain.
+            merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
             tenant = get_current_tenant() or ""
-            _settings_cache.pop(f"{tenant}:{user_id}", None)
-
-            # Return merged view
-            return await self.get_settings(user_id)
+            await _settings_cache.set(f"{tenant}:{user_id}", merged)
+            return merged
 
         except Exception as e:
             # In dev mode, just return merged settings without persisting
@@ -176,11 +170,11 @@ class SettingsService:
             await self.initialize()
         await self._db.upsert_user_settings(user_id, {})
 
-        # Invalidate cache for this user
+        # Write defaults through the cache so every worker sees the reset.
+        merged = self._deep_merge(DEFAULT_SETTINGS, {})
         tenant = get_current_tenant() or ""
-        _settings_cache.pop(f"{tenant}:{user_id}", None)
-
-        return await self.get_settings(user_id)
+        await _settings_cache.set(f"{tenant}:{user_id}", merged)
+        return merged
 
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings (freshly owned copy)."""

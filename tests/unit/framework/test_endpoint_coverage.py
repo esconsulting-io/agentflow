@@ -66,9 +66,9 @@ class TestModelOverrideValidation:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="openai/gpt-5.2",
+            model_override="openai/gpt-5.4-mini",
         )
-        assert valid_request.model_override == "openai/gpt-5.2"
+        assert valid_request.model_override == "openai/gpt-5.4-mini"
 
         with pytest.raises(ValueError, match="Unsupported model"):
             BaseAgentRequest(
@@ -105,12 +105,12 @@ class TestSupportedModels:
         """Known models return True; unknown models return False."""
         supported_models = get_supported_model_ids()
 
-        assert "openai/gpt-5" in supported_models
-        assert "openai/gpt-5.2" in supported_models
+        assert "openai/gpt-5.4" in supported_models
+        assert "openai/gpt-5.4-mini" in supported_models
         assert len(supported_models) > 0
         assert all(isinstance(m, str) for m in supported_models)
 
-        assert is_supported_model("openai/gpt-5") is True
+        assert is_supported_model("openai/gpt-5.4") is True
         assert is_supported_model("invalid-model-xyz-123") is False
 
 

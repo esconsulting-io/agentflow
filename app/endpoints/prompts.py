@@ -41,6 +41,8 @@ from config.settings import (
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.memory.memory_service import get_memory_block
+from framework.memory.recall import search_archival_memory
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.prompts.block_registry import global_prompt_block_registry
@@ -300,11 +302,18 @@ async def preview_system_prompt(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        async def _recall_archival_memory():
+            block = await get_memory_block(current_user.auth0_user_id, "archival")
+            if not block or not block.content:
+                return None
+            return search_archival_memory(block.content, request.message or "") or None
+
         (
             file_contents,
             all_entities,
             kb_results,
             context_blocks_snapshot,
+            archival_recall_results,
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
@@ -312,6 +321,7 @@ async def preview_system_prompt(
             _resolve_context_refs(),
             _search_kb(),
             global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+            _recall_archival_memory(),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
         )
@@ -324,7 +334,9 @@ async def preview_system_prompt(
         llm_input = message_text
         vision_message_parts = None
 
-        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
+        has_images = bool(file_contents) and any(
+            fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents
+        )
         if has_images and not model_override:
             model_override = get_default_vision_model()
 
@@ -345,6 +357,10 @@ async def preview_system_prompt(
                 entities=all_entities,
             )
             llm_input = packed.llm_input
+
+        if archival_recall_results:
+            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
+            llm_input = recall_block + "\n\n" + llm_input
 
         user_message_content: Any | None = llm_input
         if vision_message_parts:

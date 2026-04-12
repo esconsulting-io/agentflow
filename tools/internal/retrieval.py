@@ -29,13 +29,15 @@ async def _get_available_kbs(
     agent_id: str | None = None,
 ) -> list[KnowledgeBase]:
     """
-    Get available knowledge bases from the database, filtered by agent access.
+    Get available knowledge bases from the database, filtered by agent access
+    and optional run-scoped KB allowlist.
 
     Args:
         kb_filter: Optional list of KB IDs or names to search (from tool parameter)
         agent_id: Optional agent ID to filter by agent's assigned KBs
     """
     from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
+    from framework.context.tool_context import get_scoped_kb_ids
 
     all_kbs = await list_kbs_from_database(limit=100)
     if not all_kbs:
@@ -53,6 +55,10 @@ async def _get_available_kbs(
             all_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
             if not all_kbs:
                 return []
+
+    scoped_ids = get_scoped_kb_ids()
+    if scoped_ids:
+        all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]
 
     if kb_filter:
         all_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]

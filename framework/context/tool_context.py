@@ -156,6 +156,24 @@ def ensure_request_cache() -> dict[str, Any]:
     return cache
 
 
+_REQUEST_CACHE_KB_IDS_KEY = "scoped_knowledge_base_ids"
+
+
+def set_scoped_kb_ids(kb_ids: list[str]) -> None:
+    """Set run-scoped KB allowlist. The retrieval tool will intersect these with agent/public KB access rules."""
+    cache = ensure_request_cache()
+    cache[_REQUEST_CACHE_KB_IDS_KEY] = list(kb_ids)
+
+
+def get_scoped_kb_ids() -> list[str] | None:
+    """Get the run-scoped KB allowlist, or None if not set."""
+    cache = current_request_cache.get()
+    if cache is None:
+        return None
+    ids = cache.get(_REQUEST_CACHE_KB_IDS_KEY)
+    return list(ids) if isinstance(ids, list) else None
+
+
 def set_personalization(data: dict[str, Any] | None) -> None:
     """Set personalization data for the current request."""
     current_personalization.set(data)
@@ -167,11 +185,7 @@ def get_personalization() -> dict[str, Any] | None:
 
 
 def clear_context() -> None:
-    """
-    Clear all context variables (useful for testing).
-
-    This resets bearer token, tenant ID, user ID, and agent ID to None.
-    """
+    """Clear all context variables (useful for testing)."""
     current_bearer_token.set(None)
     current_tenant_id.set(None)
     current_user_id.set(None)

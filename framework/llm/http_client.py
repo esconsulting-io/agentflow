@@ -65,27 +65,6 @@ _DEFAULT_KEEPALIVE_EXPIRY = 90.0
 
 
 _shared_client: Any | None = None
-_http2_available: bool | None = None
-
-
-def _check_http2_available() -> bool:
-    """Return True when the ``h2`` package (HTTP/2 support) is importable.
-
-    LiteLLM lists ``h2`` in its own deps but we check defensively so
-    environments that strip optional extras fall back to HTTP/1.1
-    gracefully instead of crashing on client init.
-    """
-    global _http2_available
-    if _http2_available is not None:
-        return _http2_available
-    try:
-        import h2  # type: ignore[import-not-found]  # noqa: F401
-
-        _http2_available = True
-    except ImportError:
-        _http2_available = False
-        logger.info("HTTP/2 support unavailable (h2 package not installed); LiteLLM client will fall back to HTTP/1.1")
-    return _http2_available
 
 
 def install_shared_http_client(litellm_module: Any) -> Any | None:
@@ -97,48 +76,28 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
     our client, inheriting its HTTP/2 support and connection pooling.
 
     Idempotent: subsequent calls return the already-installed client.
-    Returns None if ``httpx`` is unavailable (shouldn't happen in any
-    real deployment, but defensively handled).
     """
     global _shared_client
     if _shared_client is not None:
         return _shared_client
 
-    try:
-        import httpx
-    except ImportError:
-        logger.warning("httpx not available; skipping shared HTTP client install")
-        return None
+    import httpx
 
-    http2_enabled = _check_http2_available()
+    _shared_client = httpx.AsyncClient(
+        http2=True,
+        limits=httpx.Limits(
+            max_keepalive_connections=_DEFAULT_KEEPALIVE,
+            max_connections=_DEFAULT_MAX_CONNECTIONS,
+            keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
+        ),
+        timeout=httpx.Timeout(120.0, connect=10.0),
+        follow_redirects=True,
+    )
 
-    try:
-        _shared_client = httpx.AsyncClient(
-            http2=http2_enabled,
-            limits=httpx.Limits(
-                max_keepalive_connections=_DEFAULT_KEEPALIVE,
-                max_connections=_DEFAULT_MAX_CONNECTIONS,
-                keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
-            ),
-            timeout=httpx.Timeout(120.0, connect=10.0),
-            follow_redirects=True,
-        )
-    except Exception as e:  # noqa: BLE001 — tolerate unusual httpx configs
-        logger.warning("Failed to build shared httpx AsyncClient: %s", e)
-        return None
-
-    # LiteLLM's ``aclient_session`` attribute is consumed by its async
-    # HTTP handlers for all provider calls when set. Setting it at
-    # service-init time replaces LiteLLM's default per-request client.
-    try:
-        litellm_module.aclient_session = _shared_client
-    except Exception as e:  # noqa: BLE001 — unusual module surface
-        logger.warning("Failed to attach shared httpx client to LiteLLM module: %s", e)
-        return _shared_client
+    litellm_module.aclient_session = _shared_client
 
     logger.info(
-        "LiteLLM shared HTTP client installed (http2=%s, keepalive=%d, max_conn=%d)",
-        http2_enabled,
+        "LiteLLM shared HTTP client installed (http2=True, keepalive=%d, max_conn=%d)",
         _DEFAULT_KEEPALIVE,
         _DEFAULT_MAX_CONNECTIONS,
     )
@@ -164,7 +123,7 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
             getattr(response, "http_version", "unknown"),
         )
     except Exception as e:  # noqa: BLE001 — prewarm is best-effort
-        logger.debug("Prewarm failed for %s (%s): %s", provider, url, e)
+        logger.debug(f"Prewarm failed for {provider} ({url}): {e}")
 
 
 async def prewarm_provider_connections(
@@ -223,13 +182,12 @@ async def close_shared_http_client() -> None:
     try:
         await _shared_client.aclose()
     except Exception as e:  # noqa: BLE001 — tolerate any close error
-        logger.debug("Shared HTTP client close raised: %s", e)
+        logger.debug(f"Shared HTTP client close raised: {e}")
     finally:
         _shared_client = None
 
 
 def _reset_for_testing() -> None:
     """Test helper: drop all module state."""
-    global _shared_client, _http2_available
+    global _shared_client
     _shared_client = None
-    _http2_available = None

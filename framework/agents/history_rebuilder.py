@@ -9,15 +9,13 @@ coroutine which Agent delegates to.
 """
 
 import json
-import time
-from collections import OrderedDict
-from dataclasses import dataclass
 from typing import Any
 
 from framework.database.base import (
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
+from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.prompts.context_aggregation import (
@@ -26,6 +24,7 @@ from framework.prompts.context_aggregation import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.utils.serialization import serialize_tool_result
+from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
@@ -33,29 +32,36 @@ logger = get_logger()
 # History snapshot cache — avoids redundant DB queries + rebuilds when
 # conversation history hasn't changed (e.g., during tool-call loops).
 # ---------------------------------------------------------------------------
+#
+# Backed by ``SharedCache`` so multi-worker deployments share snapshots
+# across replicas. Each entry holds a ``{history, seq_map, max_seq}`` dict
+# keyed by ``{tenant}:{conversation_id}``. When a request lands on a
+# different worker than the one that built the snapshot, Redis serves
+# the cached history and we only pay for the incremental DB query that
+# picks up any new parts since ``max_seq`` — same logic the per-process
+# cache used, just with cross-worker sharing.
+#
+# ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
+# role values as plain strings and they round-trip cleanly; downstream
+# code already tolerates both enum and string roles via ``_normalize_role``.
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
 
-
-@dataclass(slots=True)
-class _HistorySnapshot:
-    history: list[dict[str, Any]]
-    seq_map: list[int | None]
-    max_seq: int
-    cached_at: float
+_history_cache = SharedCache(
+    cache_name="conversation_history",
+    ttl_sec=_HISTORY_CACHE_TTL_SEC,
+    max_local_entries=_HISTORY_CACHE_MAX_SIZE,
+)
 
 
-_history_cache: OrderedDict[str, _HistorySnapshot] = OrderedDict()
-
-
-def _evict_history_cache() -> None:
-    now = time.time()
-    expired = [k for k, v in _history_cache.items() if now - v.cached_at > _HISTORY_CACHE_TTL_SEC]
-    for k in expired:
-        _history_cache.pop(k, None)
-    while len(_history_cache) > _HISTORY_CACHE_MAX_SIZE:
-        _history_cache.popitem(last=False)
+def _cache_key(conversation_id: str) -> str:
+    """Namespace the cache key by tenant so a shared Redis instance can't
+    leak snapshots across tenants (defense in depth — conversation IDs
+    are globally unique today, but this future-proofs the isolation).
+    """
+    tenant = get_current_tenant() or ""
+    return f"{tenant}:{conversation_id}"
 
 
 def _compute_max_seq(parts: list[Any]) -> int | None:
@@ -87,35 +93,41 @@ async def rebuild(
     If min_seq is provided, only parts with seq > min_seq are loaded —
     used when a memory checkpoint already covers older messages.
 
-    Root-level rebuilds are cached per-conversation so that repeated calls
-    within the same agent turn (e.g., tool-call loops) avoid redundant DB
-    queries when no new parts have been appended.
+    Root-level rebuilds are cached per-conversation (via ``SharedCache``,
+    Redis-backed when available) so repeated calls within the same agent
+    turn — and across workers in multi-replica deployments — avoid
+    redundant DB queries when no new parts have been appended.
     """
     use_cache = parent_call_id is None and min_seq is None
 
     if use_cache:
-        snapshot = _history_cache.get(conversation_id)
-        if snapshot is not None and time.time() - snapshot.cached_at < _HISTORY_CACHE_TTL_SEC:
-            new_parts = await ConversationService.get_conversation_parts(
-                conversation_id,
-                limit=None,
-                min_seq=snapshot.max_seq,
-            )
-            if not new_parts:
-                if conversation_id in _history_cache:
-                    _history_cache.move_to_end(conversation_id)
-                # Return fresh list/seq_map containers so caller mutations (append,
-                # insert) don't leak into the cached snapshot. The message dicts
-                # themselves are shared-by-reference — callers must not mutate
-                # them in place (they never do; new messages are appended as
-                # fresh dicts, existing ones are only read).
-                if include_seq_map:
-                    return list(snapshot.history), list(snapshot.seq_map)
-                return list(snapshot.history)
-        else:
-            _history_cache.pop(conversation_id, None)
+        cache_key = _cache_key(conversation_id)
+        snapshot = await _history_cache.get(cache_key)
+        if isinstance(snapshot, dict):
+            cached_max_seq = snapshot.get("max_seq")
+            cached_history = snapshot.get("history")
+            cached_seq_map = snapshot.get("seq_map")
+            if (
+                isinstance(cached_max_seq, int)
+                and isinstance(cached_history, list)
+                and isinstance(cached_seq_map, list)
+            ):
+                new_parts = await ConversationService.get_conversation_parts(
+                    conversation_id,
+                    limit=None,
+                    min_seq=cached_max_seq,
+                )
+                if not new_parts:
+                    # Return fresh list/seq_map containers so caller
+                    # mutations (append, insert) don't leak into the
+                    # cached snapshot. Redis hits already deserialize a
+                    # fresh list; local-fallback hits reuse the stored
+                    # reference so we still need to clone.
+                    if include_seq_map:
+                        return list(cached_history), list(cached_seq_map)
+                    return list(cached_history)
 
-    # Full rebuild (cache miss, expired, or new parts found)
+    # Full rebuild (cache miss, expired, malformed, or new parts found)
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
@@ -130,17 +142,18 @@ async def rebuild(
     if use_cache and history:
         max_seq_val = _compute_max_seq(all_parts)
         if max_seq_val is not None:
-            # Snapshot holds an independent list so caller appends don't grow
-            # the cached entry. Message dicts are shared-by-reference (see
-            # read-side contract above).
-            _history_cache[conversation_id] = _HistorySnapshot(
-                history=list(history),
-                seq_map=list(seq_map),
-                max_seq=max_seq_val,
-                cached_at=time.time(),
+            # Snapshot is a plain dict so SharedCache can JSON-serialize it
+            # for Redis. MessageRole values round-trip as strings because
+            # MessageRole subclasses str; downstream consumers already
+            # tolerate both enum and string roles.
+            await _history_cache.set(
+                _cache_key(conversation_id),
+                {
+                    "history": list(history),
+                    "seq_map": list(seq_map),
+                    "max_seq": max_seq_val,
+                },
             )
-            _history_cache.move_to_end(conversation_id)
-            _evict_history_cache()
 
     if include_seq_map:
         return history, seq_map

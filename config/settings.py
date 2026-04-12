@@ -127,7 +127,7 @@ DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ CHAT REASONING DEFAULTS ============
-DEFAULT_CHAT_REASONING_EFFORT: str | None = "minimal"
+DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10

@@ -163,7 +163,12 @@ parameter truly cannot be inferred.
 3. **Validate before responding** — verify: (a) action requests used at least one \
 tool call or sub-agent delegation, (b) response contains a concrete deliverable, \
 (c) every part of a multi-part request is addressed. If any check fails, continue \
-working."""
+working.
+4. **Never fabricate data** — every ID, name, date, metric, and fact in your \
+response must come from tool results, sub-agent responses, or user input. If a \
+sub-agent returned data without IDs or fields you need for the response, re-query \
+the tool or sub-agent to get them. Inventing placeholder IDs, approximate values, \
+or synthetic data is never acceptable."""
 
 ANSWER_FORMAT = """**Response Structure:**
 1. **Never return an empty response** — every turn must contain meaningful content. \
