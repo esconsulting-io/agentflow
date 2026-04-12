@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework.artifacts.artifact import artifact
-from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages
+from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages, _summarize_tasks
 
 # ---------------------------------------------------------------------------
 # Draft summarizers (same (dict, str) -> dict interface)
@@ -319,8 +319,8 @@ artifact(
 )
 
 # ---------------------------------------------------------------------------
-# Data display (records_table uses general-purpose list_records/search_records
-# tools, not a dedicated @tool(cache_ref=True), so it stays here)
+# Data display (registered here because the tool names don't map cleanly
+# to artifact type names via the cache_ref auto-registration mechanism)
 # ---------------------------------------------------------------------------
 
 artifact(
@@ -328,6 +328,16 @@ artifact(
     label="Records",
     icon="table",
     summarizer=_summarize_records,
+    default_status="Loaded",
+    streaming_status="Loading",
+    supports_streaming=False,
+)
+
+artifact(
+    type="tasks",
+    label="Tasks",
+    icon="checklist",
+    summarizer=_summarize_tasks,
     default_status="Loaded",
     streaming_status="Loading",
     supports_streaming=False,

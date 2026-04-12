@@ -491,6 +491,9 @@ async def list_tasks(
     """
     Query tasks with flexible filtering options.
 
+    When the tool result includes a ``cache_id``, emit ``<tasks ref="CACHE_ID" />``
+    to display the interactive task list in the UI.
+
     Args:
         completed: Filter by completion status. false=incomplete, true=completed, null=all.
         assignee_user_ids: Filter by assignee user IDs.

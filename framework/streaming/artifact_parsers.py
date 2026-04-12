@@ -69,8 +69,6 @@ UI_COMPONENT_TAGS: set[str] = {
     "quiz",
     "map",
     "badge",
-    "task_list",
-    "task",
     "cta",
     "word_cloud",
     "cite",
