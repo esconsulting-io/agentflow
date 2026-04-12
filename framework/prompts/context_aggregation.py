@@ -20,7 +20,7 @@ from typing import Any
 
 
 @dataclass(frozen=True)
-class PromptContext:
+class AggregatedInput:
     llm_input: str
     kb_ids: list[str]
     kb_results_total: int
@@ -269,7 +269,7 @@ def build_llm_input_with_context_tags(
     max_entity_chars: int = 50_000,
     entity_head_chars: int = 10_000,
     entity_tail_chars: int = 10_000,
-) -> PromptContext:
+) -> AggregatedInput:
     file_contents = file_contents or []
     kb_results = kb_results or {}
     entities = entities or []
@@ -339,7 +339,7 @@ def build_llm_input_with_context_tags(
             if isinstance(e, dict)
         ]
 
-    return PromptContext(
+    return AggregatedInput(
         llm_input=llm_input,
         kb_ids=[kid for kid in kb_ids if kid],
         kb_results_total=kb_total,
@@ -351,7 +351,7 @@ def build_llm_input_with_context_tags(
 
 
 __all__ = [
-    "PromptContext",
+    "AggregatedInput",
     "TURN_INPUT_ENRICHMENT_KEY",
     "build_llm_input_with_context_tags",
     "build_turn_input_artifact",

@@ -22,7 +22,7 @@ def build_system_prompt_from_decorator(
         return None
 
     from framework.prompts import build_prompt
-    from framework.prompts.registry import get_agent_blocks
+    from framework.prompts.agent_blocks import get_agent_blocks
 
     resolved_blocks = blocks if blocks is not None else get_agent_blocks(agent_name)
     if role is not None and "role" not in resolved_blocks:

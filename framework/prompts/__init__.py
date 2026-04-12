@@ -3,28 +3,28 @@ Prompt system for building agent system prompts.
 
 All block metadata lives in the global PromptBlockRegistry (block_registry.py).
 PromptBuilder consumes the registry to assemble prompts.
+
+Core API (re-exported here):
+    build_prompt, PromptBuilder — prompt assembly
+    get_agent_blocks, list_agents — agent-to-blocks mapping
+    PromptResult, PromptBlock — data models
+
+Everything else should be imported from its specific submodule:
+    framework.prompts.block_registry — block registration, @prompt_block
+    framework.prompts.blocks — block constants (ROLE, COMMUNICATION, etc.)
+    framework.prompts.configuration — input normalization
+    framework.prompts.context_aggregation — LLM input building with context tags
+    framework.prompts.formatters — document/file formatting
+    framework.prompts.templates — planning/reflection/retrieval templates
+    framework.prompts.utils — text utilities
 """
 
-# Block constants (for direct import where needed)
-from framework.prompts.blocks import (
-    ANSWER_FORMAT,
-    COMMUNICATION,
-    CONSTITUTION,
-    CRM_OPERATIONS,
-    ERROR_HANDLING,
-    INSTRUCTIONS,
-    ROLE,
-    STRUCTURED_OUTPUT_ENFORCEMENT,
-    TOOL_GUIDANCE,
-    UI,
-    get_block_category,
-    get_custom_context,
-    get_datetime_context,
-    get_examples_context,
-    get_structured_output_enforcement,
-)
+# Import blocks module for its registration side effects — all static/sync blocks
+# are registered in the global PromptBlockRegistry when blocks/__init__.py loads.
+import framework.prompts.blocks  # noqa: F401
 
-# API functions (now in builder module)
+# Core API — the things most callers need
+from framework.prompts.agent_blocks import AGENT_BLOCKS, get_agent_blocks, list_agents
 from framework.prompts.builder import (
     PromptBuilder,
     build_prompt,
@@ -35,27 +35,18 @@ from framework.prompts.builder import (
     list_prompt_blocks,
     validate_prompt_configuration,
 )
-
-# Formatters
 from framework.prompts.formatters import (
     format_documents,
     format_file_attachments,
     format_file_documents,
     format_single_file_attachment,
 )
-
-# Models
 from framework.prompts.models import (
     PromptBlock,
     PromptContext,
     PromptResult,
     UserContext,
 )
-
-# Registry
-from framework.prompts.registry import AGENT_BLOCKS, get_agent_blocks, list_agents
-
-# Templates
 from framework.prompts.templates import (
     COMBINED_CONTEXT_PROMPT,
     PLANNING_PROMPT,
@@ -64,60 +55,41 @@ from framework.prompts.templates import (
     REFLECTION_PROMPT,
     RETRIEVAL_CONTEXT_PROMPT,
 )
-
-# Utilities
 from framework.prompts.utils import extract_text_from_content, format_conversation_history, truncate_text
 
 __all__ = [
     # Core
     "build_prompt",
-    "list_available_blocks",
     "PromptBuilder",
-    # Blocks
-    "get_block_category",
-    "ROLE",
-    "CONSTITUTION",
-    "COMMUNICATION",
-    "INSTRUCTIONS",
-    "ANSWER_FORMAT",
-    "ERROR_HANDLING",
-    "TOOL_GUIDANCE",
-    "UI",
-    "CRM_OPERATIONS",
-    "STRUCTURED_OUTPUT_ENFORCEMENT",
-    "get_datetime_context",
-    "get_examples_context",
-    "get_custom_context",
-    "get_structured_output_enforcement",
-    # Registry
-    "AGENT_BLOCKS",
     "get_agent_blocks",
     "list_agents",
-    # Models
+    "AGENT_BLOCKS",
     "PromptResult",
     "PromptBlock",
+    # API
+    "list_available_blocks",
+    "list_prompt_blocks",
+    "build_prompt_preview",
+    "validate_prompt_configuration",
+    "get_block_details",
+    "get_agent_defaults",
+    # Models
     "PromptContext",
     "UserContext",
-    # Templates
+    # Formatters (used by vision module)
+    "format_documents",
+    "format_file_documents",
+    "format_file_attachments",
+    "format_single_file_attachment",
+    # Templates (used by agent capabilities)
     "PLANNING_PROMPT",
     "REFLECTION_PROMPT",
     "REFINEMENT_PROMPT",
     "RETRIEVAL_CONTEXT_PROMPT",
     "COMBINED_CONTEXT_PROMPT",
     "QUERY_REWRITE_PROMPT",
-    # Formatters
-    "format_documents",
-    "format_file_documents",
-    "format_file_attachments",
-    "format_single_file_attachment",
     # Utilities
     "format_conversation_history",
     "truncate_text",
     "extract_text_from_content",
-    # API
-    "list_prompt_blocks",
-    "build_prompt_preview",
-    "validate_prompt_configuration",
-    "get_block_details",
-    "get_agent_defaults",
 ]

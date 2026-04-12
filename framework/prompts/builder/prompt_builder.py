@@ -19,11 +19,11 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.agent_blocks import get_agent_blocks, list_agents
 from framework.prompts.block_registry import PromptBlockRegistration, global_prompt_block_registry
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.models import PromptBlock, PromptResult
-from framework.prompts.registry import get_agent_blocks, list_agents
 
 logger = get_logger()
 
