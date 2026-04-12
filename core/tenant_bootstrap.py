@@ -12,6 +12,7 @@ for all other tenants. Safe to call repeatedly.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +33,7 @@ class BootstrapResult:
     relationships_synced: int = 0
     kbs_synced: int = 0
     counts_updated: int = 0
+    prompt_defaults_seeded: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -179,6 +181,61 @@ async def _sync_counts(db: Any) -> int:
         return result.rowcount or 0
 
 
+async def _sync_prompt_defaults(db: Any) -> int:
+    """Seed code-defined default block lists into prompt_configs as tenant defaults.
+
+    For each system agent, inserts a tenant-default prompt_config row (user_id=NULL)
+    with the code-defined block_ids from AGENT_BLOCKS + artifact auto-append.
+    Existing tenant defaults are preserved (ON CONFLICT DO NOTHING).
+
+    This makes the DB the single source of truth for block assignments while
+    keeping code as the initial seed.
+    """
+    from framework.prompts.agent_blocks import get_agent_blocks
+
+    implementations = AgentFactory.list_implementations()
+    seeded = 0
+
+    async with db.async_session_factory() as session:
+        for _name, cls in implementations.items():
+            agent_config = getattr(cls, "_agent_config", None)
+            if agent_config is None:
+                continue
+            agent_name = agent_config.name or cls.__name__
+
+            # Look up the agent's DB ID
+            row = await session.execute(
+                text(
+                    "SELECT agent_id FROM agents "
+                    "WHERE name = :name AND implementation_type = 'system' AND is_active = true"
+                ),
+                {"name": agent_name},
+            )
+            agent_row = row.first()
+            if not agent_row:
+                continue
+
+            block_ids = get_agent_blocks(agent_name)
+
+            result = await session.execute(
+                text(
+                    "INSERT INTO prompt_configs "
+                    "(id, agent_id, user_id, block_ids, created_at, updated_at) "
+                    "VALUES (gen_random_uuid(), :agent_id, NULL, "
+                    ":block_ids::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
+                ),
+                {
+                    "agent_id": agent_row.agent_id,
+                    "block_ids": json.dumps(block_ids),
+                },
+            )
+            seeded += result.rowcount or 0
+
+        await session.commit()
+    return seeded
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -214,9 +271,16 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         result.errors.append(f"Count sync failed: {e}")
         logger.warning(f"Tenant bootstrap: count sync failed: {e}")
 
+    try:
+        result.prompt_defaults_seeded = await _sync_prompt_defaults(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
+        result.errors.append(f"Prompt default sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
+
     logger.info(
         f"Tenant bootstrap: {result.agents_upserted} agents, "
-        f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
+        f"{result.relationships_synced} relationships, {result.kbs_synced} KBs, "
+        f"{result.prompt_defaults_seeded} prompt defaults"
     )
 
     return result
