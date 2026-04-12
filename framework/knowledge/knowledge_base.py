@@ -46,7 +46,7 @@ from framework.knowledge.constants import (
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
-from framework.knowledge.search_models import SearchParams, SearchType
+from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
@@ -1185,28 +1185,6 @@ class KnowledgeBase:
                     doc.metadata["total_kb_chunks"] = total_chunks
 
                 global_chunk_index += 1
-
-    def _validate_search_type(self, search_type: str | SearchType) -> SearchType:
-        """
-        Validate and normalize search type to SearchType enum.
-
-        Args:
-            search_type: Search type as string or SearchType enum
-
-        Returns:
-            Normalized search type as SearchType enum
-        """
-        if isinstance(search_type, SearchType):
-            return search_type
-        elif isinstance(search_type, str):
-            # Convert string to SearchType enum
-            try:
-                return SearchType(search_type.lower())
-            except ValueError:
-                valid_types = [t.value for t in SearchType]
-                raise ValueError(f"Invalid search_type '{search_type}'. Valid types: {valid_types}") from None
-        else:
-            raise TypeError(f"search_type must be str or SearchType enum, got {type(search_type).__name__}")
 
     async def search(
         self,

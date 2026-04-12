@@ -1,17 +1,16 @@
 """
 Prompt system for building agent system prompts.
+
+All block metadata lives in the global PromptBlockRegistry (block_registry.py).
+PromptBuilder consumes the registry to assemble prompts.
 """
 
-# Core building functions
-# Block content and categories
+# Block constants (for direct import where needed)
 from framework.prompts.blocks import (
     ANSWER_FORMAT,
-    BLOCK_CATEGORIES,
-    BLOCKS,
     COMMUNICATION,
     CONSTITUTION,
     CRM_OPERATIONS,
-    DYNAMIC_BLOCKS,
     ERROR_HANDLING,
     INSTRUCTIONS,
     ROLE,
@@ -75,9 +74,6 @@ __all__ = [
     "list_available_blocks",
     "PromptBuilder",
     # Blocks
-    "BLOCKS",
-    "DYNAMIC_BLOCKS",
-    "BLOCK_CATEGORIES",
     "get_block_category",
     "ROLE",
     "CONSTITUTION",

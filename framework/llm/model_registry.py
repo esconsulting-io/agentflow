@@ -3,25 +3,11 @@ Centralized registry of model specifications including context lengths and reaso
 """
 
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
-
-
-class ReasoningEffort(str, Enum):
-    """
-    Reasoning effort levels supported across different models.
-    """
-
-    NONE = "none"
-    MINIMAL = "minimal"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    XHIGH = "xhigh"
 
 
 @dataclass

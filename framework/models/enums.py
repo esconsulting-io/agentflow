@@ -6,6 +6,7 @@ Designed from first principles for simplicity, robustness, and extensibility.
 """
 
 from enum import Enum
+from typing import Any
 
 # === CORE MESSAGE & EXECUTION ENUMS ===
 
@@ -17,6 +18,17 @@ class MessageRole(str, Enum):
     USER = "user"
     ASSISTANT = "assistant"
     TOOL = "tool"
+
+
+def normalize_role(role: Any) -> str:
+    """Extract the string value from a role (enum or plain string).
+
+    Handles MessageRole enums, arbitrary enums with a ``.value`` attribute,
+    and plain strings uniformly.
+    """
+    if hasattr(role, "value"):
+        role = role.value
+    return str(role)
 
 
 # === CALL TRACKING ===

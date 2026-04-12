@@ -259,8 +259,8 @@ class SearchExecutor:
         all_results = []
         search_errors = []
 
-        # Validate search type
-        validated_search_type = self.kb._validate_search_type(request.search_type)
+        # search_type is already validated/normalized by SearchParams.__post_init__
+        validated_search_type = request.search_type
 
         # Calculate expanded top_k for better result quality
         expanded_top_k = request.get_expanded_top_k()

@@ -767,17 +767,10 @@ class Tool(Executable):
                     if key in self._param_names and key not in validated_args:
                         validated_args[key] = value
 
-        # Execute function
+        # Execute function (empty validated_args is harmless for **-unpacking)
         if self._is_async:
-            if not self._has_params:
-                return await self.func()
-            else:
-                return await self.func(**validated_args)
-        else:
-            if not self._has_params:
-                return self.func()
-            else:
-                return self.func(**validated_args)
+            return await self.func(**validated_args) if self._has_params else await self.func()
+        return self.func(**validated_args) if self._has_params else self.func()
 
     def _extract_function_name(self, code: str) -> str:
         """Extract function name from code."""

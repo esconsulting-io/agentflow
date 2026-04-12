@@ -609,6 +609,32 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
         return 0, 0
 
 
+def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
+    """Convert a tool_call object to a serializable dict."""
+    if isinstance(tool_call, dict):
+        tool_dict = dict(tool_call)
+    elif hasattr(tool_call, "model_dump"):
+        tool_dict = dict(tool_call.model_dump())
+    elif hasattr(tool_call, "__dict__"):
+        tool_dict = dict(tool_call.__dict__)
+    else:
+        tool_dict = {}
+
+    function = tool_dict.get("function")
+    if not isinstance(function, dict) and hasattr(function, "__dict__"):
+        function = dict(function.__dict__)
+    function = function if isinstance(function, dict) else {}
+
+    return {
+        "id": tool_dict.get("id"),
+        "type": tool_dict.get("type", "function"),
+        "function": {
+            "name": function.get("name"),
+            "arguments": function.get("arguments", ""),
+        },
+    }
+
+
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
     """Return True when an outbound message dict represents a user turn.
 
@@ -896,31 +922,6 @@ class LiteLLMService:
         (surfaced via response_metadata["_usage"]) rather than manual counting.
         This avoids blocking the first token on expensive token_counter calls.
         """
-
-        def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
-            if isinstance(tool_call, dict):
-                tool_dict = dict(tool_call)
-            elif hasattr(tool_call, "model_dump"):
-                tool_dict = dict(tool_call.model_dump())  # type: ignore[attr-defined]
-            elif hasattr(tool_call, "__dict__"):
-                tool_dict = dict(tool_call.__dict__)
-            else:
-                tool_dict = {}
-
-            function = tool_dict.get("function")
-            if not isinstance(function, dict) and hasattr(function, "__dict__"):
-                function = dict(function.__dict__)
-            function = function if isinstance(function, dict) else {}
-
-            return {
-                "id": tool_dict.get("id"),
-                "type": tool_dict.get("type", "function"),
-                "function": {
-                    "name": function.get("name"),
-                    "arguments": function.get("arguments", ""),
-                },
-            }
-
         first_token_time = None
         stream_start = request_start or time.perf_counter()
         last_chunk_usage = None
@@ -1507,14 +1508,7 @@ class LiteLLMService:
                                     _result_content = getattr(_msg, "content", None)
                                     _raw_tc = getattr(_msg, "tool_calls", None)
                                     if isinstance(_raw_tc, list) and _raw_tc:
-                                        _result_tool_calls = []
-                                        for _tc in _raw_tc:
-                                            _tc_dict = (
-                                                _tc
-                                                if isinstance(_tc, dict)
-                                                else (_tc.model_dump() if hasattr(_tc, "model_dump") else {})
-                                            )
-                                            _result_tool_calls.append(_tc_dict)
+                                        _result_tool_calls = [_serialize_tool_call(tc) for tc in _raw_tc]
                             _llmobs_annotate(
                                 span=_cc_llmobs_span_handle.span,
                                 output_data=_build_llmobs_output_data(

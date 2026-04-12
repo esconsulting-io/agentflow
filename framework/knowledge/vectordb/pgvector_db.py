@@ -33,6 +33,11 @@ _shared_pool_lock = asyncio.Lock()
 _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 
+def _vec_to_literal(vec: list[float] | Any) -> str:
+    """Convert an embedding vector to a pgvector-compatible string literal."""
+    return "[" + ", ".join(str(float(x)) for x in vec) + "]"
+
+
 class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     """
     PostgreSQL + pgvector implementation with shared hybrid search behavior.
@@ -397,7 +402,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 return str(o)
 
             # Convert embedding list to pgvector literal string, to avoid driver codec issues
-            emb_vec = "[" + ", ".join(str(float(x)) for x in emb) + "]"
+            emb_vec = _vec_to_literal(emb)
             # Canonicalize identity: prefer metadata document_uuid + chunk_index; else derive
             # Expect document_uuid and chunk_index in metadata (set during chunking)
             doc_uuid = md.get("document_uuid")
@@ -443,9 +448,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, emb in enumerate(title_embeddings):
                         updates.append((canonical_ids[i], emb))
-                    updates_vec = [
-                        (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
-                    ]
+                    updates_vec = [(doc_id, _vec_to_literal(vec)) for doc_id, vec in updates]
                     await conn.executemany(
                         f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                         updates_vec,
@@ -460,9 +463,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, emb in enumerate(embs):
                         updates.append((canonical_ids[i], emb))
-                    updates_vec = [
-                        (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
-                    ]
+                    updates_vec = [(doc_id, _vec_to_literal(vec)) for doc_id, vec in updates]
                     await conn.executemany(
                         f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                         updates_vec,
@@ -534,7 +535,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             # Extract source_file from metadata (chunking process sets this correctly)
             chunk_source_file = md.get("source_file") or normalized_source_file or normalized_document_id or document_id
 
-            emb_vec = "[" + ", ".join(str(float(x)) for x in emb) + "]"
+            emb_vec = _vec_to_literal(emb)
             # Canonical chunk ID: {kb_id}:{document_uuid}:{chunk_index}
             canonical_id = f"{self.kb_id}:{document_uuid}:{i}"
 
@@ -596,7 +597,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
+                        updates.append((canonical_id, _vec_to_literal(emb or [])))
                     await conn.executemany(
                         f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                         updates,
@@ -611,7 +612,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
+                        updates.append((canonical_id, _vec_to_literal(emb or [])))
                     await conn.executemany(
                         f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                         updates,
@@ -922,7 +923,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
                 # Append vectors as pgvector literal strings to avoid codec issues
                 for name, vec in bind_vectors:
-                    vec_literal = "[" + ", ".join(str(float(x)) for x in vec) + "]"
+                    vec_literal = _vec_to_literal(vec)
                     bind_params.append(vec_literal)
                     placeholder_positions[name] = len(bind_params)
 
@@ -1110,7 +1111,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 bind_params: list[Any] = list(params)
                 # Bind vector and limit
                 # Pass vector as pgvector literal to avoid codec issues
-                vec_literal = "[" + ", ".join(str(float(x)) for x in query_embedding) + "]"
+                vec_literal = _vec_to_literal(query_embedding)
                 bind_params.append(vec_literal)
                 emb_pos = len(bind_params)
                 bind_params.append(top_k)

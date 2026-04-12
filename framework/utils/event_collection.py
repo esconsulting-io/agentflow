@@ -13,7 +13,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
-from framework.utils.sse import event_to_base_dict, safe_json_serialize
+from framework.utils.sse import _is_internal_orchestration_event, event_to_base_dict, safe_json_serialize
 
 logger = get_logger()
 
@@ -33,16 +33,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
         async for event in event_generator:
             if isinstance(event, Event):
                 # Filter internal orchestration marker events from outbound responses.
-                # These are delta events carrying {final_response, tool_calls}; they are
-                # consumed by _process_chat_turn and should never reach clients. The
-                # same filter lives in sse.py so both streaming and non-streaming
-                # endpoints behave identically.
-                if (
-                    event.type.value == "delta"
-                    and isinstance(event.content, dict)
-                    and "final_response" in event.content
-                    and "tool_calls" in event.content
-                ):
+                if _is_internal_orchestration_event(event):
                     continue
 
                 if event.seq is None:

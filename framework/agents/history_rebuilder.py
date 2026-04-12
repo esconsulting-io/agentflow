@@ -17,7 +17,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole
+from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
@@ -43,7 +43,7 @@ logger = get_logger()
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
-# code already tolerates both enum and string roles via ``_normalize_role``.
+# code already tolerates both enum and string roles via ``normalize_role``.
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
@@ -173,12 +173,6 @@ def _max_seq(values: list[int | None]) -> int | None:
 def _min_seq(values: list[int | None]) -> int | None:
     ints = [v for v in values if isinstance(v, int)]
     return min(ints) if ints else None
-
-
-def _normalize_role(role: Any) -> str:
-    if hasattr(role, "value"):
-        role = role.value
-    return str(role)
 
 
 class _HistoryRebuilder:
@@ -379,7 +373,7 @@ class _HistoryRebuilder:
         tool_call_result: dict[str, int] = {}  # tc_id -> tool-result message index
 
         for idx, msg in enumerate(self._history):
-            role = _normalize_role(msg.get("role"))
+            role = normalize_role(msg.get("role"))
 
             if role == "assistant":
                 tool_calls = msg.get("tool_calls")

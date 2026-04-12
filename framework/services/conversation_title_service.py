@@ -109,7 +109,7 @@ class ConversationTitleService:
                 # always use the cheapest/fastest reasoning path, and
                 # pinning here protects against future global-default
                 # changes bleeding into the title latency budget.
-                reasoning_effort="minimal",
+                reasoning_effort="low",
                 tenant_id=get_tenant_id(),
                 service_tier=get_background_service_tier(),
             )

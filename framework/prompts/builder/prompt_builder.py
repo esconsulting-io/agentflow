@@ -1,6 +1,10 @@
 """
 Prompt builder for assembling system prompts from blocks.
 
+Reads all block metadata and content from the global PromptBlockRegistry
+(single source of truth). The builder handles ordering, XML wrapping,
+and token estimation.
+
 Usage:
     from framework.prompts import build_prompt
 
@@ -8,7 +12,6 @@ Usage:
     print(result.prompt)
 """
 
-import inspect
 from datetime import datetime
 from typing import Any
 
@@ -16,7 +19,7 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.blocks import BLOCKS, DYNAMIC_BLOCKS, get_block_category
+from framework.prompts.block_registry import PromptBlockRegistration, global_prompt_block_registry
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.models import PromptBlock, PromptResult
@@ -42,7 +45,7 @@ def build_prompt(
         context: Context data for dynamic blocks.
         custom_instructions: Custom instructions to append.
         include_datetime: Whether to include datetime block in the static prompt.
-            Defaults to False -- datetime is tier-3 (turn ephemeral) and should
+            Defaults to False -- datetime is turn-ephemeral and should
             be injected per-turn as a system reminder, not baked into the cached
             system prompt.
         block_overrides: Override content for specific blocks.
@@ -72,30 +75,8 @@ def build_prompt(
 
 
 def _render_block(block_id: str, context: dict[str, Any]) -> str:
-    """Render a single block's content."""
-    if block_id in BLOCKS:
-        return BLOCKS[block_id]
-
-    if block_id in DYNAMIC_BLOCKS:
-        generator = DYNAMIC_BLOCKS[block_id]
-        try:
-            sig = inspect.signature(generator)
-            if len(sig.parameters) > 0:
-                return generator(context)
-            return generator()
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to render dynamic block '{block_id}': {e}")
-            return ""
-
-    if block_id.startswith("artifact_"):
-        from framework.artifacts.artifact import ARTIFACTS
-
-        spec = ARTIFACTS.get(block_id.removeprefix("artifact_"))
-        if spec:
-            return spec.prompt or spec.default_prompt
-
-    logger.debug(f"Block '{block_id}' not found in BLOCKS or DYNAMIC_BLOCKS")
-    return ""
+    """Render a single block's content via the registry."""
+    return global_prompt_block_registry.render_block_sync(block_id, context)
 
 
 def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
@@ -107,38 +88,35 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
         return None
 
 
+def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
+    """Convert a registry registration to a PromptBlock model."""
+    is_dynamic = reg.builder is not None or reg.sync_renderer is not None
+    return PromptBlock(
+        id=reg.name,
+        name=reg.name.replace("_", " ").title(),
+        description=f"{'Dynamic ' if is_dynamic else ''}{reg.name.replace('_', ' ')} prompt block".strip(),
+        category=reg.category,
+        content=reg.content or "",
+        block_type="dynamic" if is_dynamic else "static",
+        generator_function=(
+            (reg.sync_renderer.__name__ if reg.sync_renderer else None)
+            or (reg.builder.__name__ if reg.builder else None)
+        ),
+    )
+
+
 def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
-    """List all available blocks with metadata."""
+    """List all available configurable blocks with metadata."""
     result: list[PromptBlock] = []
+    seen: set[str] = set()
 
-    for block_id, content in BLOCKS.items():
-        result.append(
-            PromptBlock(
-                id=block_id,
-                name=block_id.replace("_", " ").title(),
-                description=f"{block_id.replace('_', ' ').title()} prompt block",
-                category=get_block_category(block_id),
-                content=content,
-                block_type="static",
-            )
-        )
+    for reg in global_prompt_block_registry.get_configurable_blocks():
+        result.append(_reg_to_prompt_block(reg))
+        seen.add(reg.name)
 
-    for block_id, generator in DYNAMIC_BLOCKS.items():
-        result.append(
-            PromptBlock(
-                id=block_id,
-                name=block_id.replace("_", " ").title(),
-                description=f"Dynamic {block_id.replace('_', ' ')} context",
-                category="context",
-                content="",
-                block_type="dynamic",
-                generator_function=generator.__name__,
-            )
-        )
-
+    # Include artifact blocks
     from framework.artifacts.artifact import ARTIFACTS
 
-    seen = {b.id for b in result}
     for type_name, spec in ARTIFACTS.items():
         if not spec.agents:
             continue
@@ -150,7 +128,7 @@ def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
                 id=block_id,
                 name=spec.label,
                 description=f"{spec.label} artifact prompt block",
-                category=get_block_category(block_id),
+                category=global_prompt_block_registry.get_block_category(block_id),
                 content=spec.prompt or spec.default_prompt,
                 block_type="static",
             )
@@ -193,8 +171,14 @@ def build_prompt_preview(
 
     result = builder.build()
 
-    dynamic_sections = {bid: {"type": "dynamic"} for bid in result.blocks_used if bid in DYNAMIC_BLOCKS}
-    static_sections = {bid: {"type": "static"} for bid in result.blocks_used if bid in BLOCKS}
+    dynamic_sections = {}
+    static_sections = {}
+    for bid in result.blocks_used:
+        reg = global_prompt_block_registry.get_block(bid)
+        if reg and (reg.sync_renderer or reg.builder):
+            dynamic_sections[bid] = {"type": "dynamic"}
+        else:
+            static_sections[bid] = {"type": "static"}
 
     return {
         "preview": result.prompt,
@@ -250,11 +234,7 @@ class PromptBuilder:
     """
     Builder class for assembling system prompts with advanced configuration.
 
-    Provides features beyond build_prompt():
-    - Enable/disable individual blocks
-    - Custom block ordering
-    - Custom blocks injection
-    - Block content overrides
+    Reads block metadata from the global PromptBlockRegistry.
     """
 
     def __init__(self, agent_name: str = "default"):
@@ -266,24 +246,24 @@ class PromptBuilder:
         self._load_default_blocks()
 
     def _load_default_blocks(self) -> None:
-        """Load default blocks for the agent."""
+        """Load default blocks for the agent from registry."""
         for block_id in get_agent_blocks(self.agent_name):
-            if block_id in BLOCKS:
-                self.blocks[block_id] = PromptBlock(
-                    id=block_id,
-                    name=block_id.replace("_", " ").title(),
-                    category=get_block_category(block_id),
-                    block_type="static",
-                    content=BLOCKS[block_id],
-                )
-            elif block_id in DYNAMIC_BLOCKS:
-                self.blocks[block_id] = PromptBlock(
-                    id=block_id,
-                    name=block_id.replace("_", " ").title(),
-                    category="context",
-                    block_type="dynamic",
-                    generator=DYNAMIC_BLOCKS[block_id].__name__,
-                )
+            reg = global_prompt_block_registry.get_block(block_id)
+            if reg is not None:
+                self.blocks[block_id] = _reg_to_prompt_block(reg)
+            elif block_id.startswith("artifact_"):
+                from framework.artifacts.artifact import ARTIFACTS
+
+                spec = ARTIFACTS.get(block_id.removeprefix("artifact_"))
+                if spec:
+                    self.blocks[block_id] = PromptBlock(
+                        id=block_id,
+                        name=spec.label,
+                        description=f"{spec.label} artifact prompt block",
+                        category=global_prompt_block_registry.get_block_category(block_id),
+                        block_type="static",
+                        content=spec.prompt or spec.default_prompt,
+                    )
 
     def add_block(
         self,
@@ -298,16 +278,14 @@ class PromptBuilder:
     ) -> "PromptBuilder":
         """Add a block to the builder."""
         cat_str = category.value if hasattr(category, "value") else str(category)
-        content_str = content or ""
-        description_str = description or ""
         self.blocks[block_id] = PromptBlock(
             id=block_id,
             name=name,
             category=cat_str,
             block_type="dynamic" if generator else "static",
-            content=content_str,
+            content=content or "",
             generator=generator,
-            description=description_str,
+            description=description or "",
             tags=tags or [],
             priority=priority,
         )
@@ -367,27 +345,16 @@ class PromptBuilder:
         return self
 
     def _ensure_known_blocks(self, block_ids: list[str]) -> None:
+        """Ensure all requested block_ids exist in self.blocks, loading from registry."""
         for block_id in normalize_prompt_block_ids(block_ids):
             if block_id in self.blocks:
                 continue
-            if block_id in BLOCKS:
-                self.blocks[block_id] = PromptBlock(
-                    id=block_id,
-                    name=block_id.replace("_", " ").title(),
-                    category=get_block_category(block_id),
-                    block_type="static",
-                    content=BLOCKS[block_id],
-                )
+
+            reg = global_prompt_block_registry.get_block(block_id)
+            if reg is not None:
+                self.blocks[block_id] = _reg_to_prompt_block(reg)
                 continue
-            if block_id in DYNAMIC_BLOCKS:
-                self.blocks[block_id] = PromptBlock(
-                    id=block_id,
-                    name=block_id.replace("_", " ").title(),
-                    category=get_block_category(block_id),
-                    block_type="dynamic",
-                    generator=DYNAMIC_BLOCKS[block_id].__name__,
-                )
-                continue
+
             if block_id.startswith("artifact_"):
                 from framework.artifacts.artifact import ARTIFACTS
 
@@ -397,7 +364,7 @@ class PromptBuilder:
                         id=block_id,
                         name=spec.label,
                         description=f"{spec.label} artifact prompt block",
-                        category=get_block_category(block_id),
+                        category=global_prompt_block_registry.get_block_category(block_id),
                         block_type="static",
                         content=spec.prompt or spec.default_prompt,
                     )
@@ -425,13 +392,11 @@ class PromptBuilder:
                 prompt.add_block(block.id, content)
                 blocks_used.append(block.id)
 
-        if self.include_datetime and "datetime" not in blocks_used and "datetime" in DYNAMIC_BLOCKS:
-            try:
-                dt_content = DYNAMIC_BLOCKS["datetime"]()
+        if self.include_datetime and "datetime" not in blocks_used:
+            dt_content = _render_block("datetime", context)
+            if dt_content:
                 prompt.add_block("datetime", dt_content)
                 blocks_used.append("datetime")
-            except (ValueError, TypeError, RuntimeError):
-                pass
 
         if examples:
             from framework.prompts.blocks import get_examples_context

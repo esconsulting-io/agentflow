@@ -1,21 +1,21 @@
 """Unified prompt block registry and @prompt_block decorator.
 
-Every piece of text injected into LLM messages is registered here with an
-explicit stability tier:
+All prompt blocks — static strings, sync renderers, and async builders —
+are registered here. This is the single source of truth for block metadata.
 
-  - "agent"   (Tier 1): Changes at deploy or when a user saves a prompt config.
-  - "session" (Tier 2): Changes when a user logs in or their profile/CRM refreshes.
-  - "turn"    (Tier 3): Changes every single turn (datetime, KB results).
+Block types:
+  - Static:    content stored directly, no builder needed (e.g. role, communication)
+  - Sync:      sync_renderer called at prompt-build time (e.g. datetime, custom)
+  - Async:     async builder called at request time with TTL caching (e.g. crm_context, knowledge_bases)
 
-Static string blocks (tier="agent") are registered at import time.
-Async builder blocks (tier="session" or "turn") are registered via the
-@prompt_block decorator and executed at request time with per-block TTL caching.
+Configurable blocks (configurable=True) are shown in the prompt configuration
+UI and can be enabled/disabled per agent per user. Runtime blocks (configurable=False)
+are injected automatically based on context.
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
@@ -27,6 +27,7 @@ logger = get_logger()
 
 Tier = Literal["agent", "session", "turn"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
+SyncRenderer = Callable[..., str]
 
 
 @dataclass(slots=True)
@@ -36,12 +37,15 @@ class PromptBlockRegistration:
     agents: list[str] = field(default_factory=list)
     content: str | None = None
     builder: BlockBuilder | None = None
+    sync_renderer: SyncRenderer | None = None
+    needs_agent_name: bool = False
     ttl: int | None = None
     category: str = "context"
+    configurable: bool = False
 
 
 class PromptBlockRegistry:
-    """Global registry for all prompt blocks, populated by @prompt_block and register_static_block."""
+    """Global registry for all prompt blocks."""
 
     DEFAULT_TTL_SEC = 300
     MAX_TTL_SEC = 3600
@@ -71,6 +75,30 @@ class PromptBlockRegistry:
                 agents=agents or [],
                 content=content,
                 category=category,
+                configurable=True,
+            )
+        )
+
+    def register_sync_block(
+        self,
+        name: str,
+        renderer: SyncRenderer,
+        *,
+        needs_agent_name: bool = False,
+        category: str = "context",
+        agents: list[str] | None = None,
+        configurable: bool = True,
+    ) -> None:
+        """Register a synchronous dynamic block (e.g. datetime, custom context)."""
+        self.register(
+            PromptBlockRegistration(
+                name=name,
+                tier="agent",
+                agents=agents or [],
+                sync_renderer=renderer,
+                needs_agent_name=needs_agent_name,
+                category=category,
+                configurable=configurable,
             )
         )
 
@@ -94,6 +122,51 @@ class PromptBlockRegistry:
 
     def get_all_blocks(self) -> list[PromptBlockRegistration]:
         return list(self._blocks.values())
+
+    def get_configurable_blocks(self) -> list[PromptBlockRegistration]:
+        """Get blocks shown in the prompt configuration UI."""
+        return [reg for reg in self._blocks.values() if reg.configurable]
+
+    def render_block_sync(self, name: str, context: dict[str, Any] | None = None) -> str:
+        """Render a block synchronously. Works for static and sync_renderer blocks.
+
+        For static blocks, returns content directly.
+        For sync_renderer blocks, calls the renderer with context.
+        For async-only or missing blocks, returns empty string.
+
+        All sync renderers must accept an optional context dict parameter.
+        """
+        reg = self._blocks.get(name)
+        if reg is None:
+            if name.startswith("artifact_"):
+                from framework.artifacts.artifact import ARTIFACTS
+
+                spec = ARTIFACTS.get(name.removeprefix("artifact_"))
+                if spec:
+                    return spec.prompt or spec.default_prompt
+            return ""
+
+        if reg.content is not None and reg.sync_renderer is None:
+            return reg.content
+
+        if reg.sync_renderer is not None:
+            try:
+                return reg.sync_renderer(context or {}) or ""
+            except (ValueError, TypeError, RuntimeError) as e:
+                logger.warning("Failed to render sync block '%s': %s", name, e)
+                return ""
+
+        return ""
+
+    def get_block_category(self, name: str) -> str:
+        """Get the category for a block."""
+        reg = self._blocks.get(name)
+        if reg is not None:
+            return reg.category
+        # Artifact blocks default to capabilities
+        if name.startswith("artifact_"):
+            return "capabilities"
+        return "capabilities"
 
     def invalidate_user_cache(self) -> None:
         from framework.context.tool_context import get_tenant_id, get_user_id
@@ -137,10 +210,10 @@ class PromptBlockRegistry:
         tier: Tier | None = None,
         names: list[str] | None = None,
     ) -> dict[str, str]:
-        """Build prompt blocks for an agent, running async builders in parallel.
+        """Build async prompt blocks for an agent, running builders in parallel.
 
-        Static (tier="agent") blocks return their content directly.
-        Async blocks (tier="session"/"turn") are cached with per-block TTL.
+        Static and sync_renderer blocks return content directly.
+        Async blocks are cached with per-block TTL.
         """
         candidates = self.get_blocks_for_agent(agent_name, tier=tier)
         if names:
@@ -210,12 +283,7 @@ class PromptBlockRegistry:
     ) -> tuple[str | None, float]:
         assert reg.builder is not None
         start = time.perf_counter()
-        try:
-            signature = inspect.signature(reg.builder)
-        except (TypeError, ValueError):
-            signature = None
-
-        if signature is not None and len(signature.parameters) > 0:
+        if reg.needs_agent_name:
             content = await reg.builder(agent_name)
         else:
             content = await reg.builder()
@@ -237,6 +305,7 @@ def prompt_block(
     tier: Tier = "session",
     ttl: int | None = None,
     category: str = "context",
+    needs_agent_name: bool = False,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -258,6 +327,7 @@ def prompt_block(
             tier=tier,
             agents=agents,
             builder=fn,
+            needs_agent_name=needs_agent_name,
             ttl=ttl,
             category=category,
         )

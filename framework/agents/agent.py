@@ -115,7 +115,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             icon: Optional icon for UI
             llm_service: LLM service for conversation
             llm_config: LLM configuration (model, temperature, etc.)
-            reasoning_effort: Default reasoning effort for this agent (minimal, low, medium, high)
+            reasoning_effort: Default reasoning effort for this agent (none, low, medium, high, xhigh)
             max_tokens: Maximum output tokens for this agent
             top_p: Nucleus sampling parameter (0.0 to 1.0)
             frequency_penalty: Repetition penalty (-2.0 to 2.0)

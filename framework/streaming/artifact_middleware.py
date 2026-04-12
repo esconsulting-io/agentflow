@@ -355,42 +355,49 @@ class ArtifactMiddleware:
             idx += run_len
 
     def _is_position_inside_markdown_code(self, position: int) -> bool:
-        """
-        Return True when the given buffer position is inside markdown code context.
-
-        Uses current stream-level markdown state plus a prefix scan for this buffer.
-        """
+        """Return True when the given buffer position is inside markdown code context."""
         if position <= 0:
             return self.in_fenced_code_block or self.in_inline_code_span
+        fenced, inline = self._scan_markdown_state(
+            self.buffer[:position], self.in_fenced_code_block, self.in_inline_code_span
+        )
+        return fenced or inline
 
-        fenced = self.in_fenced_code_block
-        inline = self.in_inline_code_span
-        prefix = self.buffer[:position]
-
+    @staticmethod
+    def _scan_markdown_state(text: str, fenced: bool, inline: bool) -> tuple[bool, bool]:
+        """Scan text for backtick runs and return updated (fenced, inline) state."""
         idx = 0
-        prefix_len = len(prefix)
-        while idx < prefix_len:
-            if prefix[idx] != "`":
+        text_len = len(text)
+        while idx < text_len:
+            if text[idx] != "`":
                 idx += 1
                 continue
-
             run_len = 1
-            while idx + run_len < prefix_len and prefix[idx + run_len] == "`":
+            while idx + run_len < text_len and text[idx + run_len] == "`":
                 run_len += 1
-
             if run_len >= 3 and not inline:
                 fenced = not fenced
             elif not fenced:
                 inline = not inline
-
             idx += run_len
-
-        return fenced or inline
+        return fenced, inline
 
     def _find_first_match_outside_markdown_code(self, pattern: re.Pattern) -> re.Match | None:
-        """Find first regex match that is not inside markdown inline/fenced code."""
+        """Find first regex match not inside markdown inline/fenced code.
+
+        Uses incremental scanning: each buffer character is visited at most once
+        across all candidate matches, making this O(n) instead of O(n*m).
+        """
+        fenced = self.in_fenced_code_block
+        inline = self.in_inline_code_span
+        last_scanned = 0
+
         for match in pattern.finditer(self.buffer):
-            if not self._is_position_inside_markdown_code(match.start()):
+            pos = match.start()
+            if pos > last_scanned:
+                fenced, inline = self._scan_markdown_state(self.buffer[last_scanned:pos], fenced, inline)
+                last_scanned = pos
+            if not (fenced or inline):
                 return match
         return None
 

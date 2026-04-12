@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole
+from framework.models.enums import MessageRole, normalize_role
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -587,17 +587,13 @@ class ConversationMemoryManager:
         # could leave orphaned tool parts at the checkpoint boundary.
         split = len(messages) - count
         while 0 < split < len(messages):
-            role = messages[split].get("role")
-            if hasattr(role, "value"):
-                role = role.value
+            role = normalize_role(messages[split].get("role"))
             if role == "tool":
                 count += 1
                 split -= 1
                 continue
             if split > 0:
-                prev_role = messages[split - 1].get("role")
-                if hasattr(prev_role, "value"):
-                    prev_role = prev_role.value
+                prev_role = normalize_role(messages[split - 1].get("role"))
                 if prev_role == "assistant" and messages[split - 1].get("tool_calls"):
                     count += 1
                     split -= 1
@@ -631,7 +627,7 @@ class ConversationMemoryManager:
                 # DEFAULT_CHAT_REASONING_EFFORT can't silently raise the
                 # summary latency budget. Summarization is background
                 # work — fastest reasoning wins.
-                reasoning_effort="minimal",
+                reasoning_effort="low",
             ),
             timeout=self.config.summary_timeout_seconds,
         )
@@ -660,7 +656,7 @@ Condensed summary:"""
                 max_tokens=min(self.config.summary_max_tokens, 2_000),
                 # See _build_summary: pin minimal reasoning for the
                 # background compaction path for the same reason.
-                reasoning_effort="minimal",
+                reasoning_effort="low",
             ),
             timeout=self.config.summary_timeout_seconds,
         )

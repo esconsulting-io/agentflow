@@ -27,6 +27,20 @@ if TYPE_CHECKING:  # pragma: no cover
     from framework.models.executable import Event
 
 
+def _is_internal_orchestration_event(event: "Event") -> bool:
+    """Return True for internal orchestration marker events (delta with {final_response, tool_calls}).
+
+    These are consumed by _process_chat_turn and must never reach clients.
+    Used by both SSE streaming and non-streaming collection paths.
+    """
+    return (
+        event.type.value == "delta"
+        and isinstance(event.content, dict)
+        and "final_response" in event.content
+        and "tool_calls" in event.content
+    )
+
+
 def event_to_base_dict(event: "Event") -> dict[str, Any]:
     """
     Convert an Event to a JSON-ready dict (shared between SSE + non-stream collection).
@@ -45,20 +59,16 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
         "seq": event.seq,  # Sequence number for deterministic ordering
         "metadata": (
             {
-                "icon": (event.metadata.icon if event.metadata else None),
-                "display_name": (event.metadata.display_name if event.metadata else None),
-                "label": (event.metadata.label if event.metadata else None),
-                "description": (event.metadata.description if event.metadata else None),
-                "show_prompt_to_user": (event.metadata.show_prompt_to_user if event.metadata else False),
-                "show_in_timeline": (event.metadata.show_in_timeline if event.metadata else True),
-                "show_in_panel": (event.metadata.show_in_panel if event.metadata else False),
-                "source_type": (event.metadata.source_type if event.metadata else None),
+                "icon": event.metadata.icon,
+                "display_name": event.metadata.display_name,
+                "label": event.metadata.label,
+                "description": event.metadata.description,
+                "show_prompt_to_user": event.metadata.show_prompt_to_user,
+                "show_in_timeline": event.metadata.show_in_timeline,
+                "show_in_panel": event.metadata.show_in_panel,
+                "source_type": event.metadata.source_type,
                 # Include additional data (e.g., reflection metadata)
-                **(
-                    event.metadata.additional_data
-                    if event.metadata and hasattr(event.metadata, "additional_data")
-                    else {}
-                ),
+                **(event.metadata.additional_data if hasattr(event.metadata, "additional_data") else {}),
             }
             if event.metadata
             else None
@@ -304,14 +314,8 @@ def create_sse_response(
                     elif not event.parent_call_id and not last_root_call_id:
                         last_root_call_id = event.call_id
 
-                    # Filter internal orchestration marker events from outbound stream:
-                    # delta with {final_response, tool_calls}
-                    if (
-                        event.type.value == "delta"
-                        and isinstance(event.content, dict)
-                        and "final_response" in event.content
-                        and "tool_calls" in event.content
-                    ):
+                    # Filter internal orchestration marker events from outbound stream.
+                    if _is_internal_orchestration_event(event):
                         continue
 
                     if event.seq is None:
@@ -324,11 +328,11 @@ def create_sse_response(
                         md.update(
                             {
                                 "content_type": _normalize_content_type(
-                                    (event.metadata.content_type if event.metadata else None),
+                                    event.metadata.content_type,
                                     event.content,
                                 ),
-                                "icon_color": (event.metadata.icon_color if event.metadata else None),
-                                "animation_type": (event.metadata.animation_type if event.metadata else None),
+                                "icon_color": event.metadata.icon_color,
+                                "animation_type": event.metadata.animation_type,
                                 # Primary per-request metrics for UI (from custom_metrics in content)
                                 "primary_total_tokens": custom.get("primary_total_tokens"),
                                 "primary_model": custom.get("primary_model"),
