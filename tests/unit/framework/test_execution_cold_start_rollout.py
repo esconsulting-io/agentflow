@@ -116,3 +116,106 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
 
     assert response == {"events": []}
     assert fake_agent.last_allow_background_cold_start_summary is False
+
+
+@pytest.mark.asyncio
+async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _FakeStreamingAgent:
+        name = "TestAgent"
+        config_as_json = None
+
+        async def run(
+            self,
+            input: str,
+            stream: bool,
+            verbose: bool,
+            call_id: str,
+            conversation_id: str,
+            message_id: str,
+            conversation_history: list[dict],
+            **kwargs,
+        ):
+            _ = (input, stream, verbose, call_id, conversation_id, message_id, conversation_history, kwargs)
+            yield {"type": "delta", "content": "chunk-1"}
+            yield {"type": "delta", "content": "chunk-2"}
+
+    fake_agent = _FakeStreamingAgent()
+    acquire_kwargs: dict | None = None
+    release_calls: list[tuple[str, str, str]] = []
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, fake_agent
+
+    async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
+        return False, object()
+
+    async def _fake_fetch_user_profile():
+        return {}
+
+    async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
+        return {}
+
+    async def _fake_build_blocks(_agent_name, tier="session"):  # noqa: ARG001
+        return []
+
+    async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
+        return []
+
+    async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001
+        nonlocal acquire_kwargs
+        acquire_kwargs = kwargs
+        return True
+
+    async def _fake_release_request_lock(tenant_id, conversation_id, message_id):
+        release_calls.append((tenant_id, conversation_id, message_id))
+
+    async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
+        return 0
+
+    async def _fake_try_acquire_sse_slot():
+        return True
+
+    def _identity_sse_response(event_generator):
+        return event_generator
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod.global_prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
+    monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
+    monkeypatch.setattr(exec_mod, "create_sse_response", _identity_sse_response)
+
+    request = exec_mod.BaseAgentRequest(
+        message="Need earlier context",
+        conversation_id="conv-stream-dedup",
+        message_id="msg-stream-dedup",
+        stream=True,
+    )
+    event_generator = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+
+    # Lock should be held while the stream is still in flight.
+    assert release_calls == []
+    assert acquire_kwargs is not None
+    assert acquire_kwargs["ttl_sec"] == exec_mod.DEFAULT_SSE_CONNECTION_TIMEOUT
+
+    chunks = []
+    async for chunk in event_generator:
+        chunks.append(chunk)
+
+    assert chunks == [
+        {"type": "delta", "content": "chunk-1"},
+        {"type": "delta", "content": "chunk-2"},
+    ]
+    assert release_calls == [
+        ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
+    ]

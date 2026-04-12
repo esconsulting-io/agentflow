@@ -72,7 +72,12 @@ from framework.utils.kwargs_utils import (
     extract_client_ids,
 )
 from framework.utils.request_dedup import release_request_lock, try_acquire_request_lock
-from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
+from framework.utils.sse import (
+    DEFAULT_SSE_CONNECTION_TIMEOUT,
+    create_sse_response,
+    release_sse_slot,
+    try_acquire_sse_slot,
+)
 from framework.vision import get_default_vision_model
 
 # Create router with authentication required for all routes
@@ -436,6 +441,9 @@ async def chat_with_agent(
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
+    # Streaming requests can run well past 30s. Use the SSE connection timeout
+    # as the lock window so duplicates are blocked for the full in-flight turn.
+    request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -467,6 +475,7 @@ async def chat_with_agent(
             tenant_id=current_user.tenant_name,
             conversation_id=conversation_id,
             message_id=message_id,
+            ttl_sec=request_lock_ttl_sec,
         )
         if not _request_lock_acquired:
             raise HTTPException(
@@ -741,13 +750,26 @@ async def chat_with_agent(
                         description="generate conversation title",
                     )
                 schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+
+                # Hold the request-dedup lock for the entire stream and
+                # release as soon as the stream closes (success, failure, or
+                # disconnect). This avoids duplicate execution when a stream
+                # outlives the lock TTL.
+                async def _stream_with_request_lock_release():
+                    try:
+                        async for event in event_generator:
+                            yield event
+                    finally:
+                        if _request_lock_acquired and _request_lock_key is not None:
+                            await release_request_lock(
+                                current_user.tenant_name,
+                                _request_lock_key[0],
+                                _request_lock_key[1],
+                            )
+
+                response = create_sse_response(_stream_with_request_lock_release())
                 _execution_handed_off = True
-                # Intentionally keep the request-dedup lock held for the
-                # duration of streaming — the SSE generator runs beyond
-                # this return, and releasing here would let concurrent
-                # retries trigger a second LLM call mid-stream. The lock
-                # auto-expires via TTL after the short window.
-                return create_sse_response(event_generator)
+                return response
             except Exception:
                 release_sse_slot()
                 raise
