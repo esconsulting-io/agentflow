@@ -54,6 +54,7 @@ class Agent(Base):
     """Agent table storing agent configurations. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "agents"
+    __mapper_args__ = {"eager_defaults": True}
 
     agent_id = Column(String(255), primary_key=True)
     name = Column(String(255), nullable=False)
@@ -103,6 +104,7 @@ class Conversation(Base):
     """Conversation table storing chat sessions. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "conversations"
+    __mapper_args__ = {"eager_defaults": True}
 
     conversation_id = Column(String(255), primary_key=True)
     user_id = Column(String(255), nullable=True)  # Auth0 user ID string
@@ -134,6 +136,7 @@ class ExecutionMetric(Base):
     """Execution metrics table storing performance and LLM usage data. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "execution_metrics"
+    __mapper_args__ = {"eager_defaults": True}
 
     metric_id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
     call_id = Column(
@@ -193,6 +196,7 @@ class ConversationPart(Base):
     """
 
     __tablename__ = "conversation_parts"
+    __mapper_args__ = {"eager_defaults": True}
 
     part_id = Column(String(255), primary_key=True)
     conversation_id = Column(
@@ -265,6 +269,7 @@ class Attachment(Base):
     """Attachment table storing file attachments linked to conversation parts. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "attachments"
+    __mapper_args__ = {"eager_defaults": True}
 
     attachment_id = Column(String(255), primary_key=True)
     conversation_id = Column(
@@ -383,6 +388,7 @@ class UserSettings(Base):
     """
 
     __tablename__ = "user_settings"
+    __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     user_id = Column(String(255), nullable=False, unique=True)  # Auth0 user ID string
@@ -398,6 +404,7 @@ class PromptConfig(Base):
     """Per-agent persisted prompt assembly config. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "prompt_configs"
+    __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=False)
@@ -428,6 +435,7 @@ class MemoryBlock(Base):
     """
 
     __tablename__ = "memory_blocks"
+    __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     subject_type = Column(String(50), nullable=False)
@@ -461,6 +469,7 @@ class ToolModel(Base):
     """
 
     __tablename__ = "tools"
+    __mapper_args__ = {"eager_defaults": True}
 
     tool_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
@@ -573,6 +582,7 @@ class Artifact(Base):
     """
 
     __tablename__ = "artifacts"
+    __mapper_args__ = {"eager_defaults": True}
 
     artifact_id = Column(String(36), primary_key=True)
     conversation_id = Column(

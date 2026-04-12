@@ -47,7 +47,7 @@ from framework.database.migration_models import (
     UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
 
@@ -157,8 +157,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_conversation)
                 await session.commit()
-                await session.refresh(db_conversation)
-
                 return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
@@ -188,7 +186,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_conversation.updated_at = utc_now_naive()
 
                 await session.commit()
-                await session.refresh(db_conversation)
                 return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
@@ -400,7 +397,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_part)
                 await session.commit()
-                await session.refresh(db_part)
                 return self._conversation_part_to_data(db_part)
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation part {part.part_id}: {e}")
@@ -429,7 +425,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     db_part.completed_at = utc_now_naive()
 
                 await session.commit()
-                await session.refresh(db_part)
                 return self._conversation_part_to_data(db_part)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation part {part_id}: {e}")
@@ -710,8 +705,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_metric)
                 await session.commit()
-                await session.refresh(db_metric)
-
                 return self._execution_metric_to_data(db_metric)
 
         except SQLAlchemyError as e:
@@ -825,8 +818,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                         logger.debug(f"Attachment {attachment.attachment_id} already exists, returning existing")
                         return self._attachment_to_data(existing)
                     raise  # Re-raise if it wasn't a duplicate key error
-                await session.refresh(db_attachment)
-
                 return self._attachment_to_data(db_attachment)
 
         except SQLAlchemyError as e:
@@ -968,8 +959,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_artifact)
                 await session.commit()
-                await session.refresh(db_artifact)
-
                 return self._artifact_to_data(db_artifact)
 
         except SQLAlchemyError as e:
@@ -1070,10 +1059,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
             # Lock and merge in one transaction so concurrent PATCHes serialize.
             db_artifact.state = {**previous_state, **state}
+            db_artifact.updated_at = utc_now_aware()  # Artifact.updated_at is TIMESTAMPTZ
 
             await session.commit()
-            await session.refresh(db_artifact)
-
             return self._artifact_to_data(db_artifact), previous_state
 
     async def update_artifact_content(
@@ -1101,10 +1089,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
+                db_artifact.updated_at = utc_now_aware()  # Artifact.updated_at is TIMESTAMPTZ
 
                 await session.commit()
-                await session.refresh(db_artifact)
-
                 return self._artifact_to_data(db_artifact)
 
         except SQLAlchemyError as e:
@@ -1180,8 +1167,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_agent)
                 await session.commit()
-                await session.refresh(db_agent)
-
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
@@ -1241,7 +1226,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_agent.updated_at = utc_now_naive()
 
                 await session.commit()
-                await session.refresh(db_agent)
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
@@ -1374,7 +1358,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
 
                 await session.commit()
-                await session.refresh(db_agent)
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
@@ -1501,8 +1484,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_tool)
                 await session.commit()
-                await session.refresh(db_tool)
-
                 logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
                 return self._tool_to_data(db_tool)
 
@@ -1556,8 +1537,6 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 db_tool.updated_at = utc_now_naive()
                 await session.commit()
-                await session.refresh(db_tool)
-
                 logger.info(f"Updated tool '{db_tool.name}' (ID: {tool_id})")
                 return self._tool_to_data(db_tool)
 
@@ -1666,7 +1645,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
 
                 await session.commit()
-                await session.refresh(db_tool)
                 return self._tool_to_data(db_tool)
 
         except SQLAlchemyError as e:
@@ -1831,9 +1809,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     session.add(db_agent)
 
                 await session.commit()
-                for db_agent in db_agents:
-                    await session.refresh(db_agent)
-
                 return [self._agent_to_data(db_agent) for db_agent in db_agents]
 
         except SQLAlchemyError as e:
@@ -1977,20 +1952,23 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 db_settings = result.scalar_one_or_none()
 
+                now = utc_now_naive()
                 if db_settings:
                     # Update existing
                     db_settings.settings = settings
-                    db_settings.updated_at = utc_now_naive()
+                    db_settings.updated_at = now
                 else:
-                    # Create new
+                    # Create new — set timestamps explicitly; model's default=func.now()
+                    # is not reliably fetched via eager_defaults RETURNING (SA #7438).
                     db_settings = UserSettings(
                         user_id=user_id,  # Auth0 user ID string
                         settings=settings,
+                        created_at=now,
+                        updated_at=now,
                     )
                     session.add(db_settings)
 
                 await session.commit()
-                await session.refresh(db_settings)
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert user settings for {user_id}: {e}")
@@ -2055,23 +2033,27 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 db_config = result.scalar_one_or_none()
 
+                now = utc_now_naive()
                 if db_config:
                     db_config.block_ids = block_ids
                     db_config.custom_instructions = custom_instructions
                     db_config.created_by_user_id = created_by_user_id
-                    db_config.updated_at = utc_now_naive()
+                    db_config.updated_at = now
                 else:
+                    # Set timestamps explicitly; model's default=func.now() is not
+                    # reliably fetched via eager_defaults RETURNING (SA #7438).
                     db_config = PromptConfig(
                         agent_id=agent_id,
                         user_id=user_id,
                         block_ids=block_ids,
                         custom_instructions=custom_instructions,
                         created_by_user_id=created_by_user_id,
+                        created_at=now,
+                        updated_at=now,
                     )
                     session.add(db_config)
 
                 await session.commit()
-                await session.refresh(db_config)
                 return self._prompt_config_to_data(db_config)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert prompt config for agent_id={agent_id} user_id={user_id}: {e}")
@@ -2265,21 +2247,25 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
 
+                now = utc_now_naive()
                 if row:
                     row.content = content
-                    row.updated_at = utc_now_naive()
+                    row.updated_at = now
                 else:
+                    # Set timestamps explicitly; model's default=func.now() is not
+                    # reliably fetched via eager_defaults RETURNING (SA #7438).
                     row = MemoryBlock(
                         owner_user_id=owner_user_id,
                         subject_type=subject_type,
                         subject_id=subject_id,
                         block_type=block_type,
                         content=content,
+                        created_at=now,
+                        updated_at=now,
                     )
                     session.add(row)
 
                 await session.commit()
-                await session.refresh(row)
                 return self._memory_block_to_data(row)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
