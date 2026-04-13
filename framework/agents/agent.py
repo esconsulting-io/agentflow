@@ -61,6 +61,27 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 
+def _stringify_user_input_for_capabilities(user_input: Any) -> str:
+    """Normalize user input into text for planning/retrieval/reflection tools.
+
+    The agent core can carry multimodal user input as OpenAI-style content-part
+    lists (for vision turns). Capability tools still accept a text ``query``
+    argument, so this helper extracts text parts while ignoring non-text media.
+    """
+    if isinstance(user_input, str):
+        return user_input
+    if isinstance(user_input, list):
+        text_parts: list[str] = []
+        for part in user_input:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text")
+                if isinstance(text, str) and text:
+                    text_parts.append(text)
+        if text_parts:
+            return "\n\n".join(text_parts)
+    return str(user_input)
+
+
 class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
@@ -1141,6 +1162,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Compute interrupted-turn flag upfront (pure read of existing history).
         history_has_interrupted = self._history_contains_interrupted_tool_turn(context.conversation_history)
 
+        normalized_user_input = _stringify_user_input_for_capabilities(input)
+
         # Always append the user message before memory management (which may
         # prune it). Never gate this on the last message's role — a trailing
         # user-role message (e.g. system_context replay from an artifact
@@ -1196,7 +1219,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         if effective_capabilities["retrieval"]:
             # Retrieval events are nested calls - Executable.run() handles verbose filtering
             async for event in self.retrieve(
-                input,
+                normalized_user_input,
                 context.conversation_history[-10:],
                 verbose=context.verbose,
                 parent_call_id=context.call_id,
@@ -1211,7 +1234,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             planning_call_id = None
             # Planning events are nested calls - Executable.run() handles verbose filtering
             async for event in self.plan(
-                input,
+                normalized_user_input,
                 context.conversation_history[-10:],
                 verbose=context.verbose,
                 parent_call_id=context.call_id,
@@ -1429,7 +1452,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     reflection_call_id = None
                     async for event in self.reflect(
                         turn_result.content,
-                        input,
+                        normalized_user_input,
                         context.conversation_history[-10:],
                         verbose=context.verbose,
                         parent_call_id=context.call_id,
