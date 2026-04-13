@@ -1141,11 +1141,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Compute interrupted-turn flag upfront (pure read of existing history).
         history_has_interrupted = self._history_contains_interrupted_tool_turn(context.conversation_history)
 
-        # Append user message before memory management (which may prune it).
-        if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
-            context.conversation_history.append({"role": MessageRole.USER, "content": input})
-            if history_seq_map is not None:
-                history_seq_map.append(None)
+        # Always append the user message before memory management (which may
+        # prune it). Never gate this on the last message's role — a trailing
+        # user-role message (e.g. system_context replay from an artifact
+        # action) would silently suppress the real user input.
+        context.conversation_history.append({"role": MessageRole.USER, "content": input})
+        if history_seq_map is not None:
+            history_seq_map.append(None)
 
         # Snapshot for remap_history_seq_map (identity-based matching).
         pre_prune_history = list(context.conversation_history)

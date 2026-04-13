@@ -630,3 +630,31 @@ async def test_rebuild_history_deduplicates_tool_call_ids():
     # Duplicates are deduplicated — the rebuild keeps the latest and strips orphans.
     # The exact output depends on the stripping logic, but it should not raise.
     assert isinstance(history, list)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_trailing_system_context():
+    """Regression: system_context parts (artifact actions, compaction markers)
+    are replayed as user-role messages. When a system_context is the last
+    conversation part (e.g. user viewed an artifact between turns), the
+    rebuilt history ends with a user-role message. The agent loop must still
+    append the real user input — the old role-based guard in _do() would
+    see the trailing user-role and silently discard the actual message."""
+    parts = [
+        _make_part("user", "Show me the report", 0),
+        _make_part("agent", "Here is the report.", 1, call_id="a1"),
+        _make_part("system_context", "<system_context>Report viewed</system_context>", 2),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 3
+    assert history[0]["role"].value == "user"
+    assert history[1]["role"].value == "assistant"
+    assert history[2]["role"].value == "user"
+    assert "Report viewed" in history[2]["content"]

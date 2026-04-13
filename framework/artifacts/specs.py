@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework.artifacts.artifact import artifact
-from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages, _summarize_tasks
+from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages
 
 # ---------------------------------------------------------------------------
 # Draft summarizers (same (dict, str) -> dict interface)
@@ -333,15 +333,6 @@ artifact(
     supports_streaming=False,
 )
 
-artifact(
-    type="tasks",
-    label="Tasks",
-    icon="checklist",
-    summarizer=_summarize_tasks,
-    default_status="Loaded",
-    streaming_status="Loading",
-    supports_streaming=False,
-)
 
 # ---------------------------------------------------------------------------
 # Inline display (rendered directly in the chat, not in the right panel)

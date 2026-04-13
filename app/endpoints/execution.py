@@ -27,7 +27,7 @@ from app.endpoints.shared import (
     logger,
 )
 from app.execution.attachments import (
-    format_message_with_attachments,
+    build_user_content,
     gather_attachment_contents,
 )
 from app.execution.request_preparation import (
@@ -36,7 +36,6 @@ from app.execution.request_preparation import (
     _fetch_user_profile,
     _load_prompt_configs,
     _load_user_settings,
-    _update_vision_message_text,
 )
 
 # Third-party / framework imports
@@ -151,19 +150,16 @@ async def _persist_user_message(
             )
             for file_id, result in zip(attachment_ids, results, strict=True):
                 if isinstance(result, Exception):
+                    logger.error(f"Failed to link attachment file_id={file_id} to message_id={message_id}: {result}")
+                elif result is False:
                     logger.error(
-                        "Failed to link attachment file_id=%s to message_id=%s: %s",
-                        file_id,
-                        message_id,
-                        result,
+                        f"Attachment not found during link: file_id={file_id} message_id={message_id} "
+                        f"conversation_id={conversation_id}"
                     )
     except Exception as e:
         logger.error(
-            "Failed to persist %s user message conversation_id=%s message_id=%s error=%s",
-            log_label,
-            conversation_id,
-            message_id,
-            e,
+            f"Failed to persist {log_label} user message conversation_id={conversation_id} "
+            f"message_id={message_id} error={e}",
             exc_info=True,
         )
         raise
@@ -200,7 +196,10 @@ async def _reserve_seq_and_persist_user_message(
             )
             initial_seq += 1
         except Exception:  # noqa: BLE001 — logged by _persist_user_message; agent proceeds
-            pass
+            logger.warning(
+                f"User message persist failed (agent continues) conversation_id={conversation_id} "
+                f"message_id={message_id} attachment_ids={attachment_ids}"
+            )
 
     return initial_seq
 
@@ -642,24 +641,13 @@ async def chat_with_agent(
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
 
-        llm_input = request.message
-        vision_message_parts = None
-
         # Auto-select vision model if images present
         has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)  # type: ignore[union-attr]
         if has_images and not request.model_override:
             request.model_override = get_default_vision_model()
 
-        # Format message with attachments
-        if file_contents:
-            llm_input, vision_message_parts = format_message_with_attachments(
-                message=request.message,
-                file_contents=file_contents,
-                model_override=request.model_override,
-                image_detail=request.image_detail,
-                has_images=has_images,
-            )
-
+        # Build enriched text: raw message + KB/entity/file context + archival
+        llm_input = request.message
         enrichment_data: dict[str, Any] | None = None
         if kb_results or file_contents or all_entities:
             packed = build_llm_input_with_context_tags(
@@ -678,20 +666,16 @@ async def chat_with_agent(
                 enrichment_data = {}
             enrichment_data["archival_recall"] = {"count": len(archival_recall_results)}
 
-        updated_vision_parts = None
-        if vision_message_parts:
-            updated_vision_parts = _update_vision_message_text(
-                vision_message_parts,
-                llm_input,
-            )
-        persisted_turn_input = build_turn_input_artifact(
-            updated_vision_parts if updated_vision_parts is not None else llm_input
+        # Final user content: enriched text for normal messages,
+        # structured content-parts (text + image URLs) for vision.
+        agent_input = build_user_content(
+            enriched_text=llm_input,
+            file_contents=file_contents,
+            model_override=request.model_override,
+            image_detail=request.image_detail,
+            has_images=has_images,
         )
-
-        # Token validation is intentionally omitted here — the LLM API itself
-        # rejects context-too-large requests, and the error propagates through
-        # the SSE error handler to the client.  Removing the pre-check eliminates
-        # 50-200ms of synchronous litellm.token_counter() on the critical path.
+        persisted_turn_input = build_turn_input_artifact(agent_input)
 
         kwargs = _build_runtime_kwargs(
             request,
@@ -699,13 +683,6 @@ async def chat_with_agent(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-
-        # Prepare input
-        agent_input = llm_input
-        if updated_vision_parts:
-            conversation_history.append({"role": "user", "content": updated_vision_parts})
-            if conversation_history_seq_map is not None:
-                conversation_history_seq_map.append(None)
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,

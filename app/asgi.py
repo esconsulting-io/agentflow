@@ -8,7 +8,6 @@ import psutil
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.endpoints import (
     activity_router,
@@ -120,18 +119,6 @@ app.add_middleware(
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 
 app.add_middleware(TracingMiddleware)
-
-
-# Mount static files for custom SVG icons
-try:
-    assets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
-    if os.path.exists(assets_path):
-        app.mount("/assets", StaticFiles(directory=assets_path), name="assets")
-        logger.info(f"Mounted assets directory at {assets_path}")
-    else:
-        logger.warning(f"Assets directory not found at {assets_path}")
-except Exception as e:
-    logger.error(f"Failed to mount assets directory: {e}", exc_info=True)
 
 
 @app.exception_handler(HTTPException)

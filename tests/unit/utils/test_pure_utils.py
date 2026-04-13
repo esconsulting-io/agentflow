@@ -212,29 +212,29 @@ class TestIconResolver:
         result = IconResolver.resolve_icon_url("salesforce", icon_type="custom")
         assert result["type"] == "custom"
         assert result["icon"] == "salesforce"
-        assert result["url"] == "/assets/icons/tools/salesforce.svg"
+        assert result["url"] is None
         assert result["display"] == "salesforce"
 
     def test_custom_svg_strips_extension(self):
         result = IconResolver.resolve_icon_url("salesforce.svg", icon_type="custom")
         assert result["icon"] == "salesforce"
-        assert result["url"] == "/assets/icons/tools/salesforce.svg"
+        assert result["url"] is None
 
     def test_provider_icon_default_white(self):
         result = IconResolver.resolve_icon_url("openai", icon_type="provider")
         assert result["type"] == "provider"
-        assert result["url"] == "/assets/icons/providers/openai_white.svg"
+        assert result["url"] is None
         assert result["variant"] == "white"
 
     def test_provider_icon_black_variant(self):
         result = IconResolver.resolve_icon_url("openai", icon_type="provider", variant="black")
-        assert result["url"] == "/assets/icons/providers/openai_black.svg"
+        assert result["url"] is None
         assert result["variant"] == "black"
 
     def test_provider_icon_strips_extension(self):
         result = IconResolver.resolve_icon_url("openai.svg", icon_type="provider")
         assert result["icon"] == "openai"
-        assert result["url"] == "/assets/icons/providers/openai_white.svg"
+        assert result["url"] is None
 
     def test_emoji_type(self):
         result = IconResolver.resolve_icon_url("\U0001f4da", icon_type="emoji")

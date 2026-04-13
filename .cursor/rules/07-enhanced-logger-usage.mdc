@@ -1,0 +1,25 @@
+---
+description: EnhancedLogger does not support %-style positional args — use f-strings
+globs: Agents/agentflow/**/*.py
+alwaysApply: false
+---
+# EnhancedLogger: No %-style Format Args
+
+`get_logger()` returns an `EnhancedLogger`, NOT a stdlib `logging.Logger`. Its methods have this signature:
+
+```python
+def info(self, msg: str, event=None, data=None, agent=None, tool=None, ...)
+```
+
+Positional args after `msg` are **not** format args — they map to `event`, `data`, `agent`, etc.
+
+```python
+# WRONG — "%s" stays literal, "my_provider" silently becomes `event`
+logger.info("Connected to %s (status=%d)", provider, status)
+
+# CORRECT — format inline
+logger.info(f"Connected to {provider} (status={status})")
+
+# CORRECT — using structured fields intentionally
+logger.info(f"Connected to {provider}", event="provider_connect", data={"status": status})
+```

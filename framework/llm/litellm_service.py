@@ -100,7 +100,11 @@ def _litellm_cost_breakdown(*, model: str, prompt_tokens: int, completion_tokens
     fn = getattr(_litellm_any, "cost_per_token", None)
     if not callable(fn):
         return 0.0, 0.0
-    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)  # type: ignore[misc]
+    prompt_cost, completion_cost = fn(  # type: ignore[misc]
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
     return float(prompt_cost or 0.0), float(completion_cost or 0.0)
 
 
@@ -880,17 +884,14 @@ class LiteLLMService:
                         )
                         call_types_str = ",".join(cache_call_types)
                         logger.info(
-                            "LiteLLM request cache: Redis (%s:%s) for %s",
-                            parsed.hostname,
-                            parsed.port,
-                            call_types_str,
+                            f"LiteLLM request cache: Redis ({parsed.hostname}:{parsed.port}) for {call_types_str}",
                         )
                     else:
                         enable_cache(type="local", supported_call_types=cache_call_types)
                         call_types_str = ",".join(cache_call_types)
                         logger.warning(
-                            "LiteLLM request cache: in-memory for %s (set REDIS_URL for cross-replica sharing)",
-                            call_types_str,
+                            f"LiteLLM request cache: in-memory for {call_types_str} "
+                            "(set REDIS_URL for cross-replica sharing)",
                         )
             except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.warning(f"Failed to enable LiteLLM request cache: {e}")

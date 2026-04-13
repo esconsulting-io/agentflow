@@ -23,7 +23,6 @@ PUBLIC_ROUTES = [
 PUBLIC_ROUTE_PREFIXES = [
     "/docs",  # Documentation assets
     "/redoc",  # ReDoc assets
-    "/assets",  # Static assets (icons, etc.)
 ]
 
 

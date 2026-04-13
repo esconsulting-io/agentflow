@@ -97,9 +97,8 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
     litellm_module.aclient_session = _shared_client
 
     logger.info(
-        "LiteLLM shared HTTP client installed (http2=True, keepalive=%d, max_conn=%d)",
-        _DEFAULT_KEEPALIVE,
-        _DEFAULT_MAX_CONNECTIONS,
+        f"LiteLLM shared HTTP client installed (http2=True, keepalive={_DEFAULT_KEEPALIVE}, "
+        f"max_conn={_DEFAULT_MAX_CONNECTIONS})",
     )
     return _shared_client
 
@@ -116,11 +115,9 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
         # through to GET if the provider doesn't. Either way, we just
         # want the TLS handshake to land.
         response = await client.head(url, timeout=5.0)
+        http_version = getattr(response, "http_version", "unknown")
         logger.info(
-            "Prewarmed %s connection (status=%d, http_version=%s)",
-            provider,
-            response.status_code,
-            getattr(response, "http_version", "unknown"),
+            f"Prewarmed {provider} connection (status={response.status_code}, http_version={http_version})",
         )
     except Exception as e:  # noqa: BLE001 — prewarm is best-effort
         logger.debug(f"Prewarm failed for {provider} ({url}): {e}")
@@ -162,8 +159,7 @@ async def prewarm_provider_connections(
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout_total)
     except asyncio.TimeoutError:
         logger.info(
-            "Provider prewarm exceeded %.1fs budget; continuing startup with partial warmup",
-            timeout_total,
+            f"Provider prewarm exceeded {timeout_total:.1f}s budget; continuing startup with partial warmup",
         )
         for task in tasks:
             if not task.done():

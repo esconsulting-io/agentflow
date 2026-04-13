@@ -320,6 +320,9 @@ async def get_task(uuid: str) -> dict[str, Any]:
 
     Use this when the user references one specific task and you need the latest
     canonical task state (name, completion status, due date, assignees, and links).
+
+    Display the result with ``<tasks>[task]</tasks>`` so the UI renders an
+    interactive card that opens the task sidebar.
     """
     return await execute_graphql(
         "Task",
@@ -492,7 +495,8 @@ async def list_tasks(
     Query tasks with flexible filtering options.
 
     When the tool result includes a ``cache_id``, emit ``<tasks ref="CACHE_ID" />``
-    to display the interactive task list in the UI.
+    to display an interactive task list in the UI. Without a cache_id, wrap the
+    tasks array in ``<tasks>[...]</tasks>``.
 
     Args:
         completed: Filter by completion status. false=incomplete, true=completed, null=all.

@@ -122,6 +122,7 @@ class TimelineBuilder:
     def _prepare(self) -> None:
         """Index parts, attachments, and metrics for fast lookup."""
         # Attachments by part_id
+        unlinked_count = 0
         for att in self._attachments:
             att_key = getattr(att, "part_id", None)
             if att_key:
@@ -135,6 +136,10 @@ class TimelineBuilder:
                         "summary": att.metadata.get("summary") if att.metadata else None,
                     }
                 )
+            else:
+                unlinked_count += 1
+        if unlinked_count:
+            logger.warning(f"Timeline: {unlinked_count} of {len(self._attachments)} attachments have no part_id")
 
         # Metrics by call_id
         self._metrics_by_call_id = {m.call_id: m for m in self._metrics}

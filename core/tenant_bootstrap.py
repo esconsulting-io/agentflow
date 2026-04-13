@@ -225,7 +225,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     "INSERT INTO prompt_configs "
                     "(id, agent_id, user_id, block_ids, created_at, updated_at) "
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
-                    ":block_ids::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
+                    "CAST(:block_ids AS jsonb), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                     "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
                 ),
                 {"agent_id": agent_id, "block_ids": json.dumps(get_agent_blocks(agent_name))},

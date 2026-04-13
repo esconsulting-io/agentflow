@@ -23,14 +23,13 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
-from app.execution.attachments import format_message_with_attachments, gather_attachment_contents
+from app.execution.attachments import build_user_content, gather_attachment_contents
 from app.execution.request_preparation import (
     _build_request_context,
     _extract_personalization,
     _fetch_user_profile,
     _load_prompt_configs,
     _load_user_settings,
-    _update_vision_message_text,
 )
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -330,8 +329,6 @@ async def preview_system_prompt(
 
         message_text = request.message or ""
         model_override = request.model_override
-        llm_input = message_text
-        vision_message_parts = None
 
         has_images = bool(file_contents) and any(
             fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents
@@ -339,15 +336,7 @@ async def preview_system_prompt(
         if has_images and not model_override:
             model_override = get_default_vision_model()
 
-        if file_contents:
-            llm_input, vision_message_parts = format_message_with_attachments(
-                message=message_text,
-                file_contents=file_contents,
-                model_override=model_override,
-                image_detail=request.image_detail,
-                has_images=has_images,
-            )
-
+        llm_input = message_text
         if kb_results or file_contents or all_entities:
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
@@ -361,9 +350,13 @@ async def preview_system_prompt(
             recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
             llm_input = recall_block + "\n\n" + llm_input
 
-        user_message_content: Any | None = llm_input
-        if vision_message_parts:
-            user_message_content = _update_vision_message_text(vision_message_parts, llm_input)
+        user_message_content: Any | None = build_user_content(
+            enriched_text=llm_input,
+            file_contents=file_contents,
+            model_override=model_override,
+            image_detail=request.image_detail,
+            has_images=has_images,
+        )
 
         request_context = _build_request_context(
             current_user=current_user,

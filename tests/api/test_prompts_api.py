@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -338,24 +339,23 @@ def prompt_api_harness(monkeypatch):
             for file_id in attachment_ids
         ]
 
-    def _format_message_with_attachments(
-        *,
-        message: str,
+    def _build_user_content(
+        enriched_text: str,
         file_contents: list[dict[str, Any]],
         model_override: str | None,
         image_detail: str | None,
         has_images: bool,
-    ) -> tuple[str, list[dict[str, Any]] | None]:
+    ) -> str | list[dict[str, Any]]:
         captures["vision_calls"].append(
             {
-                "text": message,
+                "text": enriched_text,
                 "file_contents": file_contents,
                 "has_vision_model": bool(model_override),
                 "image_detail": image_detail,
                 "has_images": has_images,
             }
         )
-        return f"{message} [attachments={len(file_contents)}]", None
+        return enriched_text
 
     async def _search_knowledge_bases_by_ids(
         query: str,
@@ -460,7 +460,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "build_prompt_preview", _build_prompt_preview)
     monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
     monkeypatch.setattr(prompts_endpoints, "gather_attachment_contents", _gather_attachment_contents)
-    monkeypatch.setattr(prompts_endpoints, "format_message_with_attachments", _format_message_with_attachments)
+    monkeypatch.setattr(prompts_endpoints, "build_user_content", _build_user_content)
     monkeypatch.setattr(prompts_endpoints, "search_knowledge_bases_by_ids", _search_knowledge_bases_by_ids)
     monkeypatch.setattr(prompts_endpoints, "build_llm_input_with_context_tags", _build_llm_input_with_context_tags)
 
@@ -474,6 +474,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints.global_prompt_block_registry, "build_blocks", _build_context_blocks)
+    monkeypatch.setattr(prompts_endpoints, "get_memory_block", AsyncMock(return_value=None))
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
@@ -755,13 +756,13 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert "blocks=role" in data["system_prompt"]
     assert len(data["messages"]) == 5
     assert data["messages"][-1]["role"] == "user"
-    assert "Hello there [attachments=1] [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
+    assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<system_reminders>" in data["messages"][-1]["content"]
 
     assert captures["attachment_calls"][0] == {"file_id": "file-1", "tenant": "test-tenant"}
     assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
-    assert captures["vision_calls"][0]["text"] == "Hello there"
-    assert captures["context_calls"][0]["message"] == "Hello there [attachments=1]"
+    assert captures["vision_calls"][0]["text"] == "Hello there [kb=1] [files=1] [entities=0]"
+    assert captures["context_calls"][0]["message"] == "Hello there"
     assert agent.system_message_requests[0]["user_name"] == "Prompt Tester"
     assert agent.system_message_requests[0]["personalization"]["baseStyleTone"] == "warm"
     assert agent.system_message_requests[0]["prompt_configs"][agent_id]["block_ids"] == ["role"]

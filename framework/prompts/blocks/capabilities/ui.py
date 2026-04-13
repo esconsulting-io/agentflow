@@ -106,6 +106,10 @@ Meetings: `<meetings>[{"uuid":"...","name":"...",\
 "startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Optional meeting fields: `timezone`, `attendees`, \
 `internalOnly` (`true` means internal-only meeting)
+Tasks: `<tasks>[{"uuid":"...","name":"...","dueAt":"ISO",\
+"completedAt":null,"assignees":[...]}]</tasks>`
+Use `<tasks>` when displaying task results (single or list). \
+The UI renders clickable task cards that open the full task sidebar.
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." \
 thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly \

@@ -70,11 +70,11 @@ class IconVariant(str, Enum):
 class IconType(str, Enum):
     """Icon type for distinguishing between Heroicons and custom SVGs."""
 
-    HEROICON = "heroicon"  # Default - uses Heroicon library on frontend
-    CUSTOM = "custom"  # Custom SVG from /assets/icons/tools/{icon}.svg
-    PROVIDER = "provider"  # LLM provider icon from /assets/icons/providers/{icon}_white.svg
-    EMOJI = "emoji"  # Unicode emoji character
-    URL = "url"  # Full URL to external icon resource
+    HEROICON = "heroicon"
+    CUSTOM = "custom"
+    PROVIDER = "provider"
+    EMOJI = "emoji"
+    URL = "url"
 
 
 class IconColor(str, Enum):

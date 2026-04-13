@@ -45,5 +45,4 @@ VisionMessageContent = str | list[dict[str, Any]]
 ImageContentPart = dict[str, Any]  # {"type": "image_url", "image_url": {...}}
 TextContentPart = dict[str, Any]  # {"type": "text", "text": "..."}
 
-# Vision-specific file types from framework.models.enums
-VISION_FILE_TYPES = {"jpg", "jpeg", "png", "webp", "gif"}
+VISION_FILE_TYPES = SUPPORTED_IMAGE_FORMATS

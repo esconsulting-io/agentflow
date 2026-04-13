@@ -931,6 +931,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
+                    logger.error(
+                        f"update_attachment_part: row not found id={attachment_id} "
+                        f"part={part_id} conv={conversation_id}"
+                    )
                     return False
 
                 db_attachment.part_id = part_id

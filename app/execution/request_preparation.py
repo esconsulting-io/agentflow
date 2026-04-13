@@ -24,21 +24,6 @@ _user_profile_cache = SharedCache(
 )
 
 
-def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
-    """Update or insert the text part in a vision message parts list."""
-    updated_parts: list[dict[str, Any]] = []
-    text_part_updated = False
-    for part in vision_parts:
-        if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-            updated_parts.append({"type": "text", "text": text})
-            text_part_updated = True
-        else:
-            updated_parts.append(part)
-    if not text_part_updated:
-        updated_parts.insert(0, {"type": "text", "text": text})
-    return updated_parts
-
-
 async def _load_user_settings(user_id: str) -> dict[str, Any]:
     """Load merged user settings as a dictionary."""
     settings_service = await get_settings_service()

@@ -6,7 +6,9 @@ from typing import Any
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
 from framework.context.tool_context import get_tenant_id
-from framework.vision import create_vision_message, supports_vision_model
+from framework.vision import supports_vision_model
+from framework.vision.message_formatter import create_image_content
+from framework.vision.types import VISION_FILE_TYPES
 
 
 async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[dict[str, Any]]:
@@ -51,36 +53,32 @@ async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[d
     return [r for r in results if not isinstance(r, BaseException)]
 
 
-def format_message_with_attachments(
-    *,
-    message: str,
+def build_user_content(
+    enriched_text: str,
     file_contents: list[dict[str, Any]],
     model_override: str | None,
     image_detail: str | None,
     has_images: bool,
-) -> tuple[str, list[dict[str, Any]] | None]:
+) -> str | list[dict[str, Any]]:
+    """Build the final user-message content for the LLM.
+
+    The caller has already enriched ``enriched_text`` with KB results,
+    entity context, file DOCUMENT tags, and archival memory.  This
+    function only needs to decide the *format*:
+
+    - No images → return the enriched text string as-is.
+    - Images + vision model → wrap the enriched text as a text
+      content-part and append image-URL content-parts.
     """
-    Format message content with attachments, returning:
-    - enhanced_message: a text form used for search/context and conversation storage
-    - vision_message_parts: OpenAI vision content parts (if vision formatting was produced)
-    """
-    if not file_contents:
-        return message, None
+    if not has_images or not model_override or not supports_vision_model(model_override):
+        return enriched_text
 
-    using_vision = bool(model_override) and supports_vision_model(model_override)
-    enhanced_content = create_vision_message(
-        message,
-        file_contents,
-        using_vision,
-        image_detail or "auto",
-    )
-
-    if isinstance(enhanced_content, list):
-        vision_message_parts = enhanced_content
-        text_parts = [p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"]
-        enhanced_message = "\n".join(text_parts)
-        if has_images:
-            enhanced_message += "\n\n[Note: This message includes image attachments]"
-        return enhanced_message, vision_message_parts
-
-    return str(enhanced_content), None
+    content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]
+    for fc in file_contents:
+        file_type = (fc.get("metadata") or {}).get("file_type", "")
+        if file_type not in VISION_FILE_TYPES:
+            continue
+        image_part = create_image_content(fc, image_detail or "auto")
+        if image_part:
+            content_parts.append(image_part)
+    return content_parts

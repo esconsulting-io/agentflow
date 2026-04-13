@@ -11,9 +11,6 @@ from framework.models.enums import IconType
 class IconResolver:
     """Resolves icon identifiers to appropriate URLs or representations."""
 
-    # Base URL for assets (can be overridden for CDN or external hosting)
-    ASSETS_BASE_URL = "/assets"
-
     @classmethod
     def resolve_icon_url(
         cls, icon: str | None, icon_type: str | None = None, variant: str | None = None
@@ -62,30 +59,26 @@ class IconResolver:
 
     @classmethod
     def _resolve_custom_svg(cls, icon: str) -> dict[str, str | None]:
-        """Resolve custom SVG from /assets/icons/tools/."""
-        # Clean icon identifier (remove .svg if present)
+        """Resolve custom SVG icon by name (frontend bundles the actual SVGs)."""
         clean_icon = icon.replace(".svg", "")
 
         return {
             "type": IconType.CUSTOM.value,
             "icon": clean_icon,
-            "url": f"{cls.ASSETS_BASE_URL}/icons/tools/{clean_icon}.svg",
+            "url": None,
             "display": clean_icon,
         }
 
     @classmethod
     def _resolve_provider_icon(cls, icon: str, variant: str | None = None) -> dict[str, str | None]:
-        """Resolve LLM provider icon from /assets/icons/providers/."""
-        # Clean icon identifier
+        """Resolve LLM provider icon by name (frontend bundles the actual SVGs)."""
         clean_icon = icon.replace(".svg", "")
-
-        # Use white variant by default (for dark backgrounds)
         icon_variant = variant or "white"
 
         return {
             "type": IconType.PROVIDER.value,
             "icon": clean_icon,
-            "url": f"{cls.ASSETS_BASE_URL}/icons/providers/{clean_icon}_{icon_variant}.svg",
+            "url": None,
             "display": clean_icon,
             "variant": icon_variant,
         }
