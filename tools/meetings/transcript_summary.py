@@ -11,9 +11,11 @@ from config.settings import (
     DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
 )
 from framework.context.tool_context import get_tenant_id
+from framework.exceptions import ToolError
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
+from tools.users.user_tools import fetch_users, match_users_by_name
 
 logger = get_logger()
 
@@ -66,6 +68,18 @@ class TranscriptSummaryValidationError(RuntimeError):
 
 class TranscriptSummaryExecutionError(RuntimeError):
     """Raised when upstream LLM execution fails before payload validation."""
+
+
+class TranscriptNotFoundError(RuntimeError):
+    """Meeting UUID does not exist."""
+
+
+class NoTranscriptError(RuntimeError):
+    """Meeting exists but has no transcript records (no bot scheduled)."""
+
+
+class TranscriptPendingError(RuntimeError):
+    """Transcript records exist but text is not yet available (Recall still processing)."""
 
 
 def _coerce_non_empty_string(value: Any) -> str | None:
@@ -278,7 +292,7 @@ def _normalize_llm_summary_payload(
     return summary, action_items, risks
 
 
-def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
+def extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
     """Extract raw transcript text from the transcript objects returned by the meeting query.
 
     Recall transcript format: each entry has participant.name and words[].text.
@@ -308,10 +322,44 @@ def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
     return None
 
 
-async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[str, Any] | None:
+async def _enrich_action_item_owners(
+    action_items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Enrich action item owners with userId and email from the user directory."""
+    owner_names = [item["owner"] for item in action_items if item.get("owner")]
+    if not owner_names:
+        return action_items
+
+    try:
+        users = await fetch_users()
+    except (ToolError, RuntimeError, ValueError, OSError):
+        return action_items
+
+    resolved, _ = match_users_by_name(owner_names, users)
+    resolved_map = {r["input"].lower(): r for r in resolved}
+
+    enriched: list[dict[str, Any]] = []
+    for item in action_items:
+        owner = item.get("owner", "")
+        match = resolved_map.get(owner.lower())
+        if match:
+            enriched.append({**item, "userId": match["userId"], "email": match["email"]})
+        else:
+            enriched.append(item)
+    return enriched
+
+
+async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[str, Any]:
     """
     Summarize a meeting transcript. Returns persisted summary if already
     summarized (and force=False); otherwise generates via LLM and writes back.
+
+    Raises:
+        TranscriptNotFoundError: Meeting UUID does not exist.
+        NoTranscriptError: Meeting has no transcript records.
+        TranscriptPendingError: Transcript records exist but have no usable text.
+        TranscriptSummaryExecutionError: LLM execution failed.
+        TranscriptSummaryValidationError: LLM returned invalid payload.
     """
     data = await execute_graphql(
         "MeetingWithTranscript",
@@ -321,23 +369,28 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     )
     meeting = data.get("meeting") if isinstance(data, dict) else None
     if not meeting:
-        return None
+        raise TranscriptNotFoundError(f"Meeting not found: {meeting_id}")
 
     if not force:
         existing_summary = meeting.get("transcriptSummary")
         if existing_summary:
+            action_items = meeting.get("transcriptActionItems") or []
+            action_items = await _enrich_action_item_owners(action_items)
             return {
                 "meeting_id": meeting_id,
                 "summary": existing_summary,
-                "action_items": meeting.get("transcriptActionItems") or [],
+                "action_items": action_items,
                 "risks": meeting.get("transcriptRisks") or [],
                 "has_transcript": True,
             }
 
     transcripts = meeting.get("transcripts") or []
-    transcript_text = _extract_transcript_text(transcripts)
-    if not transcript_text or not transcript_text.strip():
-        return None
+    if not transcripts:
+        raise NoTranscriptError(f"No transcript records for meeting {meeting_id}")
+
+    transcript_text = extract_transcript_text(transcripts)
+    if not transcript_text:
+        raise TranscriptPendingError(f"Transcript text not yet available for meeting {meeting_id}")
     transcript_char_count = len(transcript_text)
     truncated_transcript_text = transcript_text[:TRANSCRIPT_INPUT_CAP]
     prompt_content = _build_summary_prompt_content(truncated_transcript_text)
@@ -364,8 +417,9 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     )
 
     if not results:
-        logger.warning(f"Transcript summarization returned empty results for meeting {meeting_id}")
-        return None
+        raise TranscriptSummaryExecutionError(
+            f"Transcript summarization returned empty results for meeting {meeting_id}"
+        )
 
     first_result = results[0]
     if isinstance(first_result, dict):
@@ -434,6 +488,8 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             f"Failed to write transcript summary back to API for meeting {meeting_id}",
             exc_info=True,
         )
+
+    action_items = await _enrich_action_item_owners(action_items)
 
     return {
         "meeting_id": meeting_id,

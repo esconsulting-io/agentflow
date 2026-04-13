@@ -177,6 +177,9 @@ The `content` field is full Markdown — use headings, lists, tables, \
 bold/italic, code blocks, and images via `![alt](url)`.
 Do NOT repeat the title as the first heading inside `content` — the \
 title is already displayed separately above the document body.
+Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report \
+content — the report renderer only supports Markdown. For source \
+references, use markdown links: `[Source Title](url)`.
 For charts, embed a fenced code block with language `chart` containing \
 a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
 Use this when the user asks for a report, summary document, analysis, \

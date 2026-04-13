@@ -88,7 +88,7 @@ class SecretsManagerService:
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "Unknown")
             if error_code == "ResourceNotFoundException":
-                logger.warning(f"Secret not found: {secret_name}")
+                logger.debug(f"Secret not found: {secret_name}")
             elif error_code == "AccessDeniedException":
                 logger.error(f"Access denied to secret {secret_name}. Check AWS permissions.")
             else:

@@ -9,6 +9,8 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
+from tools.meetings.transcript_summary import extract_transcript_text
+from tools.users.user_tools import fetch_users, match_users_by_name
 
 GET_FIELD_MAPPINGS_QUERY = """
 query GetFieldMappings($targetTableName: String!) {
@@ -390,33 +392,16 @@ mutation DeleteBotForMeeting($input: DeleteBotForMeetingInput!) {
 }
 """
 
-GET_TRANSCRIPTS_QUERY = """
-query GetTranscripts($input: GetTranscriptsInput!) {
-  getTranscripts(input: $input) {
-    transcripts {
-      meetingId botId title createdAt
-      durationSeconds participantNames
-    }
-  }
-}
-"""
-
-GET_TRANSCRIPT_WITH_TEXT_QUERY = """
-query GetTranscriptWithText($input: GetTranscriptInput!) {
-  getTranscript(input: $input) {
-    transcript {
-      meetingId botId createdAt participantNames text
-    }
-  }
-}
-"""
-
 GET_MEETING_TRANSCRIPT_QUERY = """
 query MeetingTranscript($uuid: ID!) {
   meeting(uuid: $uuid) {
     uuid
     transcripts {
       meetingId botId createdAt participantNames raw
+    }
+    attendees {
+      name
+      email
     }
   }
 }
@@ -977,66 +962,72 @@ async def delete_meeting(
     name="get_transcript",
     label="Get Meeting Transcript",
     description=(
-        "Get transcript for a meeting. Pass meetingId to auto-fetch the transcript with text. "
-        "Pass botId for a specific recording. Returns transcript text for summarization."
+        "Get the full transcript text for a meeting. Returns readable text with speaker "
+        "labels and participant names. Use get_transcript_summary instead when you need "
+        "a concise overview with action items."
     ),
     tags=["meetings", "recall", "transcript", "graphql"],
     group="Meetings",
     icon="meetings",
     icon_type="custom",
 )
-async def get_transcript(
-    meetingId: str | None = None,
-    accountId: str | None = None,
-    botId: str | None = None,
-) -> dict[str, Any]:
+async def get_transcript(meetingId: str) -> dict[str, Any]:
     """
-    Get meeting transcript(s). Pulls text directly from Recall in a single query for fastest results.
+    Get meeting transcript text with speaker labels.
 
     Args:
-        meetingId: Meeting UUID — fetches transcript with text in one round-trip via Recall.
-        accountId: Account ID to list transcripts (metadata only, use meetingId for full text).
-        botId: Specific Recall bot ID to get transcript text directly.
+        meetingId: UUID of the meeting.
     """
-    if botId:
-        return await execute_graphql(
-            "GetTranscriptWithText",
-            GET_TRANSCRIPT_WITH_TEXT_QUERY,
-            {"input": {"botId": botId}},
+    if not meetingId or not meetingId.strip():
+        raise ToolError(
+            "meetingId is required.",
             tool_name="get_transcript",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
         )
 
-    if meetingId:
-        data = await execute_graphql(
-            "MeetingTranscript",
-            GET_MEETING_TRANSCRIPT_QUERY,
-            {"uuid": meetingId},
-            tool_name="get_transcript",
-        )
-        meeting = data.get("meeting") if isinstance(data, dict) else None
-        if not meeting:
-            raise ToolError(f"Meeting {meetingId} not found.", tool_name="get_transcript")
-        transcripts = meeting.get("transcripts") or []
-        if not transcripts:
-            return {"transcripts": [], "count": 0, "message": "No transcripts available for this meeting."}
-        return {"transcripts": transcripts, "count": len(transcripts)}
-
-    if accountId:
-        data = await execute_graphql(
-            "GetTranscripts",
-            GET_TRANSCRIPTS_QUERY,
-            {"input": {"accountId": accountId}},
-            tool_name="get_transcript",
-        )
-        transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
-        return {"transcripts": transcripts, "count": len(transcripts)}
-
-    raise ToolError(
-        "Provide meetingId, accountId, or botId.",
+    data = await execute_graphql(
+        "MeetingTranscript",
+        GET_MEETING_TRANSCRIPT_QUERY,
+        {"uuid": meetingId.strip()},
         tool_name="get_transcript",
-        is_retryable=False,
-        error_type="VALIDATION_ERROR",
     )
+    meeting = data.get("meeting") if isinstance(data, dict) else None
+    if not meeting:
+        raise ToolError(f"Meeting {meetingId} not found.", tool_name="get_transcript")
+    transcripts = meeting.get("transcripts") or []
+    if not transcripts:
+        return {"meeting_id": meetingId, "text": "", "participants": []}
+    text = extract_transcript_text(transcripts) or ""
+
+    participant_names: list[str] = []
+    for t in transcripts:
+        for p in t.get("participantNames") or []:
+            if p not in participant_names:
+                participant_names.append(p)
+
+    try:
+        users = await fetch_users()
+        resolved, _ = match_users_by_name(participant_names, users)
+        resolved_map = {r["input"].lower(): r for r in resolved}
+    except (ToolError, RuntimeError, ValueError, OSError):
+        resolved_map = {}
+
+    participants = []
+    for name in participant_names:
+        match = resolved_map.get(name.lower())
+        if match:
+            participants.append(
+                {
+                    "name": name,
+                    "userId": match["userId"],
+                    "email": match["email"],
+                }
+            )
+        else:
+            participants.append({"name": name})
+
+    return {"meeting_id": meetingId, "text": text, "participants": participants}
 
 
 @depends_on_client("graphql")
@@ -1194,8 +1185,8 @@ query GetMeetingNote($uuid: ID!) {
       uuid
       name
       body
-      createdBy { id name email }
-      updatedBy { id name email }
+      createdBy { userId firstName lastName email }
+      updatedBy { userId firstName lastName email }
       createdAt
       updatedAt
     }
@@ -1277,10 +1268,12 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     name="get_transcript_summary",
     label="Get Transcript Summary",
     description=(
-        "Get an LLM-generated summary of a meeting's transcript. Returns summary, action items, "
-        "and risks. Generates and caches the summary on first call; subsequent calls return the "
-        "cached version instantly. Use this instead of get_transcript when you need a concise "
-        "overview rather than the full transcript text."
+        "Get an LLM-generated summary of a meeting's transcript with action items and risks. "
+        "Generates and caches the summary on first call; subsequent calls return the cached "
+        "version instantly. Set force=true to regenerate from the transcript. "
+        "Returns a reason field when the summary cannot be produced: meeting_not_found, "
+        "no_transcript (no recording bot), transcript_pending (still processing), "
+        "or generation_failed."
     ),
     tags=["meetings", "transcript", "summary", "graphql"],
     group="Meetings",
@@ -1288,7 +1281,7 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     icon_type="custom",
     source_type="meetings",
 )
-async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
+async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[str, Any]:
     """
     Get a structured summary of a meeting transcript.
 
@@ -1297,6 +1290,7 @@ async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
 
     Args:
         meetingId: UUID of the meeting to summarize.
+        force: Regenerate the summary from the transcript even if a cached summary exists.
     """
     if not meetingId or not meetingId.strip():
         raise ToolError(
@@ -1307,6 +1301,9 @@ async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
         )
 
     from tools.meetings.transcript_summary import (
+        NoTranscriptError,
+        TranscriptNotFoundError,
+        TranscriptPendingError,
         TranscriptSummaryExecutionError,
         TranscriptSummaryValidationError,
         summarize_transcript,
@@ -1314,14 +1311,40 @@ async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
 
     normalized_meeting_id = meetingId.strip()
     try:
-        result = await summarize_transcript(normalized_meeting_id)
-    except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
-        logger.warning(f"Transcript summary generation failed for meeting {normalized_meeting_id}: {exc}")
-        result = None
-    if result is None:
+        result = await summarize_transcript(normalized_meeting_id, force=force)
+    except TranscriptNotFoundError:
         return {
             "meeting_id": normalized_meeting_id,
             "has_transcript": False,
+            "reason": "meeting_not_found",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except NoTranscriptError:
+        return {
+            "meeting_id": normalized_meeting_id,
+            "has_transcript": False,
+            "reason": "no_transcript",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except TranscriptPendingError:
+        return {
+            "meeting_id": normalized_meeting_id,
+            "has_transcript": False,
+            "reason": "transcript_pending",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
+        logger.warning(f"Transcript summary generation failed for meeting {normalized_meeting_id}: {exc}")
+        return {
+            "meeting_id": normalized_meeting_id,
+            "has_transcript": True,
+            "reason": "generation_failed",
             "summary": None,
             "action_items": [],
             "risks": [],

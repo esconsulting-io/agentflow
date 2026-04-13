@@ -148,6 +148,29 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
     return {"value": parsed_payload}
 
 
+_XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>([\s\S]*?)</\1>")
+
+
+def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
+    """Extract <key>value</key> pairs preserving raw text values.
+
+    Unlike xmltodict, this does not recursively parse inner XML — values
+    are kept as plain strings so numeric-looking fields (e.g. thread_ts)
+    and boolean-looking fields retain their original string type.
+    """
+    matches = list(_XML_FIELD_RE.finditer(inner_content))
+    if not matches:
+        return None
+    fields: dict[str, Any] = {}
+    for m in matches:
+        key = m.group(1)
+        raw = m.group(2).strip()
+        if not raw:
+            continue
+        fields[key] = raw
+    return fields or None
+
+
 def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
 
@@ -170,6 +193,13 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
             parsed_json_payload = _parse_json_payload(inner_content)
             if parsed_json_payload is not None:
                 return parsed_json_payload
+
+            # Mid path: extract <key>value</key> pairs as raw text.
+            # Avoids xmltodict turning HTML/XML-like content (e.g. markdown
+            # with tables or inline HTML) into nested dicts.
+            parsed_fields = _parse_xml_text_fields(inner_content)
+            if parsed_fields is not None:
+                return parsed_fields
 
         # Parse XML to dict
         parsed = xmltodict.parse(xml_content)

@@ -107,7 +107,7 @@ class TenantLLMService:
                 logger.debug(f"Using default Syncly key for {tenant_id}/{provider}")
                 return default_key
             else:
-                logger.warning(f"No default Syncly API key available for provider {provider}")
+                logger.debug(f"No default Syncly API key available for provider {provider}")
                 return None
 
     async def resolve_api_key(self, tenant_id: str | None, model: str) -> str | None:
