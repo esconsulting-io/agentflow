@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from config.settings import (
@@ -53,7 +54,7 @@ USER_PROMPT_TEMPLATE = """{content}
 Return valid JSON with these keys:
 - "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
 - "action_items": array of {{"owner": "name", "description": "task",
-  "due": "date or null"}}. Only items explicitly assigned.
+  "due": "YYYY-MM-DD or null"}}. Only items explicitly assigned.
 - "risks": array of {{"description": "concern or blocker",
   "severity": "high|medium|low"}}. Concerns, blockers, or
   unresolved issues raised."""
@@ -72,6 +73,25 @@ def _coerce_non_empty_string(value: Any) -> str | None:
         return None
     normalized = value.strip()
     return normalized or None
+
+
+def _build_due_date_context(now_utc: datetime | None = None) -> str:
+    reference_now = now_utc or datetime.now(timezone.utc)
+    reference_date = reference_now.date().isoformat()
+    reference_weekday = reference_now.strftime("%A")
+    reference_timestamp = reference_now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return (
+        "Reference date context (UTC):\n"
+        f"- current_datetime: {reference_timestamp}\n"
+        f"- current_date: {reference_date} ({reference_weekday})\n"
+        "- Resolve relative due terms (today, tomorrow, next Friday, this week) against current_date.\n"
+        "- For action_items[].due, always return an absolute YYYY-MM-DD date when resolvable; otherwise return null."
+    )
+
+
+def _build_summary_prompt_content(transcript_text: str) -> str:
+    date_context = _build_due_date_context()
+    return f"{date_context}\n\nTranscript:\n{transcript_text}"
 
 
 def _value_preview(value: Any, *, max_len: int = 200) -> str:
@@ -320,6 +340,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
         return None
     transcript_char_count = len(transcript_text)
     truncated_transcript_text = transcript_text[:TRANSCRIPT_INPUT_CAP]
+    prompt_content = _build_summary_prompt_content(truncated_transcript_text)
     if transcript_char_count > TRANSCRIPT_INPUT_CAP:
         logger.info(
             f"Transcript input truncated before summarization for meeting {meeting_id} "
@@ -337,7 +358,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             model=DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
             temperature=DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE,
             max_tokens=DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
-            items=[OperationItem(id=meeting_id, payload={"content": truncated_transcript_text})],
+            items=[OperationItem(id=meeting_id, payload={"content": prompt_content})],
         ),
         tenant_id=get_tenant_id(),
     )

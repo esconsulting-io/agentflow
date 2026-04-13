@@ -1,6 +1,7 @@
 import importlib
 import sys
 import types
+from datetime import datetime, timezone
 
 import pytest
 
@@ -91,6 +92,30 @@ def test_normalize_risks_coerces_invalid_severity_without_drop(ts, monkeypatch):
 
     assert result == [{"description": "Potential blocker", "severity": None}]
     assert any("severity_normalized_to_null=1" in warning for warning in warnings)
+
+
+def test_build_due_date_context_includes_reference_date_contract(ts):
+    fixed_now = datetime(2026, 4, 10, 16, 45, 30, tzinfo=timezone.utc)
+
+    context = ts._build_due_date_context(fixed_now)
+
+    assert "current_datetime: 2026-04-10T16:45:30Z" in context
+    assert "current_date: 2026-04-10 (Friday)" in context
+    assert "action_items[].due" in context
+    assert "YYYY-MM-DD" in context
+
+
+def test_build_summary_prompt_content_prefixes_context(ts, monkeypatch):
+    monkeypatch.setattr(
+        ts,
+        "_build_due_date_context",
+        lambda *_args, **_kwargs: "Reference date context (UTC):\n- current_date: 2026-04-10 (Friday)",
+    )
+
+    content = ts._build_summary_prompt_content("Speaker: Update was shipped.")
+
+    assert content.startswith("Reference date context (UTC):")
+    assert "\n\nTranscript:\nSpeaker: Update was shipped." in content
 
 
 @pytest.mark.asyncio
