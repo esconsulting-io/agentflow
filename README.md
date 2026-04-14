@@ -763,6 +763,12 @@ python tests/runners/unified_test_runner.py --profile ci
 - `POST /cancel/{call_id}` - Cancel a specific execution by call ID
 - `POST /cancel/all` - Cancel all active executions
 
+### Meetings Endpoints
+
+- `POST /api/meetings/summarize-transcript` - Summarize a meeting transcript.
+  Requires a user principal; accepts `{"meeting_id": "...", "force": false}`.
+  Returns `404` when the meeting is missing or transcript is unavailable/pending.
+
 ## 🔍 **Debugging and Monitoring**
 
 ### Logging

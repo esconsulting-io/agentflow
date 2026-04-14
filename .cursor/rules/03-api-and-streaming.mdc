@@ -81,6 +81,10 @@ Three prefix groups:
 - **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type
 - **KB preview**: Supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
 - **Artifact streaming**: Middleware in `app/endpoints/artifacts.py`
+- **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:
+  1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
+  This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
+- **Report artifact content**: `framework/artifacts/specs.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
 
 ## Models & Validation
 - Pydantic models for all request/response validation
@@ -96,3 +100,11 @@ Three prefix groups:
 - Auth0 middleware in `framework/middleware/`
 - Public routes excluded from auth
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)
+
+## Meetings Transcript Summary API
+- `/api/meetings/summarize-transcript` requires a user principal (`require_user_principal` guard).
+- Endpoint request model supports `force` to regenerate summaries.
+- Error semantics:
+  - missing meeting -> `404` "Meeting not found."
+  - no transcript or transcript pending -> `404` "No transcript available for this meeting."
+  - upstream summarization failure -> `502` "Transcript summarization failed."

@@ -32,6 +32,11 @@ Agent names here must match the `name` column in the `agents` database table.
 - `Agent` (`framework/agents/agent.py`) — full-featured base class (~1500 lines)
 - `SubAgent` (`framework/agents/sub_agent.py`) — extends Agent for sub-agent behavior
 
+### Multimodal Capability Input
+- Agent turns may carry multimodal OpenAI-style content-part lists (text + image/audio parts).
+- Planning/retrieval/reflection capability tools still receive a text `query`; `Agent` normalizes via `_stringify_user_input_for_capabilities()` in `framework/agents/agent.py`.
+- Normalization extracts and joins only `type="text"` parts (non-text media parts are ignored for capability query input).
+
 Supporting modules (split from the original monolithic agent.py):
 - `agent_factory.py` — factory pattern for agent instantiation
 - `conversation_memory.py` — persistent conversation state
@@ -118,6 +123,7 @@ tools/research/      # Research tools
 tools/scheduling/    # Scheduling tools
 tools/slack/         # Slack integration
 tools/tasks/         # Task management
+tools/users/         # User directory lookup + userId resolution
 tools/youtube/       # YouTube tools
 ```
 

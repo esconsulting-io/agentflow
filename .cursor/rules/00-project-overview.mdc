@@ -67,6 +67,7 @@ tools/                     # Tool implementations by domain
   scheduling/              # Scheduling tools
   slack/                   # Slack integration
   tasks/                   # Task management tools
+  users/                   # User directory lookup and ID resolution
   youtube/                 # YouTube tools
 
 app/endpoints/             # FastAPI route handlers (30+ files)

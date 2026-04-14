@@ -67,6 +67,7 @@ make db-shell     # psql shell
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
+| `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
 | `framework/knowledge/knowledge_base.py` | Core KB implementation |
 | `framework/database/postgresql.py` | PostgreSQL layer (~1966 lines) |
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
