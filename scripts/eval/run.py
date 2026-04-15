@@ -1,8 +1,9 @@
 """Replay eval datasets through the agent HTTP API and measure latency/cost.
 
-Hits the real /agent/{id}/chat endpoint (same as the frontend) so auth,
-tool credentials, context aggregation, and persistence all behave identically
-to production. Requires the agentflow server to be running.
+Hits the real chat endpoints so auth, tool credentials, context aggregation,
+and persistence all behave identically to production:
+- user mode: /agent/{id}/chat
+- m2m mode: /internal/evals/{id}/chat
 
 Usage:
     python -m scripts.eval.run \
@@ -19,6 +20,7 @@ import re
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 
 import httpx
 from dotenv import load_dotenv
@@ -29,6 +31,8 @@ load_dotenv(override=True)
 
 DEFAULT_BASE_URL = os.environ.get("AGENTFLOW_URL", "http://localhost:8000")
 DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
+SNC_TENANT_HEADER = "snc-tenant"
+SNC_USERID_HEADER = "snc-userid"
 
 # ---------------------------------------------------------------------------
 # Preflight checks
@@ -37,6 +41,132 @@ DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
 _PASS = "\033[32m[ok]\033[0m"
 _FAIL = "\033[31m[FAIL]\033[0m"
 _WARN = "\033[33m[WARN]\033[0m"
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    mode: str
+    endpoint_prefix: str
+    headers: dict[str, str]
+
+
+def _normalize_auth0_domain(domain: str) -> str:
+    stripped = domain.strip().rstrip("/")
+    if not stripped:
+        raise ValueError("Auth0 domain cannot be empty")
+    if stripped.startswith("https://"):
+        return stripped
+    if stripped.startswith("http://"):
+        return "https://" + stripped[len("http://") :]
+    return f"https://{stripped}"
+
+
+async def _mint_m2m_bearer_token(
+    *,
+    client: httpx.AsyncClient,
+    domain: str,
+    client_id: str,
+    client_secret: str,
+    audience: str,
+) -> str:
+    token_url = f"{_normalize_auth0_domain(domain)}/oauth/token"
+    resp = await client.post(
+        token_url,
+        json={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "audience": audience,
+        },
+        timeout=20.0,
+    )
+    if resp.status_code != 200:
+        raise ValueError(f"Auth0 token request failed: HTTP {resp.status_code} — {resp.text[:200]}")
+
+    payload = resp.json()
+    token = payload.get("access_token")
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Auth0 token response missing access_token")
+    return token.strip()
+
+
+def _resolve_cli_or_env(value: str | None, *env_keys: str) -> str | None:
+    if value and value.strip():
+        return value.strip()
+    for key in env_keys:
+        env_value = os.getenv(key)
+        if env_value and env_value.strip():
+            return env_value.strip()
+    return None
+
+
+async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespace) -> AuthContext:
+    if args.auth_mode == "user":
+        headers: dict[str, str] = {}
+        if args.auth_token:
+            headers["Authorization"] = f"Bearer {args.auth_token}"
+        return AuthContext(mode="user", endpoint_prefix="/agent", headers=headers)
+
+    tenant = _resolve_cli_or_env(args.m2m_tenant, "EVAL_M2M_TENANT")
+    user_id = _resolve_cli_or_env(args.m2m_user_id, "EVAL_M2M_USER_ID")
+    domain = _resolve_cli_or_env(
+        args.m2m_auth0_domain,
+        "AGENTFLOW_M2M_AUTH0_DOMAIN",
+        "AUTH0_M2M_DOMAIN",
+        "AUTH0_DOMAIN",
+    )
+    client_id = _resolve_cli_or_env(
+        args.m2m_client_id,
+        "AGENTFLOW_M2M_AUTH0_CLIENT_ID",
+        "AUTH0_M2M_CLIENT_ID",
+    )
+    client_secret = _resolve_cli_or_env(
+        args.m2m_client_secret,
+        "AGENTFLOW_M2M_AUTH0_CLIENT_SECRET",
+        "AUTH0_M2M_CLIENT_SECRET",
+    )
+    audience = _resolve_cli_or_env(
+        args.m2m_audience,
+        "AGENTFLOW_M2M_AUTH0_AUDIENCE",
+        "AUTH0_M2M_AUDIENCE",
+        "AUTH0_AUDIENCE",
+    )
+
+    missing: list[str] = []
+    if not tenant:
+        missing.append("--m2m-tenant (or EVAL_M2M_TENANT)")
+    if not user_id:
+        missing.append("--m2m-user-id (or EVAL_M2M_USER_ID)")
+    if not domain:
+        missing.append("--m2m-auth0-domain (or AGENTFLOW_M2M_AUTH0_DOMAIN)")
+    if not client_id:
+        missing.append("--m2m-client-id (or AGENTFLOW_M2M_AUTH0_CLIENT_ID)")
+    if not client_secret:
+        missing.append("--m2m-client-secret (or AGENTFLOW_M2M_AUTH0_CLIENT_SECRET)")
+    if not audience:
+        missing.append("--m2m-audience (or AGENTFLOW_M2M_AUTH0_AUDIENCE)")
+
+    if missing:
+        raise ValueError(
+            "M2M auth mode is missing required configuration:\n  - " + "\n  - ".join(missing),
+        )
+
+    token = await _mint_m2m_bearer_token(
+        client=client,
+        domain=domain,
+        client_id=client_id,
+        client_secret=client_secret,
+        audience=audience,
+    )
+    return AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={
+            "Authorization": f"Bearer {token}",
+            SNC_TENANT_HEADER: tenant,
+            SNC_USERID_HEADER: user_id,
+        },
+    )
 
 
 async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
@@ -141,15 +271,23 @@ async def _check_perplexity() -> bool:
     return True
 
 
-async def run_preflight(client: httpx.AsyncClient, base_url: str) -> bool:
+async def run_preflight(client: httpx.AsyncClient, base_url: str, auth_mode: str) -> bool:
     """Run all preflight checks. Returns True if hard dependencies pass."""
     print("\n--- Preflight ---")
 
-    server_ok, gql_ok, openai_ok = await asyncio.gather(
-        _check_server(client, base_url),
-        _check_graphql(),
-        _check_openai(),
-    )
+    if auth_mode == "user":
+        server_ok, gql_ok, openai_ok = await asyncio.gather(
+            _check_server(client, base_url),
+            _check_graphql(),
+            _check_openai(),
+        )
+    else:
+        server_ok, openai_ok = await asyncio.gather(
+            _check_server(client, base_url),
+            _check_openai(),
+        )
+        gql_ok = True
+        print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
     # Perplexity is optional — run after the parallel batch
     perplexity_ok = await _check_perplexity()
 
@@ -296,6 +434,7 @@ async def _fetch_artifact_summaries(
 async def _replay_turn(
     client: httpx.AsyncClient,
     base_url: str,
+    auth_context: AuthContext,
     agent_id: str,
     conversation_id: str,
     user_message: str,
@@ -304,7 +443,6 @@ async def _replay_turn(
     tag: str,
     model_override: str | None,
     temperature_override: float | None,
-    auth_token: str | None,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -321,9 +459,7 @@ async def _replay_turn(
     if temperature_override is not None:
         body["temperature_override"] = temperature_override
 
-    headers: dict[str, str] = {"Content-Type": "application/json"}
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
+    headers: dict[str, str] = {"Content-Type": "application/json", **auth_context.headers}
 
     start = time.perf_counter()
     response_text = ""
@@ -336,7 +472,7 @@ async def _replay_turn(
 
     try:
         resp = await client.post(
-            f"{base_url}/agent/{agent_id}/chat",
+            f"{base_url.rstrip('/')}{auth_context.endpoint_prefix}/{agent_id}/chat",
             json=body,
             headers=headers,
             timeout=300.0,
@@ -435,7 +571,14 @@ async def main():
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="AgentFlow server URL")
     parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Agent ID (UUID)")
     parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
-    parser.add_argument("--auth-token", default=None, help="Bearer token (omit for dev bypass)")
+    parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Authentication mode")
+    parser.add_argument("--auth-token", default=None, help="User bearer token (omit for dev bypass in user mode)")
+    parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode (snc-tenant)")
+    parser.add_argument("--m2m-user-id", default=None, help="User ID header value for m2m mode (snc-userid)")
+    parser.add_argument("--m2m-auth0-domain", default=None, help="Auth0 domain for m2m token minting")
+    parser.add_argument("--m2m-client-id", default=None, help="Auth0 client ID for m2m token minting")
+    parser.add_argument("--m2m-client-secret", default=None, help="Auth0 client secret for m2m token minting")
+    parser.add_argument("--m2m-audience", default=None, help="Auth0 audience for m2m token minting")
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     args = parser.parse_args()
 
@@ -447,14 +590,28 @@ async def main():
     _write_tsv_header(args.output)
 
     async with httpx.AsyncClient() as client:
+        try:
+            auth_context = await _build_auth_context(client, args)
+        except ValueError as exc:
+            print(f"\n  {_FAIL} Auth configuration error: {exc}", file=sys.stderr)
+            sys.exit(1)
+
         # --- Preflight checks ---
-        if not args.skip_preflight and not await run_preflight(client, args.base_url):
+        if not args.skip_preflight and not await run_preflight(client, args.base_url, auth_context.mode):
+            sys.exit(1)
+
+        if auth_context.mode == "m2m" and not args.agent_id:
+            print(
+                f"\n  {_FAIL} m2m mode requires --agent-id (or EVAL_AGENT_ID). "
+                "Agent-name lookup uses a user-only endpoint.",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
         agent_id = args.agent_id
         if not agent_id:
             agent_id = await _resolve_agent_id(client, args.base_url, args.agent_name)
-        print(f"Server: {args.base_url} | Agent: {agent_id}")
+        print(f"Server: {args.base_url} | Agent: {agent_id} | Auth: {auth_context.mode}")
 
         total_turns = 0
         total_errors = 0
@@ -482,6 +639,7 @@ async def main():
                 result = await _replay_turn(
                     client=client,
                     base_url=args.base_url,
+                    auth_context=auth_context,
                     agent_id=agent_id,
                     conversation_id=conversation_id,
                     user_message=turn.user_message,
@@ -490,7 +648,6 @@ async def main():
                     tag=args.tag,
                     model_override=args.model,
                     temperature_override=args.temperature,
-                    auth_token=args.auth_token,
                 )
 
                 desc = turn.user_message[:60].replace("\t", " ")

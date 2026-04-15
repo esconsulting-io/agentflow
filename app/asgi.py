@@ -20,6 +20,7 @@ from app.endpoints import (
     emails_router,
     execution_router,
     files_router,
+    internal_execution_router,
     journey_webhook_router,
     llm_internal_router,
     llm_router,
@@ -139,6 +140,7 @@ app.include_router(kb_router)
 app.include_router(doc_router)
 app.include_router(management_router)
 app.include_router(execution_router)
+app.include_router(internal_execution_router)
 app.include_router(capabilities_router)
 app.include_router(agent_kb_router)
 app.include_router(cancellation_router)

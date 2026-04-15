@@ -88,6 +88,10 @@ def main() -> int:
     parser.add_argument("--base-url", default=None, help="AgentFlow server URL override")
     parser.add_argument("--agent-id", default=None, help="Agent ID override")
     parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
+    parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Auth mode for eval runner")
+    parser.add_argument("--auth-token", default=None, help="User bearer token for --auth-mode user")
+    parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode")
+    parser.add_argument("--m2m-user-id", default=None, help="User ID header value for m2m mode")
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     parser.add_argument("--output-dir", default=None, help="Directory for results (default: same dir as dataset)")
     parser.add_argument(
@@ -147,6 +151,13 @@ def main() -> int:
         run_cmd.extend(["--agent-id", args.agent_id])
     if args.agent_name:
         run_cmd.extend(["--agent-name", args.agent_name])
+    run_cmd.extend(["--auth-mode", args.auth_mode])
+    if args.auth_token:
+        run_cmd.extend(["--auth-token", args.auth_token])
+    if args.m2m_tenant:
+        run_cmd.extend(["--m2m-tenant", args.m2m_tenant])
+    if args.m2m_user_id:
+        run_cmd.extend(["--m2m-user-id", args.m2m_user_id])
     if args.skip_preflight:
         run_cmd.append("--skip-preflight")
 

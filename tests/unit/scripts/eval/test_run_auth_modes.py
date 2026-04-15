@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import argparse
+from unittest.mock import AsyncMock
+
+import pytest
+
+from scripts.eval import run as run_module
+
+pytestmark = pytest.mark.unit
+
+
+def _make_args(**overrides) -> argparse.Namespace:
+    base = {
+        "auth_mode": "user",
+        "auth_token": None,
+        "m2m_tenant": None,
+        "m2m_user_id": None,
+        "m2m_auth0_domain": None,
+        "m2m_client_id": None,
+        "m2m_client_secret": None,
+        "m2m_audience": None,
+    }
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+@pytest.mark.asyncio
+async def test_build_auth_context_user_mode_uses_agent_endpoint():
+    args = _make_args(auth_mode="user", auth_token="user-token")
+    ctx = await run_module._build_auth_context(client=AsyncMock(), args=args)
+
+    assert ctx.mode == "user"
+    assert ctx.endpoint_prefix == "/agent"
+    assert ctx.headers == {"Authorization": "Bearer user-token"}
+
+
+@pytest.mark.asyncio
+async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypatch):
+    mint_mock = AsyncMock(return_value="m2m-token")
+    monkeypatch.setattr(run_module, "_mint_m2m_bearer_token", mint_mock)
+
+    args = _make_args(
+        auth_mode="m2m",
+        m2m_tenant="syncly",
+        m2m_user_id="auth0|runner",
+        m2m_auth0_domain="syncly-dev.us.auth0.com",
+        m2m_client_id="client-id",
+        m2m_client_secret="client-secret",
+        m2m_audience="https://agent.next.syncly-dev.net",
+    )
+
+    ctx = await run_module._build_auth_context(client=AsyncMock(), args=args)
+
+    assert ctx.mode == "m2m"
+    assert ctx.endpoint_prefix == "/internal/evals"
+    assert ctx.headers["Authorization"] == "Bearer m2m-token"
+    assert ctx.headers[run_module.SNC_TENANT_HEADER] == "syncly"
+    assert ctx.headers[run_module.SNC_USERID_HEADER] == "auth0|runner"
+    mint_mock.assert_awaited_once()
+
+
+class _FakeResponse:
+    status_code = 200
+    text = ""
+
+    @staticmethod
+    def json() -> dict:
+        return {
+            "events": [
+                {
+                    "type": "end",
+                    "content": {
+                        "result": "done",
+                        "input_tokens": 7,
+                        "output_tokens": 11,
+                        "total_cost": 0.0123,
+                        "models_used": ["openai/gpt-5.4"],
+                    },
+                }
+            ]
+        }
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.last_post: dict | None = None
+
+    async def post(self, url: str, json: dict, headers: dict, timeout: float):  # noqa: A002
+        self.last_post = {"url": url, "json": json, "headers": headers, "timeout": timeout}
+        return _FakeResponse()
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
+    client = _FakeClient()
+    ctx = run_module.AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={
+            "Authorization": "Bearer m2m-token",
+            run_module.SNC_TENANT_HEADER: "syncly",
+            run_module.SNC_USERID_HEADER: "auth0|runner",
+        },
+    )
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.next.syncly-dev.net/",
+        auth_context=ctx,
+        agent_id="agent-123",
+        conversation_id="conv-123",
+        user_message="hello",
+        eval_id="eval-1",
+        turn_index=0,
+        tag="scheduled",
+        model_override=None,
+        temperature_override=None,
+    )
+
+    assert client.last_post is not None
+    assert client.last_post["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
+    assert client.last_post["headers"]["Authorization"] == "Bearer m2m-token"
+    assert client.last_post["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
+    assert client.last_post["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
+    assert result.response == "done"
+    assert result.status == "scheduled"

@@ -10,6 +10,7 @@ from app.endpoints.completions import router as completions_router
 from app.endpoints.context_blocks import router as context_blocks_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.emails import router as emails_router
+from app.endpoints.execution import internal_router as internal_execution_router
 from app.endpoints.execution import router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.journey_webhook import router as journey_webhook_router
@@ -32,6 +33,7 @@ __all__ = [
     "management_router",
     "memory_router",
     "execution_router",
+    "internal_execution_router",
     "capabilities_router",
     "kb_router",
     "cancellation_router",

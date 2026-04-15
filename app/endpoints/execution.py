@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -55,7 +56,7 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.memory.memory_service import get_memory_block
 from framework.memory.recall import search_archival_memory
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.prompts.block_registry import global_prompt_block_registry
@@ -84,6 +85,10 @@ from framework.vision import get_default_vision_model
 # Create router with authentication required for all routes
 router = APIRouter(
     prefix="/agent",
+    tags=["agent-execution"],
+)
+internal_router = APIRouter(
+    prefix="/internal/evals",
     tags=["agent-execution"],
 )
 security = HTTPBearer(auto_error=False)
@@ -822,6 +827,26 @@ async def chat_with_agent(
                 error_message=str(e),
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
+
+
+@internal_router.post("/{id}/chat")
+async def chat_with_agent_internal(
+    request: BaseAgentRequest,
+    id: str = Path(..., description="The agent ID"),
+    current_principal: Auth0User = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Execute an agent chat turn for internal evaluators using machine auth."""
+    require_machine_principal(
+        current_principal,
+        detail="Internal eval chat endpoint requires a machine principal.",
+    )
+    return await chat_with_agent(
+        request=request,
+        id=id,
+        current_user=current_principal,
+        credentials=credentials,
+    )
 
 
 # =============================================================================
