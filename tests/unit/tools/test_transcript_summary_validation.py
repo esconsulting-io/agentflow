@@ -175,3 +175,28 @@ async def test_summarize_transcript_raises_execution_error_before_validation(ts,
 
     with pytest.raises(ts.TranscriptSummaryExecutionError, match="provider_auth_failure"):
         await ts.summarize_transcript("meeting-exec-error", force=True)
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_cached_summary_normalizes_invalid_action_items(ts, monkeypatch):
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached",
+                    "transcriptSummary": "Cached summary",
+                    "transcriptActionItems": "not-json",
+                    "transcriptRisks": [],
+                    "transcripts": [{"raw": "speaker: hello world"}],
+                }
+            }
+        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+
+    result = await ts.summarize_transcript("meeting-cached", force=False)
+
+    assert result["meeting_id"] == "meeting-cached"
+    assert result["summary"] == "Cached summary"
+    assert result["has_transcript"] is True
+    assert result["action_items"] == []

@@ -326,7 +326,11 @@ async def _enrich_action_item_owners(
     action_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Enrich action item owners with userId and email from the user directory."""
-    owner_names = [item["owner"] for item in action_items if item.get("owner")]
+    owner_names = []
+    for item in action_items:
+        owner = item.get("owner")
+        if isinstance(owner, str) and owner.strip():
+            owner_names.append(owner)
     if not owner_names:
         return action_items
 
@@ -340,8 +344,9 @@ async def _enrich_action_item_owners(
 
     enriched: list[dict[str, Any]] = []
     for item in action_items:
-        owner = item.get("owner", "")
-        match = resolved_map.get(owner.lower())
+        owner = item.get("owner")
+        normalized_owner = owner.lower() if isinstance(owner, str) else ""
+        match = resolved_map.get(normalized_owner)
         if match:
             enriched.append({**item, "userId": match["userId"], "email": match["email"]})
         else:
@@ -374,7 +379,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     if not force:
         existing_summary = meeting.get("transcriptSummary")
         if existing_summary:
-            action_items = meeting.get("transcriptActionItems") or []
+            action_items = _normalize_action_items(meeting.get("transcriptActionItems"), meeting_id)
             action_items = await _enrich_action_item_owners(action_items)
             return {
                 "meeting_id": meeting_id,
