@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      seed_automated_dataset:
+        description: "Seed/update automated_evals dataset in the eval dashboard and exit"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -80,6 +85,7 @@ jobs:
 
       - name: Prepare run metadata
         id: prep
+        if: ${{ github.event.inputs.seed_automated_dataset != 'true' }}
         run: |
           TAG="scheduled_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
           RESULTS_DIR="eval_datasets/scheduled"
@@ -98,7 +104,210 @@ jobs:
           echo "dataset_path=${DATASET_PATH}" >> "$GITHUB_OUTPUT"
           echo "dataset_id=${DATASET_ID}" >> "$GITHUB_OUTPUT"
 
+      - name: Seed automated_evals dataset
+        if: ${{ github.event.inputs.seed_automated_dataset == 'true' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+
+          import httpx
+
+          api_base = os.environ.get("EVALS_DASHBOARD_URL", "").rstrip("/")
+          if not api_base:
+              raise SystemExit("EVALS_DASHBOARD_URL is required")
+
+          headers = {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+          }
+          cf_id = os.environ.get("CF_ACCESS_CLIENT_ID", "")
+          cf_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "")
+          if cf_id and cf_secret:
+              headers["CF-Access-Client-Id"] = cf_id
+              headers["CF-Access-Client-Secret"] = cf_secret
+
+          payload = {
+              "dataset_id": "automated_evals",
+              "dataset_name": "automated_evals",
+              "scenarios": [
+                  {
+                      "id": "automated_email_triage_adams_group",
+                      "source_conversation_id": "manual_automated_eval_001",
+                      "agent": "MainAgent",
+                      "turns": [
+                          {
+                              "user_message": "Can you check for recent emails from Adams Group and flag any that I need to respond to. If I should, please draft a reply for me.",
+                              "reference_response": (
+                                  "I reviewed recent Adams Group threads, flagged only the messages that require your response, and drafted a complete reply with no placeholders. "
+                                  "The draft is grounded in the contacts involved, prior thread context, and current account details."
+                              ),
+                              "reference_tool_calls": [
+                                  "EmailsAgent",
+                                  "emails",
+                                  "email_threads",
+                                  "get_account_information",
+                                  "account_summary",
+                                  "get_account_activity_timeline",
+                                  "get_account_health",
+                                  "resolve_users",
+                                  "load_skill",
+                              ],
+                          }
+                      ],
+                  },
+                  {
+                      "id": "automated_meeting_actions_tasks_and_slack",
+                      "source_conversation_id": "manual_automated_eval_002",
+                      "agent": "MainAgent",
+                      "turns": [
+                          {
+                              "user_message": "Can you review the meeting transcript from my last call and pull out any action items. Be sure to save any outstanding items down as tasks and then send a slack to the team in general with links to the new task",
+                              "reference_response": (
+                                  "I pulled the last meeting transcript, extracted action items, created tasks for all outstanding items, and posted an update to the team in general "
+                                  "with links to the created tasks."
+                              ),
+                              "reference_tool_calls": [
+                                  "MeetingsAgent",
+                                  "search_meetings",
+                                  "get_transcript_summary",
+                                  "TasksAgent",
+                                  "create_task",
+                                  "list_tasks",
+                                  "send_slack_message",
+                                  "resolve_users",
+                              ],
+                          }
+                      ],
+                  },
+                  {
+                      "id": "automated_latest_news_nvidia",
+                      "source_conversation_id": "manual_automated_eval_003",
+                      "agent": "MainAgent",
+                      "turns": [
+                          {
+                              "user_message": "Can you fetch the latest company news for Nvidia?",
+                              "reference_response": (
+                                  "Here is the latest NVIDIA company update, combining web search findings, SEC filing signals, and structured news coverage."
+                              ),
+                              "reference_tool_calls": [
+                                  "ResearchAgent",
+                                  "search_web",
+                                  "company_news",
+                              ],
+                          }
+                      ],
+                  },
+                  {
+                      "id": "automated_xplor_reengagement_contacts",
+                      "source_conversation_id": "manual_automated_eval_004",
+                      "agent": "MainAgent",
+                      "turns": [
+                          {
+                              "user_message": "Can you find me 3 good contacts from Xplor I should reach out to? Pick known contacts we've engaged with before that I haven't reengaged in a while.",
+                              "reference_response": (
+                                  "I identified three strong Xplor re-engagement targets based on historical engagement in emails and meetings, with non-zero prior activity "
+                                  "and no recent contact."
+                              ),
+                              "reference_tool_calls": [
+                                  "RecordsAgent",
+                                  "list_records",
+                                  "search_records",
+                                  "EmailsAgent",
+                                  "email_threads",
+                                  "MeetingsAgent",
+                                  "search_meetings",
+                              ],
+                          }
+                      ],
+                  },
+                  {
+                      "id": "automated_onboarding_playbook_steps",
+                      "source_conversation_id": "manual_automated_eval_005",
+                      "agent": "MainAgent",
+                      "turns": [
+                          {
+                              "user_message": "Can you pull info on our onboarding playbook and spell out the steps for me?",
+                              "reference_response": (
+                                  "I pulled the onboarding playbook from the Customer Success knowledge base and outlined the onboarding flow as clear, ordered execution steps."
+                              ),
+                              "reference_tool_calls": [
+                                  "ask_question",
+                                  "load_skill",
+                              ],
+                          }
+                      ],
+                  },
+              ],
+          }
+
+          scenarios = payload["scenarios"]
+          with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+              import_resp = client.post(f"{api_base}/import", json=payload, headers=headers)
+              print(f"POST /import status={import_resp.status_code}")
+              if import_resp.status_code in (200, 201):
+                  print(f"import result: {import_resp.text[:500]}")
+              else:
+                  snippet = import_resp.text[:500].replace("\n", " ")
+                  print(f"/import failed, falling back to /datasets + /scenarios: {snippet}")
+
+                  ds_resp = client.post(
+                      f"{api_base}/datasets",
+                      json={
+                          "id": "automated_evals",
+                          "name": "automated_evals",
+                          "description": "Automated eval scenarios seeded from production-like traces and key user workflows.",
+                      },
+                      headers=headers,
+                  )
+                  print(f"POST /datasets status={ds_resp.status_code}")
+                  if ds_resp.status_code not in (200, 201):
+                      raise SystemExit(f"Failed to create dataset: {ds_resp.status_code} {ds_resp.text[:500]}")
+
+                  for scenario in scenarios:
+                      scenario_resp = client.post(
+                          f"{api_base}/scenarios",
+                          json={
+                              "id": scenario["id"],
+                              "dataset_id": "automated_evals",
+                              "source_conversation_id": scenario["source_conversation_id"],
+                              "agent": scenario["agent"],
+                              "turns": scenario["turns"],
+                          },
+                          headers=headers,
+                      )
+                      if scenario_resp.status_code not in (200, 201):
+                          raise SystemExit(
+                              f"Failed to upsert scenario {scenario['id']}: {scenario_resp.status_code} {scenario_resp.text[:500]}"
+                          )
+                  print(f"Fallback upserted {len(scenarios)} scenarios")
+
+              verify_resp = client.get(
+                  f"{api_base}/scenarios",
+                  params={"dataset_id": "automated_evals"},
+                  headers=headers,
+              )
+              print(f"GET /scenarios?dataset_id=automated_evals status={verify_resp.status_code}")
+              if verify_resp.status_code != 200:
+                  raise SystemExit(f"Failed to verify scenarios: {verify_resp.status_code} {verify_resp.text[:500]}")
+              scenario_rows = verify_resp.json()
+              print(f"GET /scenarios?dataset_id=automated_evals -> {len(scenario_rows)} scenarios")
+              if len(scenario_rows) < 5:
+                  raise SystemExit(f"Expected at least 5 scenarios, got {len(scenario_rows)}")
+
+              datasets_resp = client.get(f"{api_base}/datasets", headers=headers)
+              print(f"GET /datasets status={datasets_resp.status_code}")
+              if datasets_resp.status_code != 200:
+                  raise SystemExit(f"Failed to verify datasets: {datasets_resp.status_code} {datasets_resp.text[:500]}")
+              datasets = datasets_resp.json()
+              matched = [d for d in datasets if d.get("id") == "automated_evals"]
+              if not matched:
+                  raise SystemExit("Dataset automated_evals not found after import")
+              print(f"Dataset entry verified: {json.dumps(matched[0])}")
+          PY
+
       - name: Run eval replay (m2m)
+        if: ${{ github.event.inputs.seed_automated_dataset != 'true' }}
         run: |
           BASE_URL='${{ github.event.inputs.base_url }}'
           if [ -z "$BASE_URL" ]; then
@@ -142,6 +351,7 @@ jobs:
           "${CMD[@]}"
 
       - name: Judge run
+        if: ${{ github.event.inputs.seed_automated_dataset != 'true' }}
         run: |
           python -m scripts.eval.judge \
             --dataset '${{ steps.prep.outputs.dataset_path }}' \
@@ -149,6 +359,7 @@ jobs:
             --output '${{ steps.prep.outputs.scored_path }}'
 
       - name: Upload to eval dashboard
+        if: ${{ github.event.inputs.seed_automated_dataset != 'true' }}
         run: |
           python -m scripts.eval.upload \
             --scored '${{ steps.prep.outputs.scored_path }}' \
@@ -157,6 +368,7 @@ jobs:
             --commit '${{ github.sha }}'
 
       - name: Build report and apply quality gate
+        if: ${{ github.event.inputs.seed_automated_dataset != 'true' }}
         run: |
           python -m scripts.eval.report \
             --results '${{ steps.prep.outputs.scored_path }}' \
@@ -166,7 +378,7 @@ jobs:
             --description 'scheduled eval run ${{ github.run_id }}'
 
       - name: Upload eval artifacts
-        if: always()
+        if: ${{ always() && github.event.inputs.seed_automated_dataset != 'true' && steps.prep.outputs.results_dir != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: scheduled-evals-${{ steps.prep.outputs.tag }}
