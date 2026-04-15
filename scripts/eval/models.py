@@ -7,6 +7,7 @@ class EvalTurn(BaseModel):
     """A single user-agent turn extracted from a real conversation."""
 
     user_message: str
+    agent: str | None = None
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
@@ -19,7 +20,7 @@ class EvalDataset(BaseModel):
 
     id: str
     source_conversation_id: str
-    agent: str = "MainAgent"
+    agent: str | None = "MainAgent"
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
@@ -57,6 +58,8 @@ class EvalRunResult(BaseModel):
 
     eval_id: str
     turn_index: int
+    agent_id: str = ""
+    agent_name: str | None = None
     user_message: str
     response: str = ""
     tool_calls: list[str] = Field(default_factory=list)

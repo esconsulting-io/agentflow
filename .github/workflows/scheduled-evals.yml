@@ -15,11 +15,6 @@ on:
         required: false
         default: ""
         type: string
-      agent_id:
-        description: "Agent ID override"
-        required: false
-        default: ""
-        type: string
       tenant:
         description: "M2M tenant override"
         required: false
@@ -47,7 +42,6 @@ env:
   PYTHON_VERSION: "3.11"
   UV_VERSION: "0.11.3"
   AGENTFLOW_URL: ${{ vars.AGENTFLOW_URL }}
-  EVAL_AGENT_ID: ${{ vars.EVAL_AGENT_ID }}
   EVAL_M2M_TENANT: ${{ vars.EVAL_M2M_TENANT }}
   EVAL_M2M_USER_ID: ${{ vars.EVAL_M2M_USER_ID }}
   AGENTFLOW_M2M_AUTH0_DOMAIN: ${{ vars.AGENTFLOW_M2M_AUTH0_DOMAIN }}
@@ -110,15 +104,6 @@ jobs:
             BASE_URL="${AGENTFLOW_URL:-https://agent.next.syncly-dev.net}"
           fi
 
-          AGENT_ID='${{ github.event.inputs.agent_id }}'
-          if [ -z "$AGENT_ID" ]; then
-            AGENT_ID="${EVAL_AGENT_ID}"
-          fi
-          if [ -z "$AGENT_ID" ]; then
-            echo "::error::Missing agent ID. Set workflow input 'agent_id' or env var EVAL_AGENT_ID."
-            exit 1
-          fi
-
           TENANT='${{ github.event.inputs.tenant }}'
           if [ -z "$TENANT" ]; then
             TENANT="${EVAL_M2M_TENANT}"
@@ -143,7 +128,7 @@ jobs:
             --tag '${{ steps.prep.outputs.tag }}'
             --output '${{ steps.prep.outputs.results_path }}'
             --base-url "$BASE_URL"
-            --agent-id "$AGENT_ID"
+            --agent-selection all
             --auth-mode m2m
             --m2m-tenant "$TENANT"
             --m2m-user-id "$USER_ID"

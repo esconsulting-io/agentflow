@@ -31,6 +31,7 @@ load_dotenv(override=True)
 
 DEFAULT_BASE_URL = os.environ.get("AGENTFLOW_URL", "http://localhost:8000")
 DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
+DEFAULT_AGENT_SELECTION = os.environ.get("EVAL_AGENT_SELECTION", "single")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 
@@ -48,6 +49,32 @@ class AuthContext:
     mode: str
     endpoint_prefix: str
     headers: dict[str, str]
+
+
+@dataclass(frozen=True)
+class AgentTarget:
+    id: str
+    name: str
+
+
+def _slugify(raw: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-") or "agent"
+
+
+def _normalize_agent_ref(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _index_agents(agents: list[AgentTarget]) -> tuple[dict[str, AgentTarget], dict[str, AgentTarget]]:
+    by_id: dict[str, AgentTarget] = {}
+    by_name: dict[str, AgentTarget] = {}
+    for agent in agents:
+        by_id[agent.id] = agent
+        by_name[agent.name.casefold()] = agent
+    return by_id, by_name
 
 
 def _normalize_auth0_domain(domain: str) -> str:
@@ -167,6 +194,80 @@ async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespac
             SNC_USERID_HEADER: user_id,
         },
     )
+
+
+def _extract_agents_from_payload(payload: object) -> list[dict]:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        agents = payload.get("agents", payload.get("data", []))
+        if isinstance(agents, list):
+            return [item for item in agents if isinstance(item, dict)]
+    return []
+
+
+async def _list_available_agents(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+) -> list[AgentTarget]:
+    endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/agents"
+    resp = await client.get(
+        f"{base_url.rstrip('/')}{endpoint}",
+        headers=auth_context.headers,
+        timeout=30.0,
+    )
+    if resp.status_code != 200:
+        raise ValueError(f"Failed to list agents via {endpoint}: HTTP {resp.status_code}")
+
+    payload = resp.json()
+    agents_payload = _extract_agents_from_payload(payload)
+    targets: list[AgentTarget] = []
+    seen: set[str] = set()
+    for item in agents_payload:
+        agent_id = str(item.get("id") or item.get("agent_id") or "").strip()
+        agent_name = str(item.get("name") or item.get("label") or "").strip()
+        if not agent_id or not agent_name or agent_id in seen:
+            continue
+        seen.add(agent_id)
+        targets.append(AgentTarget(id=agent_id, name=agent_name))
+
+    if not targets:
+        raise ValueError(f"No agents available via {endpoint}")
+    return targets
+
+
+def _resolve_agent_target(
+    reference: str, by_id: dict[str, AgentTarget], by_name: dict[str, AgentTarget]
+) -> AgentTarget:
+    normalized = reference.strip()
+    if normalized in by_id:
+        return by_id[normalized]
+    by_name_hit = by_name.get(normalized.casefold())
+    if by_name_hit:
+        return by_name_hit
+
+    sample_names = ", ".join(sorted(agent.name for agent in by_id.values())[:8])
+    raise ValueError(f"Unknown agent reference '{reference}'. Available agents: {sample_names}")
+
+
+def _resolve_dataset_turn_target(
+    *,
+    turn_agent_ref: str | None,
+    dataset_agent_ref: str | None,
+    root_target: AgentTarget,
+    by_id: dict[str, AgentTarget],
+    by_name: dict[str, AgentTarget],
+) -> AgentTarget:
+    turn_ref = _normalize_agent_ref(turn_agent_ref)
+    if turn_ref:
+        return _resolve_agent_target(turn_ref, by_id, by_name)
+
+    dataset_ref = _normalize_agent_ref(dataset_agent_ref)
+    if dataset_ref:
+        return _resolve_agent_target(dataset_ref, by_id, by_name)
+
+    return root_target
 
 
 async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
@@ -305,13 +406,15 @@ def _write_tsv_header(path: str) -> None:
     if os.path.exists(path):
         return
     with open(path, "w", encoding="utf-8") as f:
-        f.write("eval_id\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\n")
+        f.write("eval_id\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\n")
 
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
+            f"{result.agent_id}\t"
+            f"{(result.agent_name or '').replace(chr(9), ' ')}\t"
             f"0.000\t"
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
@@ -323,6 +426,8 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
 def _append_run_log(path: str, result: EvalRunResult) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(f"--- {result.eval_id}_t{result.turn_index} ---\n")
+        f.write(f"agent_id: {result.agent_id}\n")
+        f.write(f"agent_name: {result.agent_name or ''}\n")
         f.write(f"model: {result.model}\n")
         f.write(f"tag: {result.tag}\n")
         f.write(f"user: {result.user_message}\n")
@@ -436,6 +541,7 @@ async def _replay_turn(
     base_url: str,
     auth_context: AuthContext,
     agent_id: str,
+    agent_name: str | None,
     conversation_id: str,
     user_message: str,
     eval_id: str,
@@ -533,6 +639,8 @@ async def _replay_turn(
     return EvalRunResult(
         eval_id=eval_id,
         turn_index=turn_index,
+        agent_id=agent_id,
+        agent_name=agent_name,
         user_message=user_message,
         response=response_text,
         tool_calls=list(dict.fromkeys(tool_calls)),
@@ -547,18 +655,54 @@ async def _replay_turn(
     )
 
 
-async def _resolve_agent_id(client: httpx.AsyncClient, base_url: str, agent_name: str) -> str:
-    """Look up the agent_id by name via the HTTP API (GET /agents)."""
-    resp = await client.get(f"{base_url}/agents", timeout=30.0)
-    if resp.status_code != 200:
-        raise ValueError(f"Failed to list agents: HTTP {resp.status_code}")
-    agents = resp.json()
-    if isinstance(agents, dict):
-        agents = agents.get("agents", agents.get("data", []))
+def _unique_agents(agents: list[AgentTarget]) -> list[AgentTarget]:
+    unique: list[AgentTarget] = []
+    seen: set[str] = set()
     for agent in agents:
-        if agent.get("name") == agent_name:
-            return agent["id"] if "id" in agent else agent["agent_id"]
-    raise ValueError(f"Agent '{agent_name}' not found via {base_url}/agents")
+        if agent.id in seen:
+            continue
+        seen.add(agent.id)
+        unique.append(agent)
+    return unique
+
+
+async def _resolve_run_targets(
+    *,
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+    selection: str,
+    explicit_agent_id: str | None,
+    explicit_agent_name: str | None,
+    datasets: list[EvalDataset],
+) -> tuple[list[AgentTarget], list[AgentTarget], dict[str, AgentTarget], dict[str, AgentTarget]]:
+    available_agents = await _list_available_agents(client, base_url, auth_context)
+    by_id, by_name = _index_agents(available_agents)
+
+    if selection == "all":
+        return available_agents, available_agents, by_id, by_name
+
+    if selection == "dataset":
+        refs: list[str] = []
+        for ds in datasets:
+            ds_ref = _normalize_agent_ref(ds.agent)
+            if ds_ref:
+                refs.append(ds_ref)
+        if not refs:
+            default_ref = (
+                _normalize_agent_ref(explicit_agent_id) or _normalize_agent_ref(explicit_agent_name) or "MainAgent"
+            )
+            refs.append(default_ref)
+        targets = _unique_agents([_resolve_agent_target(ref, by_id, by_name) for ref in refs])
+        return available_agents, targets, by_id, by_name
+
+    default_ref = _normalize_agent_ref(explicit_agent_id) or _normalize_agent_ref(explicit_agent_name) or "MainAgent"
+    target = _resolve_agent_target(default_ref, by_id, by_name)
+    return available_agents, [target], by_id, by_name
+
+
+def _dataset_has_turn_agent_overrides(dataset: EvalDataset) -> bool:
+    return any(_normalize_agent_ref(turn.agent) for turn in dataset.turns)
 
 
 async def main():
@@ -569,8 +713,14 @@ async def main():
     parser.add_argument("--tag", default="baseline", help="Tag for this run")
     parser.add_argument("--output", default="results.tsv", help="Output TSV path")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="AgentFlow server URL")
-    parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Agent ID (UUID)")
-    parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
+    parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Agent ID (used when --agent-selection=single)")
+    parser.add_argument("--agent-name", default=None, help="Agent name (used when --agent-selection=single)")
+    parser.add_argument(
+        "--agent-selection",
+        choices=["single", "dataset", "all"],
+        default=DEFAULT_AGENT_SELECTION,
+        help="How to pick agents for replay: single, dataset, or all",
+    )
     parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Authentication mode")
     parser.add_argument("--auth-token", default=None, help="User bearer token (omit for dev bypass in user mode)")
     parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode (snc-tenant)")
@@ -600,81 +750,126 @@ async def main():
         if not args.skip_preflight and not await run_preflight(client, args.base_url, auth_context.mode):
             sys.exit(1)
 
-        if auth_context.mode == "m2m" and not args.agent_id:
-            print(
-                f"\n  {_FAIL} m2m mode requires --agent-id (or EVAL_AGENT_ID). "
-                "Agent-name lookup uses a user-only endpoint.",
-                file=sys.stderr,
+        try:
+            all_agents, root_targets, by_id, by_name = await _resolve_run_targets(
+                client=client,
+                base_url=args.base_url,
+                auth_context=auth_context,
+                selection=args.agent_selection,
+                explicit_agent_id=args.agent_id,
+                explicit_agent_name=args.agent_name,
+                datasets=datasets,
             )
+        except ValueError as exc:
+            print(f"\n  {_FAIL} Agent resolution error: {exc}", file=sys.stderr)
             sys.exit(1)
 
-        agent_id = args.agent_id
-        if not agent_id:
-            agent_id = await _resolve_agent_id(client, args.base_url, args.agent_name)
-        print(f"Server: {args.base_url} | Agent: {agent_id} | Auth: {auth_context.mode}")
+        root_names = ", ".join(target.name for target in root_targets)
+        print(
+            f"Server: {args.base_url} | Auth: {auth_context.mode} | "
+            f"Selection: {args.agent_selection} | Roots: {root_names}"
+        )
 
         total_turns = 0
         total_errors = 0
         consecutive_instant_failures = 0
+        abort_all = False
 
         for ds_idx, ds in enumerate(datasets):
-            # Liveness check between scenarios (skip before the first one)
-            if ds_idx > 0:
-                try:
-                    health = await client.get(f"{args.base_url}/health", timeout=5.0)
-                    if health.status_code != 200:
-                        print(f"\n  {_FAIL} Server returned HTTP {health.status_code} — aborting remaining scenarios.")
-                        break
-                except (httpx.ConnectError, httpx.TimeoutException):
-                    print(f"\n  {_FAIL} Server unreachable between scenarios — aborting remaining scenarios.")
-                    break
-                consecutive_instant_failures = 0
-
-            print(f"Replaying {ds.id} ({len(ds.turns)} turns)...")
-
-            conversation_id = f"eval_{ds.id}_{uuid.uuid4().hex[:8]}"
-
-            scenario_aborted = False
-            for i, turn in enumerate(ds.turns):
-                result = await _replay_turn(
-                    client=client,
-                    base_url=args.base_url,
-                    auth_context=auth_context,
-                    agent_id=agent_id,
-                    conversation_id=conversation_id,
-                    user_message=turn.user_message,
-                    eval_id=ds.id,
-                    turn_index=i,
-                    tag=args.tag,
-                    model_override=args.model,
-                    temperature_override=args.temperature,
-                )
-
-                desc = turn.user_message[:60].replace("\t", " ")
-                _append_tsv_row(args.output, result, f"{desc} - {args.tag}")
-                _append_run_log(run_log_path, result)
-
-                status_icon = "x" if result.error else "ok"
-                tools_str = ",".join(result.tool_calls[:3]) or "-"
-                print(f"  t{i}: [{status_icon}] {result.latency_ms:.0f}ms ${result.cost_usd:.4f} tools=[{tools_str}]")
-
-                total_turns += 1
-                if result.error:
-                    total_errors += 1
-                    # Detect cascading instant failures (server died)
-                    if result.latency_ms < 100:
-                        consecutive_instant_failures += 1
-                    else:
-                        consecutive_instant_failures = 0
+            # If a dataset explicitly routes turns to agents, run it once to avoid
+            # duplicate identical runs when --agent-selection=all.
+            dataset_roots = root_targets
+            if args.agent_selection == "all" and _dataset_has_turn_agent_overrides(ds):
+                dataset_default_ref = _normalize_agent_ref(ds.agent)
+                if dataset_default_ref:
+                    dataset_root = _resolve_agent_target(dataset_default_ref, by_id, by_name)
                 else:
+                    first_turn_ref = next((_normalize_agent_ref(turn.agent) for turn in ds.turns if turn.agent), None)
+                    if first_turn_ref:
+                        dataset_root = _resolve_agent_target(first_turn_ref, by_id, by_name)
+                    else:
+                        dataset_root = all_agents[0]
+                dataset_roots = [dataset_root]
+
+            for root_idx, root_target in enumerate(dataset_roots):
+                # Liveness check between scenarios (skip before the first one)
+                if ds_idx > 0 or root_idx > 0:
+                    try:
+                        health = await client.get(f"{args.base_url}/health", timeout=5.0)
+                        if health.status_code != 200:
+                            print(
+                                f"\n  {_FAIL} Server returned HTTP {health.status_code} — aborting remaining scenarios."
+                            )
+                            abort_all = True
+                            break
+                    except (httpx.ConnectError, httpx.TimeoutException):
+                        print(f"\n  {_FAIL} Server unreachable between scenarios — aborting remaining scenarios.")
+                        abort_all = True
+                        break
                     consecutive_instant_failures = 0
 
-                if consecutive_instant_failures >= 3:
-                    print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
-                    scenario_aborted = True
-                    break
+                root_slug = _slugify(root_target.name)
+                eval_run_id = f"{ds.id}__root_{root_slug}"
+                conversation_id = f"eval_{_slugify(ds.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
+                print(f"Replaying {ds.id} as root '{root_target.name}' ({len(ds.turns)} turns)...")
 
-            if scenario_aborted:
+                scenario_aborted = False
+                for i, turn in enumerate(ds.turns):
+                    dataset_default_ref = ds.agent if args.agent_selection == "dataset" else None
+                    turn_target = _resolve_dataset_turn_target(
+                        turn_agent_ref=turn.agent,
+                        dataset_agent_ref=dataset_default_ref,
+                        root_target=root_target,
+                        by_id=by_id,
+                        by_name=by_name,
+                    )
+
+                    result = await _replay_turn(
+                        client=client,
+                        base_url=args.base_url,
+                        auth_context=auth_context,
+                        agent_id=turn_target.id,
+                        agent_name=turn_target.name,
+                        conversation_id=conversation_id,
+                        user_message=turn.user_message,
+                        eval_id=eval_run_id,
+                        turn_index=i,
+                        tag=args.tag,
+                        model_override=args.model,
+                        temperature_override=args.temperature,
+                    )
+
+                    desc = turn.user_message[:60].replace("\t", " ")
+                    _append_tsv_row(args.output, result, f"{desc} - {args.tag}")
+                    _append_run_log(run_log_path, result)
+
+                    status_icon = "x" if result.error else "ok"
+                    tools_str = ",".join(result.tool_calls[:3]) or "-"
+                    print(
+                        f"  t{i}: [{status_icon}] agent={turn_target.name} "
+                        f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} tools=[{tools_str}]"
+                    )
+
+                    total_turns += 1
+                    if result.error:
+                        total_errors += 1
+                        # Detect cascading instant failures (server died)
+                        if result.latency_ms < 100:
+                            consecutive_instant_failures += 1
+                        else:
+                            consecutive_instant_failures = 0
+                    else:
+                        consecutive_instant_failures = 0
+
+                    if consecutive_instant_failures >= 3:
+                        print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
+                        scenario_aborted = True
+                        break
+
+                if scenario_aborted:
+                    abort_all = True
+                    break
+            if abort_all:
                 break
 
     print(f"\nDone: {total_turns} turns, {total_errors} errors")

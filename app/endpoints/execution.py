@@ -25,6 +25,7 @@ from app.endpoints.shared import (
     ToolCallRequest,
     collect_events_to_json,
     get_agent_by_id,
+    get_agent_registry,
     logger,
 )
 from app.execution.attachments import (
@@ -847,6 +848,38 @@ async def chat_with_agent_internal(
         current_user=current_principal,
         credentials=credentials,
     )
+
+
+@internal_router.get("/agents")
+async def list_eval_agents_internal(
+    current_principal: Auth0User = Depends(get_current_principal),
+):
+    """List active agents for machine-authenticated eval runners."""
+    require_machine_principal(
+        current_principal,
+        detail="Internal eval agents endpoint requires a machine principal.",
+    )
+
+    registry = get_agent_registry()
+    agent_configs = await registry.list_active_agents(include_system_agents=True)
+    loaded_agents = await asyncio.gather(
+        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        return_exceptions=True,
+    )
+
+    agents: list[dict[str, str | None]] = []
+    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
+        if isinstance(agent, Exception) or agent is None:
+            continue
+        agents.append(
+            {
+                "id": cfg.agent_id,
+                "name": agent.name,
+                "label": getattr(agent, "label", None),
+            }
+        )
+
+    return {"agents": agents}
 
 
 # =============================================================================

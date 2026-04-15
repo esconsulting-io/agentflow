@@ -68,6 +68,26 @@ def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     return lookup
 
 
+def _resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) -> dict:
+    """Resolve references for eval IDs that include run-specific suffixes.
+
+    Results rows may namespace scenario IDs like:
+      <dataset_id>__root_<agent_slug>_t0
+    while dataset references are keyed as:
+      <dataset_id>_t0
+    """
+    if eval_id in turn_lookup:
+        return turn_lookup[eval_id]
+
+    if "_t" not in eval_id:
+        return {}
+    scenario, turn_idx = eval_id.rsplit("_t", 1)
+    if "__" in scenario:
+        base_scenario = scenario.split("__", 1)[0]
+        return turn_lookup.get(f"{base_scenario}_t{turn_idx}", {})
+    return {}
+
+
 def _clamp(v: float) -> float:
     return max(0.0, min(1.0, v))
 
@@ -117,7 +137,7 @@ async def _judge_single(
 
 # TSV column order for scored output
 SCORED_TSV_HEADER = (
-    "eval_id\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
+    "eval_id\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
     "\ttool_f1\tlatency_ms\tcost_usd\tstatus\tdescription\treasoning"
 )
 
@@ -149,7 +169,7 @@ async def main():
 
     for row in result_rows:
         eval_id = row.get("eval_id", "")
-        ref = turn_lookup.get(eval_id, {})
+        ref = _resolve_reference_for_eval_id(eval_id, turn_lookup)
         log_entry = run_log_entries.get(eval_id, {})
 
         if not ref:
@@ -190,7 +210,8 @@ async def main():
         reasoning_clean = scores.reasoning.replace("\t", " ").replace("\n", " ")
         with open(args.output, "a", encoding="utf-8") as f:
             f.write(
-                f"{eval_id}\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
+                f"{eval_id}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
+                f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
                 f"\t{scores.tool_selection:.3f}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
                 f"\t{tool_f1:.3f}\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
                 f"\t{row.get('status', '')}\t{row.get('description', '')}\t{reasoning_clean}\n"

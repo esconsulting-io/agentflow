@@ -12,6 +12,9 @@ pytestmark = pytest.mark.unit
 
 def _make_args(**overrides) -> argparse.Namespace:
     base = {
+        "agent_id": "",
+        "agent_name": None,
+        "agent_selection": "single",
         "auth_mode": "user",
         "auth_token": None,
         "m2m_tenant": None,
@@ -109,6 +112,7 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         base_url="https://agent.next.syncly-dev.net/",
         auth_context=ctx,
         agent_id="agent-123",
+        agent_name="MainAgent",
         conversation_id="conv-123",
         user_message="hello",
         eval_id="eval-1",
@@ -123,5 +127,69 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_post["headers"]["Authorization"] == "Bearer m2m-token"
     assert client.last_post["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
     assert client.last_post["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
+    assert result.agent_id == "agent-123"
+    assert result.agent_name == "MainAgent"
     assert result.response == "done"
     assert result.status == "scheduled"
+
+
+class _FakeListAgentsResponse:
+    status_code = 200
+    text = ""
+
+    @staticmethod
+    def json() -> dict:
+        return {
+            "agents": [
+                {"id": "a-main", "name": "MainAgent"},
+                {"id": "a-records", "name": "RecordsAgent"},
+            ]
+        }
+
+
+class _FakeListAgentsClient:
+    def __init__(self) -> None:
+        self.last_get: dict | None = None
+
+    async def get(self, url: str, headers: dict, timeout: float):
+        self.last_get = {"url": url, "headers": headers, "timeout": timeout}
+        return _FakeListAgentsResponse()
+
+
+@pytest.mark.asyncio
+async def test_list_available_agents_uses_internal_endpoint_for_m2m():
+    client = _FakeListAgentsClient()
+    auth_ctx = run_module.AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "syncly"},
+    )
+
+    agents = await run_module._list_available_agents(client, "https://agent.next.syncly-dev.net", auth_ctx)
+
+    assert [a.id for a in agents] == ["a-main", "a-records"]
+    assert [a.name for a in agents] == ["MainAgent", "RecordsAgent"]
+    assert client.last_get is not None
+    assert client.last_get["url"] == "https://agent.next.syncly-dev.net/internal/evals/agents"
+
+
+@pytest.mark.asyncio
+async def test_resolve_run_targets_all_mode_returns_all_agents():
+    client = AsyncMock()
+    client.get.return_value = _FakeListAgentsResponse()
+    auth_ctx = run_module.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={"Authorization": "x"})
+
+    datasets = [run_module.EvalDataset(id="eval_1", source_conversation_id="c1", turns=[])]
+    all_agents, roots, _, _ = await run_module._resolve_run_targets(
+        client=client,
+        base_url="https://agent.next.syncly-dev.net",
+        auth_context=auth_ctx,
+        selection="all",
+        explicit_agent_id=None,
+        explicit_agent_name=None,
+        datasets=datasets,
+    )
+
+    assert len(all_agents) == 2
+    assert len(roots) == 2
+    assert {agent.name for agent in roots} == {"MainAgent", "RecordsAgent"}

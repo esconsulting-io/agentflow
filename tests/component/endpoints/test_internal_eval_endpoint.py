@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
@@ -86,3 +87,54 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
     assert response.status_code == 403
     assert response.json() == {"detail": "Internal eval chat endpoint requires a machine principal."}
     chat_mock.assert_not_awaited()
+
+
+class _FakeAgent:
+    def __init__(self, name: str, label: str | None = None) -> None:
+        self.name = name
+        self.label = label
+
+
+class _FakeRegistry:
+    async def list_active_agents(self, include_system_agents: bool = False):
+        assert include_system_agents is True
+        return [SimpleNamespace(agent_id="agent-1"), SimpleNamespace(agent_id="agent-2")]
+
+    async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):
+        assert use_cache is True
+        if agent_id == "agent-1":
+            return _FakeAgent("MainAgent", "Main")
+        if agent_id == "agent-2":
+            return _FakeAgent("RecordsAgent", "Records")
+        return None
+
+
+def test_internal_eval_agents_allows_machine_principal(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+
+    response = client.get("/internal/evals/agents")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "agents": [
+            {"id": "agent-1", "name": "MainAgent", "label": "Main"},
+            {"id": "agent-2", "name": "RecordsAgent", "label": "Records"},
+        ]
+    }
+
+
+def test_internal_eval_agents_rejects_user_principal(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+
+    response = client.get("/internal/evals/agents")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Internal eval agents endpoint requires a machine principal."}
