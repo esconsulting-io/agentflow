@@ -1,0 +1,229 @@
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from framework.middleware.auth0_middleware import Auth0User
+
+pytestmark = pytest.mark.unit
+
+TEST_USER = Auth0User(
+    auth0_user_id="test-user",
+    email="prompt.tester@example.com",
+    tenant_name="syncly",
+    name="Prompt Tester",
+)
+
+
+class _FakeAgent:
+    def __init__(self) -> None:
+        self.name = "TestAgent"
+        self.config_as_json = None
+
+    async def run(
+        self,
+        input: str,
+        stream: bool,
+        verbose: bool,
+        call_id: str,
+        conversation_id: str,
+        message_id: str,
+        conversation_history: list[dict],
+        **kwargs,
+    ):
+        _ = (input, stream, verbose, call_id, conversation_id, message_id, conversation_history, kwargs)
+        if False:
+            yield None
+        return
+
+
+def _close_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+    coro.close()
+    return None
+
+
+def _empty_request_context(**kwargs):  # noqa: ARG001
+    return {}
+
+
+def _noop_schedule_memory_creation(conversation_id: str, user_id: str, tenant_name: str) -> None:  # noqa: ARG001
+    return None
+
+
+def _build_request(exec_mod, *, stream: bool = False, attachment_ids: list[str] | None = None):
+    return exec_mod.BaseAgentRequest(
+        message="Need earlier context",
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        stream=stream,
+        attachment_ids=attachment_ids,
+    )
+
+
+def _patch_common_chat_dependencies(
+    monkeypatch,
+    exec_mod,
+    *,
+    lock_acquired: bool = True,
+    attachment_error: Exception | None = None,
+    runtime_kwargs_error: Exception | None = None,
+):
+    fake_agent = _FakeAgent()
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, fake_agent
+
+    async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
+        return True, None
+
+    async def _fake_fetch_user_profile():
+        return {}
+
+    async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
+        return {}
+
+    async def _fake_build_blocks(_agent_name, tier="session"):  # noqa: ARG001
+        return []
+
+    async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
+        if attachment_error is not None:
+            raise attachment_error
+        return []
+
+    async def _fake_collect(gen):
+        async for _ in gen:
+            pass
+        return []
+
+    async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
+        return 0
+
+    def _fake_build_runtime_kwargs(request, **kwargs):  # noqa: ANN001, ARG001
+        if runtime_kwargs_error is not None:
+            raise runtime_kwargs_error
+        return {}
+
+    try_lock_mock = AsyncMock(return_value=lock_acquired)
+    release_lock_mock = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod.global_prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _fake_build_runtime_kwargs)
+    monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
+    monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
+
+    return try_lock_mock, release_lock_mock
+
+
+@pytest.mark.asyncio
+async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=False)
+
+    with pytest.raises(HTTPException, match="Duplicate request") as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 409
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        attachment_error=ValueError("attachment lookup failed"),
+    )
+
+    with pytest.raises(HTTPException, match="attachment lookup failed") as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, attachment_ids=["file-1"]),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_streaming_keeps_dedup_lock_until_ttl(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+
+    async def _fake_try_acquire_sse_slot():
+        return True
+
+    sse_response = object()
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
+    monkeypatch.setattr(exec_mod, "create_sse_response", lambda _event_generator: sse_response)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response is sse_response
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        runtime_kwargs_error=RuntimeError("runtime kwargs failure"),
+    )
+
+    with pytest.raises(HTTPException, match="Internal error") as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 500
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
