@@ -10,6 +10,12 @@ Usage:
         --dataset eval_datasets/core_workflows.json \
         --tag baseline \
         --output eval_datasets/results.tsv
+
+    python -m scripts.eval.run \
+        --dataset eval_datasets/core_workflows.json \
+        --scenario-id eval_records_lookup \
+        --tag smoke \
+        --output eval_datasets/results_smoke.tsv
 """
 
 import argparse
@@ -719,6 +725,23 @@ def _dataset_has_turn_agent_overrides(dataset: EvalDataset) -> bool:
     return any(_normalize_agent_ref(turn.agent) for turn in dataset.turns)
 
 
+def _filter_datasets_by_scenario_id(datasets: list[EvalDataset], scenario_id: str | None) -> list[EvalDataset]:
+    if scenario_id is None:
+        return datasets
+
+    normalized = scenario_id.strip()
+    if not normalized:
+        raise ValueError("scenario_id cannot be blank")
+
+    filtered = [dataset for dataset in datasets if dataset.id == normalized]
+    if not filtered:
+        available = ", ".join(dataset.id for dataset in datasets[:10]) if datasets else "<none>"
+        raise ValueError(
+            f"scenario_id={normalized!r} not found in dataset. Available scenarios: {available}",
+        )
+    return filtered
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Replay eval datasets via agent HTTP API")
     parser.add_argument("--dataset", required=True, help="Path to eval dataset JSON")
@@ -749,11 +772,21 @@ async def main():
         help="Auth0 token request field name for tenant (default: tenant)",
     )
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
+    parser.add_argument(
+        "--scenario-id",
+        default=None,
+        help="Optional scenario ID filter (only replay this scenario from the dataset JSON)",
+    )
     args = parser.parse_args()
 
     with open(args.dataset, encoding="utf-8") as f:
         raw = json.load(f)
     datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
+    try:
+        datasets = _filter_datasets_by_scenario_id(datasets, args.scenario_id)
+    except ValueError as exc:
+        print(f"\n  {_FAIL} Scenario selection error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     run_log_path = args.output.replace(".tsv", "") + ".log"
     _write_tsv_header(args.output)

@@ -27,6 +27,8 @@ env:
   EVALS_DASHBOARD_URL: ${{ vars.EVALS_DASHBOARD_URL }}
   CF_ACCESS_CLIENT_ID: ${{ vars.CF_ACCESS_CLIENT_ID }}
   CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+  EVAL_DATASET_IDS: ${{ vars.EVAL_DATASET_IDS }}
+  EVAL_SCENARIO_ID: ${{ vars.EVAL_SCENARIO_ID }}
   EVAL_QUALITY_GATE: "0.6"
 
 jobs:
@@ -57,22 +59,15 @@ jobs:
         run: |
           TAG="scheduled_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
           RESULTS_DIR="eval_datasets/scheduled"
-          RESULTS_PATH="${RESULTS_DIR}/results_${TAG}.tsv"
-          SCORED_PATH="${RESULTS_DIR}/scored_${TAG}.tsv"
-          DATASET_PATH="eval_datasets/core_workflows.json"
-          DATASET_ID="$(basename "${DATASET_PATH}")"
-          DATASET_ID="${DATASET_ID%.json}"
           mkdir -p "${RESULTS_DIR}"
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "results_dir=${RESULTS_DIR}" >> "$GITHUB_OUTPUT"
-          echo "results_path=${RESULTS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "scored_path=${SCORED_PATH}" >> "$GITHUB_OUTPUT"
-          echo "dataset_path=${DATASET_PATH}" >> "$GITHUB_OUTPUT"
-          echo "dataset_id=${DATASET_ID}" >> "$GITHUB_OUTPUT"
 
-      - name: Run eval replay (m2m)
+      - name: Run eval suites from CF datasets (m2m)
         run: |
+          set -euo pipefail
+
           BASE_URL="${AGENTFLOW_URL:-https://agent.next.syncly-dev.net}"
           TENANT="${EVAL_M2M_TENANT}"
           if [ -z "$TENANT" ]; then
@@ -86,43 +81,100 @@ jobs:
             exit 1
           fi
 
-          CMD=(
-            python -m scripts.eval.run
-            --dataset '${{ steps.prep.outputs.dataset_path }}'
-            --tag '${{ steps.prep.outputs.tag }}'
-            --output '${{ steps.prep.outputs.results_path }}'
-            --base-url "$BASE_URL"
-            --agent-selection all
-            --auth-mode m2m
-            --m2m-tenant "$TENANT"
-            --m2m-user-id "$USER_ID"
-          )
+          DATASET_IDS="${EVAL_DATASET_IDS:-automated_evals}"
+          IFS=',' read -r -a DATASET_ID_LIST <<< "$DATASET_IDS"
+          SCENARIO_ID="${EVAL_SCENARIO_ID:-}"
 
-          "${CMD[@]}"
+          NON_EMPTY_DATASET_COUNT=0
+          for RAW_DATASET_ID in "${DATASET_ID_LIST[@]}"; do
+            TRIMMED_DATASET_ID="$(echo "$RAW_DATASET_ID" | xargs)"
+            if [ -n "$TRIMMED_DATASET_ID" ]; then
+              NON_EMPTY_DATASET_COUNT=$((NON_EMPTY_DATASET_COUNT + 1))
+            fi
+          done
 
-      - name: Judge run
-        run: |
-          python -m scripts.eval.judge \
-            --dataset '${{ steps.prep.outputs.dataset_path }}' \
-            --results '${{ steps.prep.outputs.results_path }}' \
-            --output '${{ steps.prep.outputs.scored_path }}'
+          if [ -n "$SCENARIO_ID" ] && [ "$NON_EMPTY_DATASET_COUNT" -ne 1 ]; then
+            echo "::error::EVAL_SCENARIO_ID requires exactly one dataset ID in EVAL_DATASET_IDS."
+            exit 1
+          fi
 
-      - name: Upload to eval dashboard
-        run: |
-          python -m scripts.eval.upload \
-            --scored '${{ steps.prep.outputs.scored_path }}' \
-            --dataset-id '${{ steps.prep.outputs.dataset_id }}' \
-            --tag '${{ steps.prep.outputs.tag }}' \
-            --commit '${{ github.sha }}'
+          OVERALL_EXIT=0
+          for RAW_DATASET_ID in "${DATASET_ID_LIST[@]}"; do
+            DATASET_ID="$(echo "$RAW_DATASET_ID" | xargs)"
+            if [ -z "$DATASET_ID" ]; then
+              continue
+            fi
 
-      - name: Build report and apply quality gate
-        run: |
-          python -m scripts.eval.report \
-            --results '${{ steps.prep.outputs.scored_path }}' \
-            --quality-gate '${{ env.EVAL_QUALITY_GATE }}' \
-            --history '${{ steps.prep.outputs.results_dir }}/history.tsv' \
-            --commit '${{ github.sha }}' \
-            --description 'scheduled eval run ${{ github.run_id }}'
+            DATASET_PATH="${{ steps.prep.outputs.results_dir }}/dataset_${DATASET_ID}.json"
+            RESULTS_PATH="${{ steps.prep.outputs.results_dir }}/results_${{ steps.prep.outputs.tag }}_${DATASET_ID}.tsv"
+            SCORED_PATH="${{ steps.prep.outputs.results_dir }}/scored_${{ steps.prep.outputs.tag }}_${DATASET_ID}.tsv"
+
+            FETCH_CMD=(
+              python -m scripts.eval.fetch_dataset
+              --dataset-id "$DATASET_ID"
+              --output "$DATASET_PATH"
+            )
+            if [ -n "$SCENARIO_ID" ]; then
+              FETCH_CMD+=(--scenario-id "$SCENARIO_ID")
+            fi
+
+            if ! "${FETCH_CMD[@]}"; then
+              echo "::error::Failed to fetch remote dataset: ${DATASET_ID}"
+              OVERALL_EXIT=1
+              continue
+            fi
+
+            RUN_CMD=(
+              python -m scripts.eval.run
+              --dataset "$DATASET_PATH"
+              --tag "${{ steps.prep.outputs.tag }}_${DATASET_ID}"
+              --output "$RESULTS_PATH"
+              --base-url "$BASE_URL"
+              --agent-selection all
+              --auth-mode m2m
+              --m2m-tenant "$TENANT"
+              --m2m-user-id "$USER_ID"
+            )
+            if [ -n "$SCENARIO_ID" ]; then
+              RUN_CMD+=(--scenario-id "$SCENARIO_ID")
+            fi
+
+            if ! "${RUN_CMD[@]}"; then
+              echo "::error::Replay failed for dataset ${DATASET_ID}"
+              OVERALL_EXIT=1
+              continue
+            fi
+
+            if ! python -m scripts.eval.judge \
+              --dataset "$DATASET_PATH" \
+              --results "$RESULTS_PATH" \
+              --output "$SCORED_PATH"; then
+              echo "::error::Judge failed for dataset ${DATASET_ID}"
+              OVERALL_EXIT=1
+              continue
+            fi
+
+            if ! python -m scripts.eval.upload \
+              --scored "$SCORED_PATH" \
+              --dataset-id "$DATASET_ID" \
+              --tag "${{ steps.prep.outputs.tag }}" \
+              --commit '${{ github.sha }}'; then
+              echo "::error::Upload failed for dataset ${DATASET_ID}"
+              OVERALL_EXIT=1
+            fi
+
+            if ! python -m scripts.eval.report \
+              --results "$SCORED_PATH" \
+              --quality-gate '${{ env.EVAL_QUALITY_GATE }}' \
+              --history '${{ steps.prep.outputs.results_dir }}/history.tsv' \
+              --commit '${{ github.sha }}' \
+              --description "scheduled eval run ${{ github.run_id }} dataset=${DATASET_ID}"; then
+              echo "::error::Quality gate failed for dataset ${DATASET_ID}"
+              OVERALL_EXIT=1
+            fi
+          done
+
+          exit "$OVERALL_EXIT"
 
       - name: Upload eval artifacts
         if: always()
@@ -130,8 +182,8 @@ jobs:
         with:
           name: scheduled-evals-${{ steps.prep.outputs.tag }}
           path: |
-            ${{ steps.prep.outputs.results_path }}
-            ${{ steps.prep.outputs.scored_path }}
+            ${{ steps.prep.outputs.results_dir }}/*.tsv
+            ${{ steps.prep.outputs.results_dir }}/*.log
             ${{ steps.prep.outputs.results_dir }}/history.tsv
           if-no-files-found: warn
           retention-days: 14
