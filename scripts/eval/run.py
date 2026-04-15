@@ -95,16 +95,20 @@ async def _mint_m2m_bearer_token(
     client_id: str,
     client_secret: str,
     audience: str,
+    tenant: str,
+    tenant_param_name: str = "tenant",
 ) -> str:
     token_url = f"{_normalize_auth0_domain(domain)}/oauth/token"
+    payload: dict[str, str] = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "audience": audience,
+    }
+    payload[tenant_param_name] = tenant
     resp = await client.post(
         token_url,
-        json={
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "audience": audience,
-        },
+        json=payload,
         timeout=20.0,
     )
     if resp.status_code != 200:
@@ -158,6 +162,14 @@ async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespac
         "AUTH0_M2M_AUDIENCE",
         "AUTH0_AUDIENCE",
     )
+    tenant_param_name = (
+        _resolve_cli_or_env(
+            args.m2m_tenant_param_name,
+            "AGENTFLOW_M2M_TENANT_PARAM_NAME",
+            "EVAL_M2M_TENANT_PARAM_NAME",
+        )
+        or "tenant"
+    )
 
     missing: list[str] = []
     if not tenant:
@@ -184,6 +196,8 @@ async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespac
         client_id=client_id,
         client_secret=client_secret,
         audience=audience,
+        tenant=tenant,
+        tenant_param_name=tenant_param_name,
     )
     return AuthContext(
         mode="m2m",
@@ -729,6 +743,11 @@ async def main():
     parser.add_argument("--m2m-client-id", default=None, help="Auth0 client ID for m2m token minting")
     parser.add_argument("--m2m-client-secret", default=None, help="Auth0 client secret for m2m token minting")
     parser.add_argument("--m2m-audience", default=None, help="Auth0 audience for m2m token minting")
+    parser.add_argument(
+        "--m2m-tenant-param-name",
+        default=None,
+        help="Auth0 token request field name for tenant (default: tenant)",
+    )
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     args = parser.parse_args()
 

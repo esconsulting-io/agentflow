@@ -23,6 +23,7 @@ def _make_args(**overrides) -> argparse.Namespace:
         "m2m_client_id": None,
         "m2m_client_secret": None,
         "m2m_audience": None,
+        "m2m_tenant_param_name": None,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -61,6 +62,8 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
     assert ctx.headers[run_module.SNC_TENANT_HEADER] == "syncly"
     assert ctx.headers[run_module.SNC_USERID_HEADER] == "auth0|runner"
     mint_mock.assert_awaited_once()
+    assert mint_mock.await_args.kwargs["tenant"] == "syncly"
+    assert mint_mock.await_args.kwargs["tenant_param_name"] == "tenant"
 
 
 class _FakeResponse:
@@ -193,3 +196,40 @@ async def test_resolve_run_targets_all_mode_returns_all_agents():
     assert len(all_agents) == 2
     assert len(roots) == 2
     assert {agent.name for agent in roots} == {"MainAgent", "RecordsAgent"}
+
+
+class _FakeMintResponse:
+    status_code = 200
+    text = ""
+
+    @staticmethod
+    def json() -> dict:
+        return {"access_token": "token-123"}
+
+
+class _FakeMintClient:
+    def __init__(self) -> None:
+        self.last_post: dict | None = None
+
+    async def post(self, url: str, json: dict, timeout: float):  # noqa: A002
+        self.last_post = {"url": url, "json": json, "timeout": timeout}
+        return _FakeMintResponse()
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_bearer_token_includes_tenant_param():
+    client = _FakeMintClient()
+
+    token = await run_module._mint_m2m_bearer_token(
+        client=client,
+        domain="auth.syncly-dev.net",
+        client_id="cid",
+        client_secret="secret",
+        audience="https://agent.next.syncly-dev.net",
+        tenant="syncly",
+        tenant_param_name="tenant",
+    )
+
+    assert token == "token-123"
+    assert client.last_post is not None
+    assert client.last_post["json"]["tenant"] == "syncly"
