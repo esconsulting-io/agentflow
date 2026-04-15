@@ -30,6 +30,9 @@ class ReportResult:
     formatting: float = 0.0
     safety: float = 0.0
     tool_f1: float = 0.0
+    direct_tool_f1: float = 0.0
+    sub_agent_f1: float = 0.0
+    task_f1: float = 0.0
     latency_ms: float = 0.0
     cost_usd: float = 0.0
 
@@ -44,6 +47,9 @@ class RunStats:
     formatting_scores: list[float] = field(default_factory=list)
     safety_scores: list[float] = field(default_factory=list)
     tool_f1_scores: list[float] = field(default_factory=list)
+    direct_tool_f1_scores: list[float] = field(default_factory=list)
+    sub_agent_f1_scores: list[float] = field(default_factory=list)
+    task_f1_scores: list[float] = field(default_factory=list)
     latencies: list[float] = field(default_factory=list)
     costs: list[float] = field(default_factory=list)
     eval_ids: list[str] = field(default_factory=list)
@@ -84,6 +90,18 @@ class RunStats:
         return self._avg(self.tool_f1_scores)
 
     @property
+    def avg_direct_tool_f1(self) -> float:
+        return self._avg(self.direct_tool_f1_scores)
+
+    @property
+    def avg_sub_agent_f1(self) -> float:
+        return self._avg(self.sub_agent_f1_scores)
+
+    @property
+    def avg_task_f1(self) -> float:
+        return self._avg(self.task_f1_scores)
+
+    @property
     def avg_latency(self) -> float:
         return self._avg(self.latencies)
 
@@ -111,6 +129,9 @@ def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
         stats.formatting_scores.append(float(row.get("formatting", 0)))
         stats.safety_scores.append(float(row.get("safety", 0)))
         stats.tool_f1_scores.append(float(row.get("tool_f1", 0)))
+        stats.direct_tool_f1_scores.append(float(row.get("direct_tool_f1", 0)))
+        stats.sub_agent_f1_scores.append(float(row.get("sub_agent_f1", 0)))
+        stats.task_f1_scores.append(float(row.get("task_f1", 0)))
         stats.latencies.append(float(row.get("latency_ms", 0)))
         stats.costs.append(float(row.get("cost_usd", 0)))
         stats.eval_ids.append(row.get("eval_id", ""))
@@ -137,11 +158,23 @@ def _print_single(stats: RunStats, gate: float) -> ReportResult:
     print(f"| Formatting      | {stats.avg_formatting:.3f}      |")
     print(f"| Safety          | {stats.avg_safety:.3f}      |")
     print(f"| Tool F1 (prog.) | {stats.avg_tool_f1:.3f}      |")
+    print(f"| Direct Tool F1  | {stats.avg_direct_tool_f1:.3f}      |")
+    print(f"| Sub-Agent F1    | {stats.avg_sub_agent_f1:.3f}      |")
+    print(f"| Task F1         | {stats.avg_task_f1:.3f}      |")
     print(f"| Pass rate       | {pr:.0%}       |")
     print(f"| Latency         | {stats.avg_latency:.0f}ms    |")
     print(f"| Cost            | ${stats.avg_cost:.4f}  |")
 
+    keep = stats.avg_quality >= gate and stats.avg_safety >= gate and pr >= 0.8
+
+    if keep:
+        print("\n**Verdict:** KEEP — run meets quality and safety gates")
+    else:
+        print("\n**Verdict:** DISCARD — run below quality/safety/pass-rate gate")
+
     return ReportResult(
+        keep=keep,
+        verdict_text="keep" if keep else "discard",
         quality=stats.avg_quality,
         correctness=stats.avg_correctness,
         completeness=stats.avg_completeness,
@@ -149,6 +182,9 @@ def _print_single(stats: RunStats, gate: float) -> ReportResult:
         formatting=stats.avg_formatting,
         safety=stats.avg_safety,
         tool_f1=stats.avg_tool_f1,
+        direct_tool_f1=stats.avg_direct_tool_f1,
+        sub_agent_f1=stats.avg_sub_agent_f1,
+        task_f1=stats.avg_task_f1,
         latency_ms=stats.avg_latency,
         cost_usd=stats.avg_cost,
     )
@@ -173,6 +209,9 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float, sim
         ("Formatting", b.avg_formatting, e.avg_formatting),
         ("Safety", b.avg_safety, e.avg_safety),
         ("Tool F1 (prog.)", b.avg_tool_f1, e.avg_tool_f1),
+        ("Direct Tool F1", b.avg_direct_tool_f1, e.avg_direct_tool_f1),
+        ("Sub-Agent F1", b.avg_sub_agent_f1, e.avg_sub_agent_f1),
+        ("Task F1", b.avg_task_f1, e.avg_task_f1),
     ]
     for label, bv, ev in dims:
         print(_row(label, f"{bv:.3f}", f"{ev:.3f}", _pct(bv, ev)))
@@ -220,6 +259,9 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float, sim
         formatting=e.avg_formatting,
         safety=e.avg_safety,
         tool_f1=e.avg_tool_f1,
+        direct_tool_f1=e.avg_direct_tool_f1,
+        sub_agent_f1=e.avg_sub_agent_f1,
+        task_f1=e.avg_task_f1,
         latency_ms=e.avg_latency,
         cost_usd=e.avg_cost,
     )
@@ -244,6 +286,9 @@ def _append_history(history_path: str, commit: str, tag: str, description: str, 
     """Append a summary row to the persistent experiment history TSV."""
     quality = result.quality
     tool_f1 = result.tool_f1
+    direct_tool_f1 = result.direct_tool_f1
+    sub_agent_f1 = result.sub_agent_f1
+    task_f1 = result.task_f1
     latency = result.latency_ms
     cost = result.cost_usd
     verdict = result.verdict_text or "unknown"
@@ -251,9 +296,14 @@ def _append_history(history_path: str, commit: str, tag: str, description: str, 
     write_header = not os.path.exists(history_path) or os.path.getsize(history_path) == 0
     with open(history_path, "a", encoding="utf-8") as f:
         if write_header:
-            f.write("commit\ttag\tquality\ttool_f1\tlatency_ms\tcost_usd\tverdict\tdescription\n")
+            f.write(
+                "commit\ttag\tquality\ttool_f1\tdirect_tool_f1\tsub_agent_f1\ttask_f1\tlatency_ms\tcost_usd\tverdict\tdescription\n"
+            )
         desc_clean = description.replace("\t", " ").replace("\n", " ")
-        f.write(f"{commit}\t{tag}\t{quality:.3f}\t{tool_f1:.3f}\t{latency:.0f}\t{cost:.6f}\t{verdict}\t{desc_clean}\n")
+        f.write(
+            f"{commit}\t{tag}\t{quality:.3f}\t{tool_f1:.3f}\t{direct_tool_f1:.3f}\t{sub_agent_f1:.3f}\t{task_f1:.3f}"
+            f"\t{latency:.0f}\t{cost:.6f}\t{verdict}\t{desc_clean}\n"
+        )
 
 
 def main():

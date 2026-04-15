@@ -10,6 +10,9 @@ class EvalTurn(BaseModel):
     agent: str | None = None
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
+    reference_sub_agent_calls: list[str] = Field(default_factory=list)
+    reference_direct_tool_calls: list[str] = Field(default_factory=list)
+    reference_task_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
@@ -63,6 +66,9 @@ class EvalRunResult(BaseModel):
     user_message: str
     response: str = ""
     tool_calls: list[str] = Field(default_factory=list)
+    direct_tool_calls: list[str] = Field(default_factory=list)
+    sub_agent_calls: list[str] = Field(default_factory=list)
+    task_calls: list[str] = Field(default_factory=list)
     latency_ms: float = 0.0
     cost_usd: float = 0.0
     tokens_in: int = 0
@@ -71,7 +77,12 @@ class EvalRunResult(BaseModel):
     tag: str = ""
     status: str = "baseline"
     error: str | None = None
+    root_agent_name: str | None = None
+    turn_target_agent_name: str | None = None
 
     # Multi-dimensional scores (populated by judge)
     scores: DimensionScores = Field(default_factory=DimensionScores)
     tool_accuracy_f1: float = 0.0
+    direct_tool_f1: float = 0.0
+    sub_agent_f1: float = 0.0
+    task_f1: float = 0.0

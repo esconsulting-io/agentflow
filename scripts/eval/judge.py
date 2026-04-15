@@ -23,6 +23,7 @@ DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 _ARTIFACT_MARKER = re.compile(r"\[artifact:[^\]]*\]")
 _CACHE_REF_TAG = re.compile(r"<\w+\s+ref=\"cr_[a-f0-9]+\"\s*/>")
 _EXCESS_NEWLINES = re.compile(r"\n{3,}")
+_AGENT_CALL_RE = re.compile(r"[A-Za-z0-9_]*Agent$")
 
 
 def _strip_internal_tags(text: str) -> str:
@@ -55,6 +56,29 @@ def _compute_tool_f1(reference: list[str], actual: list[str]) -> float:
     return 2 * (precision * recall) / (precision + recall)
 
 
+def _parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
+    raw = log_entry.get(key, "none")
+    return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
+
+
+def _split_reference_calls(
+    reference_tool_calls: list[str],
+    reference_sub_agent_calls: list[str],
+    reference_direct_tool_calls: list[str],
+) -> tuple[list[str], list[str]]:
+    if reference_sub_agent_calls or reference_direct_tool_calls:
+        return list(reference_sub_agent_calls), list(reference_direct_tool_calls)
+
+    inferred_sub_agents: list[str] = []
+    inferred_direct_tools: list[str] = []
+    for name in reference_tool_calls:
+        if _AGENT_CALL_RE.fullmatch(name):
+            inferred_sub_agents.append(name)
+        else:
+            inferred_direct_tools.append(name)
+    return inferred_sub_agents, inferred_direct_tools
+
+
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     lookup: dict[str, dict] = {}
     for ds in datasets:
@@ -64,6 +88,9 @@ def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
                 "user_message": turn.user_message,
                 "reference_response": turn.reference_response,
                 "reference_tool_calls": turn.reference_tool_calls,
+                "reference_sub_agent_calls": turn.reference_sub_agent_calls,
+                "reference_direct_tool_calls": turn.reference_direct_tool_calls,
+                "reference_task_calls": turn.reference_task_calls,
             }
     return lookup
 
@@ -138,7 +165,7 @@ async def _judge_single(
 # TSV column order for scored output
 SCORED_TSV_HEADER = (
     "eval_id\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
-    "\ttool_f1\tlatency_ms\tcost_usd\tstatus\tdescription\treasoning"
+    "\ttool_f1\tdirect_tool_f1\tsub_agent_f1\ttask_f1\tlatency_ms\tcost_usd\tstatus\tdescription\treasoning"
 )
 
 
@@ -176,13 +203,30 @@ async def main():
             print(f"  Skipping {eval_id}: no reference data", file=sys.stderr)
             continue
 
-        # Parse actual tool calls from the run log
-        actual_tools_raw = log_entry.get("tools_called", "none")
-        actual_tools = [t.strip() for t in actual_tools_raw.split(",") if t.strip() and t.strip() != "none"]
         reference_tools = ref.get("reference_tool_calls", [])
+        reference_sub_agents_raw = ref.get("reference_sub_agent_calls", [])
+        reference_direct_tools_raw = ref.get("reference_direct_tool_calls", [])
+        reference_task_calls = ref.get("reference_task_calls", [])
+        reference_sub_agents, reference_direct_tools = _split_reference_calls(
+            reference_tools,
+            reference_sub_agents_raw,
+            reference_direct_tools_raw,
+        )
 
-        # Programmatic tool accuracy (F1)
-        tool_f1 = _compute_tool_f1(reference_tools, actual_tools)
+        actual_tools = _parse_logged_calls(log_entry, "tools_called")
+        actual_sub_agents = _parse_logged_calls(log_entry, "sub_agent_calls")
+        actual_direct_tools = _parse_logged_calls(log_entry, "direct_tool_calls")
+        actual_task_calls = _parse_logged_calls(log_entry, "task_calls")
+        if not actual_sub_agents and not actual_direct_tools and actual_tools:
+            actual_sub_agents, actual_direct_tools = _split_reference_calls(actual_tools, [], [])
+        actual_all = list(dict.fromkeys(actual_sub_agents + actual_direct_tools + actual_task_calls))
+
+        # Programmatic call-family accuracy (F1)
+        direct_tool_f1 = _compute_tool_f1(reference_direct_tools, actual_direct_tools)
+        sub_agent_f1 = _compute_tool_f1(reference_sub_agents, actual_sub_agents)
+        task_f1 = _compute_tool_f1(reference_task_calls, actual_task_calls)
+        expected_all = list(dict.fromkeys(reference_sub_agents + reference_direct_tools + reference_task_calls))
+        tool_f1 = _compute_tool_f1(expected_all, actual_all)
 
         # LLM judge scoring
         print(f"  Judging {eval_id}...", end=" ", flush=True)
@@ -193,8 +237,8 @@ async def main():
                 user_message=ref["user_message"],
                 reference_response=ref.get("reference_response", ""),
                 actual_response=log_entry.get("response", ""),
-                reference_tool_calls=reference_tools,
-                actual_tool_calls=actual_tools,
+                reference_tool_calls=expected_all,
+                actual_tool_calls=actual_all,
             )
         except (ValueError, RuntimeError, KeyError) as e:
             print(f"FAIL: {e}", file=sys.stderr)
@@ -204,7 +248,7 @@ async def main():
         print(
             f"q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
             f"ts={scores.tool_selection:.2f} f={scores.formatting:.2f} s={scores.safety:.2f} "
-            f"tf1={tool_f1:.2f})"
+            f"tf1={tool_f1:.2f} dt={direct_tool_f1:.2f} sa={sub_agent_f1:.2f} task={task_f1:.2f})"
         )
 
         reasoning_clean = scores.reasoning.replace("\t", " ").replace("\n", " ")
@@ -213,7 +257,8 @@ async def main():
                 f"{eval_id}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
                 f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
                 f"\t{scores.tool_selection:.3f}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
-                f"\t{tool_f1:.3f}\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
+                f"\t{tool_f1:.3f}\t{direct_tool_f1:.3f}\t{sub_agent_f1:.3f}\t{task_f1:.3f}"
+                f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
                 f"\t{row.get('status', '')}\t{row.get('description', '')}\t{reasoning_clean}\n"
             )
 

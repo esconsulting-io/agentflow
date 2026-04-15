@@ -105,7 +105,7 @@ class _FakeRegistry:
         if agent_id == "agent-1":
             return _FakeAgent("MainAgent", "Main")
         if agent_id == "agent-2":
-            return _FakeAgent("RecordsAgent", "Records")
+            return _FakeAgent("WordOfTheDayAgent", "Word of the Day")
         return None
 
 
@@ -115,6 +115,7 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     client = TestClient(app)
 
     monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value=set()))
 
     response = client.get("/internal/evals/agents")
 
@@ -122,9 +123,44 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     assert response.json() == {
         "agents": [
             {"id": "agent-1", "name": "MainAgent", "label": "Main"},
-            {"id": "agent-2", "name": "RecordsAgent", "label": "Records"},
+            {"id": "agent-2", "name": "WordOfTheDayAgent", "label": "Word of the Day"},
         ]
     }
+
+
+def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value={"agent-2"}))
+
+    response = client.get("/internal/evals/agents")
+
+    assert response.status_code == 200
+    assert response.json() == {"agents": [{"id": "agent-1", "name": "MainAgent", "label": "Main"}]}
+
+
+def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    load_children_mock = AsyncMock(return_value={"agent-2"})
+    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", load_children_mock)
+
+    response = client.get("/internal/evals/agents?include_subagents=true")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "agents": [
+            {"id": "agent-1", "name": "MainAgent", "label": "Main"},
+            {"id": "agent-2", "name": "WordOfTheDayAgent", "label": "Word of the Day"},
+        ]
+    }
+    load_children_mock.assert_not_awaited()
 
 
 def test_internal_eval_agents_rejects_user_principal(monkeypatch):

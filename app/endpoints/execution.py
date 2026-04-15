@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
+from sqlalchemy import text
 
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.request_context import (
@@ -53,6 +54,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
+from framework.database.connection import get_database
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.memory.memory_service import get_memory_block
 from framework.memory.recall import search_archival_memory
@@ -850,9 +852,28 @@ async def chat_with_agent_internal(
     )
 
 
+async def _load_sub_agent_child_ids() -> set[str]:
+    """Return agent IDs that are children in agent_subagents."""
+    db = await get_database()
+    if not db or not hasattr(db, "async_session_factory"):
+        return set()
+
+    try:
+        async with db.async_session_factory() as session:
+            rows = await session.execute(text("SELECT DISTINCT child_id::text FROM agent_subagents"))
+            return {str(row[0]) for row in rows if row and row[0]}
+    except (RuntimeError, ValueError, OSError) as exc:
+        logger.warning("Failed to load sub-agent IDs for eval listing: %s", exc)
+        return set()
+
+
 @internal_router.get("/agents")
 async def list_eval_agents_internal(
     current_principal: Auth0User = Depends(get_current_principal),
+    include_subagents: bool = Query(
+        False,
+        description="When true, include sub-agents in the returned eval target list.",
+    ),
 ):
     """List active agents for machine-authenticated eval runners."""
     require_machine_principal(
@@ -862,6 +883,11 @@ async def list_eval_agents_internal(
 
     registry = get_agent_registry()
     agent_configs = await registry.list_active_agents(include_system_agents=True)
+    if not include_subagents:
+        child_ids = await _load_sub_agent_child_ids()
+        if child_ids:
+            agent_configs = [cfg for cfg in agent_configs if str(cfg.agent_id) not in child_ids]
+
     loaded_agents = await asyncio.gather(
         *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,

@@ -15,6 +15,7 @@ def _make_args(**overrides) -> argparse.Namespace:
         "agent_id": "",
         "agent_name": None,
         "agent_selection": "single",
+        "agent_scope": "roots",
         "auth_mode": "user",
         "auth_token": None,
         "m2m_tenant": None,
@@ -75,6 +76,21 @@ class _FakeResponse:
         return {
             "events": [
                 {
+                    "type": "start",
+                    "parent_call_id": "root-call",
+                    "content": {"name": "RecordsAgent", "role": "sub_agent"},
+                },
+                {
+                    "type": "start",
+                    "parent_call_id": "root-call",
+                    "content": {"name": "search_records", "role": "tool"},
+                },
+                {
+                    "type": "start",
+                    "parent_call_id": "root-call",
+                    "content": {"name": "agent.reflect", "role": "task"},
+                },
+                {
                     "type": "end",
                     "content": {
                         "result": "done",
@@ -83,7 +99,7 @@ class _FakeResponse:
                         "total_cost": 0.0123,
                         "models_used": ["openai/gpt-5.4"],
                     },
-                }
+                },
             ]
         }
 
@@ -116,6 +132,7 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         auth_context=ctx,
         agent_id="agent-123",
         agent_name="MainAgent",
+        root_agent_name="MainAgent",
         conversation_id="conv-123",
         user_message="hello",
         eval_id="eval-1",
@@ -132,8 +149,14 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_post["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
     assert result.agent_id == "agent-123"
     assert result.agent_name == "MainAgent"
+    assert result.root_agent_name == "MainAgent"
+    assert result.turn_target_agent_name == "MainAgent"
     assert result.response == "done"
     assert result.status == "scheduled"
+    assert result.direct_tool_calls == ["search_records"]
+    assert result.sub_agent_calls == ["RecordsAgent"]
+    assert result.task_calls == ["agent.reflect"]
+    assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
 
 
 class _FakeListAgentsResponse:
@@ -177,6 +200,26 @@ async def test_list_available_agents_uses_internal_endpoint_for_m2m():
 
 
 @pytest.mark.asyncio
+async def test_list_available_agents_can_include_subagents_for_m2m():
+    client = _FakeListAgentsClient()
+    auth_ctx = run_module.AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "syncly"},
+    )
+
+    await run_module._list_available_agents(
+        client,
+        "https://agent.next.syncly-dev.net",
+        auth_ctx,
+        include_subagents=True,
+    )
+
+    assert client.last_get is not None
+    assert client.last_get["url"] == "https://agent.next.syncly-dev.net/internal/evals/agents?include_subagents=true"
+
+
+@pytest.mark.asyncio
 async def test_resolve_run_targets_all_mode_returns_all_agents():
     client = AsyncMock()
     client.get.return_value = _FakeListAgentsResponse()
@@ -187,6 +230,7 @@ async def test_resolve_run_targets_all_mode_returns_all_agents():
         client=client,
         base_url="https://agent.next.syncly-dev.net",
         auth_context=auth_ctx,
+        agent_scope="roots",
         selection="all",
         explicit_agent_id=None,
         explicit_agent_name=None,
@@ -196,6 +240,41 @@ async def test_resolve_run_targets_all_mode_returns_all_agents():
     assert len(all_agents) == 2
     assert len(roots) == 2
     assert {agent.name for agent in roots} == {"MainAgent", "RecordsAgent"}
+
+
+@pytest.mark.asyncio
+async def test_resolve_run_targets_all_with_no_overrides_falls_back_to_main_agent():
+    client = AsyncMock()
+    client.get.return_value = _FakeListAgentsResponse()
+    auth_ctx = run_module.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={"Authorization": "x"})
+
+    datasets = [
+        run_module.EvalDataset(
+            id="eval_1",
+            source_conversation_id="c1",
+            agent=None,
+            turns=[{"user_message": "hello", "agent": None}],
+        )
+    ]
+    all_agents, root_targets, by_id, by_name = await run_module._resolve_run_targets(
+        client=client,
+        base_url="https://agent.next.syncly-dev.net",
+        auth_context=auth_ctx,
+        agent_scope="roots",
+        selection="all",
+        explicit_agent_id=None,
+        explicit_agent_name=None,
+        datasets=datasets,
+    )
+
+    dataset_root = run_module._resolve_dataset_root_target(
+        dataset=datasets[0],
+        by_id=by_id,
+        by_name=by_name,
+    )
+    assert len(all_agents) == 2
+    assert len(root_targets) == 2
+    assert dataset_root.name == "MainAgent"
 
 
 class _FakeMintResponse:

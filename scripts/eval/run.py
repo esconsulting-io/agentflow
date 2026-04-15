@@ -38,6 +38,7 @@ load_dotenv(override=True)
 DEFAULT_BASE_URL = os.environ.get("AGENTFLOW_URL", "http://localhost:8000")
 DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
 DEFAULT_AGENT_SELECTION = os.environ.get("EVAL_AGENT_SELECTION", "single")
+DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 
@@ -230,8 +231,11 @@ async def _list_available_agents(
     client: httpx.AsyncClient,
     base_url: str,
     auth_context: AuthContext,
+    include_subagents: bool = False,
 ) -> list[AgentTarget]:
     endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/agents"
+    if auth_context.mode == "m2m" and include_subagents:
+        endpoint = f"{endpoint}?include_subagents=true"
     resp = await client.get(
         f"{base_url.rstrip('/')}{endpoint}",
         headers=auth_context.headers,
@@ -426,7 +430,10 @@ def _write_tsv_header(path: str) -> None:
     if os.path.exists(path):
         return
     with open(path, "w", encoding="utf-8") as f:
-        f.write("eval_id\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\n")
+        f.write(
+            "eval_id\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
+            "root_agent_name\tturn_target_agent_name\tsub_agents_invoked\ttasks_invoked\n"
+        )
 
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
@@ -439,7 +446,11 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
             f"{result.status}\t"
-            f"{description}\n"
+            f"{description}\t"
+            f"{(result.root_agent_name or '').replace(chr(9), ' ')}\t"
+            f"{(result.turn_target_agent_name or '').replace(chr(9), ' ')}\t"
+            f"{','.join(result.sub_agent_calls) or '-'}\t"
+            f"{','.join(result.task_calls) or '-'}\n"
         )
 
 
@@ -452,6 +463,11 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write(f"tag: {result.tag}\n")
         f.write(f"user: {result.user_message}\n")
         f.write(f"tools_called: {', '.join(result.tool_calls) or 'none'}\n")
+        f.write(f"direct_tool_calls: {', '.join(result.direct_tool_calls) or 'none'}\n")
+        f.write(f"sub_agent_calls: {', '.join(result.sub_agent_calls) or 'none'}\n")
+        f.write(f"task_calls: {', '.join(result.task_calls) or 'none'}\n")
+        f.write(f"root_agent_name: {result.root_agent_name or ''}\n")
+        f.write(f"turn_target_agent_name: {result.turn_target_agent_name or ''}\n")
         f.write(f"response_length: {len(result.response)}\n")
         f.write(f"latency_ms: {result.latency_ms:.0f}\n")
         f.write(f"cost_usd: {result.cost_usd:.6f}\n")
@@ -562,6 +578,7 @@ async def _replay_turn(
     auth_context: AuthContext,
     agent_id: str,
     agent_name: str | None,
+    root_agent_name: str | None,
     conversation_id: str,
     user_message: str,
     eval_id: str,
@@ -590,6 +607,9 @@ async def _replay_turn(
     start = time.perf_counter()
     response_text = ""
     tool_calls: list[str] = []
+    direct_tool_calls: list[str] = []
+    sub_agent_calls: list[str] = []
+    task_calls: list[str] = []
     tokens_in = 0
     tokens_out = 0
     total_cost = 0.0
@@ -616,11 +636,19 @@ async def _replay_turn(
 
                 if etype == "start" and parent:
                     name = ""
+                    role = ""
                     content = event.get("content")
                     if isinstance(content, dict):
                         name = content.get("name", "")
+                        role = str(content.get("role", "")).strip().lower()
                     if name:
                         tool_calls.append(name)
+                        if role == "sub_agent":
+                            sub_agent_calls.append(name)
+                        elif role == "tool":
+                            direct_tool_calls.append(name)
+                        elif role == "task":
+                            task_calls.append(name)
 
                 elif etype == "end" and not parent:
                     content = event.get("content", {})
@@ -661,9 +689,14 @@ async def _replay_turn(
         turn_index=turn_index,
         agent_id=agent_id,
         agent_name=agent_name,
+        root_agent_name=root_agent_name,
+        turn_target_agent_name=agent_name,
         user_message=user_message,
         response=response_text,
         tool_calls=list(dict.fromkeys(tool_calls)),
+        direct_tool_calls=list(dict.fromkeys(direct_tool_calls)),
+        sub_agent_calls=list(dict.fromkeys(sub_agent_calls)),
+        task_calls=list(dict.fromkeys(task_calls)),
         latency_ms=elapsed_ms,
         cost_usd=total_cost,
         tokens_in=tokens_in,
@@ -691,12 +724,19 @@ async def _resolve_run_targets(
     client: httpx.AsyncClient,
     base_url: str,
     auth_context: AuthContext,
+    agent_scope: str,
     selection: str,
     explicit_agent_id: str | None,
     explicit_agent_name: str | None,
     datasets: list[EvalDataset],
 ) -> tuple[list[AgentTarget], list[AgentTarget], dict[str, AgentTarget], dict[str, AgentTarget]]:
-    available_agents = await _list_available_agents(client, base_url, auth_context)
+    include_subagents = agent_scope == "all"
+    available_agents = await _list_available_agents(
+        client,
+        base_url,
+        auth_context,
+        include_subagents=include_subagents,
+    )
     by_id, by_name = _index_agents(available_agents)
 
     if selection == "all":
@@ -723,6 +763,23 @@ async def _resolve_run_targets(
 
 def _dataset_has_turn_agent_overrides(dataset: EvalDataset) -> bool:
     return any(_normalize_agent_ref(turn.agent) for turn in dataset.turns)
+
+
+def _resolve_dataset_root_target(
+    *,
+    dataset: EvalDataset,
+    by_id: dict[str, AgentTarget],
+    by_name: dict[str, AgentTarget],
+) -> AgentTarget:
+    dataset_default_ref = _normalize_agent_ref(dataset.agent)
+    if dataset_default_ref:
+        return _resolve_agent_target(dataset_default_ref, by_id, by_name)
+
+    first_turn_ref = next((_normalize_agent_ref(turn.agent) for turn in dataset.turns if turn.agent), None)
+    if first_turn_ref:
+        return _resolve_agent_target(first_turn_ref, by_id, by_name)
+
+    return _resolve_agent_target("MainAgent", by_id, by_name)
 
 
 def _filter_datasets_by_scenario_id(datasets: list[EvalDataset], scenario_id: str | None) -> list[EvalDataset]:
@@ -757,6 +814,12 @@ async def main():
         choices=["single", "dataset", "all"],
         default=DEFAULT_AGENT_SELECTION,
         help="How to pick agents for replay: single, dataset, or all",
+    )
+    parser.add_argument(
+        "--agent-scope",
+        choices=["roots", "all"],
+        default=DEFAULT_AGENT_SCOPE,
+        help="Agent listing scope: roots excludes sub-agents, all includes sub-agents",
     )
     parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Authentication mode")
     parser.add_argument("--auth-token", default=None, help="User bearer token (omit for dev bypass in user mode)")
@@ -807,6 +870,7 @@ async def main():
                 client=client,
                 base_url=args.base_url,
                 auth_context=auth_context,
+                agent_scope=args.agent_scope,
                 selection=args.agent_selection,
                 explicit_agent_id=args.agent_id,
                 explicit_agent_name=args.agent_name,
@@ -819,7 +883,7 @@ async def main():
         root_names = ", ".join(target.name for target in root_targets)
         print(
             f"Server: {args.base_url} | Auth: {auth_context.mode} | "
-            f"Selection: {args.agent_selection} | Roots: {root_names}"
+            f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}"
         )
 
         total_turns = 0
@@ -832,15 +896,11 @@ async def main():
             # duplicate identical runs when --agent-selection=all.
             dataset_roots = root_targets
             if args.agent_selection == "all" and _dataset_has_turn_agent_overrides(ds):
-                dataset_default_ref = _normalize_agent_ref(ds.agent)
-                if dataset_default_ref:
-                    dataset_root = _resolve_agent_target(dataset_default_ref, by_id, by_name)
-                else:
-                    first_turn_ref = next((_normalize_agent_ref(turn.agent) for turn in ds.turns if turn.agent), None)
-                    if first_turn_ref:
-                        dataset_root = _resolve_agent_target(first_turn_ref, by_id, by_name)
-                    else:
-                        dataset_root = all_agents[0]
+                dataset_root = _resolve_dataset_root_target(
+                    dataset=ds,
+                    by_id=by_id,
+                    by_name=by_name,
+                )
                 dataset_roots = [dataset_root]
 
             for root_idx, root_target in enumerate(dataset_roots):
@@ -882,6 +942,7 @@ async def main():
                         auth_context=auth_context,
                         agent_id=turn_target.id,
                         agent_name=turn_target.name,
+                        root_agent_name=root_target.name,
                         conversation_id=conversation_id,
                         user_message=turn.user_message,
                         eval_id=eval_run_id,
@@ -896,10 +957,13 @@ async def main():
                     _append_run_log(run_log_path, result)
 
                     status_icon = "x" if result.error else "ok"
-                    tools_str = ",".join(result.tool_calls[:3]) or "-"
+                    tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
+                    sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
+                    tasks_str = ",".join(result.task_calls[:2]) or "-"
                     print(
                         f"  t{i}: [{status_icon}] agent={turn_target.name} "
-                        f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} tools=[{tools_str}]"
+                        f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
+                        f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
                     )
 
                     total_turns += 1
