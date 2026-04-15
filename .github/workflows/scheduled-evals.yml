@@ -59,6 +59,7 @@ jobs:
   run:
     name: Run Eval Pipeline
     runs-on: ubuntu-latest
+    environment: dev-next
 
     steps:
       - name: Check out repository
