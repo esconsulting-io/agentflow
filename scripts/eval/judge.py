@@ -14,6 +14,7 @@ import os
 import re
 import sys
 
+from scripts.eval.judge_client import EvalJudgeLLMClient
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores, EvalDataset
 from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_tsv
@@ -183,9 +184,7 @@ async def main():
     )
     args = parser.parse_args()
 
-    from framework.llm.litellm_service import LiteLLMService
-
-    llm_service = LiteLLMService()
+    llm_service = EvalJudgeLLMClient()
 
     result_rows = parse_scored_tsv(args.results)
     requested_scenarios: list[str] = []
