@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from scripts.eval import run as run_module
@@ -67,50 +68,45 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
     assert mint_mock.await_args.kwargs["tenant_param_name"] == "tenant"
 
 
-class _FakeResponse:
-    status_code = 200
-    text = ""
+class _FakeStreamResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+        self._lines = [
+            "retry: 5000",
+            (
+                'data: {"type":"start","parent_call_id":"root-call",'
+                '"content":{"name":"RecordsAgent","role":"sub_agent"}}'
+            ),
+            ('data: {"type":"start","parent_call_id":"root-call","content":{"name":"search_records","role":"tool"}}'),
+            'data: {"type":"start","parent_call_id":"root-call","content":{"name":"agent.reflect","role":"task"}}',
+            'data: {"type":"delta","content":"done"}',
+            (
+                'data: {"type":"end","content":{"result":"done","input_tokens":7,"output_tokens":11,'
+                '"total_cost":0.0123,"models_used":["openai/gpt-5.4"]}}'
+            ),
+        ]
 
-    @staticmethod
-    def json() -> dict:
-        return {
-            "events": [
-                {
-                    "type": "start",
-                    "parent_call_id": "root-call",
-                    "content": {"name": "RecordsAgent", "role": "sub_agent"},
-                },
-                {
-                    "type": "start",
-                    "parent_call_id": "root-call",
-                    "content": {"name": "search_records", "role": "tool"},
-                },
-                {
-                    "type": "start",
-                    "parent_call_id": "root-call",
-                    "content": {"name": "agent.reflect", "role": "task"},
-                },
-                {
-                    "type": "end",
-                    "content": {
-                        "result": "done",
-                        "input_tokens": 7,
-                        "output_tokens": 11,
-                        "total_cost": 0.0123,
-                        "models_used": ["openai/gpt-5.4"],
-                    },
-                },
-            ]
-        }
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return None
+
+    async def aread(self) -> bytes:
+        return b""
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
 
 
 class _FakeClient:
     def __init__(self) -> None:
-        self.last_post: dict | None = None
+        self.last_stream: dict | None = None
 
-    async def post(self, url: str, json: dict, headers: dict, timeout: float):  # noqa: A002
-        self.last_post = {"url": url, "json": json, "headers": headers, "timeout": timeout}
-        return _FakeResponse()
+    def stream(self, method: str, url: str, json: dict, headers: dict, timeout):  # noqa: A002
+        self.last_stream = {"method": method, "url": url, "json": json, "headers": headers, "timeout": timeout}
+        return _FakeStreamResponse()
 
 
 @pytest.mark.asyncio
@@ -142,11 +138,13 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         temperature_override=None,
     )
 
-    assert client.last_post is not None
-    assert client.last_post["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
-    assert client.last_post["headers"]["Authorization"] == "Bearer m2m-token"
-    assert client.last_post["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
-    assert client.last_post["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
+    assert client.last_stream is not None
+    assert client.last_stream["method"] == "POST"
+    assert client.last_stream["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
+    assert client.last_stream["json"]["stream"] is True
+    assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
+    assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
+    assert client.last_stream["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
     assert result.agent_id == "agent-123"
     assert result.agent_name == "MainAgent"
     assert result.root_agent_name == "MainAgent"
@@ -157,6 +155,46 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert result.sub_agent_calls == ["RecordsAgent"]
     assert result.task_calls == ["agent.reflect"]
     assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
+
+
+class _BrokenStreamResponse(_FakeStreamResponse):
+    async def aiter_lines(self):
+        yield 'data: {"type":"delta","content":"partial reply"}'
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+
+class _BrokenStreamClient(_FakeClient):
+    def stream(self, method: str, url: str, json: dict, headers: dict, timeout):  # noqa: A002
+        self.last_stream = {"method": method, "url": url, "json": json, "headers": headers, "timeout": timeout}
+        return _BrokenStreamResponse()
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_records_truncated_sse_stream_as_eval_error():
+    client = _BrokenStreamClient()
+    ctx = run_module.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={"Authorization": "Bearer x"})
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.next.syncly-dev.net/",
+        auth_context=ctx,
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id="conv-123",
+        user_message="hello",
+        eval_id="eval-1",
+        turn_index=0,
+        tag="scheduled",
+        model_override=None,
+        temperature_override=None,
+    )
+
+    assert result.response == "partial reply"
+    assert result.status == "scheduled"
+    assert result.error is not None
+    assert "HTTP stream error" in result.error
+    assert "complete message body" in result.error
 
 
 class _FakeListAgentsResponse:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import dataclass, field
+import json
 import os
 import re
 import sys
@@ -800,12 +801,13 @@ async def _replay_turn(
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
+    replay_url = f"{base_url.rstrip('/')}{auth_context.endpoint_prefix}/{agent_id}/chat"
 
     body: dict = {
         "message": user_message,
         "conversation_id": conversation_id,
         "message_id": message_id,
-        "stream": False,
+        "stream": True,
         "verbose": True,
     }
     if model_override:
@@ -821,6 +823,7 @@ async def _replay_turn(
     direct_tool_calls: list[str] = []
     sub_agent_calls: list[str] = []
     task_calls: list[str] = []
+    root_delta_chunks: list[str] = []
     tokens_in = 0
     tokens_out = 0
     total_cost = 0.0
@@ -828,63 +831,82 @@ async def _replay_turn(
     error_msg: str | None = None
 
     try:
-        resp = await client.post(
-            f"{base_url.rstrip('/')}{auth_context.endpoint_prefix}/{agent_id}/chat",
-            json=body,
-            headers=headers,
-            timeout=300.0,
-        )
+        async with asyncio.timeout(300.0):
+            async with client.stream(
+                "POST",
+                replay_url,
+                json=body,
+                headers=headers,
+                timeout=None,
+            ) as resp:
+                if resp.status_code != 200:
+                    error_body = (await resp.aread()).decode("utf-8", errors="replace")
+                    error_msg = f"HTTP {resp.status_code}: {error_body[:500]}"
+                else:
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        try:
+                            event = json.loads(line[6:])
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
 
-        if resp.status_code != 200:
-            error_msg = f"HTTP {resp.status_code}: {resp.text[:500]}"
-        else:
-            data = resp.json()
-            events = data.get("events", data if isinstance(data, list) else [])
+                        etype = event.get("type", "")
+                        parent = event.get("parent_call_id")
 
-            for event in events:
-                etype = event.get("type", "")
-                parent = event.get("parent_call_id")
+                        if etype == "start" and parent:
+                            name = ""
+                            role = ""
+                            content = event.get("content")
+                            if isinstance(content, dict):
+                                name = content.get("name", "")
+                                role = str(content.get("role", "")).strip().lower()
+                            if name:
+                                tool_calls.append(name)
+                                if role == "sub_agent":
+                                    sub_agent_calls.append(name)
+                                elif role == "tool":
+                                    direct_tool_calls.append(name)
+                                elif role == "task":
+                                    task_calls.append(name)
 
-                if etype == "start" and parent:
-                    name = ""
-                    role = ""
-                    content = event.get("content")
-                    if isinstance(content, dict):
-                        name = content.get("name", "")
-                        role = str(content.get("role", "")).strip().lower()
-                    if name:
-                        tool_calls.append(name)
-                        if role == "sub_agent":
-                            sub_agent_calls.append(name)
-                        elif role == "tool":
-                            direct_tool_calls.append(name)
-                        elif role == "task":
-                            task_calls.append(name)
+                        elif etype == "delta" and not parent:
+                            content = event.get("content")
+                            if isinstance(content, str) and content:
+                                root_delta_chunks.append(content)
 
-                elif etype == "end" and not parent:
-                    content = event.get("content", {})
-                    if isinstance(content, dict):
-                        result = content.get("result", "")
-                        if isinstance(result, str) and result:
-                            response_text = result
-                        tokens_in = content.get("input_tokens", 0) or 0
-                        tokens_out = content.get("output_tokens", 0) or 0
-                        total_cost = float(content.get("total_cost", 0) or 0)
-                        models = content.get("models_used")
-                        if isinstance(models, list) and models:
-                            model_used = models[0]
+                        elif etype == "end" and not parent:
+                            content = event.get("content", {})
+                            if isinstance(content, dict):
+                                result = content.get("result", "")
+                                if isinstance(result, str) and result:
+                                    response_text = result
+                                tokens_in = content.get("input_tokens", 0) or 0
+                                tokens_out = content.get("output_tokens", 0) or 0
+                                total_cost = float(content.get("total_cost", 0) or 0)
+                                models = content.get("models_used")
+                                if isinstance(models, list) and models:
+                                    model_used = models[0]
 
-                elif etype == "error":
-                    content = event.get("content", {})
-                    if isinstance(content, dict):
-                        error_msg = content.get("error_message", str(content))
-                    else:
-                        error_msg = str(content)
-
+                        elif etype == "error":
+                            content = event.get("content", {})
+                            if isinstance(content, dict):
+                                error_msg = content.get("error_message", str(content))
+                            else:
+                                error_msg = str(content)
     except httpx.TimeoutException:
+        error_msg = "Request timed out (300s)"
+    except httpx.HTTPError as exc:
+        error_msg = f"HTTP stream error: {exc}"
+    except TimeoutError:
         error_msg = "Request timed out (300s)"
     except (OSError, ValueError, RuntimeError) as exc:
         error_msg = str(exc)
+
+    if not response_text and root_delta_chunks:
+        response_text = "".join(root_delta_chunks)
 
     if response_text and _ARTIFACT_MARKER_RE.search(response_text):
         import contextlib
