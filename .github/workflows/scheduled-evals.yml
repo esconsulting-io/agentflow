@@ -58,7 +58,7 @@ jobs:
         id: prep
         run: |
           TAG="scheduled_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          RESULTS_DIR="eval_datasets/scheduled"
+          RESULTS_DIR="tmp/evals/scheduled"
           mkdir -p "${RESULTS_DIR}"
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -105,28 +105,12 @@ jobs:
               continue
             fi
 
-            DATASET_PATH="${{ steps.prep.outputs.results_dir }}/dataset_${DATASET_ID}.json"
             RESULTS_PATH="${{ steps.prep.outputs.results_dir }}/results_${{ steps.prep.outputs.tag }}_${DATASET_ID}.tsv"
             SCORED_PATH="${{ steps.prep.outputs.results_dir }}/scored_${{ steps.prep.outputs.tag }}_${DATASET_ID}.tsv"
 
-            FETCH_CMD=(
-              python -m scripts.eval.fetch_dataset
-              --dataset-id "$DATASET_ID"
-              --output "$DATASET_PATH"
-            )
-            if [ -n "$SCENARIO_ID" ]; then
-              FETCH_CMD+=(--scenario-id "$SCENARIO_ID")
-            fi
-
-            if ! "${FETCH_CMD[@]}"; then
-              echo "::error::Failed to fetch remote dataset: ${DATASET_ID}"
-              OVERALL_EXIT=1
-              continue
-            fi
-
             RUN_CMD=(
               python -m scripts.eval.run
-              --dataset "$DATASET_PATH"
+              --dataset "$DATASET_ID"
               --tag "${{ steps.prep.outputs.tag }}_${DATASET_ID}"
               --output "$RESULTS_PATH"
               --base-url "$BASE_URL"
@@ -146,7 +130,7 @@ jobs:
             fi
 
             if ! python -m scripts.eval.judge \
-              --dataset "$DATASET_PATH" \
+              --dataset "$DATASET_ID" \
               --results "$RESULTS_PATH" \
               --output "$SCORED_PATH"; then
               echo "::error::Judge failed for dataset ${DATASET_ID}"
