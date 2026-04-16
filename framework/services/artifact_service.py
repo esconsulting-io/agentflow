@@ -58,6 +58,7 @@ class ArtifactService:
         Returns:
             The created ArtifactData
         """
+        now = datetime.now(timezone.utc)
         artifact = ArtifactData(
             artifact_id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
@@ -66,8 +67,8 @@ class ArtifactService:
             state=state or {},
             created_by_part_id=created_by_part_id,
             updated_by_part_id=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
+            created_at=now,
+            updated_at=now,
         )
         db = await get_database()
         return await db.create_artifact(artifact)

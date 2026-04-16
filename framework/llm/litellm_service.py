@@ -920,7 +920,7 @@ class LiteLLMService:
                 if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.perf_counter()
                     ttft = first_token_time - stream_start
-                    logger.info(f"First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
+                    logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
 
                 usage = getattr(chunk, "usage", None)
                 if usage:

@@ -285,7 +285,10 @@ class ImageParser:
             return {"text": summary, "structured": {}, "summary": summary}
 
 
-# Parser Registry
+# Parser Registry — image parsers share a single instance so they share the
+# one VisionAnalyzer (which holds the LLM service handle).
+_image_parser = ImageParser()
+
 PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.TXT: TextParser(),
     FileType.PDF: PDFParser(),
@@ -293,10 +296,10 @@ PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.DOCX: DocxParser(),
     FileType.XLSX: ExcelParser(),
     FileType.JSON: JSONParser(),
-    FileType.JPG: ImageParser(),
-    FileType.JPEG: ImageParser(),
-    FileType.PNG: ImageParser(),
-    FileType.WEBP: ImageParser(),
+    FileType.JPG: _image_parser,
+    FileType.JPEG: _image_parser,
+    FileType.PNG: _image_parser,
+    FileType.WEBP: _image_parser,
 }
 
 

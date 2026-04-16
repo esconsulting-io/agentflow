@@ -559,7 +559,7 @@ class ArtifactMiddleware:
         # Still waiting for closing tag - keep buffering
         return ""
 
-    def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
+    async def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
         """Enrich draft_email attachments with file metadata from conversation.
 
         Converts attachment strings to objects with name, size, and type.
@@ -575,11 +575,15 @@ class ArtifactMiddleware:
         if not isinstance(attachments, list):
             return content
 
-        # Look up conversation attachments to get file metadata
-        conv_attachments = search_attachment_files(
-            conversation_id=self.conversation_id,
-            limit=100,
-        )
+        # Look up conversation attachments to get file metadata.
+        # Cache the result for the lifetime of this stream so repeated
+        # draft_email artifacts don't each fire a DB round-trip.
+        if not hasattr(self, "_conv_attachments_cache"):
+            self._conv_attachments_cache = await search_attachment_files(
+                conversation_id=self.conversation_id,
+                limit=100,
+            )
+        conv_attachments = self._conv_attachments_cache
         # Create lookup by filename for size and type
         metadata_lookup = {
             att["original_name"]: {
@@ -1054,7 +1058,7 @@ class ArtifactMiddleware:
         else:
             content = parse_artifact_xml(artifact_type, artifact_xml)
         if artifact_type == "draft_email":
-            content = self._enrich_email_attachments(content)
+            content = await self._enrich_email_attachments(content)
 
         cache_id = content.pop("_cache_id", None)
 
@@ -1130,7 +1134,7 @@ class ArtifactMiddleware:
 
         # Enrich draft_email attachments with file sizes
         if self.tag_type == "draft_email":
-            content = self._enrich_email_attachments(content)
+            content = await self._enrich_email_attachments(content)
 
         cache_id = content.pop("_cache_id", None)
 

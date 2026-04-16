@@ -76,6 +76,9 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
     }
 
 
+_JSON_SCALAR_TYPES = (str, int, float, bool)
+
+
 def safe_json_serialize(
     obj: Any,
     *,
@@ -92,8 +95,11 @@ def safe_json_serialize(
     Returns:
         JSON-serializable representation of the object
     """
-    if obj is None:
-        return None
+    # Fast path for JSON-native scalars (str/int/float/bool/None). These are
+    # the vast majority of values in a typical SSE event payload and must
+    # bypass the cycle bookkeeping and introspection machinery below.
+    if obj is None or isinstance(obj, _JSON_SCALAR_TYPES):
+        return obj
 
     if _seen is None:
         _seen = set()
