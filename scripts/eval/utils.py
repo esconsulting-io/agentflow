@@ -21,10 +21,17 @@ DEFAULT_DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
 _RUN_LOG_FIELDS = {
+    "agent_id",
+    "agent_name",
     "model",
     "tag",
     "user",
     "tools_called",
+    "direct_tool_calls",
+    "sub_agent_calls",
+    "task_calls",
+    "root_agent_name",
+    "turn_target_agent_name",
     "response_length",
     "latency_ms",
     "cost_usd",

@@ -132,10 +132,17 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
         "\n".join(
             [
                 "--- scenario_a_t0 ---",
+                "agent_id: 314c9222-262c-4110-822f-f81e34b7859f",
+                "agent_name: MainAgent",
                 "model: openai/gpt-5.4",
                 "tag: local",
                 "user: hello",
-                "tools_called: none",
+                "tools_called: planning, search_web",
+                "direct_tool_calls: planning, search_web",
+                "sub_agent_calls: none",
+                "task_calls: none",
+                "root_agent_name: MainAgent",
+                "turn_target_agent_name: MainAgent",
                 "response_length: 21",
                 "latency_ms: 12",
                 "cost_usd: 0.000001",
@@ -156,4 +163,12 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
     finally:
         log_path.unlink(missing_ok=True)
 
+    assert entries["scenario_a_t0"]["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
+    assert entries["scenario_a_t0"]["agent_name"] == "MainAgent"
+    assert entries["scenario_a_t0"]["tools_called"] == "planning, search_web"
+    assert entries["scenario_a_t0"]["direct_tool_calls"] == "planning, search_web"
+    assert entries["scenario_a_t0"]["sub_agent_calls"] == "none"
+    assert entries["scenario_a_t0"]["task_calls"] == "none"
+    assert entries["scenario_a_t0"]["root_agent_name"] == "MainAgent"
+    assert entries["scenario_a_t0"]["turn_target_agent_name"] == "MainAgent"
     assert entries["scenario_a_t0"]["response"] == "First line\nSecond line\nSubject: still response content"
