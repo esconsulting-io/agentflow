@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.eval.judge \
-        --dataset eval_datasets/test.json \
+        --dataset meta_benchmark \
         --results results.tsv \
         --output scored_results.tsv
 """
@@ -16,7 +16,7 @@ import sys
 
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores, EvalDataset
-from scripts.eval.utils import parse_run_log, parse_scored_tsv
+from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_tsv
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 
@@ -171,22 +171,42 @@ SCORED_TSV_HEADER = (
 
 async def main():
     parser = argparse.ArgumentParser(description="Score eval results with multi-dimensional LLM judge")
-    parser.add_argument("--dataset", required=True, help="Path to eval dataset JSON")
+    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
     parser.add_argument("--results", required=True, help="Path to results.tsv from eval run")
     parser.add_argument("--output", default="scored_results.tsv", help="Output scored TSV")
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL, help="Model for judging")
+    parser.add_argument(
+        "--scenario-id",
+        action="append",
+        default=[],
+        help="Only judge the given scenario id. Repeat to judge multiple scenarios.",
+    )
     args = parser.parse_args()
 
     from framework.llm.litellm_service import LiteLLMService
 
     llm_service = LiteLLMService()
 
-    with open(args.dataset, encoding="utf-8") as f:
-        raw = json.load(f)
-    datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
+    result_rows = parse_scored_tsv(args.results)
+    requested_scenarios: list[str] = []
+    seen_scenarios: set[str] = set()
+    if args.scenario_id:
+        requested_scenarios = list(dict.fromkeys(args.scenario_id))
+    else:
+        for row in result_rows:
+            eval_id = row.get("eval_id", "")
+            scenario_id = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
+            if scenario_id and scenario_id not in seen_scenarios:
+                seen_scenarios.add(scenario_id)
+                requested_scenarios.append(scenario_id)
+
+    try:
+        datasets = load_eval_scenarios(args.dataset, requested_scenarios)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     turn_lookup = _build_turn_lookup(datasets)
-    result_rows = parse_scored_tsv(args.results)
 
     run_log_path = args.results.replace(".tsv", "") + ".log"
     run_log_entries = parse_run_log(run_log_path)

@@ -35,6 +35,7 @@ async def test_install_shared_http_client_sets_http2_and_attaches(monkeypatch):
         async def aclose(self):
             pass
 
+    monkeypatch.setattr(http_client, "_http2_available", lambda: True)
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
 
     fake_litellm = _FakeLiteLLMModule()
@@ -70,6 +71,30 @@ async def test_install_is_idempotent(monkeypatch):
 
     assert first is second
     assert instantiations == 1
+
+
+@pytest.mark.asyncio
+async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch):
+    captured_kwargs: list[dict] = []
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured_kwargs.append(kwargs)
+            if kwargs.get("http2"):
+                raise ImportError("h2 missing")
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(http_client, "_http2_available", lambda: True)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    client = http_client.install_shared_http_client(fake_litellm)
+
+    assert client is not None
+    assert [kwargs["http2"] for kwargs in captured_kwargs] == [True, False]
+    assert fake_litellm.aclient_session is client
 
 
 @pytest.mark.asyncio

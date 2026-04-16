@@ -167,9 +167,9 @@ agent for retrieval. Format: `[{"name": "...", "id": "..."}]`.
 
 ### 2.8 Eval Datasets
 
-- `eval_datasets/core_workflows.json` -- Primary benchmark
-- `eval_datasets/extracted_*.json` -- Supplementary extracted datasets
-- `eval_datasets/real_workflows*.json` -- Real user workflow captures
+- `core_workflows` -- Primary remote benchmark dataset in the hosted CF evals dashboard
+- `meta_benchmark` -- Synthetic routing and workflow regression suite in the hosted CF evals dashboard
+- Additional remote dataset ids may exist in CF for canary or supplementary coverage
 
 New eval scenarios can be added to expand coverage, but existing scenarios
 must never be removed or modified to game scores.
@@ -262,9 +262,9 @@ modifications. Examples of one logical change:
 
 ```bash
 python -m scripts.eval.run \
-    --dataset eval_datasets/core_workflows.json \
+    --dataset core_workflows \
     --tag experiment_N \
-    --output eval_datasets/results_experiment_N.tsv
+    --output tmp/evals/results_experiment_N.tsv
 ```
 
 The eval runner hits the real `/agent/{id}/chat` endpoint. The server must be
@@ -275,9 +275,9 @@ OpenAI before proceeding.
 
 ```bash
 python -m scripts.eval.judge \
-    --dataset eval_datasets/core_workflows.json \
-    --results eval_datasets/results_experiment_N.tsv \
-    --output eval_datasets/scored_experiment_N.tsv
+    --dataset core_workflows \
+    --results tmp/evals/results_experiment_N.tsv \
+    --output tmp/evals/scored_experiment_N.tsv
 ```
 
 The judge scores each turn across five dimensions (correctness, completeness,
@@ -288,10 +288,10 @@ programmatic tool F1.
 
 ```bash
 python -m scripts.eval.report \
-    --results eval_datasets/scored_experiment_N.tsv \
+    --results tmp/evals/scored_experiment_N.tsv \
     --compare baseline experiment_N \
     --quality-gate 0.6 \
-    --history eval_datasets/history.tsv \
+    --history tmp/evals/history.tsv \
     --commit $(git rev-parse HEAD) \
     --description "experiment_N: [brief description of change]"
 ```
@@ -319,7 +319,7 @@ git checkout dev
 git branch -D experiment/N
 ```
 
-Log the failure in `eval_datasets/history.tsv` (the report script does this
+Log the failure in `tmp/evals/history.tsv` (the report script does this
 automatically). Move on to the next hypothesis.
 
 ### Step 7: Repeat
@@ -543,8 +543,7 @@ scripts/eval/                    # Eval harness (FIXED)
   report.py                      #   Comparison + keep/discard verdicts
   models.py                      #   EvalDataset, DimensionScores, EvalRunResult
 
-eval_datasets/                   # Eval data
-  core_workflows.json            #   Primary benchmark
+tmp/evals/                       # Local eval runtime artifacts (untracked)
   history.tsv                    #   Experiment history log
   scored_baseline.tsv            #   Current baseline scores
 ```

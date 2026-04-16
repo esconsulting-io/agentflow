@@ -277,6 +277,30 @@ async def test_resolve_run_targets_all_with_no_overrides_falls_back_to_main_agen
     assert dataset_root.name == "MainAgent"
 
 
+@pytest.mark.asyncio
+async def test_resolve_run_targets_single_with_explicit_agent_id_skips_catalog_lookup():
+    client = AsyncMock()
+    auth_ctx = run_module.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={"Authorization": "x"})
+    datasets = [run_module.EvalDataset(id="eval_1", source_conversation_id="c1", agent="MainAgent", turns=[])]
+
+    all_agents, root_targets, by_id, by_name = await run_module._resolve_run_targets(
+        client=client,
+        base_url="https://agent.next.syncly-dev.net",
+        auth_context=auth_ctx,
+        agent_scope="roots",
+        selection="single",
+        explicit_agent_id="agent-123",
+        explicit_agent_name="MainAgent",
+        datasets=datasets,
+    )
+
+    assert [agent.id for agent in all_agents] == ["agent-123"]
+    assert [agent.name for agent in root_targets] == ["MainAgent"]
+    assert by_id["agent-123"].name == "MainAgent"
+    assert by_name["mainagent"].id == "agent-123"
+    client.get.assert_not_called()
+
+
 class _FakeMintResponse:
     status_code = 200
     text = ""

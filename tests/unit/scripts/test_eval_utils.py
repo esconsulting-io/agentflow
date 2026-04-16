@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from scripts.eval.models import EvalDataset
+from scripts.eval.utils import filter_eval_scenarios, load_eval_scenarios, normalize_dataset_id, parse_run_log
+
+pytestmark = [pytest.mark.unit]
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+class _FakeClient:
+    def __init__(self, *, base_url=None, headers=None, follow_redirects=None, timeout=None):
+        self.base_url = base_url
+        self.headers = headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def get(self, path: str, params: dict | None = None):
+        if path == "/scenarios" and params == {"dataset_id": "meta_benchmark"}:
+            return _FakeResponse(
+                200,
+                [
+                    {"id": "scenario_one", "agent": "MainAgent", "turn_count": 1},
+                    {"id": "scenario_two", "agent": "MainAgent", "turn_count": 1},
+                ],
+            )
+        if path == "/scenarios" and params == {"id": "scenario_one"}:
+            return _FakeResponse(
+                200,
+                {
+                    "id": "scenario_one",
+                    "dataset_id": "meta_benchmark",
+                    "source_conversation_id": "conv_1",
+                    "agent": "MainAgent",
+                    "turns": [
+                        {
+                            "user_message": "hello",
+                            "reference_response": "hi",
+                            "reference_tool_calls": '["planning"]',
+                        }
+                    ],
+                },
+            )
+        if path == "/scenarios" and params == {"id": "scenario_two"}:
+            return _FakeResponse(
+                200,
+                {
+                    "id": "scenario_two",
+                    "dataset_id": "meta_benchmark",
+                    "source_conversation_id": "conv_2",
+                    "agent": "RecordsAgent",
+                    "turns": [
+                        {
+                            "user_message": "find record",
+                            "reference_response": "record result",
+                            "reference_tool_calls": [],
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected dashboard request: path={path!r} params={params!r}")
+
+
+def test_normalize_dataset_id_rejects_local_json_paths(tmp_path: Path) -> None:
+    dataset_path = tmp_path / "meta_benchmark.json"
+    dataset_path.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="hosted Cloudflare dashboard"):
+        normalize_dataset_id(str(dataset_path))
+
+
+def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    datasets = load_eval_scenarios("meta_benchmark")
+
+    assert [ds.id for ds in datasets] == ["scenario_one", "scenario_two"]
+    assert isinstance(datasets[0], EvalDataset)
+    assert datasets[0].turns[0].reference_tool_calls == ["planning"]
+    assert datasets[1].agent == "RecordsAgent"
+
+
+def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypatch) -> None:
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    datasets = load_eval_scenarios("meta_benchmark", ["scenario_two"])
+
+    assert [ds.id for ds in datasets] == ["scenario_two"]
+    assert datasets[0].turns[0].user_message == "find record"
+
+
+def test_filter_eval_scenarios_returns_requested_scenarios_in_dataset_order() -> None:
+    datasets = [
+        EvalDataset(id="a", source_conversation_id="conv_a"),
+        EvalDataset(id="b", source_conversation_id="conv_b"),
+        EvalDataset(id="c", source_conversation_id="conv_c"),
+    ]
+
+    filtered = filter_eval_scenarios(datasets, ["c", "a"])
+
+    assert [ds.id for ds in filtered] == ["a", "c"]
+
+
+def test_filter_eval_scenarios_raises_for_unknown_scenario() -> None:
+    datasets = [EvalDataset(id="known", source_conversation_id="conv_known")]
+
+    with pytest.raises(ValueError, match="Unknown scenario id\\(s\\): missing"):
+        filter_eval_scenarios(datasets, ["missing"])
+
+
+def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
+    log_path = tmp_path / "test_eval_utils_run.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                "--- scenario_a_t0 ---",
+                "model: openai/gpt-5.4",
+                "tag: local",
+                "user: hello",
+                "tools_called: none",
+                "response_length: 21",
+                "latency_ms: 12",
+                "cost_usd: 0.000001",
+                "tokens_in: 1",
+                "tokens_out: 2",
+                "response: First line",
+                "Second line",
+                "Subject: still response content",
+                "---",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    try:
+        entries = parse_run_log(str(log_path))
+    finally:
+        log_path.unlink(missing_ok=True)
+
+    assert entries["scenario_a_t0"]["response"] == "First line\nSecond line\nSubject: still response content"

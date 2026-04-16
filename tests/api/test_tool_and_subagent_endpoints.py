@@ -12,7 +12,7 @@ from app.execution import request_preparation as request_preparation_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 
 # Mark all tests in this module as API tests
@@ -47,6 +47,7 @@ def test_registry(monkeypatch):
 
     set_agent_registry(registry)
     app.dependency_overrides[get_current_user] = _mock_user
+    app.dependency_overrides[get_current_principal] = _mock_user
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
@@ -74,6 +75,7 @@ def test_registry(monkeypatch):
         yield registry
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_current_principal, None)
         set_agent_registry(None)
 
 

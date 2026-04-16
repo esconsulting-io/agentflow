@@ -233,7 +233,15 @@ from framework.agents.agent_factory import AgentFactory
 **Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 
 ### Benchmark Dataset
-`eval_datasets/meta_benchmark.json` — 14 scenarios across all agent types. Reference responses describe expected behavior (not specific data). Tool calls validated against actual `@tool()` registrations.
+Eval datasets and scenarios MUST be loaded from the hosted Cloudflare evals dashboard, using remote dataset ids such as `meta_benchmark` or `core_workflows`.
+
+- Treat the Cloudflare dataset store as the only runtime source of truth for `scripts/eval/run.py`, `scripts/eval/judge.py`, `scripts/eval/experiment.py`, `scripts/eval/trajectory.py`, and `scripts/meta_loop.py`.
+- Local dataset JSON snapshots are import/export artifacts only. Do not use them as the benchmark source when running evals.
+- Local eval replay against the live AgentFlow API should use machine-to-machine auth when configured. Prefer `EVAL_AUTH_MODE=m2m` plus `EVAL_M2M_*` credentials over relying on `DEV_AUTH_BYPASS=true`.
+- A local single-scenario replay should still use the remote dataset/scenario definitions, for example:
+  `python -m scripts.eval.run --dataset meta_benchmark --scenario-id meta_main_simple_greeting ...`
+
+Reference responses describe expected behavior (not specific data). Tool calls are validated against actual `@tool()` registrations.
 
 Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 

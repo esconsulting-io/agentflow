@@ -1,8 +1,8 @@
 """Extract replayable evaluation datasets from real conversation_parts.
 
 Usage:
-    python -m scripts.eval.extract --conversation-id <id> --output eval_datasets/test.json
-    python -m scripts.eval.extract --user-id <uid> --limit 10 --output eval_datasets/batch.json
+    python -m scripts.eval.extract --conversation-id <id> --output tmp/evals/test.json
+    python -m scripts.eval.extract --user-id <uid> --limit 10 --output tmp/evals/batch.json
 """
 
 import argparse

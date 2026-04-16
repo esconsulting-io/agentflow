@@ -7,7 +7,7 @@ from app.endpoints.shared import get_agent_registry
 from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import health_check_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import get_current_user
+from framework.middleware.auth0_middleware import get_current_principal, get_current_user
 
 router = APIRouter(tags=["system"])
 
@@ -25,7 +25,7 @@ async def root():
     }
 
 
-@router.get("/agents", dependencies=[Depends(get_current_user)])
+@router.get("/agents", dependencies=[Depends(get_current_principal)])
 async def list_agents():
     response_agents = []
     registry = get_agent_registry()

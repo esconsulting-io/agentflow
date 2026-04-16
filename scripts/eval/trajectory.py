@@ -11,11 +11,11 @@ Usage:
         --quality-gate 0.6 \
         --output trajectory_report.json
 
-    # With dataset for richer context (reference responses):
+    # With a remote dataset id for richer context (reference responses):
     python -m scripts.eval.trajectory \
         --scored scored_results.tsv \
         --run-log results.log \
-        --dataset eval_datasets/core_workflows.json \
+        --dataset core_workflows \
         --output trajectory_report.json
 """
 
@@ -26,7 +26,7 @@ import os
 import sys
 
 from scripts.eval.models import EvalDataset
-from scripts.eval.utils import parse_run_log, parse_scored_tsv
+from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_tsv
 
 # ---------------------------------------------------------------------------
 # Failure taxonomy
@@ -181,7 +181,7 @@ def analyze_trajectory(
     scored_tsv_path: str,
     run_log_path: str,
     quality_gate: float,
-    dataset_path: str | None = None,
+    dataset_id: str | None = None,
 ) -> dict:
     """Produce a structured failure analysis for turns below the quality gate.
 
@@ -193,10 +193,16 @@ def analyze_trajectory(
 
     # Optionally load dataset for reference data
     turn_lookup: dict[str, dict] = {}
-    if dataset_path and os.path.exists(dataset_path):
-        with open(dataset_path, encoding="utf-8") as f:
-            raw = json.load(f)
-        datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
+    if dataset_id:
+        scenario_ids: list[str] = []
+        seen_scenarios: set[str] = set()
+        for row in scored_rows:
+            eval_id = row.get("eval_id", "")
+            scenario_id = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
+            if scenario_id and scenario_id not in seen_scenarios:
+                seen_scenarios.add(scenario_id)
+                scenario_ids.append(scenario_id)
+        datasets = load_eval_scenarios(dataset_id, scenario_ids)
         turn_lookup = _build_turn_lookup(datasets)
 
     failures: list[dict] = []
@@ -290,7 +296,7 @@ def main() -> None:
     )
     parser.add_argument("--scored", required=True, help="Path to scored_results.tsv")
     parser.add_argument("--run-log", required=True, help="Path to run.log from the eval run")
-    parser.add_argument("--dataset", default=None, help="Path to eval dataset JSON (for reference context)")
+    parser.add_argument("--dataset", default=None, help="Remote eval dataset id from the CF dashboard")
     parser.add_argument("--quality-gate", type=float, default=0.6, help="Quality threshold (default 0.6)")
     parser.add_argument("--output", default="trajectory_report.json", help="Output JSON report path")
     args = parser.parse_args()
@@ -303,12 +309,16 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Analyzing trajectories below quality gate {args.quality_gate}...")
-    report = analyze_trajectory(
-        scored_tsv_path=args.scored,
-        run_log_path=args.run_log,
-        quality_gate=args.quality_gate,
-        dataset_path=args.dataset,
-    )
+    try:
+        report = analyze_trajectory(
+            scored_tsv_path=args.scored,
+            run_log_path=args.run_log,
+            quality_gate=args.quality_gate,
+            dataset_id=args.dataset,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)) or ".", exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:

@@ -6,17 +6,14 @@
 
 set -euo pipefail
 
-DATASET="eval_datasets/core_workflows.json"
-RESULTS="eval_datasets/results_baseline.tsv"
-SCORED="eval_datasets/scored_baseline.tsv"
-HISTORY="eval_datasets/history.tsv"
+DATASET="core_workflows"
+ARTIFACT_DIR="tmp/evals"
+RESULTS="$ARTIFACT_DIR/results_baseline.tsv"
+SCORED="$ARTIFACT_DIR/scored_baseline.tsv"
+HISTORY="$ARTIFACT_DIR/history.tsv"
 COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
-if [ ! -f "$DATASET" ]; then
-    echo "ERROR: Dataset not found at $DATASET"
-    exit 1
-fi
-
+mkdir -p "$ARTIFACT_DIR"
 rm -f "$RESULTS" "${RESULTS%.tsv}.log" "$SCORED"
 
 echo "=== Capturing Baseline ==="

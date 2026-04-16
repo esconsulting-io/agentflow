@@ -461,13 +461,14 @@ async def warm_context(
 async def chat_with_agent(
     request: BaseAgentRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
-    Execute an agent with the given message (tenant-scoped with bearer token).
+    Execute an agent with the given message (tenant-scoped with user or machine auth).
 
-    Requires authentication. Bearer token is propagated to tools that need user context.
+    User tokens are propagated to downstream tools. Machine principals run with
+    tenant/user context only, allowing internal proxy auth where supported.
     """
     # Streaming and non-streaming paths share most prep logic
     _persisted_conversation_id: str | None = None

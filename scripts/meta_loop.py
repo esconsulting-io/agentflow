@@ -5,18 +5,18 @@ generates improvement proposals, and manages the keep/discard cycle.
 
 Usage:
     # Interactive mode (prints proposals, waits for human/meta-agent):
-    python -m scripts.meta_loop --dataset eval_datasets/meta_benchmark.json
+    python -m scripts.meta_loop --dataset meta_benchmark
 
     # Autonomous mode (invokes claude-code CLI for each iteration):
     python -m scripts.meta_loop \
-        --dataset eval_datasets/meta_benchmark.json \
+        --dataset meta_benchmark \
         --autonomous \
         --max-iterations 10
 
     # Resume from existing baseline:
     python -m scripts.meta_loop \
-        --dataset eval_datasets/meta_benchmark.json \
-        --baseline-results eval_datasets/scored_baseline.tsv
+        --dataset meta_benchmark \
+        --baseline-results tmp/evals/scored_baseline.tsv
 """
 
 from __future__ import annotations
@@ -31,6 +31,13 @@ import sys
 import textwrap
 import time
 
+from scripts.eval.utils import (
+    default_eval_artifact_dir,
+    default_eval_history_path,
+    list_remote_scenarios,
+    normalize_dataset_id,
+)
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -40,7 +47,8 @@ META_DIR = os.path.join(PROJECT_ROOT, "meta")
 PROPOSALS_DIR = os.path.join(META_DIR, "proposals")
 STATE_FILE = os.path.join(META_DIR, "state.json")
 PROGRAM_MD = os.path.join(META_DIR, "program.md")
-DEFAULT_HISTORY = os.path.join(PROJECT_ROOT, "eval_datasets", "history.tsv")
+DEFAULT_HISTORY = default_eval_history_path()
+DEFAULT_EVAL_OUTPUT_DIR = default_eval_artifact_dir()
 
 MAX_CONSECUTIVE_DISCARDS = 3
 
@@ -181,7 +189,7 @@ def run_baseline(
     _banner(f"BASELINE RUN  (tag={baseline_tag})")
 
     ts = _timestamp()
-    out_dir = output_dir or os.path.dirname(os.path.abspath(dataset))
+    out_dir = output_dir or DEFAULT_EVAL_OUTPUT_DIR
     os.makedirs(out_dir, exist_ok=True)
 
     results_tsv = os.path.join(out_dir, f"results_{baseline_tag}_{ts}.tsv")
@@ -610,8 +618,8 @@ def run_experiment(
 
     keep = result.returncode == 0
 
-    # Find the scored TSV (experiment.py writes it to the dataset's directory)
-    out_dir = os.path.dirname(os.path.abspath(dataset))
+    # Find the scored TSV (experiment.py writes it to the eval artifacts directory by default)
+    out_dir = DEFAULT_EVAL_OUTPUT_DIR
     scored_tsv = _find_latest_scored(out_dir, experiment_tag)
 
     return keep, scored_tsv
@@ -744,8 +752,11 @@ def _preflight_checks(dataset: str) -> bool:
     """Verify that required files and tools exist before starting."""
     errors = []
 
-    if not os.path.exists(dataset):
-        errors.append(f"Dataset not found: {dataset}")
+    try:
+        dataset_id = normalize_dataset_id(dataset)
+        list_remote_scenarios(dataset_id)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     if not os.path.exists(PROGRAM_MD):
         errors.append(f"Meta program not found: {PROGRAM_MD}")
@@ -980,20 +991,20 @@ def main() -> int:
         epilog=textwrap.dedent("""\
             Examples:
               # Interactive mode:
-              python -m scripts.meta_loop --dataset eval_datasets/meta_benchmark.json
+              python -m scripts.meta_loop --dataset meta_benchmark
 
               # Autonomous with claude-code:
               python -m scripts.meta_loop \\
-                  --dataset eval_datasets/meta_benchmark.json \\
+                  --dataset meta_benchmark \\
                   --autonomous --max-iterations 10
 
               # Resume from existing baseline:
               python -m scripts.meta_loop \\
-                  --dataset eval_datasets/meta_benchmark.json \\
-                  --baseline-results eval_datasets/scored_baseline.tsv
+                  --dataset meta_benchmark \\
+                  --baseline-results tmp/evals/scored_baseline.tsv
         """),
     )
-    parser.add_argument("--dataset", required=True, help="Path to eval dataset JSON")
+    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
     parser.add_argument(
         "--baseline-results",
         default=None,

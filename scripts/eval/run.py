@@ -1,27 +1,29 @@
-"""Replay eval datasets through the agent HTTP API and measure latency/cost.
+"""Replay eval scenarios through the agent HTTP API and measure latency/cost.
 
 Hits the real chat endpoints so auth, tool credentials, context aggregation,
 and persistence all behave identically to production:
-- user mode: /agent/{id}/chat
+- user / none mode: /agent/{id}/chat
 - m2m mode: /internal/evals/{id}/chat
 
 Usage:
     python -m scripts.eval.run \
-        --dataset eval_datasets/core_workflows.json \
+        --dataset core_workflows \
+        --auth-mode m2m \
         --tag baseline \
-        --output eval_datasets/results.tsv
+        --output tmp/evals/results.tsv
 
     python -m scripts.eval.run \
-        --dataset eval_datasets/core_workflows.json \
+        --dataset meta_benchmark \
         --scenario-id eval_records_lookup \
         --tag smoke \
-        --output eval_datasets/results_smoke.tsv
+        --output tmp/evals/results_smoke.tsv
 """
+
+from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import dataclass
-import json
+from dataclasses import dataclass, field
 import os
 import re
 import sys
@@ -32,6 +34,7 @@ from dotenv import load_dotenv
 import httpx
 
 from scripts.eval.models import EvalDataset, EvalRunResult
+from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios
 
 load_dotenv(override=True)
 
@@ -39,8 +42,17 @@ DEFAULT_BASE_URL = os.environ.get("AGENTFLOW_URL", "http://localhost:8000")
 DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
 DEFAULT_AGENT_SELECTION = os.environ.get("EVAL_AGENT_SELECTION", "single")
 DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
+DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
+STATIC_AGENT_IDS_BY_NAME = {
+    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
+    "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
+    "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
+    "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
+    "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
+    "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
+}
 
 # ---------------------------------------------------------------------------
 # Preflight checks
@@ -52,16 +64,77 @@ _WARN = "\033[33m[WARN]\033[0m"
 
 
 @dataclass(frozen=True)
-class AuthContext:
+class EvalRequestAuth:
+    """Resolved auth configuration for eval HTTP calls."""
+
     mode: str
-    endpoint_prefix: str
-    headers: dict[str, str]
+    token: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    tenant: str | None = None
+    user_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    """Concrete request configuration for replay and catalog requests."""
+
+    mode: str
+    endpoint_prefix: str = "/agent"
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class AgentTarget:
     id: str
     name: str
+
+
+def _first_non_empty(*values: str | None) -> str | None:
+    """Return the first non-empty string from the provided values."""
+    for value in values:
+        if isinstance(value, str):
+            normalized = value.strip()
+            if normalized:
+                return normalized
+    return None
+
+
+def _first_env(*keys: str) -> str | None:
+    """Return the first non-empty environment variable value for the provided keys."""
+    return _first_non_empty(*(os.getenv(key) for key in keys))
+
+
+def _default_user_auth_token() -> str | None:
+    """Return the default bearer token for user-auth eval runs."""
+    return _first_env("EVAL_AUTH_TOKEN", "GRAPHQL_DEFAULT_BEARER_TOKEN", "BEARER_TOKEN")
+
+
+def _default_m2m_token_url() -> str | None:
+    """Derive the Auth0 client-credentials token URL from explicit config or issuer/domain."""
+    explicit = _first_env("EVAL_M2M_TOKEN_URL", "AUTH0_M2M_TOKEN_URL")
+    if explicit:
+        return explicit
+
+    issuer = _first_env("AUTH0_M2M_ISSUER", "AUTH0_ISSUER")
+    if issuer:
+        return issuer.rstrip("/") + "/oauth/token"
+
+    domain = _first_env("AUTH0_DOMAIN")
+    if domain:
+        return f"https://{domain.rstrip('/')}/oauth/token"
+
+    return None
+
+
+def _normalize_auth0_domain(domain: str) -> str:
+    stripped = domain.strip().rstrip("/")
+    if not stripped:
+        raise ValueError("Auth0 domain cannot be empty")
+    if stripped.startswith("https://"):
+        return stripped
+    if stripped.startswith("http://"):
+        return "https://" + stripped[len("http://") :]
+    return f"https://{stripped}"
 
 
 def _slugify(raw: str) -> str:
@@ -84,15 +157,75 @@ def _index_agents(agents: list[AgentTarget]) -> tuple[dict[str, AgentTarget], di
     return by_id, by_name
 
 
-def _normalize_auth0_domain(domain: str) -> str:
-    stripped = domain.strip().rstrip("/")
-    if not stripped:
-        raise ValueError("Auth0 domain cannot be empty")
-    if stripped.startswith("https://"):
-        return stripped
-    if stripped.startswith("http://"):
-        return "https://" + stripped[len("http://") :]
-    return f"https://{stripped}"
+def _m2m_config_from_args(args: argparse.Namespace) -> dict[str, str | None]:
+    """Collect M2M auth config from CLI args with environment fallbacks."""
+    return {
+        "token": _first_non_empty(getattr(args, "auth_token", None), _first_env("EVAL_M2M_TOKEN", "EVAL_AUTH_TOKEN")),
+        "token_url": _first_non_empty(getattr(args, "m2m_token_url", None), _default_m2m_token_url()),
+        "domain": _first_non_empty(
+            getattr(args, "m2m_auth0_domain", None),
+            _first_env("AGENTFLOW_M2M_AUTH0_DOMAIN", "AUTH0_M2M_DOMAIN", "AUTH0_DOMAIN"),
+        ),
+        "client_id": _first_non_empty(
+            getattr(args, "m2m_client_id", None),
+            _first_env(
+                "AGENTFLOW_M2M_AUTH0_CLIENT_ID",
+                "EVAL_M2M_CLIENT_ID",
+                "AUTH0_M2M_CLIENT_ID",
+                "AUTH0_CLIENT_ID",
+            ),
+        ),
+        "client_secret": _first_non_empty(
+            getattr(args, "m2m_client_secret", None),
+            _first_env(
+                "AGENTFLOW_M2M_AUTH0_CLIENT_SECRET",
+                "EVAL_M2M_CLIENT_SECRET",
+                "AUTH0_M2M_CLIENT_SECRET",
+                "AUTH0_CLIENT_SECRET",
+            ),
+        ),
+        "audience": _first_non_empty(
+            getattr(args, "m2m_audience", None),
+            _first_env(
+                "AGENTFLOW_M2M_AUTH0_AUDIENCE",
+                "EVAL_M2M_AUDIENCE",
+                "AUTH0_M2M_AUDIENCE",
+                "AUTH0_AUDIENCE",
+            ),
+        ),
+        "scope": _first_non_empty(
+            getattr(args, "m2m_scope", None),
+            _first_env("EVAL_M2M_SCOPE", "AUTH0_M2M_REQUIRED_SCOPE"),
+        ),
+        "tenant": _first_non_empty(getattr(args, "m2m_tenant", None), _first_env("EVAL_M2M_TENANT")),
+        "user_id": _first_non_empty(getattr(args, "m2m_user_id", None), _first_env("EVAL_M2M_USER_ID")),
+        "tenant_param_name": _first_non_empty(
+            getattr(args, "m2m_tenant_param_name", None),
+            _first_env("AGENTFLOW_M2M_TENANT_PARAM_NAME", "EVAL_M2M_TENANT_PARAM_NAME"),
+        )
+        or "tenant",
+    }
+
+
+def _resolve_requested_auth_mode(args: argparse.Namespace, m2m_config: dict[str, str | None]) -> str:
+    """Resolve the auth mode for eval replay, preferring M2M when fully configured."""
+    requested_mode = (getattr(args, "auth_mode", DEFAULT_AUTH_MODE) or DEFAULT_AUTH_MODE).strip().lower()
+    if requested_mode != "auto":
+        return requested_mode
+
+    has_m2m_identity = bool(m2m_config.get("tenant") and m2m_config.get("user_id"))
+    has_m2m_token = bool(m2m_config.get("token"))
+    has_domain_minting_config = all(m2m_config.get(key) for key in ("domain", "client_id", "client_secret", "audience"))
+    has_token_url_minting_config = all(
+        m2m_config.get(key) for key in ("token_url", "client_id", "client_secret", "audience")
+    )
+    if has_m2m_identity and (has_m2m_token or has_domain_minting_config or has_token_url_minting_config):
+        return "m2m"
+
+    if _first_non_empty(getattr(args, "auth_token", None), _default_user_auth_token()):
+        return "user"
+
+    return "none"
 
 
 async def _mint_m2m_bearer_token(
@@ -111,110 +244,169 @@ async def _mint_m2m_bearer_token(
         "client_id": client_id,
         "client_secret": client_secret,
         "audience": audience,
+        tenant_param_name: tenant,
     }
-    payload[tenant_param_name] = tenant
-    resp = await client.post(
-        token_url,
-        json=payload,
-        timeout=20.0,
-    )
+    resp = await client.post(token_url, json=payload, timeout=20.0)
     if resp.status_code != 200:
         raise ValueError(f"Auth0 token request failed: HTTP {resp.status_code} — {resp.text[:200]}")
 
     payload = resp.json()
-    token = payload.get("access_token")
+    token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token.strip():
         raise ValueError("Auth0 token response missing access_token")
     return token.strip()
 
 
-def _resolve_cli_or_env(value: str | None, *env_keys: str) -> str | None:
-    if value and value.strip():
-        return value.strip()
-    for key in env_keys:
-        env_value = os.getenv(key)
-        if env_value and env_value.strip():
-            return env_value.strip()
-    return None
+async def _mint_m2m_access_token(
+    client: httpx.AsyncClient,
+    *,
+    token_url: str,
+    client_id: str,
+    client_secret: str,
+    audience: str,
+    scope: str | None,
+) -> str:
+    """Exchange client credentials for an Auth0 machine token."""
+    payload = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "audience": audience,
+    }
+    if scope:
+        payload["scope"] = scope
+
+    try:
+        resp = await client.post(
+            token_url,
+            data=payload,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=30.0,
+        )
+    except httpx.HTTPError as exc:
+        raise ValueError(f"Failed to mint M2M token from {token_url}: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"Failed to mint M2M token from {token_url}: HTTP {resp.status_code} — {resp.text[:200]}")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise ValueError(f"Auth0 token endpoint returned invalid JSON for {token_url}") from exc
+
+    access_token = data.get("access_token") if isinstance(data, dict) else None
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise ValueError(f"Auth0 token endpoint response missing access_token for {token_url}")
+    return access_token.strip()
+
+
+async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace) -> EvalRequestAuth:
+    """Resolve bearer token and headers for eval HTTP requests."""
+    m2m_config = _m2m_config_from_args(args)
+    mode = _resolve_requested_auth_mode(args, m2m_config)
+
+    if mode == "none":
+        return EvalRequestAuth(mode="none")
+
+    if mode == "user":
+        auth_token = _first_non_empty(getattr(args, "auth_token", None), _default_user_auth_token())
+        return EvalRequestAuth(mode="user", token=auth_token)
+
+    if mode != "m2m":
+        raise ValueError(f"Unsupported auth mode '{mode}'")
+
+    missing_identity = [key for key in ("tenant", "user_id") if not m2m_config.get(key)]
+    if missing_identity:
+        raise ValueError(
+            "M2M auth mode requires: "
+            + ", ".join(missing_identity)
+            + ". Set --m2m-tenant / --m2m-user-id or EVAL_M2M_TENANT / EVAL_M2M_USER_ID."
+        )
+
+    provided_m2m_token = m2m_config.get("token")
+    if provided_m2m_token:
+        return EvalRequestAuth(
+            mode="m2m",
+            token=provided_m2m_token,
+            headers={
+                SNC_TENANT_HEADER: m2m_config["tenant"],  # type: ignore[dict-item]
+                SNC_USERID_HEADER: m2m_config["user_id"],  # type: ignore[dict-item]
+            },
+            tenant=m2m_config["tenant"],
+            user_id=m2m_config["user_id"],
+        )
+
+    token: str
+    if m2m_config.get("domain"):
+        missing = [key for key in ("client_id", "client_secret", "audience") if not m2m_config.get(key)]
+        if missing:
+            raise ValueError(
+                "M2M auth mode requires: "
+                + ", ".join(missing)
+                + ". Set the Auth0 client credentials or provide EVAL_M2M_TOKEN."
+            )
+        token = await _mint_m2m_bearer_token(
+            client=client,
+            domain=m2m_config["domain"],  # type: ignore[arg-type]
+            client_id=m2m_config["client_id"],  # type: ignore[arg-type]
+            client_secret=m2m_config["client_secret"],  # type: ignore[arg-type]
+            audience=m2m_config["audience"],  # type: ignore[arg-type]
+            tenant=m2m_config["tenant"],  # type: ignore[arg-type]
+            tenant_param_name=m2m_config["tenant_param_name"] or "tenant",
+        )
+    else:
+        missing = [key for key in ("token_url", "client_id", "client_secret", "audience") if not m2m_config.get(key)]
+        if missing:
+            raise ValueError(
+                "M2M auth mode requires: "
+                + ", ".join(missing)
+                + ". Set EVAL_M2M_TOKEN for a pre-minted machine token, or provide client-credentials config via "
+                + "EVAL_M2M_CLIENT_ID / EVAL_M2M_CLIENT_SECRET / EVAL_M2M_AUDIENCE."
+            )
+        token = await _mint_m2m_access_token(
+            client,
+            token_url=m2m_config["token_url"],  # type: ignore[arg-type]
+            client_id=m2m_config["client_id"],  # type: ignore[arg-type]
+            client_secret=m2m_config["client_secret"],  # type: ignore[arg-type]
+            audience=m2m_config["audience"],  # type: ignore[arg-type]
+            scope=m2m_config["scope"],
+        )
+
+    return EvalRequestAuth(
+        mode="m2m",
+        token=token,
+        headers={
+            SNC_TENANT_HEADER: m2m_config["tenant"],  # type: ignore[dict-item]
+            SNC_USERID_HEADER: m2m_config["user_id"],  # type: ignore[dict-item]
+        },
+        tenant=m2m_config["tenant"],
+        user_id=m2m_config["user_id"],
+    )
+
+
+def _build_request_headers(auth: EvalRequestAuth, *, content_type: str | None = "application/json") -> dict[str, str]:
+    """Build HTTP headers for eval requests to the local AgentFlow API."""
+    headers: dict[str, str] = {}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    if auth.token:
+        headers["Authorization"] = f"Bearer {auth.token}"
+    headers.update(auth.headers)
+    return headers
+
+
+def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
+    endpoint_prefix = "/internal/evals" if auth.mode == "m2m" else "/agent"
+    headers = _build_request_headers(auth, content_type=None)
+    return AuthContext(
+        mode=auth.mode,
+        endpoint_prefix=endpoint_prefix,
+        headers=headers,
+    )
 
 
 async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespace) -> AuthContext:
-    if args.auth_mode == "user":
-        headers: dict[str, str] = {}
-        if args.auth_token:
-            headers["Authorization"] = f"Bearer {args.auth_token}"
-        return AuthContext(mode="user", endpoint_prefix="/agent", headers=headers)
-
-    tenant = _resolve_cli_or_env(args.m2m_tenant, "EVAL_M2M_TENANT")
-    user_id = _resolve_cli_or_env(args.m2m_user_id, "EVAL_M2M_USER_ID")
-    domain = _resolve_cli_or_env(
-        args.m2m_auth0_domain,
-        "AGENTFLOW_M2M_AUTH0_DOMAIN",
-        "AUTH0_M2M_DOMAIN",
-        "AUTH0_DOMAIN",
-    )
-    client_id = _resolve_cli_or_env(
-        args.m2m_client_id,
-        "AGENTFLOW_M2M_AUTH0_CLIENT_ID",
-        "AUTH0_M2M_CLIENT_ID",
-    )
-    client_secret = _resolve_cli_or_env(
-        args.m2m_client_secret,
-        "AGENTFLOW_M2M_AUTH0_CLIENT_SECRET",
-        "AUTH0_M2M_CLIENT_SECRET",
-    )
-    audience = _resolve_cli_or_env(
-        args.m2m_audience,
-        "AGENTFLOW_M2M_AUTH0_AUDIENCE",
-        "AUTH0_M2M_AUDIENCE",
-        "AUTH0_AUDIENCE",
-    )
-    tenant_param_name = (
-        _resolve_cli_or_env(
-            args.m2m_tenant_param_name,
-            "AGENTFLOW_M2M_TENANT_PARAM_NAME",
-            "EVAL_M2M_TENANT_PARAM_NAME",
-        )
-        or "tenant"
-    )
-
-    missing: list[str] = []
-    if not tenant:
-        missing.append("--m2m-tenant (or EVAL_M2M_TENANT)")
-    if not user_id:
-        missing.append("--m2m-user-id (or EVAL_M2M_USER_ID)")
-    if not domain:
-        missing.append("--m2m-auth0-domain (or AGENTFLOW_M2M_AUTH0_DOMAIN)")
-    if not client_id:
-        missing.append("--m2m-client-id (or AGENTFLOW_M2M_AUTH0_CLIENT_ID)")
-    if not client_secret:
-        missing.append("--m2m-client-secret (or AGENTFLOW_M2M_AUTH0_CLIENT_SECRET)")
-    if not audience:
-        missing.append("--m2m-audience (or AGENTFLOW_M2M_AUTH0_AUDIENCE)")
-
-    if missing:
-        raise ValueError(
-            "M2M auth mode is missing required configuration:\n  - " + "\n  - ".join(missing),
-        )
-
-    token = await _mint_m2m_bearer_token(
-        client=client,
-        domain=domain,
-        client_id=client_id,
-        client_secret=client_secret,
-        audience=audience,
-        tenant=tenant,
-        tenant_param_name=tenant_param_name,
-    )
-    return AuthContext(
-        mode="m2m",
-        endpoint_prefix="/internal/evals",
-        headers={
-            "Authorization": f"Bearer {token}",
-            SNC_TENANT_HEADER: tenant,
-            SNC_USERID_HEADER: user_id,
-        },
-    )
+    return _auth_context_from_eval_auth(await _resolve_eval_auth(client, args))
 
 
 def _extract_agents_from_payload(payload: object) -> list[dict]:
@@ -236,6 +428,7 @@ async def _list_available_agents(
     endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/agents"
     if auth_context.mode == "m2m" and include_subagents:
         endpoint = f"{endpoint}?include_subagents=true"
+
     resp = await client.get(
         f"{base_url.rstrip('/')}{endpoint}",
         headers=auth_context.headers,
@@ -262,7 +455,9 @@ async def _list_available_agents(
 
 
 def _resolve_agent_target(
-    reference: str, by_id: dict[str, AgentTarget], by_name: dict[str, AgentTarget]
+    reference: str,
+    by_id: dict[str, AgentTarget],
+    by_name: dict[str, AgentTarget],
 ) -> AgentTarget:
     normalized = reference.strip()
     if normalized in by_id:
@@ -294,6 +489,17 @@ def _resolve_dataset_turn_target(
     return root_target
 
 
+def _unique_agents(agents: list[AgentTarget]) -> list[AgentTarget]:
+    unique: list[AgentTarget] = []
+    seen: set[str] = set()
+    for agent in agents:
+        if agent.id in seen:
+            continue
+        seen.add(agent.id)
+        unique.append(agent)
+    return unique
+
+
 async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
     """Verify the agentflow server is reachable and healthy."""
     try:
@@ -304,9 +510,9 @@ async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
             checks = data.get("checks", {})
             details = []
             for name, info in checks.items():
-                s = info.get("status", "unknown") if isinstance(info, dict) else info
-                if s != "healthy":
-                    details.append(f"{name}={s}")
+                state = info.get("status", "unknown") if isinstance(info, dict) else info
+                if state != "healthy":
+                    details.append(f"{name}={state}")
             suffix = f"  ({', '.join(details)})" if details else ""
             label = _PASS if status == "healthy" else _WARN
             print(f"  {label} Agentflow server: {status}{suffix}")
@@ -321,31 +527,49 @@ async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
         return False
 
 
-async def _check_graphql() -> bool:
-    """Verify the GraphQL API is reachable and the bearer token is valid."""
+async def _check_graphql(auth: EvalRequestAuth) -> bool:
+    """Verify the GraphQL API is reachable and the bearer token is valid when required."""
+    if auth.mode == "m2m" and not os.getenv("INTERNAL_API_TOKEN"):
+        print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
+        return True
+
     gql_url = os.getenv("GRAPHQL_DEFAULT_URL") or os.getenv("TASKS_GRAPHQL_URL")
-    token = os.getenv("GRAPHQL_DEFAULT_BEARER_TOKEN") or os.getenv("BEARER_TOKEN")
     if not gql_url:
         print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_URL not set")
         return False
-    if not token:
-        print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_BEARER_TOKEN not set")
-        return False
 
-    async with httpx.AsyncClient() as client:
+    headers = {"Content-Type": "application/json"}
+    if auth.mode == "m2m":
+        token = _first_env("INTERNAL_API_TOKEN")
+        if not token:
+            print(f"  {_FAIL} GraphQL API: INTERNAL_API_TOKEN not set for M2M/internal proxy auth")
+            return False
+        if not auth.tenant or not auth.user_id:
+            print(f"  {_FAIL} GraphQL API: missing M2M tenant/user context")
+            return False
+        auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
+        headers["Authorization"] = f"{auth_scheme} {token}"
+        headers[SNC_TENANT_HEADER] = auth.tenant
+        headers[SNC_USERID_HEADER] = auth.user_id
+    else:
+        token = _first_env("GRAPHQL_DEFAULT_BEARER_TOKEN", "BEARER_TOKEN")
+        if not token:
+            print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_BEARER_TOKEN not set")
+            return False
+        headers["Authorization"] = f"Bearer {token}"
+
+    async with httpx.AsyncClient() as gql_client:
         try:
-            resp = await client.post(
+            resp = await gql_client.post(
                 gql_url,
                 json={"query": "{ __typename }"},
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {token}",
-                },
+                headers=headers,
                 timeout=10.0,
             )
             data = resp.json()
             if resp.status_code == 200 and "data" in data:
-                print(f"  {_PASS} GraphQL API: reachable, token valid")
+                mode_label = "internal proxy auth" if auth.mode == "m2m" else "bearer token valid"
+                print(f"  {_PASS} GraphQL API: reachable, {mode_label}")
                 return True
             errors = data.get("errors", [])
             msg = errors[0].get("message", str(data)) if errors else str(data)
@@ -396,24 +620,15 @@ async def _check_perplexity() -> bool:
     return True
 
 
-async def run_preflight(client: httpx.AsyncClient, base_url: str, auth_mode: str) -> bool:
+async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequestAuth) -> bool:
     """Run all preflight checks. Returns True if hard dependencies pass."""
     print("\n--- Preflight ---")
 
-    if auth_mode == "user":
-        server_ok, gql_ok, openai_ok = await asyncio.gather(
-            _check_server(client, base_url),
-            _check_graphql(),
-            _check_openai(),
-        )
-    else:
-        server_ok, openai_ok = await asyncio.gather(
-            _check_server(client, base_url),
-            _check_openai(),
-        )
-        gql_ok = True
-        print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
-    # Perplexity is optional — run after the parallel batch
+    server_ok, gql_ok, openai_ok = await asyncio.gather(
+        _check_server(client, base_url),
+        _check_graphql(auth),
+        _check_openai(),
+    )
     perplexity_ok = await _check_perplexity()
 
     all_hard = server_ok and gql_ok and openai_ok
@@ -427,8 +642,6 @@ async def run_preflight(client: httpx.AsyncClient, base_url: str, auth_mode: str
 
 
 def _write_tsv_header(path: str) -> None:
-    if os.path.exists(path):
-        return
     with open(path, "w", encoding="utf-8") as f:
         f.write(
             "eval_id\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
@@ -538,7 +751,6 @@ def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
             parts.append(f"Attendees: {content['attendees']}")
         return "[Meeting Invite]\n" + "\n".join(parts) if parts else "[Meeting Invite] (empty)"
 
-    # Fallback: dump keys with values
     summary_parts = [f"{k}: {v}" for k, v in content.items() if v and k not in ("id", "created_at", "updated_at")]
     return f"[{artifact_type}]\n" + "\n".join(summary_parts[:10]) if summary_parts else f"[{artifact_type}] (empty)"
 
@@ -565,7 +777,6 @@ async def _fetch_artifact_summaries(
         except (httpx.HTTPError, KeyError, ValueError):
             summaries.append(f"[{artifact_type}] (fetch failed)")
 
-    # Combine any non-marker prose with artifact summaries
     prose = _strip_artifact_markers(text)
     parts = [prose] if prose else []
     parts.extend(summaries)
@@ -675,7 +886,6 @@ async def _replay_turn(
     except (OSError, ValueError, RuntimeError) as exc:
         error_msg = str(exc)
 
-    # Resolve artifact markers into readable content
     if response_text and _ARTIFACT_MARKER_RE.search(response_text):
         import contextlib
 
@@ -708,15 +918,64 @@ async def _replay_turn(
     )
 
 
-def _unique_agents(agents: list[AgentTarget]) -> list[AgentTarget]:
-    unique: list[AgentTarget] = []
-    seen: set[str] = set()
-    for agent in agents:
-        if agent.id in seen:
-            continue
-        seen.add(agent.id)
-        unique.append(agent)
-    return unique
+def _headers_for_agent_lookup(auth: AuthContext | EvalRequestAuth | None) -> tuple[str, dict[str, str]]:
+    if auth is None:
+        return "/agents", {}
+    if isinstance(auth, AuthContext):
+        endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/agents"
+        return endpoint, dict(auth.headers)
+    endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/agents"
+    return endpoint, _build_request_headers(auth, content_type=None)
+
+
+async def _resolve_agent_id(
+    client: httpx.AsyncClient,
+    base_url: str,
+    agent_name: str,
+    auth: AuthContext | EvalRequestAuth | None = None,
+) -> str:
+    """Look up the agent_id by name via the HTTP API."""
+    fallback_agent_id = STATIC_AGENT_IDS_BY_NAME.get(agent_name)
+    endpoint, headers = _headers_for_agent_lookup(auth)
+    try:
+        resp = await client.get(
+            f"{base_url.rstrip('/')}{endpoint}",
+            headers=headers,
+            timeout=httpx.Timeout(120.0, connect=10.0),
+        )
+    except httpx.TimeoutException as exc:
+        if fallback_agent_id:
+            print(
+                f"  {_WARN} Timed out resolving {agent_name} via {base_url.rstrip('/')}{endpoint}; "
+                f"falling back to static agent id {fallback_agent_id}"
+            )
+            return fallback_agent_id
+        raise ValueError(
+            f"Timed out resolving agent '{agent_name}' via {base_url.rstrip('/')}{endpoint}. "
+            "Pass --agent-id to bypass catalog lookup."
+        ) from exc
+    if resp.status_code != 200:
+        if fallback_agent_id:
+            print(
+                f"  {_WARN} Failed to list agents via {base_url.rstrip('/')}{endpoint} (HTTP {resp.status_code}); "
+                f"falling back to static agent id {fallback_agent_id}"
+            )
+            return fallback_agent_id
+        raise ValueError(f"Failed to list agents: HTTP {resp.status_code}")
+
+    agents_payload = _extract_agents_from_payload(resp.json())
+    for agent in agents_payload:
+        if str(agent.get("name") or "").strip() == agent_name:
+            agent_id = str(agent.get("id") or agent.get("agent_id") or "").strip()
+            if agent_id:
+                return agent_id
+
+    if fallback_agent_id:
+        print(
+            f"  {_WARN} Agent '{agent_name}' missing from catalog; falling back to static agent id {fallback_agent_id}"
+        )
+        return fallback_agent_id
+    raise ValueError(f"Agent '{agent_name}' not found via {base_url.rstrip('/')}{endpoint}")
 
 
 async def _resolve_run_targets(
@@ -730,24 +989,48 @@ async def _resolve_run_targets(
     explicit_agent_name: str | None,
     datasets: list[EvalDataset],
 ) -> tuple[list[AgentTarget], list[AgentTarget], dict[str, AgentTarget], dict[str, AgentTarget]]:
+    if selection == "single" and explicit_agent_id:
+        resolved_name = (
+            explicit_agent_name
+            or next((_normalize_agent_ref(dataset.agent) for dataset in datasets if dataset.agent), None)
+            or "MainAgent"
+        )
+        target = AgentTarget(id=explicit_agent_id, name=resolved_name)
+        return [target], [target], {target.id: target}, {target.name.casefold(): target}
+
     include_subagents = agent_scope == "all"
-    available_agents = await _list_available_agents(
-        client,
-        base_url,
-        auth_context,
-        include_subagents=include_subagents,
-    )
-    by_id, by_name = _index_agents(available_agents)
+
+    try:
+        available_agents = await _list_available_agents(
+            client,
+            base_url,
+            auth_context,
+            include_subagents=include_subagents,
+        )
+        by_id, by_name = _index_agents(available_agents)
+    except ValueError:
+        if selection != "single":
+            raise
+
+        fallback_name = explicit_agent_name or next((ds.agent for ds in datasets if ds.agent), None) or "MainAgent"
+        if explicit_agent_id:
+            target = AgentTarget(id=explicit_agent_id, name=explicit_agent_name or fallback_name)
+        else:
+            target = AgentTarget(
+                id=await _resolve_agent_id(client, base_url, fallback_name, auth_context),
+                name=fallback_name,
+            )
+        return [target], [target], {target.id: target}, {target.name.casefold(): target}
 
     if selection == "all":
         return available_agents, available_agents, by_id, by_name
 
     if selection == "dataset":
         refs: list[str] = []
-        for ds in datasets:
-            ds_ref = _normalize_agent_ref(ds.agent)
-            if ds_ref:
-                refs.append(ds_ref)
+        for dataset in datasets:
+            dataset_ref = _normalize_agent_ref(dataset.agent)
+            if dataset_ref:
+                refs.append(dataset_ref)
         if not refs:
             default_ref = (
                 _normalize_agent_ref(explicit_agent_id) or _normalize_agent_ref(explicit_agent_name) or "MainAgent"
@@ -782,26 +1065,26 @@ def _resolve_dataset_root_target(
     return _resolve_agent_target("MainAgent", by_id, by_name)
 
 
-def _filter_datasets_by_scenario_id(datasets: list[EvalDataset], scenario_id: str | None) -> list[EvalDataset]:
-    if scenario_id is None:
-        return datasets
-
-    normalized = scenario_id.strip()
-    if not normalized:
-        raise ValueError("scenario_id cannot be blank")
-
-    filtered = [dataset for dataset in datasets if dataset.id == normalized]
-    if not filtered:
-        available = ", ".join(dataset.id for dataset in datasets[:10]) if datasets else "<none>"
-        raise ValueError(
-            f"scenario_id={normalized!r} not found in dataset. Available scenarios: {available}",
+def _print_scenarios(scenarios: list[dict]) -> None:
+    """Print available scenario ids with agent and turn count."""
+    print(f"Scenarios in dataset ({len(scenarios)}):")
+    for scenario in scenarios:
+        print(
+            f"  - {scenario['id']}  agent={scenario.get('agent') or 'MainAgent'}  "
+            f"turns={scenario.get('turn_count', '?')}"
         )
-    return filtered
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Replay eval datasets via agent HTTP API")
-    parser.add_argument("--dataset", required=True, help="Path to eval dataset JSON")
+    parser = argparse.ArgumentParser(description="Replay eval scenarios via agent HTTP API")
+    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
+    parser.add_argument(
+        "--scenario-id",
+        action="append",
+        default=[],
+        help="Only run the given scenario id. Repeat to run multiple scenarios.",
+    )
+    parser.add_argument("--list-scenarios", action="store_true", help="List scenario ids in the dataset and exit")
     parser.add_argument("--model", default=None, help="Model override for replay")
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
     parser.add_argument("--tag", default="baseline", help="Tag for this run")
@@ -821,52 +1104,74 @@ async def main():
         default=DEFAULT_AGENT_SCOPE,
         help="Agent listing scope: roots excludes sub-agents, all includes sub-agents",
     )
-    parser.add_argument("--auth-mode", choices=["user", "m2m"], default="user", help="Authentication mode")
-    parser.add_argument("--auth-token", default=None, help="User bearer token (omit for dev bypass in user mode)")
-    parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode (snc-tenant)")
-    parser.add_argument("--m2m-user-id", default=None, help="User ID header value for m2m mode (snc-userid)")
-    parser.add_argument("--m2m-auth0-domain", default=None, help="Auth0 domain for m2m token minting")
-    parser.add_argument("--m2m-client-id", default=None, help="Auth0 client ID for m2m token minting")
-    parser.add_argument("--m2m-client-secret", default=None, help="Auth0 client secret for m2m token minting")
-    parser.add_argument("--m2m-audience", default=None, help="Auth0 audience for m2m token minting")
+    parser.add_argument(
+        "--auth-mode",
+        choices=["auto", "none", "user", "m2m"],
+        default=DEFAULT_AUTH_MODE,
+        help="Auth mode for eval replay",
+    )
+    parser.add_argument("--auth-token", default=None, help="Bearer token for user-auth replay or pre-minted M2M token")
+    parser.add_argument("--m2m-tenant", default=None, help=f"Tenant header value for M2M mode ({SNC_TENANT_HEADER})")
+    parser.add_argument("--m2m-user-id", default=None, help=f"User ID header value for M2M mode ({SNC_USERID_HEADER})")
+    parser.add_argument("--m2m-auth0-domain", default=None, help="Auth0 domain for M2M token minting")
+    parser.add_argument("--m2m-client-id", default=None, help="Auth0 client ID for M2M token minting")
+    parser.add_argument("--m2m-client-secret", default=None, help="Auth0 client secret for M2M token minting")
+    parser.add_argument("--m2m-audience", default=None, help="Auth0 audience for M2M token minting")
+    parser.add_argument("--m2m-scope", default=None, help="Optional scope for M2M token minting")
+    parser.add_argument("--m2m-token-url", default=None, help="Explicit Auth0 token URL for M2M token minting")
     parser.add_argument(
         "--m2m-tenant-param-name",
         default=None,
         help="Auth0 token request field name for tenant (default: tenant)",
     )
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
-    parser.add_argument(
-        "--scenario-id",
-        default=None,
-        help="Optional scenario ID filter (only replay this scenario from the dataset JSON)",
-    )
     args = parser.parse_args()
 
-    with open(args.dataset, encoding="utf-8") as f:
-        raw = json.load(f)
-    datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
+    if args.list_scenarios:
+        try:
+            scenarios = list_remote_scenarios(args.dataset)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if args.scenario_id:
+            requested_ids = list(dict.fromkeys(args.scenario_id))
+            requested_set = set(requested_ids)
+            scenarios = [scenario for scenario in scenarios if scenario["id"] in requested_set]
+            found_ids = {scenario["id"] for scenario in scenarios}
+            missing = [scenario_id for scenario_id in requested_ids if scenario_id not in found_ids]
+            if missing:
+                print(
+                    f"ERROR: Unknown scenario id(s) for dataset '{args.dataset}': {', '.join(missing)}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+        _print_scenarios(scenarios)
+        return
+
     try:
-        datasets = _filter_datasets_by_scenario_id(datasets, args.scenario_id)
+        datasets = load_eval_scenarios(args.dataset, args.scenario_id)
     except ValueError as exc:
-        print(f"\n  {_FAIL} Scenario selection error: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
     run_log_path = args.output.replace(".tsv", "") + ".log"
     _write_tsv_header(args.output)
+    with open(run_log_path, "w", encoding="utf-8"):
+        pass
 
     async with httpx.AsyncClient() as client:
         try:
-            auth_context = await _build_auth_context(client, args)
+            eval_auth = await _resolve_eval_auth(client, args)
+            auth_context = _auth_context_from_eval_auth(eval_auth)
         except ValueError as exc:
-            print(f"\n  {_FAIL} Auth configuration error: {exc}", file=sys.stderr)
+            print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
 
-        # --- Preflight checks ---
-        if not args.skip_preflight and not await run_preflight(client, args.base_url, auth_context.mode):
+        if not args.skip_preflight and not await run_preflight(client, args.base_url, eval_auth):
             sys.exit(1)
 
         try:
-            all_agents, root_targets, by_id, by_name = await _resolve_run_targets(
+            _, root_targets, by_id, by_name = await _resolve_run_targets(
                 client=client,
                 base_url=args.base_url,
                 auth_context=auth_context,
@@ -877,35 +1182,37 @@ async def main():
                 datasets=datasets,
             )
         except ValueError as exc:
-            print(f"\n  {_FAIL} Agent resolution error: {exc}", file=sys.stderr)
+            print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
 
         root_names = ", ".join(target.name for target in root_targets)
-        print(
-            f"Server: {args.base_url} | Auth: {auth_context.mode} | "
-            f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}"
-        )
+        print(f"Server: {args.base_url}")
+        if eval_auth.mode == "m2m":
+            print(f"Auth: m2m tenant={eval_auth.tenant} user={eval_auth.user_id}")
+        elif eval_auth.mode == "user":
+            print("Auth: user bearer token")
+        else:
+            print("Auth: none (requires DEV_AUTH_BYPASS or public endpoints)")
+        print(f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}")
 
         total_turns = 0
         total_errors = 0
         consecutive_instant_failures = 0
         abort_all = False
 
-        for ds_idx, ds in enumerate(datasets):
-            # If a dataset explicitly routes turns to agents, run it once to avoid
-            # duplicate identical runs when --agent-selection=all.
+        for dataset_index, dataset in enumerate(datasets):
             dataset_roots = root_targets
-            if args.agent_selection == "all" and _dataset_has_turn_agent_overrides(ds):
-                dataset_root = _resolve_dataset_root_target(
-                    dataset=ds,
-                    by_id=by_id,
-                    by_name=by_name,
-                )
-                dataset_roots = [dataset_root]
+            if args.agent_selection == "all" and _dataset_has_turn_agent_overrides(dataset):
+                dataset_roots = [
+                    _resolve_dataset_root_target(
+                        dataset=dataset,
+                        by_id=by_id,
+                        by_name=by_name,
+                    )
+                ]
 
-            for root_idx, root_target in enumerate(dataset_roots):
-                # Liveness check between scenarios (skip before the first one)
-                if ds_idx > 0 or root_idx > 0:
+            for root_index, root_target in enumerate(dataset_roots):
+                if dataset_index > 0 or root_index > 0:
                     try:
                         health = await client.get(f"{args.base_url}/health", timeout=5.0)
                         if health.status_code != 200:
@@ -921,13 +1228,13 @@ async def main():
                     consecutive_instant_failures = 0
 
                 root_slug = _slugify(root_target.name)
-                eval_run_id = f"{ds.id}__root_{root_slug}"
-                conversation_id = f"eval_{_slugify(ds.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
-                print(f"Replaying {ds.id} as root '{root_target.name}' ({len(ds.turns)} turns)...")
+                eval_run_id = f"{dataset.id}__root_{root_slug}"
+                conversation_id = f"eval_{_slugify(dataset.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
+                print(f"Replaying {dataset.id} as root '{root_target.name}' ({len(dataset.turns)} turns)...")
 
                 scenario_aborted = False
-                for i, turn in enumerate(ds.turns):
-                    dataset_default_ref = ds.agent if args.agent_selection == "dataset" else None
+                for turn_index, turn in enumerate(dataset.turns):
+                    dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
                     turn_target = _resolve_dataset_turn_target(
                         turn_agent_ref=turn.agent,
                         dataset_agent_ref=dataset_default_ref,
@@ -946,14 +1253,14 @@ async def main():
                         conversation_id=conversation_id,
                         user_message=turn.user_message,
                         eval_id=eval_run_id,
-                        turn_index=i,
+                        turn_index=turn_index,
                         tag=args.tag,
                         model_override=args.model,
                         temperature_override=args.temperature,
                     )
 
-                    desc = turn.user_message[:60].replace("\t", " ")
-                    _append_tsv_row(args.output, result, f"{desc} - {args.tag}")
+                    description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
+                    _append_tsv_row(args.output, result, description)
                     _append_run_log(run_log_path, result)
 
                     status_icon = "x" if result.error else "ok"
@@ -961,7 +1268,7 @@ async def main():
                     sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
                     tasks_str = ",".join(result.task_calls[:2]) or "-"
                     print(
-                        f"  t{i}: [{status_icon}] agent={turn_target.name} "
+                        f"  t{turn_index}: [{status_icon}] agent={turn_target.name} "
                         f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
                         f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
                     )
@@ -969,7 +1276,6 @@ async def main():
                     total_turns += 1
                     if result.error:
                         total_errors += 1
-                        # Detect cascading instant failures (server died)
                         if result.latency_ms < 100:
                             consecutive_instant_failures += 1
                         else:

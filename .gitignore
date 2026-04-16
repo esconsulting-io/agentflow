@@ -135,8 +135,8 @@ knowledge_bases/stratas_dsr_*.docx
 # Client env files
 clients/**/.env.*
 
-# Eval datasets and results (local, not tracked)
-eval_datasets/
+# Local eval runtime artifacts (not tracked)
+tmp/evals/
 results.tsv
 scored_results.tsv
 results*.log

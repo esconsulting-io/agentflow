@@ -67,6 +67,15 @@ _DEFAULT_KEEPALIVE_EXPIRY = 90.0
 _shared_client: Any | None = None
 
 
+def _http2_available() -> bool:
+    """Return whether optional HTTP/2 dependencies are installed."""
+    try:
+        import h2  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def install_shared_http_client(litellm_module: Any) -> Any | None:
     """Install a shared HTTP/2-enabled ``httpx.AsyncClient`` on LiteLLM.
 
@@ -83,21 +92,39 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
 
     import httpx
 
-    _shared_client = httpx.AsyncClient(
-        http2=True,
-        limits=httpx.Limits(
-            max_keepalive_connections=_DEFAULT_KEEPALIVE,
-            max_connections=_DEFAULT_MAX_CONNECTIONS,
-            keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
-        ),
-        timeout=httpx.Timeout(120.0, connect=10.0),
-        follow_redirects=True,
-    )
+    http2_enabled = _http2_available()
+    if not http2_enabled:
+        logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
+
+    try:
+        _shared_client = httpx.AsyncClient(
+            http2=http2_enabled,
+            limits=httpx.Limits(
+                max_keepalive_connections=_DEFAULT_KEEPALIVE,
+                max_connections=_DEFAULT_MAX_CONNECTIONS,
+                keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
+            ),
+            timeout=httpx.Timeout(120.0, connect=10.0),
+            follow_redirects=True,
+        )
+    except ImportError:
+        logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
+        _shared_client = httpx.AsyncClient(
+            http2=False,
+            limits=httpx.Limits(
+                max_keepalive_connections=_DEFAULT_KEEPALIVE,
+                max_connections=_DEFAULT_MAX_CONNECTIONS,
+                keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
+            ),
+            timeout=httpx.Timeout(120.0, connect=10.0),
+            follow_redirects=True,
+        )
+        http2_enabled = False
 
     litellm_module.aclient_session = _shared_client
 
     logger.info(
-        f"LiteLLM shared HTTP client installed (http2=True, keepalive={_DEFAULT_KEEPALIVE}, "
+        f"LiteLLM shared HTTP client installed (http2={http2_enabled}, keepalive={_DEFAULT_KEEPALIVE}, "
         f"max_conn={_DEFAULT_MAX_CONNECTIONS})",
     )
     return _shared_client

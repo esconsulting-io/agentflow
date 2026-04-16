@@ -12,11 +12,12 @@ A change is **kept** only if quality is maintained AND latency improves. Improve
 
 Before starting experiments:
 
-1. Verify **agentflow server is running** on port 8000 with `DEV_AUTH_BYPASS=true`
-2. Verify **core API is running** on port 4000 (for GraphQL tool calls)
-3. Verify **GRAPHQL_DEFAULT_BEARER_TOKEN** in `.env` is not expired
-4. Create a fresh experiment branch: `git checkout -b autoresearch/<tag>`
-5. Capture the baseline:
+1. Verify **agentflow server is running** on port 8000
+2. Prefer **M2M eval auth** with `EVAL_AUTH_MODE=m2m` and `EVAL_M2M_*` credentials. Use `DEV_AUTH_BYPASS=true` only for explicit local debugging.
+3. Verify **core API is running** / reachable for GraphQL tool calls
+4. If using M2M replay, verify **INTERNAL_API_TOKEN** is set for GraphQL internal proxy auth. If using user-token replay, verify `GRAPHQL_DEFAULT_BEARER_TOKEN` is not expired.
+5. Create a fresh experiment branch: `git checkout -b autoresearch/<tag>`
+6. Capture the baseline:
    ```bash
    ./scripts/eval/eval_baseline.sh
    ```
@@ -42,7 +43,7 @@ Before starting experiments:
 | `framework/tools/result_cache.py` | Caching layer — same |
 | `scripts/eval/*.py` | Evaluation tooling — modifying eval invalidates results |
 | `scripts/eval/*.sh` | Eval scripts — same |
-| `eval_datasets/*.json` | Test data — changing the test changes the metric |
+| Hosted CF eval datasets/scenarios | Benchmark source of truth — changing the test changes the metric |
 | `tools/**/*.py` | Tool implementations — we're optimizing prompts, not tools |
 
 ## The experiment loop
@@ -110,7 +111,7 @@ Decision rules:
 - Quality held + faster = KEEP
 - Quality held + same or slower = DISCARD
 
-Experiment history accumulates in `eval_datasets/history.tsv`.
+Experiment history accumulates in `tmp/evals/history.tsv`.
 
 ## NEVER STOP
 

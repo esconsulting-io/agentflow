@@ -10,22 +10,19 @@ set -euo pipefail
 
 TAG="${1:-experiment}"
 DESC="${2:-$(git log -1 --format='%s' 2>/dev/null || echo "$TAG")}"
-DATASET="eval_datasets/core_workflows.json"
-RESULTS="eval_datasets/results_${TAG}.tsv"
-SCORED="eval_datasets/scored_${TAG}.tsv"
-BASELINE="eval_datasets/scored_baseline.tsv"
-COMBINED="eval_datasets/combined_${TAG}.tsv"
-HISTORY="eval_datasets/history.tsv"
+DATASET="core_workflows"
+ARTIFACT_DIR="tmp/evals"
+RESULTS="$ARTIFACT_DIR/results_${TAG}.tsv"
+SCORED="$ARTIFACT_DIR/scored_${TAG}.tsv"
+BASELINE="$ARTIFACT_DIR/scored_baseline.tsv"
+COMBINED="$ARTIFACT_DIR/combined_${TAG}.tsv"
+HISTORY="$ARTIFACT_DIR/history.tsv"
 COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
+mkdir -p "$ARTIFACT_DIR"
 if [ ! -f "$BASELINE" ]; then
     echo "ERROR: Baseline not found at $BASELINE"
     echo "Run ./scripts/eval/eval_baseline.sh first"
-    exit 1
-fi
-
-if [ ! -f "$DATASET" ]; then
-    echo "ERROR: Dataset not found at $DATASET"
     exit 1
 fi
 

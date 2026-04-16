@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import argparse
+from unittest.mock import AsyncMock
+
+import pytest
+
+from scripts.eval import run as eval_run
+
+pytestmark = [pytest.mark.unit]
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = str(payload)
+
+    def json(self):
+        return self._payload
+
+
+def _args(**overrides):
+    defaults = {
+        "auth_mode": "auto",
+        "auth_token": None,
+        "m2m_client_id": None,
+        "m2m_client_secret": None,
+        "m2m_audience": None,
+        "m2m_scope": None,
+        "m2m_token_url": None,
+        "m2m_tenant": None,
+        "m2m_user_id": None,
+    }
+    defaults.update(overrides)
+    return argparse.Namespace(**defaults)
+
+
+@pytest.mark.asyncio
+async def test_resolve_agent_id_falls_back_to_static_id_on_catalog_failure() -> None:
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=_FakeResponse(500, {}))
+
+    agent_id = await eval_run._resolve_agent_id(client, "http://localhost:8000", "MainAgent", None)
+
+    assert agent_id == eval_run.STATIC_AGENT_IDS_BY_NAME["MainAgent"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_agent_id_prefers_catalog_response_over_static_fallback() -> None:
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=_FakeResponse(200, [{"name": "MainAgent", "id": "catalog-main-agent"}]))
+
+    agent_id = await eval_run._resolve_agent_id(client, "http://localhost:8000", "MainAgent", None)
+
+    assert agent_id == "catalog-main-agent"
+
+
+@pytest.mark.asyncio
+async def test_resolve_eval_auth_auto_prefers_m2m_when_configured(monkeypatch) -> None:
+    monkeypatch.setenv("EVAL_M2M_CLIENT_ID", "client-id")
+    monkeypatch.setenv("EVAL_M2M_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("EVAL_M2M_TENANT", "tenant-good")
+    monkeypatch.setenv("EVAL_M2M_USER_ID", "service-user")
+    monkeypatch.setenv("AUTH0_DOMAIN", "auth.example.com")
+    monkeypatch.setenv("AUTH0_AUDIENCE", "https://api.example.com/")
+
+    client = AsyncMock()
+    client.post = AsyncMock(return_value=_FakeResponse(200, {"access_token": "machine-token"}))
+
+    auth = await eval_run._resolve_eval_auth(client, _args())
+
+    assert auth.mode == "m2m"
+    assert auth.token == "machine-token"
+    assert auth.headers == {"snc-tenant": "tenant-good", "snc-userid": "service-user"}
+    client.post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_resolve_eval_auth_user_mode_uses_bearer_token() -> None:
+    client = AsyncMock()
+    client.post = AsyncMock()
+
+    auth = await eval_run._resolve_eval_auth(client, _args(auth_mode="user", auth_token="user-token"))
+
+    assert auth.mode == "user"
+    assert auth.token == "user-token"
+    assert auth.headers == {}
+    client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_resolve_eval_auth_explicit_m2m_requires_complete_config(monkeypatch) -> None:
+    for key in (
+        "EVAL_M2M_TOKEN",
+        "EVAL_M2M_CLIENT_ID",
+        "EVAL_M2M_CLIENT_SECRET",
+        "EVAL_M2M_AUDIENCE",
+        "EVAL_M2M_SCOPE",
+        "EVAL_M2M_TENANT",
+        "EVAL_M2M_USER_ID",
+        "AUTH0_M2M_TOKEN_URL",
+        "AUTH0_M2M_CLIENT_ID",
+        "AUTH0_M2M_CLIENT_SECRET",
+        "AUTH0_M2M_AUDIENCE",
+        "AUTH0_M2M_ISSUER",
+        "AUTH0_DOMAIN",
+        "AUTH0_AUDIENCE",
+        "AUTH0_CLIENT_ID",
+        "AUTH0_CLIENT_SECRET",
+        "AGENTFLOW_M2M_AUTH0_DOMAIN",
+        "AGENTFLOW_M2M_AUTH0_CLIENT_ID",
+        "AGENTFLOW_M2M_AUTH0_CLIENT_SECRET",
+        "AGENTFLOW_M2M_AUTH0_AUDIENCE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    client = AsyncMock()
+    client.post = AsyncMock()
+
+    with pytest.raises(ValueError, match="M2M auth mode requires"):
+        await eval_run._resolve_eval_auth(client, _args(auth_mode="m2m"))
+
+
+def test_build_request_headers_includes_machine_context() -> None:
+    auth = eval_run.EvalRequestAuth(
+        mode="m2m",
+        token="machine-token",
+        headers={"snc-tenant": "tenant-good", "snc-userid": "service-user"},
+    )
+
+    headers = eval_run._build_request_headers(auth)
+
+    assert headers["Authorization"] == "Bearer machine-token"
+    assert headers["snc-tenant"] == "tenant-good"
+    assert headers["snc-userid"] == "service-user"

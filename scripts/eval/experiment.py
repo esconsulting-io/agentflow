@@ -5,14 +5,14 @@ so CI or a meta-agent can act on the result.
 
 Usage:
     python -m scripts.eval.experiment \
-        --dataset eval_datasets/core_workflows.json \
+        --dataset core_workflows \
         --baseline-tag baseline \
         --experiment-tag prompt_v2 \
         --description "Simplified MainAgent system prompt"
 
     # With --simpler flag to keep when complexity is reduced at same quality:
     python -m scripts.eval.experiment \
-        --dataset eval_datasets/core_workflows.json \
+        --dataset core_workflows \
         --baseline-tag baseline \
         --experiment-tag prompt_v2 \
         --simpler \
@@ -25,6 +25,8 @@ import os
 import subprocess
 import sys
 import time
+
+from scripts.eval.utils import default_eval_artifact_dir, default_eval_history_path, normalize_dataset_id
 
 
 def _run_step(label: str, cmd: list[str], cwd: str) -> subprocess.CompletedProcess:
@@ -75,7 +77,13 @@ def main() -> int:
             "  2  ERROR   — pipeline failure (run/judge crashed)\n"
         ),
     )
-    parser.add_argument("--dataset", required=True, help="Path to eval dataset JSON")
+    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
+    parser.add_argument(
+        "--scenario-id",
+        action="append",
+        default=[],
+        help="Only run the given scenario id. Repeat to run multiple scenarios.",
+    )
     parser.add_argument(
         "--baseline-tag", required=True, help="Tag for the baseline run (must already exist in results)"
     )
@@ -93,12 +101,16 @@ def main() -> int:
     parser.add_argument("--m2m-tenant", default=None, help="Tenant header value for m2m mode")
     parser.add_argument("--m2m-user-id", default=None, help="User ID header value for m2m mode")
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
-    parser.add_argument("--output-dir", default=None, help="Directory for results (default: same dir as dataset)")
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Directory for results (default: tmp/evals/ under the repo root)",
+    )
     parser.add_argument(
         "--baseline-scored", default=None, help="Path to existing scored baseline TSV to merge for comparison"
     )
     parser.add_argument(
-        "--history", default="eval_datasets/history.tsv", help="Path to history.tsv for experiment tracking"
+        "--history", default=default_eval_history_path(), help="Path to history.tsv for experiment tracking"
     )
     args = parser.parse_args()
 
@@ -107,7 +119,13 @@ def main() -> int:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
     # Derive output paths
-    output_dir = args.output_dir or os.path.dirname(os.path.abspath(args.dataset))
+    try:
+        dataset_id = normalize_dataset_id(args.dataset)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    output_dir = args.output_dir or default_eval_artifact_dir()
     os.makedirs(output_dir, exist_ok=True)
 
     results_tsv = os.path.join(output_dir, f"results_{args.experiment_tag}_{timestamp}.tsv")
@@ -117,6 +135,8 @@ def main() -> int:
     print("  EXPERIMENT")
     print("=" * 60)
     print(f"  Dataset:        {args.dataset}")
+    if args.scenario_id:
+        print(f"  Scenarios:      {', '.join(args.scenario_id)}")
     print(f"  Baseline tag:   {args.baseline_tag}")
     print(f"  Experiment tag: {args.experiment_tag}")
     print(f"  Description:    {args.description or '(none)'}")
@@ -145,6 +165,8 @@ def main() -> int:
     ]
     if args.model:
         run_cmd.extend(["--model", args.model])
+    for scenario_id in args.scenario_id:
+        run_cmd.extend(["--scenario-id", scenario_id])
     if args.base_url:
         run_cmd.extend(["--base-url", args.base_url])
     if args.agent_id:
@@ -182,6 +204,8 @@ def main() -> int:
     ]
     if args.judge_model:
         judge_cmd.extend(["--judge-model", args.judge_model])
+    for scenario_id in args.scenario_id:
+        judge_cmd.extend(["--scenario-id", scenario_id])
 
     result = _run_step("LLM Judge", judge_cmd, project_root)
     if result.returncode != 0:
@@ -191,7 +215,6 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # Step 2.5a: Upload scored results to evals dashboard
     # -----------------------------------------------------------------------
-    dataset_id = os.path.splitext(os.path.basename(args.dataset))[0]
     upload_cmd = [
         sys.executable,
         "-m",

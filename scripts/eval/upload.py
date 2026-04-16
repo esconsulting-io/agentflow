@@ -5,7 +5,7 @@ Called automatically by experiment.py after judge scoring.
 
 Usage:
     python -m scripts.eval.upload \
-        --scored eval_datasets/scored_baseline.tsv \
+        --scored tmp/evals/scored_baseline.tsv \
         --dataset-id meta_benchmark \
         --tag baseline \
         --commit abc123
@@ -23,11 +23,15 @@ import uuid
 from dotenv import load_dotenv
 import httpx
 
-from scripts.eval.utils import parse_run_log, parse_scored_tsv
+from scripts.eval.utils import (
+    build_dashboard_headers,
+    dashboard_api_base,
+    normalize_dataset_id,
+    parse_run_log,
+    parse_scored_tsv,
+)
 
 load_dotenv(override=True)
-
-DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
 
 
 def build_run_payload(
@@ -90,23 +94,17 @@ def build_run_payload(
     }
 
 
-def _build_headers() -> dict[str, str]:
-    """Build request headers including Cloudflare Access service token if configured."""
-    headers: dict[str, str] = {"Content-Type": "application/json"}
-    cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
-    cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
-    if cf_client_id and cf_client_secret:
-        headers["CF-Access-Client-Id"] = cf_client_id
-        headers["CF-Access-Client-Secret"] = cf_client_secret
-    return headers
-
-
 def upload_run(payload: dict, api_base: str | None = None) -> dict | None:
     """POST a run to the dashboard API. Returns the response or None on failure."""
-    base = api_base or DASHBOARD_API
+    base = dashboard_api_base(api_base)
 
     try:
-        resp = httpx.post(f"{base}/runs", json=payload, headers=_build_headers(), timeout=30.0)
+        resp = httpx.post(
+            f"{base}/runs",
+            json=payload,
+            headers=build_dashboard_headers(content_type=True),
+            timeout=30.0,
+        )
         if resp.status_code in (200, 201):
             data = resp.json()
             print(f"  Uploaded run {data.get('id', '?')} to {base}/runs")
@@ -135,6 +133,12 @@ def main():
         print(f"ERROR: scored TSV not found: {args.scored}", file=sys.stderr)
         sys.exit(1)
 
+    try:
+        dataset_id = normalize_dataset_id(args.dataset_id)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     # Auto-derive run log path if not provided
     run_log = args.run_log
     if not run_log:
@@ -145,7 +149,7 @@ def main():
     payload = build_run_payload(
         scored_tsv=args.scored,
         run_log=run_log,
-        dataset_id=args.dataset_id,
+        dataset_id=dataset_id,
         tag=args.tag,
         commit_sha=args.commit,
     )
