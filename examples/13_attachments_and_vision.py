@@ -11,9 +11,9 @@ Demonstrates:
 import asyncio
 import contextlib
 import os
+from pathlib import Path
 import tempfile
 import uuid
-from pathlib import Path
 
 import httpx
 

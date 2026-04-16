@@ -120,12 +120,12 @@ parameter schemas, return types. These are core implementation, not configuratio
 
 | Agent | File | Tools |
 |-------|------|-------|
-| EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, draft_email, send_email, manage_email, get_thread_participants |
-| MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, create_meeting, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, send_slack_message, create_meeting, create_task |
+| EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, manage_email, get_thread_participants |
+| MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
 | RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_contact |
-| TasksAgent | `tools/tasks/tasks_tools.py` | create_task, get_task, update_task, delete_task, toggle_task, list_tasks |
+| TasksAgent | `tools/tasks/tasks_tools.py` | get_task, update_task, delete_task, toggle_task, list_tasks |
 | ResearchAgent | `tools/research/search_web.py`, `tools/research/deep_research.py` | search_web, deep_research |
-| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news |
 | Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
 
 To introspect the current tool-agent mapping programmatically, run:

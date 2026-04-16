@@ -4,9 +4,9 @@ Excel Knowledge Source
 Specialized knowledge source for Excel spreadsheets (.xlsx, .xls).
 """
 
+from collections.abc import AsyncGenerator
 import logging
 import os
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from framework.knowledge.base import BaseKnowledgeSource, Document

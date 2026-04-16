@@ -6,11 +6,11 @@ This module provides comprehensive metadata extraction capabilities for document
 leveraging LLMs for rich document understanding.
 """
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+import re
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id

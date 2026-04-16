@@ -10,10 +10,10 @@ import io
 import re
 from typing import TYPE_CHECKING
 
-import markdown
 from bs4 import BeautifulSoup, NavigableString, Tag  # pyright: ignore[reportPrivateImportUsage]
 from docx import Document
 from docx.shared import Pt
+import markdown
 
 if TYPE_CHECKING:
     from docx.text.paragraph import Paragraph

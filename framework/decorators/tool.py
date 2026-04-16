@@ -29,9 +29,9 @@ Usage:
         return a * b
 """
 
+from collections.abc import Callable
 import inspect
 import re
-from collections.abc import Callable
 from typing import (
     Any,
     Generic,

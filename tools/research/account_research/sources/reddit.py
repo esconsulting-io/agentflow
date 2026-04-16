@@ -12,8 +12,8 @@ Setup:
 """
 
 import base64
-import os
 from datetime import datetime, timezone
+import os
 from typing import Any
 
 import httpx

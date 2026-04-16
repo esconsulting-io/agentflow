@@ -8,8 +8,8 @@ the chat-based flow produces identical context to the account details page.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
@@ -201,7 +201,7 @@ async def account_summary(
     except ToolError:
         raise
     except Exception as e:
-        logger.error("LLM call failed for account summary %s: %s", account_id, e)
+        logger.error(f"LLM call failed for account summary {account_id}: {e}")
         raise ToolError(
             f"Failed to generate account summary for {account_id}: {e}",
             tool_name="account_summary",
@@ -223,7 +223,7 @@ async def account_summary(
             tool_name="account_summary",
         )
     except (RuntimeError, ValueError, KeyError) as e:
-        logger.warning("Failed to persist account summary fields: %s", e)
+        logger.warning(f"Failed to persist account summary fields: {e}")
 
     return {
         "account_id": account_id,

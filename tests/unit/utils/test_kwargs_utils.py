@@ -5,8 +5,8 @@ Tests the utility functions used for building execution kwargs from requests,
 especially focusing on LLM override functionality that was fixed.
 """
 
-import pytest
 from pydantic import BaseModel
+import pytest
 
 from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides, extract_client_ids
 

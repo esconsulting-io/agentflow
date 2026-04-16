@@ -3,8 +3,8 @@ Reciprocal Rank Fusion (RRF) for combining semantic and keyword search results.
 Verified: rank-bm25 v0.2.2
 """
 
-import logging
 from collections import defaultdict
+import logging
 from typing import Any
 
 import numpy as np

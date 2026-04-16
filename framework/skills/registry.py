@@ -9,10 +9,10 @@ Progressive disclosure for LLM context:
 
 from __future__ import annotations
 
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+import unicodedata
 
 import yaml
 
@@ -116,6 +116,14 @@ class SkillRegistry:
             raise ValueError(f"Skill '{name}' not found. Available skills: {available}")
 
         if not file_path:
+            files = [
+                str(p.relative_to(skill.root))
+                for p in sorted(skill.root.rglob("*"))
+                if p.is_file() and p.name != "SKILL.md"
+            ]
+            if files:
+                listing = "\n".join(f"  {f}" for f in files)
+                return f"{skill.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n{listing}"
             return skill.body
 
         relative_path = Path(file_path)
@@ -131,6 +139,47 @@ class SkillRegistry:
             raise ValueError(f"File '{file_path}' not found for skill '{name}'")
 
         return target_path.read_text(encoding="utf-8")
+
+    def list_files(self, name: str, directory: str | None = None) -> str:
+        """List files in a skill directory. Returns a newline-separated file list."""
+        skill = self.get_skill(name)
+        if skill is None:
+            raise ValueError(f"Skill '{name}' not found.")
+
+        base = skill.root
+        if directory:
+            base = (skill.root / directory).resolve()
+            if skill.root not in base.parents and base != skill.root:
+                raise ValueError(f"Directory '{directory}' escapes skill root")
+            if not base.is_dir():
+                raise ValueError(f"Directory '{directory}' not found for skill '{name}'")
+
+        lines = []
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and p.name != "SKILL.md":
+                lines.append(str(p.relative_to(skill.root)))
+        return "\n".join(lines) if lines else "(no files)"
+
+    def search_files(self, name: str, query: str) -> str:
+        """Search file contents within a skill directory. Returns matching file paths + context lines."""
+        skill = self.get_skill(name)
+        if skill is None:
+            raise ValueError(f"Skill '{name}' not found.")
+
+        query_lower = query.lower()
+        results = []
+        for p in sorted(skill.root.rglob("*")):
+            if not p.is_file():
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for i, line in enumerate(text.splitlines(), 1):
+                if query_lower in line.lower():
+                    rel = str(p.relative_to(skill.root))
+                    results.append(f"{rel}:{i}: {line.strip()}")
+        return "\n".join(results[:20]) if results else f"No matches for '{query}'"
 
     def _load_skill(self, skill_dir: Path) -> Skill:
         skill_md_path = self._find_skill_md(skill_dir)

@@ -7,12 +7,12 @@ hanging requests and resource exhaustion across all async operations.
 """
 
 import asyncio
-import logging
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+import logging
+import time
 from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)

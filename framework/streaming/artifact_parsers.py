@@ -72,6 +72,7 @@ UI_COMPONENT_TAGS: set[str] = {
     "cta",
     "word_cloud",
     "cite",
+    "magazine",
 }
 
 # UI component tags that should stream through raw text immediately.

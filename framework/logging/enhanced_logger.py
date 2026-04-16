@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+from contextvars import ContextVar
+from datetime import datetime, timezone
 import json
 import logging
 import os
-import threading
-from contextvars import ContextVar
-from datetime import datetime, timezone
 from queue import Empty, Full, Queue
+import threading
 from typing import Any
 
 import pydantic
@@ -505,17 +505,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log an error message."""
-        self._log(
-            logging.ERROR,
-            msg,
-            event,
-            data,
-            agent,
-            tool,
-            exc_info,
-            call_id=call_id,
-            **kwargs,
-        )
+        self._log(logging.ERROR, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
 
     def critical(
         self,
@@ -529,17 +519,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log a critical message."""
-        self._log(
-            logging.CRITICAL,
-            msg,
-            event,
-            data,
-            agent,
-            tool,
-            exc_info,
-            call_id=call_id,
-            **kwargs,
-        )
+        self._log(logging.CRITICAL, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
 
     def exception(
         self,
@@ -552,17 +532,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log an exception message."""
-        self._log(
-            logging.ERROR,
-            msg,
-            event,
-            data,
-            agent,
-            tool,
-            exc_info=True,
-            call_id=call_id,
-            **kwargs,
-        )
+        self._log(logging.ERROR, msg, event, data, agent, tool, exc_info=True, call_id=call_id, **kwargs)
 
     def log(
         self,

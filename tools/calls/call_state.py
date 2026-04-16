@@ -6,8 +6,8 @@ GET /api/calls/{vapi_call_id}.
 """
 
 import asyncio
-import time
 from dataclasses import dataclass, field
+import time
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -68,7 +68,7 @@ async def register_call(
     )
     async with _lock:
         _store[vapi_call_id] = state
-    logger.info("Registered call state for %s", vapi_call_id)
+    logger.info(f"Registered call state for {vapi_call_id}")
     return state
 
 
@@ -79,7 +79,7 @@ async def get_call(vapi_call_id: str) -> VapiCallState | None:
 async def update_status(vapi_call_id: str, status: str) -> None:
     state = _store.get(vapi_call_id)
     if not state:
-        logger.warning("update_status: unknown call %s", vapi_call_id)
+        logger.warning(f"update_status: unknown call {vapi_call_id}")
         return
     state.status = status
     state.updated_at = time.monotonic()
@@ -166,7 +166,7 @@ async def finalize_call(
 ) -> None:
     state = _store.get(vapi_call_id)
     if not state:
-        logger.warning("finalize_call: unknown call %s", vapi_call_id)
+        logger.warning(f"finalize_call: unknown call {vapi_call_id}")
         return
     state.status = "ended"
     state.ended_reason = ended_reason

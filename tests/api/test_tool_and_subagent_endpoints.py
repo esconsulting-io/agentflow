@@ -1,13 +1,12 @@
 import types
 from unittest.mock import AsyncMock
 
-import pytest
 from httpx import ASGITransport, AsyncClient
+import pytest
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
 from app.asgi import app
-from app.endpoints import capabilities as capabilities_endpoints
-from app.endpoints import execution as execution_endpoints
+from app.endpoints import capabilities as capabilities_endpoints, execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
 from app.execution import request_preparation as request_preparation_module
 from framework.agents.agent import Agent

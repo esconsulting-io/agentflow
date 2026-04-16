@@ -5,10 +5,10 @@ This module provides the foundational interfaces for document processing,
 enabling composable processing pipelines with error handling and metrics.
 """
 
-import logging
-import time
 from abc import ABC, abstractmethod
 from enum import Enum
+import logging
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field

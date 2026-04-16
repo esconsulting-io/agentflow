@@ -7,9 +7,9 @@ The middleware can later resolve a cache_id back to the items array
 for inline artifact expansion.
 """
 
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
@@ -144,7 +144,7 @@ class ResultCache:
                 await session.commit()
             total_deleted += len(expired_ids)
         if total_deleted:
-            logger.info("Cleaned up %d expired cached_results entries", total_deleted)
+            logger.info(f"Cleaned up {total_deleted} expired cached_results entries")
         return total_deleted
 
 

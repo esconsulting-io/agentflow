@@ -20,10 +20,10 @@ Usage:
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import sys
-from datetime import datetime, timezone
 
 from scripts.eval.models import EvalDataset
 from scripts.eval.utils import parse_run_log, parse_scored_tsv

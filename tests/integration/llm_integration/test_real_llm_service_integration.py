@@ -17,9 +17,9 @@ This replaces scattered, useless LLM tests with a comprehensive suite that:
 ❌ No ping tests, no hardcoded success scenarios
 """
 
+from datetime import datetime, timezone
 import os
 import time
-from datetime import datetime, timezone
 
 import pytest
 

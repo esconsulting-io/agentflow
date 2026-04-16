@@ -1,7 +1,7 @@
 """Tests for pure-logic utility modules."""
 
-import json
 from datetime import datetime, timezone
+import json
 
 import pytest
 

@@ -55,7 +55,7 @@ async def build_context_blocks(
     try:
         blocks = await global_prompt_block_registry.build_blocks(agent.name)
     except Exception as e:
-        logger.error("Error building context blocks for agent %s: %s", id, e, exc_info=True)
+        logger.error(f"Error building context blocks for agent {id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to build context blocks") from e
 
     return {"agent_id": id, "agent_name": agent.name, "blocks": blocks}

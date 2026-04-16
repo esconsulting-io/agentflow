@@ -5,20 +5,20 @@ Execution lifecycle management and event streaming.
 LLM features and retry logic handled by dedicated modules.
 """
 
+from abc import ABC, abstractmethod
 import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
 import dataclasses
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from enum import Enum
 import os
 import re
 import sys
 import time
-import uuid
-from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
-from enum import Enum
 from typing import Any, TypedDict
+import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.cancellation import OperationCancelled, deregister_call, register_call
@@ -893,8 +893,7 @@ class Executable(ABC):
         terminal_error_message: str | None = None
 
         from framework.observability.metrics import MetricsClient
-        from framework.observability.tracing import start_span
-        from framework.observability.tracing import tag_span as _tag_span
+        from framework.observability.tracing import start_span, tag_span as _tag_span
 
         request_context = kwargs.get("request_context") if isinstance(kwargs.get("request_context"), dict) else None
         span_tags = build_llmobs_context_tags(

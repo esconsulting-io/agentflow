@@ -1,8 +1,8 @@
-import uuid
 from typing import Any
+import uuid
 
-import pytest
 from fastapi.testclient import TestClient  # type: ignore
+import pytest
 
 from app.asgi import app
 

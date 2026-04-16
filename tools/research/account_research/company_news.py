@@ -8,8 +8,8 @@ in parallel, then synthesizes results via LLM into a structured digest.
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
@@ -205,7 +205,7 @@ async def company_news(
             tool_name="company_news",
         )
     except (RuntimeError, ValueError, KeyError) as e:
-        logger.warning("Failed to persist company news fields: %s", e)
+        logger.warning(f"Failed to persist company news fields: {e}")
 
     return {
         "account_id": account_id,

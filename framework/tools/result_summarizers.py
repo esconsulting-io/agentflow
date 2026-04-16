@@ -6,8 +6,8 @@ CACHE_THRESHOLD characters, the full data is stored in ResultCache and
 a compact summary dict is returned for the LLM conversation history.
 """
 
-import json
 from collections.abc import Callable
+import json
 from typing import Any, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
@@ -116,6 +116,65 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
     }
 
 
+def _summarize_account_info(result: dict, _tool_name: str) -> dict:
+    account = result.get("account") or {}
+    contacts = result.get("key_contacts") or []
+    opps = result.get("open_opportunities") or []
+    eng = result.get("engagement") or {}
+    return {
+        "account_name": account.get("accountName"),
+        "account_id": account.get("accountId"),
+        "revenue": account.get("revenue"),
+        "health_flag": account.get("healthFlag"),
+        "renewal_date": account.get("renewalDate"),
+        "has_initiatives": bool(account.get("initiatives")),
+        "contact_count": len(contacts),
+        "contact_preview": [
+            {"name": f"{c.get('firstName', '')} {c.get('lastName', '')}".strip(), "title": c.get("title")}
+            for c in contacts[:5]
+        ],
+        "open_opp_count": len(opps),
+        "opp_preview": [
+            {"name": o.get("name"), "stage": o.get("stageName"), "amount": o.get("amount")} for o in opps[:3]
+        ],
+        "meeting_total_30d": eng.get("meeting_total_last_30d"),
+        "email_total_30d": eng.get("email_total_last_30d"),
+    }
+
+
+def _summarize_contact_info(result: dict, _tool_name: str) -> dict:
+    contact = result.get("contact") or {}
+    account = result.get("account") or {}
+    eng = result.get("engagement") or {}
+    return {
+        "contact_name": f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip(),
+        "contact_id": contact.get("id"),
+        "title": contact.get("title"),
+        "email": contact.get("email"),
+        "account_name": account.get("accountName"),
+        "account_id": account.get("accountId"),
+        "meeting_total_30d": eng.get("meeting_total_last_30d"),
+        "email_total_30d": eng.get("email_total_last_30d"),
+    }
+
+
+def _summarize_opportunity_info(result: dict, _tool_name: str) -> dict:
+    opp = result.get("opportunity") or {}
+    account = result.get("account") or {}
+    contacts = result.get("contacts") or []
+    return {
+        "opportunity_name": opp.get("name"),
+        "opportunity_id": opp.get("id"),
+        "stage": opp.get("stageName"),
+        "amount": opp.get("amount"),
+        "close_date": opp.get("closeDate"),
+        "is_closed": opp.get("isClosed"),
+        "is_won": opp.get("isWon"),
+        "account_name": account.get("accountName"),
+        "contact_count": len(contacts),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Registry: tool_name → (summarizer, items_key, ttl_seconds)
 #
@@ -145,6 +204,11 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
     "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
+    "get_account_information": _CacheConfig(
+        _summarize_account_info, "key_contacts", TTL_CRM, cache_threshold=ALWAYS_CACHE
+    ),
+    "get_contact_information": _CacheConfig(_summarize_contact_info, "contact", TTL_CRM),
+    "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
 }
 
 
@@ -179,7 +243,7 @@ async def cache_large_result(
             ttl_seconds=config.ttl_seconds,
         )
     except (json.JSONDecodeError, KeyError, TypeError):
-        logger.warning("Cache store failed for %s, skipping cache", tool_name, exc_info=True)
+        logger.warning(f"Cache store failed for {tool_name}, skipping cache", exc_info=True)
         return None
     summary = config.summarizer(result, tool_name)
     return {

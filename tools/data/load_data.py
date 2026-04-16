@@ -7,9 +7,9 @@ Integrates with the existing file attachment system.
 
 import asyncio
 import os
+from pathlib import Path
 import re
 import threading
-from pathlib import Path
 from typing import Any
 
 import duckdb

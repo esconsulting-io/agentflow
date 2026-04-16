@@ -9,15 +9,15 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import os
+from pathlib import Path
 import sys
 import time
 import types
 import types as _types_mod
 import warnings
-from pathlib import Path
 
-import pytest
 from dotenv import load_dotenv
+import pytest
 
 # Load .env so DATABASE_URL and other config is available to all tests.
 # Individual test files should NOT need their own load_dotenv() calls.
@@ -131,6 +131,9 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 
+from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
+
+
 # Lazy import to avoid loading framework during pytest collection
 def _get_service_registry():
     try:
@@ -179,6 +182,18 @@ def clean_test_environment():
     # Clean up after test
     if TestServiceFactory is not None:
         TestServiceFactory.cleanup_test_environment()
+
+    # ``framework.database.connection`` caches one DatabaseInterface per tenant
+    # in a module-level dict. Each pytest-asyncio test runs on its own event
+    # loop, so an instance cached during test A leaks asyncpg connections bound
+    # to A's loop into test B, where SQLAlchemy raises
+    # ``Future ... attached to a different loop``. Drop the cache after every
+    # test so a fresh pool is built lazily on the new loop. We don't await the
+    # close because we may be outside any event loop here — connections will be
+    # GC'd; the leak we're preventing is the cached *instance*, not the
+    # underlying sockets.
+    _db_connection._tenant_database_instances.clear()
+    _db_connection._tenant_init_locks.clear()
 
 
 @pytest.fixture(scope="function")
@@ -296,8 +311,8 @@ def ensure_tools_loaded():
     """
     # Tools are loaded automatically via @tool decorators when modules are imported
     # This fixture simply ensures the tools package is imported
-    import tools  # noqa: F401
     from framework.registry import global_tool_registry
+    import tools  # noqa: F401
 
     # Verify tools are available
     tools_list = global_tool_registry.list_all_tools()

@@ -1,7 +1,7 @@
 """
-Email Tools for EmailsAgent
+Email Tools
 
-GraphQL-based tools for email search, detail, threads, inbox management, drafting, and sending.
+GraphQL-based tools for email search, detail, threads, inbox management, and sending.
 """
 
 import html
@@ -105,16 +105,6 @@ mutation SendEmail($input: SendEmailInput!) {
   sendEmail(input: $input) {
     success
     message_id
-    message
-  }
-}
-"""
-
-CREATE_EMAIL_DRAFT_MUTATION = """
-mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
-  createEmailDraft(input: $input) {
-    success
-    draft_id
     message
   }
 }
@@ -583,106 +573,7 @@ async def manage_email(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
-    name="draft_email",
-    label="Draft Email",
-    description=(
-        "Create an email draft in your inbox. Works for new emails, "
-        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
-        "Returns {success, draft_id}."
-    ),
-    tags=["emails", "draft", "compose", "reply", "forward", "graphql"],
-    group="Emails",
-    icon="emails",
-    icon_type="custom",
-)
-async def draft_email(
-    to: str,
-    subject: str = "",
-    body: str = "",
-    cc: str | None = None,
-    bcc: str | None = None,
-    attachments: list[str] | None = None,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    thread_id: str | None = None,
-    forwarded_message_id: str | None = None,
-) -> dict[str, Any]:
-    """
-    Create an email draft that appears in your connected email provider's drafts.
-    For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
-    For forwards, pass forwarded_message_id — original body and
-    attachments are included automatically.
-
-    Args:
-        to: Recipient email address.
-        subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
-        body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
-        cc: CC recipients, comma-separated email addresses.
-        bcc: BCC recipients, comma-separated email addresses.
-        attachments: Attachment file IDs from prior email results.
-        in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
-        references: Space-separated Message-IDs for threading (from the email headers).
-        thread_id: Provider thread ID (from thread data). Ensures draft appears in the thread.
-        forwarded_message_id: Provider message ID of the email to forward.
-            Original body and attachments are carried over.
-    """
-    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
-
-    if not to or not to.strip():
-        raise ToolError("Recipient email address is required", tool_name="draft_email")
-    if not is_forward and (not subject or not subject.strip()):
-        raise ToolError("Email subject is required", tool_name="draft_email")
-    if not is_forward and (not body or not body.strip()):
-        raise ToolError("Email body content is required", tool_name="draft_email")
-
-    to = to.strip()
-    if "@" not in to or "." not in to:
-        raise ToolError(f"Invalid email format: {to}", tool_name="draft_email")
-
-    variables: dict[str, Any] = {
-        "input": {
-            "to": to,
-            "subject": (subject or "").strip(),
-            "body": (body or "").strip(),
-        }
-    }
-    if cc and cc.strip():
-        variables["input"]["cc"] = cc.strip()
-    if bcc and bcc.strip():
-        variables["input"]["bcc"] = bcc.strip()
-    if in_reply_to and in_reply_to.strip():
-        variables["input"]["inReplyTo"] = in_reply_to.strip()
-    if references and references.strip():
-        variables["input"]["references"] = references.strip()
-    if thread_id and thread_id.strip():
-        variables["input"]["threadId"] = thread_id.strip()
-    if is_forward:
-        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
-    cleaned_attachments = await resolve_file_attachments(attachments or [], tool_name="draft_email")
-    if cleaned_attachments:
-        variables["input"]["attachments"] = cleaned_attachments
-
-    response = await execute_graphql(
-        "CreateEmailDraft",
-        CREATE_EMAIL_DRAFT_MUTATION,
-        variables,
-        tool_name="draft_email",
-    )
-    draft_result = extract_graphql_payload(response, "createEmailDraft", tool_name="draft_email")
-    if not isinstance(draft_result, dict) or not draft_result.get("success"):
-        error_msg = draft_result.get("message", "Unknown error") if isinstance(draft_result, dict) else "No response"
-        raise ToolError(f"Failed to create draft: {error_msg}", tool_name="draft_email")
-
-    return {
-        "success": True,
-        "draft_id": draft_result.get("draft_id"),
-    }
-
-
-@depends_on_client("graphql")
-@tool(
-    agent=EMAILS_AGENT_NAME,
+    agent="MainAgent",
     name="send_email",
     label="Send Email",
     description=(

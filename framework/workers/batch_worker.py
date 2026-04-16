@@ -115,7 +115,7 @@ class BatchJobWorker(PollingWorker):
             try:
                 metadata = json.loads(metadata)
             except (json.JSONDecodeError, TypeError) as e:
-                logger.warning("Failed to parse job metadata as JSON: %s", e, extra={"job_id": job_id})
+                logger.warning(f"Failed to parse job metadata as JSON: {e}", extra={"job_id": job_id})
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
         try:
@@ -162,8 +162,7 @@ class BatchJobWorker(PollingWorker):
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
         except asyncio.TimeoutError:
             logger.error(
-                "Batch job %s timed out after 600s",
-                job_id,
+                f"Batch job {job_id} timed out after 600s",
                 extra={"job_id": job_id, "tenant": self.tenant},
             )
             await mark_failed(job_id, "Batch job timed out after 600s")

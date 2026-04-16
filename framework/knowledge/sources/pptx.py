@@ -4,9 +4,9 @@ PowerPoint Knowledge Source
 Specialized knowledge source for PowerPoint presentations (.pptx, .ppt).
 """
 
+from collections.abc import AsyncGenerator
 import logging
 import os
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from framework.knowledge.base import BaseKnowledgeSource, Document

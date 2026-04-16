@@ -9,14 +9,14 @@ Note: Default agent IDs are defined in migration 002_seed_default_agents.py
 This script creates additional test data (conversations, messages).
 """
 
-import sys
 from pathlib import Path
+import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import asyncio
-import os
 from datetime import datetime, timedelta, timezone
+import os
 from uuid import uuid4
 
 from agents import register_agent_implementations

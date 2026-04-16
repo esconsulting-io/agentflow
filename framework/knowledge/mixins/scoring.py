@@ -5,9 +5,9 @@ Functions for freshness/time-decay boosting, multi-vector field score
 blending, score normalization, and source metadata enrichment.
 """
 
+from datetime import datetime, timezone
 import logging
 import math
-from datetime import datetime, timezone
 
 from framework.knowledge.base import Document
 

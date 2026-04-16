@@ -17,8 +17,8 @@ manual seed_system_tools.py runs.
 """
 
 import asyncio
-import threading
 from collections import defaultdict
+import threading
 from typing import Any
 
 from framework.database.connection import get_current_tenant
@@ -209,6 +209,30 @@ class TenantToolState:
                         )
                         assignments_synced += result.rowcount or 0
 
+                # --- Prune stale agent assignments for tools that moved between agents ---
+                # If send_email used to target EmailsAgent but now targets MainAgent,
+                # deactivate the (EmailsAgent, send_email) row.
+                reassignments_pruned = 0
+                for tool_name, agent_names in all_targets.items():
+                    valid_agent_ids = [agent_name_to_id[a] for a in agent_names if a in agent_name_to_id]
+                    if valid_agent_ids:
+                        result = await session.execute(
+                            text("""
+                                UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                                WHERE tool_name = :tool_name AND is_active = true
+                                  AND agent_id NOT IN (
+                                    SELECT unnest(CAST(:valid_ids AS text[]))
+                                  )
+                                  AND agent_id IN (
+                                    SELECT a.agent_id FROM agents a
+                                    JOIN tools t ON t.name = :tool_name AND t.is_system_tool = true
+                                    WHERE a.is_active = true
+                                  )
+                            """),
+                            {"tool_name": tool_name, "valid_ids": valid_agent_ids},
+                        )
+                        reassignments_pruned += result.rowcount or 0
+
                 # --- Prune system tools removed from code ---
                 tools_pruned = 0
                 assignments_pruned = 0
@@ -259,6 +283,8 @@ class TenantToolState:
                     parts.append(f"{tools_pruned} stale tools deactivated")
                 if assignments_pruned:
                     parts.append(f"{assignments_pruned} stale assignments deactivated")
+                if reassignments_pruned:
+                    parts.append(f"{reassignments_pruned} moved-tool assignments deactivated")
                 if parts:
                     logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
         except (ValueError, TypeError, RuntimeError) as e:

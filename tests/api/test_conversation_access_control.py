@@ -1,10 +1,9 @@
-import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 from app.asgi import app
-from app.endpoints import conversations as conversations_endpoints
-from app.endpoints import execution as execution_endpoints
+from app.endpoints import conversations as conversations_endpoints, execution as execution_endpoints
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]

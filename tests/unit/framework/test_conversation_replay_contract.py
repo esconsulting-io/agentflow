@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-import framework.services.conversation_service as conversation_service_module
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+import framework.services.conversation_service as conversation_service_module
 
 
 class _FakeScalarResult:

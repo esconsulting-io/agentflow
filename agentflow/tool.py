@@ -277,7 +277,8 @@ class Tool:
             Updated Tool instance (self)
         """
         await self._client.put(
-            f"/agent/{self.agent_id}/tools/{self.name}/approval", {"enabled": enabled, "timeout": timeout}
+            f"/agent/{self.agent_id}/tools/{self.name}/approval",
+            {"enabled": enabled, "timeout_seconds": timeout},
         )
 
         self.config.require_approval = enabled

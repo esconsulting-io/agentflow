@@ -1,8 +1,8 @@
 # pyright: reportOptionalMemberAccess=false
 import asyncio
+from collections.abc import AsyncGenerator
 import logging
 import random
-from collections.abc import AsyncGenerator
 from urllib.parse import urljoin, urlparse
 
 import aiohttp

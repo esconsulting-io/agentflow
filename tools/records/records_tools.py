@@ -174,11 +174,17 @@ query GetSynclyAccount($accountId: String!) {
     accountId
     accountName
     website
+    revenue
+    healthFlag
+    customerStartDate
+    renewalDate
     ownerUserIds
     sourceRecord
     customFields
     metrics
+    initiatives
     externalIds
+    parentAccountId
     createdAt
     updatedAt
   }

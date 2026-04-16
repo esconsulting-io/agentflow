@@ -5,8 +5,8 @@ Revises: 0016_hnsw_index_tuning
 Create Date: 2026-04-04
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision = "0017_add_memory_blocks"

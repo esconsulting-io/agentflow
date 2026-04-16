@@ -13,10 +13,14 @@ from pydantic import BaseModel  # type: ignore
 
 # NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
 # Import directly from framework.knowledge.chunking instead
-from framework.knowledge.base.document import ContentType, DocumentMetadata, LayoutElement, ProcessingInfo
-
 # Re-export the enhanced document model and related types
-from framework.knowledge.base.document import Document as Document
+from framework.knowledge.base.document import (
+    ContentType,
+    Document as Document,
+    DocumentMetadata,
+    LayoutElement,
+    ProcessingInfo,
+)
 from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
 
 # Re-export processing interfaces

@@ -13,9 +13,11 @@ from typing import Any
 from framework.context.entity_resolvers import entity_resolver
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
-from tools.records.records_tools import GET_ACCOUNT_QUERY as _SYNCLY_ACCOUNT_QUERY
-from tools.records.records_tools import GET_CONTACT_QUERY as _SYNCLY_CONTACT_QUERY
-from tools.records.records_tools import GET_OPPORTUNITY_QUERY as _SYNCLY_OPPORTUNITY_QUERY
+from tools.records.records_tools import (
+    GET_ACCOUNT_QUERY as _SYNCLY_ACCOUNT_QUERY,
+    GET_CONTACT_QUERY as _SYNCLY_CONTACT_QUERY,
+    GET_OPPORTUNITY_QUERY as _SYNCLY_OPPORTUNITY_QUERY,
+)
 
 logger = get_logger()
 
@@ -150,7 +152,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
 
     entry = _QUERY_MAP.get(record_type)
     if not entry:
-        logger.warning("Unknown CRM entity type for context resolution: %s", record_type)
+        logger.warning(f"Unknown CRM entity type for context resolution: {record_type}")
         return None
 
     op_name, query, var_name, result_key, formatter = entry
@@ -178,7 +180,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             "content": content,
         }
     except (ValueError, TypeError, RuntimeError) as e:
-        logger.warning("Failed to resolve CRM entity %s %s: %s", record_type, record_id, e)
+        logger.warning(f"Failed to resolve CRM entity {record_type} {record_id}: {e}")
         return None
 
 

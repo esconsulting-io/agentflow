@@ -5,8 +5,8 @@ Revises: 0012_embedding_1536
 Create Date: 2026-03-24
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0013_cached_results_ttl"
 down_revision = "0012_embedding_1536"

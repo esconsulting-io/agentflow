@@ -1,12 +1,12 @@
 import io
 import json
 import os
+from pathlib import Path
 import sys
 import zipfile
-from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient  # type: ignore
+import pytest
 
 from main import app
 

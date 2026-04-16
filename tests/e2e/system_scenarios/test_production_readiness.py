@@ -20,17 +20,17 @@ NOT just "Did the tests pass?"
 """
 
 import asyncio
+from dataclasses import dataclass
+from enum import Enum
 import logging
 import os
 import sys
 import time
-from dataclasses import dataclass
-from enum import Enum
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import pytest
 from dotenv import load_dotenv
+import pytest
 
 # Framework imports
 from framework.agents.agent import Agent

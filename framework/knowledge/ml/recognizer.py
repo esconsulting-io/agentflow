@@ -5,8 +5,8 @@ Based on RAGFlow's recognizer.py architecture, provides common functionality
 for ONNX-based computer vision models with coordinate processing and sorting.
 """
 
-import logging
 from functools import cmp_to_key
+import logging
 
 logger = logging.getLogger(__name__)
 

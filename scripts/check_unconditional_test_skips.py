@@ -9,10 +9,10 @@ This covers both:
 from __future__ import annotations
 
 import ast
-import re
-import sys
 from collections import Counter
 from pathlib import Path
+import re
+import sys
 
 SKIP_DECORATOR_PATTERN = re.compile(r"^\s*@pytest\.mark\.skip\(")
 

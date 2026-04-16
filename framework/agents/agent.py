@@ -6,11 +6,11 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 
 import asyncio
-import os
-import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from functools import cached_property
+import os
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
 
@@ -32,7 +32,7 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
-from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
+from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_id
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
@@ -379,50 +379,22 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self._sub_agents[agent.name] = agent
 
         if getattr(agent, "role", None) == ExecutionType.SUB_AGENT:
-            # NOTE: sub_agent_tool_wrapper is never invoked at runtime because
-            # tool_executor.py intercepts sub-agent calls via `tool_name in self.sub_agents`
-            # before reaching the tool_manager. However, the Tool registration below is
-            # required for schema generation — tool_manager.get_openai_tools() uses it to
-            # produce the function-calling schema the LLM needs to know about sub-agents.
+            # The Tool registered below exists only so tool_manager.get_openai_tools()
+            # can emit a function-calling schema that tells the LLM this sub-agent
+            # exists. At runtime, ToolExecutor intercepts sub-agent invocations via
+            # ``tool_name in self.sub_agents`` before dispatch ever reaches
+            # tool_manager, so this wrapper's body never runs on the happy path.
+            # If it ever does execute, something upstream regressed — fail loudly
+            # rather than silently returning an empty result.
+            sub_agent_name = agent.name
 
-            async def sub_agent_tool_wrapper(
-                message: str = "",
-                model: str | None = None,
-                temperature: float | None = None,
-                parent_call_id: str | None = None,
-                root_call_id: str | None = None,
-                verbose: bool = True,
-                conversation_id: str | None = None,
-                message_id: str | None = None,
-                wrapper_call_id: str | None = None,
-                **kwargs,
-            ):
-                final_result = None
-                execute_as_tool = cast(Any, getattr(agent, "execute_as_tool", None))
-                if execute_as_tool is None:
-                    raise ValueError(f"Sub-agent '{agent.name}' does not implement execute_as_tool()")
-                async for event in execute_as_tool(
-                    message=message,
-                    model=model,
-                    temperature=temperature,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    verbose=verbose,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    call_id=wrapper_call_id,  # Use wrapper's call_id
-                    **kwargs,
-                ):
-                    yield event
-                    if (
-                        event.type == EventType.END
-                        and event.call_id.startswith("sub_agent_")
-                        and isinstance(event.content, dict)
-                        and "result" in event.content
-                    ):
-                        final_result = event.content["result"]
-                if final_result is not None:
-                    yield final_result
+            async def sub_agent_tool_wrapper(**_kwargs):
+                raise RuntimeError(
+                    f"sub_agent_tool_wrapper('{sub_agent_name}') was invoked directly. "
+                    "Sub-agent dispatch is handled by ToolExecutor; reaching this "
+                    "wrapper means the interception contract regressed."
+                )
+                yield  # pragma: no cover — unreachable; required to make this an async generator
 
             tool_schema = cast(Any, getattr(agent, "tool_schema", None))
             approval_config = getattr(agent.__class__, "_approval_config", None)
@@ -934,7 +906,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         turn_reasoning = ""
 
         async for event in self.chat(
-            messages=context.conversation_history.copy(),
+            messages=context.conversation_history,
             context=context,
             model_override=model_override,
             temperature_override=temperature_override,
@@ -1315,8 +1287,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 "tools": cached_tools,
             }
 
-            from framework.models.executable import annotate_llmobs_span as _do_annotate_llmobs
-            from framework.models.executable import start_llmobs_span as _do_start_llmobs
+            from framework.models.executable import (
+                annotate_llmobs_span as _do_annotate_llmobs,
+                start_llmobs_span as _do_start_llmobs,
+            )
             from framework.observability.tracing import start_span as _agent_start_span
 
             _do_llmobs_handle = _do_start_llmobs(
@@ -1391,8 +1365,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
             if turn_result.tool_calls:
-                # Flush buffered events — tool turns are not reflected upon.
+                # Flush non-content events only. When reflection is active,
+                # content deltas before tool calls are a preamble that hasn't
+                # been evaluated — drop them from the client stream. The text
+                # is still persisted via _record_text_segment_safe below.
                 for buffered in buffered_events:
+                    if will_reflect and buffered.type == EventType.DELTA and isinstance(buffered.content, str):
+                        continue
                     yield buffered
 
                 text_parent = context.call_id if context.parent_call_id else None
@@ -1406,6 +1385,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         phase="pre-tool-reasoning",
                     ),
                     description="record pre-tool reasoning",
+                    on_error=lambda exc, _ctx=context: _record_context_error(
+                        _ctx, "Agent._record_reasoning_segment_safe (background)", exc
+                    ),
                 )
                 if turn_result.content:
                     fire_and_forget(
@@ -1417,6 +1399,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             phase="pre-tool",
                         ),
                         description="record pre-tool text",
+                        on_error=lambda exc, _ctx=context: _record_context_error(
+                            _ctx, "Agent._record_text_segment_safe (background)", exc
+                        ),
                     )
 
                 async for tool_event in executor.execute(
@@ -1438,10 +1423,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 # Check context window usage after tool execution
                 usage_pct = context.get_llm_metrics().get("context_usage_percentage")
                 if usage_pct and usage_pct > 85:
-                    logger.warning(
-                        "Context window usage at %.1f%%, forcing final turn without tools",
-                        usage_pct,
-                    )
+                    logger.warning(f"Context window usage at {usage_pct:.1f}%, forcing final turn without tools")
                     ts.force_final_turn = True
 
                 continue
@@ -1613,6 +1595,29 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     seq=context.next_seq(),
                     metadata=context.metadata,
                 )
+                if context.conversation_id:
+                    llm = context.get_llm_metrics()
+                    try:
+                        await ExecutionService.log_execution_metrics(
+                            call_id=context.call_id,
+                            conversation_id=context.conversation_id,
+                            execution_type=ExecutionType.AGENT,
+                            metrics=ExecutionMetrics(
+                                duration=time.perf_counter() - execution_start,
+                                success=False,
+                                total_tokens=llm["total_tokens"],
+                                input_tokens=llm["input_tokens"],
+                                output_tokens=llm["output_tokens"],
+                                total_cost=llm["total_cost"],
+                                llm_calls=llm["llm_calls"],
+                                models_used=llm["models_used"],
+                                context_window_size=llm["context_window_size"],
+                                context_usage_percentage=llm["context_usage_percentage"],
+                                custom_metrics=context.get_custom_metrics(),
+                            ),
+                        )
+                    except Exception as metrics_err:  # noqa: BLE001
+                        logger.error(f"log_execution_metrics failed for max-turns error: {metrics_err}", exc_info=True)
                 if _do_llmobs_handle is not None:
                     _do_llmobs_handle.close()
                 return
@@ -1687,8 +1692,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         "agent.turns": str(ts.turn),
                     },
                 )
-            except (ValueError, TypeError, RuntimeError):
-                pass
+            except (ValueError, TypeError, RuntimeError) as _llmobs_close_err:
+                logger.warning(
+                    "LLMObs completion annotation failed for agent '%s': %s",
+                    self.name,
+                    _llmobs_close_err,
+                )
             _do_llmobs_handle.close()
 
     def to_dict(self) -> dict[str, Any]:

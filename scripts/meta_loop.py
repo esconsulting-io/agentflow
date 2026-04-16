@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import shutil
@@ -29,7 +30,6 @@ import subprocess
 import sys
 import textwrap
 import time
-from datetime import datetime, timezone
 
 # ---------------------------------------------------------------------------
 # Constants

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from framework.models.approval_models import ApprovalConfig
 
 # Framework imports
 from framework.tools.tool import Tool
@@ -29,6 +32,39 @@ class ToolManager:
         self.logger = logger
         # Cached OpenAI tool definitions — invalidated on register/remove.
         self._tools_cache: list[dict[str, Any]] | None = None
+        # Per-agent approval overrides from agent_tools.config.
+        # Keyed by tool name. None value = explicitly disabled (override tool default to OFF).
+        self._approval_overrides: dict[str, ApprovalConfig | None] = {}
+
+    def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:
+        """Set a per-agent approval override for a tool."""
+        self._approval_overrides[tool_name] = config
+
+    def has_approval_override(self, tool_name: str) -> bool:
+        """Check if a per-agent approval override exists for a tool."""
+        return tool_name in self._approval_overrides
+
+    def get_approval_override(self, tool_name: str) -> ApprovalConfig | None:
+        """Get the per-agent approval override for a tool.
+
+        Returns ApprovalConfig when approval is enabled, or None when
+        explicitly disabled. Raises KeyError if no override exists —
+        call has_approval_override first.
+        """
+        return self._approval_overrides[tool_name]
+
+    def get_effective_approval_config(self, tool_name: str) -> ApprovalConfig | None:
+        """Get the approval config for a tool, checking per-agent overrides first.
+
+        Returns the per-agent override if set, otherwise falls back to the
+        tool's own approval_config (decorator default).
+        """
+        if tool_name in self._approval_overrides:
+            return self._approval_overrides[tool_name]
+        tool = self._tools_by_name.get(tool_name)
+        if tool:
+            return tool.approval_config
+        return None
 
     def _tool_to_api_dict(self, tool: Tool, *, include_role: bool) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -116,7 +152,7 @@ class ToolManager:
                     and getattr(agent, "name", None) != self.agent_name
                 ]
             except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e, exc_info=True)
+                logger.warning(f"Failed to load sub-agent list for '{self.agent_name}': {e}", exc_info=True)
                 sub_agents = []
 
         if format == "internal":
@@ -250,6 +286,7 @@ class ToolManager:
 
         removed_tool = self._tools_by_name.pop(tool_name)
         self._tools_by_id.pop(removed_tool.id, None)
+        self._approval_overrides.pop(tool_name, None)
         self._tools_cache = None
         self.logger.debug(
             f"Tool '{tool_name}' removed from agent '{self.agent_name}'",

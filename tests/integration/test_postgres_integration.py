@@ -9,9 +9,9 @@ These tests validate the complete PostgreSQL integration including:
 - Execution metrics
 """
 
+from datetime import datetime, timezone
 import os
 import uuid
-from datetime import datetime, timezone
 
 import pytest
 

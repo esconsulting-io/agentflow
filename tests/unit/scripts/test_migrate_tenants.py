@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import importlib.util
 from contextlib import contextmanager
+import importlib.util
 from pathlib import Path
 
 import pytest

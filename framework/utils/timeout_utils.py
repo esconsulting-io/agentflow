@@ -6,8 +6,8 @@ that use threadpools, ensuring production resilience.
 """
 
 import asyncio
-import functools
 from collections.abc import Callable
+import functools
 from typing import TypeVar
 
 from framework.exceptions import ToolError

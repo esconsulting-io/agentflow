@@ -2,7 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.memory.sleep_time import _format_parts, _schedule_counter
+from framework.memory.sleep_time import (
+    _MAX_TRACKED_CONVERSATIONS,
+    _format_parts,
+    _lru_touch,
+    _schedule_counter,
+)
 
 pytestmark = [pytest.mark.unit]
 
@@ -38,14 +43,15 @@ def test_format_parts_keeps_last_20():
     assert "msg 29" in lines[-1]
 
 
-async def test_schedule_counter_clears_at_cap():
+def test_schedule_counter_evicts_at_cap():
+    """LRU eviction keeps the dict bounded instead of clearing all entries."""
     _schedule_counter.clear()
-    for i in range(5001):
+    for i in range(_MAX_TRACKED_CONVERSATIONS + 1):
         _schedule_counter[f"c{i}"] = 1
 
-    from framework.memory.sleep_time import schedule_memory_creation
+    _lru_touch(_schedule_counter, "new", 1)
 
-    schedule_memory_creation("new", "u1", "t1")
-
-    assert len(_schedule_counter) == 1
+    assert len(_schedule_counter) <= _MAX_TRACKED_CONVERSATIONS
+    assert "new" in _schedule_counter
+    assert "c0" not in _schedule_counter
     _schedule_counter.clear()

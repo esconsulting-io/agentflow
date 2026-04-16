@@ -7,13 +7,13 @@ and standard SSE features.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
+from datetime import datetime, timezone
 import inspect
 import json
 import os
 import time
-from collections.abc import AsyncIterator
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import StreamingResponse
@@ -191,6 +191,21 @@ DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
 _MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
 
+# Reuse a single JSONEncoder for SSE frame serialization. ``json.dumps`` builds
+# a fresh encoder on every call, which is wasted work on a per-event hot path —
+# a long stream emits hundreds of frames. Payloads are pre-sanitized by
+# ``safe_json_serialize`` / ``event_to_base_dict`` so the encoder only ever
+# sees JSON-native types.
+_SSE_JSON_ENCODER = json.JSONEncoder(
+    ensure_ascii=False,
+    separators=(",", ":"),
+)
+
+
+def _encode_sse_frame(payload: Any) -> str:
+    """Serialize a payload into a single SSE ``data:`` frame."""
+    return f"data: {_SSE_JSON_ENCODER.encode(payload)}\n\n"
+
 
 async def try_acquire_sse_slot() -> bool:
     """Non-blocking attempt to reserve an SSE connection slot.
@@ -280,7 +295,7 @@ def create_sse_response(
                     from framework.cancellation import cancel_call
 
                     await cancel_call(last_root_call_id)
-                    logger.info("Cancelled agent execution %s on client disconnect", last_root_call_id)
+                    logger.info(f"Cancelled agent execution {last_root_call_id} on client disconnect")
                 except (ValueError, TypeError, RuntimeError):
                     pass
             if hasattr(event_generator, "aclose"):
@@ -292,9 +307,7 @@ def create_sse_response(
                 # Check connection timeout
                 if time.monotonic() - connection_start > connection_timeout:
                     logger.warning(
-                        "SSE connection timed out after %ds (root_call_id=%s)",
-                        connection_timeout,
-                        last_root_call_id,
+                        f"SSE connection timed out after {connection_timeout}s (root_call_id={last_root_call_id})",
                     )
                     error_event = create_error_event(
                         TimeoutError(f"SSE connection timed out after {connection_timeout}s"),
@@ -303,7 +316,7 @@ def create_sse_response(
                     if last_root_call_id:
                         error_event["root_call_id"] = last_root_call_id
                     error_event.setdefault("seq", seq)
-                    yield f"data: {json.dumps(error_event)}\n\n"
+                    yield _encode_sse_frame(error_event)
                     await _cancel_agent_on_disconnect()
                     return
                 # Handle Event objects
@@ -344,7 +357,7 @@ def create_sse_response(
                         event_data["metadata"] = md
 
                     # Send as SSE data event
-                    yield f"data: {json.dumps(event_data)}\n\n"
+                    yield _encode_sse_frame(event_data)
 
                 else:
                     # Handle non-Event objects with safe serialization
@@ -353,11 +366,11 @@ def create_sse_response(
                         safe_event = dict(safe_event)
                         safe_event.setdefault("seq", seq)
                     seq += 1
-                    yield f"data: {json.dumps(safe_event)}\n\n"
+                    yield _encode_sse_frame(safe_event)
 
         except asyncio.CancelledError:
             # Client disconnected — cancel the agent so it stops consuming LLM tokens
-            logger.debug("SSE stream cancelled (client disconnect, root_call_id=%s)", last_root_call_id)
+            logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
             _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
             # Release BEFORE re-raise: CancelledError propagation during task
             # teardown can prevent the finally block from executing.
@@ -365,7 +378,7 @@ def create_sse_response(
             await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
-            logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
+            logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
             _sse_metrics.increment("sse.disconnects", tags=["reason:generator_exit"])
             # Release BEFORE re-raise: GeneratorExit during GC can skip finally.
             _release_slot_once()
@@ -383,7 +396,7 @@ def create_sse_response(
             if last_root_call_id:
                 error_event["root_call_id"] = last_root_call_id
             error_event.setdefault("seq", seq)
-            yield f"data: {json.dumps(error_event)}\n\n"
+            yield _encode_sse_frame(error_event)
         finally:
             _release_slot_once()
             _sse_duration = time.perf_counter() - _sse_start

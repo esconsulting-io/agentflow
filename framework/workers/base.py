@@ -5,9 +5,9 @@ Provides the foundation for tenant-scoped background workers,
 where TENANT is passed via environment variable.
 """
 
+from abc import ABC, abstractmethod
 import asyncio
 import os
-from abc import ABC, abstractmethod
 
 from framework.agents.agent_factory import AgentFactory
 from framework.database.tenant_database import TenantDatabase

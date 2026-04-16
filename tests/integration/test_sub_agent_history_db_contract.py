@@ -4,9 +4,9 @@ Real DB contract tests for scoped sub-agent history retrieval.
 These tests exercise PostgreSQL-backed query behavior without mocks.
 """
 
+from datetime import timedelta
 import os
 import uuid
-from datetime import timedelta
 
 import pytest
 

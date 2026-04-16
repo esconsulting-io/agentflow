@@ -7,8 +7,8 @@ a running server, focusing on request/response validation and error handling.
 
 from unittest.mock import AsyncMock, Mock, patch
 
-import pytest
 from fastapi import HTTPException
+import pytest
 
 from app.endpoints.prompts import (
     _get_default_blocks,

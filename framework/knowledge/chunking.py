@@ -1,13 +1,10 @@
 # pyright: reportOptionalMemberAccess=false
-import logging
-import os
 from abc import ABC
 from enum import Enum
+import logging
+import os
 from typing import Any
 
-# tiktoken for token counting (cl100k_base — used by all OpenAI models)
-import tiktoken
-import yaml
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
     MarkdownHeaderTextSplitter,
@@ -16,6 +13,10 @@ from langchain_text_splitters import (
     RecursiveJsonSplitter,
 )
 from pydantic import BaseModel, Field
+
+# tiktoken for token counting (cl100k_base — used by all OpenAI models)
+import tiktoken
+import yaml
 
 from framework.knowledge.base.document import Document
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE

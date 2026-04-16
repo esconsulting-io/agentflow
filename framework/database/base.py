@@ -305,6 +305,29 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def complete_execution_part_atomic(
+        self,
+        *,
+        request_part_id: str,
+        response_part_id: str,
+        request_updates: dict[str, Any],
+        response_part_template: "ConversationPartData",
+        response_updates: dict[str, Any],
+    ) -> "ConversationPartData | None":
+        """Finalize an execution request and persist its terminal response in one transaction.
+
+        Reads the existing request row, applies ``request_updates`` to it,
+        and either updates the existing response row (if one already exists
+        for ``response_part_id``) with ``response_updates`` or inserts a
+        fresh response row built from ``response_part_template``. All three
+        operations commit together so a connection drop can never leave
+        the request marked completed without a matching response.
+        Returns the response part on success, or None if the request row
+        is missing.
+        """
+        pass
+
+    @abstractmethod
     async def get_conversation_parts(
         self,
         conversation_id: str,

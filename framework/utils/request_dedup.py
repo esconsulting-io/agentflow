@@ -46,8 +46,8 @@ Usage
 
 from __future__ import annotations
 
-import time
 from collections import OrderedDict
+import time
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -60,10 +60,6 @@ _FALLBACK_MAX_ENTRIES = 10_000
 # In-process fallback when Redis is unavailable.
 _local_locks: OrderedDict[str, float] = OrderedDict()
 
-# Lazy-initialised Redis client; None when REDIS_URL is unset.
-_redis_client: Any | None = None
-_redis_checked = False
-
 
 def _build_key(tenant_id: str | None, conversation_id: str, message_id: str) -> str:
     """Compose a Redis key that isolates locks by (tenant, conv, msg)."""
@@ -72,28 +68,9 @@ def _build_key(tenant_id: str | None, conversation_id: str, message_id: str) -> 
 
 
 async def _get_redis() -> Any | None:
-    """Lazy-load a Redis client. Returns None when REDIS_URL is unset or
-    when the Redis library is not available.
-    """
-    global _redis_client, _redis_checked
-    if _redis_checked:
-        return _redis_client
-    _redis_checked = True
-    try:
-        from config.settings import REDIS_URL
-    except Exception:  # noqa: BLE001 — config import is infallible in practice
-        return None
-    if not REDIS_URL:
-        return None
-    try:
-        import redis.asyncio as aioredis  # type: ignore[import-not-found]
+    from framework.utils.redis_pool import get_shared_redis
 
-        _redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
-        logger.info("Request-dedup lock: Redis-backed (%s)", REDIS_URL.split("@")[-1])
-    except Exception as e:  # noqa: BLE001 — Redis is optional
-        logger.warning("Request-dedup lock: Redis unavailable, using in-memory fallback: %s", e)
-        _redis_client = None
-    return _redis_client
+    return await get_shared_redis()
 
 
 def _local_acquire(key: str, ttl_sec: float) -> bool:
@@ -213,7 +190,7 @@ async def try_acquire_request_lock(
             _emit_metric("duplicate", "redis")
             return False
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.warning("Request-dedup: Redis acquire failed (%s): %s", key, e)
+            logger.warning(f"Request-dedup: Redis acquire failed ({key}): {e}")
             # Fall through to local acquire so we still give SOME protection.
 
     acquired = _local_acquire(key, ttl_sec)
@@ -242,7 +219,7 @@ async def release_request_lock(
         try:
             await redis_client.delete(key)
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.debug("Request-dedup: Redis release failed (%s): %s", key, e)
+            logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
     _local_release(key)
 
 

@@ -2,8 +2,8 @@
 Metadata filtering for vector search results.
 """
 
-import logging
 from datetime import datetime
+import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)

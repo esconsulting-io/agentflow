@@ -5,8 +5,8 @@ Revises: 0017_add_memory_blocks
 Create Date: 2026-04-10
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision = "0018_prompt_configs"

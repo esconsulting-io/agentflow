@@ -165,14 +165,31 @@ def remap_history_seq_map(
 ) -> list[int | None] | None:
     """Re-align a seq_map after history pruning.
 
-    Maps each message in `pruned_history` back to its seq number from
-    `prior_seq_map` by object identity, returning None for messages that
-    have no prior seq (e.g. newly appended messages).
+    Maps each message in ``pruned_history`` back to its seq from
+    ``prior_seq_map`` by object identity, returning ``None`` for entries
+    that have no prior seq (e.g. newly appended user messages or a
+    freshly synthesized conversation summary).
+
+    Invariant: the caller (memory manager) must preserve dict identity
+    for retained messages — same references in, same references out.
+    ``ConversationMemoryManager`` honours this today. If a future code
+    path deep-clones history between snapshot and prune, identity
+    matching silently loses every seq and checkpoint coverage stops
+    advancing, so this helper emits a warning when that pattern fires
+    to surface the contract break early.
     """
     if prior_seq_map is None:
         return None
     seq_by_id = {id(msg): seq for msg, seq in zip(prior_history, prior_seq_map, strict=True)}
-    return [seq_by_id.get(id(msg)) for msg in pruned_history]
+    remapped = [seq_by_id.get(id(msg)) for msg in pruned_history]
+    if pruned_history and any(isinstance(s, int) for s in prior_seq_map) and all(s is None for s in remapped):
+        logger.warning(
+            f"remap_history_seq_map: all {len(pruned_history)} pruned messages lost their seq despite "
+            "prior_seq_map having integer entries. Identity-based remap failed — "
+            "most likely a caller deep-cloned history between snapshot and prune. "
+            "Checkpoint coverage will not advance until this is resolved."
+        )
+    return remapped
 
 
 class ToolExecutor:
@@ -298,6 +315,7 @@ class ToolExecutor:
             from config.settings import DEFAULT_TOOL_TIMEOUT
 
             queue_drain_timeout = DEFAULT_TOOL_TIMEOUT + 60
+            abort = False
             while True:
                 try:
                     event = await asyncio.wait_for(batch.event_queue.get(), timeout=queue_drain_timeout)
@@ -309,12 +327,40 @@ class ToolExecutor:
                         batch.expected_tools,
                         batch.completed_count,
                     )
+                    abort = True
                     break
                 if event is None:
                     break
                 yield event
                 if context.cancellation_token and context.cancellation_token.is_set():
+                    abort = True
                     break
+
+            # On abort (timeout or external cancel), explicitly cancel any
+            # tool tasks still running, give them a bounded window to unwind,
+            # then flush whatever events they emitted during cancellation.
+            # Without this, late events (error events from the tool's own
+            # ``except`` / ``finally`` blocks) silently land in a queue no
+            # one reads, and the LLM sees an assistant ``tool_calls`` message
+            # with no matching tool-result message on the next turn.
+            if abort:
+                for task in spawned_tasks:
+                    if not task.done():
+                        task.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*spawned_tasks, return_exceptions=True),
+                        timeout=5.0,
+                    )
+                except asyncio.TimeoutError:
+                    logger.error(
+                        "ToolExecutor tasks did not unwind within 5s after abort; "
+                        "some tool-result messages may be missing"
+                    )
+                while not batch.event_queue.empty():
+                    trailing = batch.event_queue.get_nowait()
+                    if trailing is not None:
+                        yield trailing
         finally:
             for t in spawned_tasks:
                 if not t.done():
@@ -544,7 +590,7 @@ class ToolExecutor:
             if not isinstance(tool_blocking, bool):
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
 
-            with contextlib.suppress(Exception):
+            try:
                 annotate_llmobs_span(
                     span=tool_llmobs_handle.span,
                     input_data=sanitize_llmobs_value(
@@ -562,6 +608,8 @@ class ToolExecutor:
                     ),
                     tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
                 )
+            except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
+                logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
 
             # Record execution start in database
             _start_part_coro = None
@@ -696,6 +744,12 @@ class ToolExecutor:
                 sa_temperature = tool_args.get("temperature")
                 sa_temperature_override = sa_temperature if sa_temperature is not None else self._temperature_override
 
+                logger.debug(
+                    f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
+                    f"reasoning_effort={sa_reasoning_effort}, temperature={sa_temperature_override} "
+                    f"(call_id={tool_call_id})"
+                )
+
                 if not tool_blocking:
                     logger.info(
                         "Dispatching non-blocking sub-agent '%s' (call_id=%s, depth=%d)",
@@ -748,7 +802,8 @@ class ToolExecutor:
             elif tool_obj is not None:
                 if not tool_blocking:
                     _extra_data: dict[str, Any] | None = None
-                    if getattr(tool_obj, "requires_approval", False):
+                    _effective_approval = self.tool_manager.get_effective_approval_config(tool_name)
+                    if _effective_approval and _effective_approval.enabled:
                         _extra_data = {"require_approval": True}
                     final_result = await self._dispatch_non_blocking(
                         batch,
@@ -764,20 +819,23 @@ class ToolExecutor:
                     )
                     return
                 else:
-                    runner = tool_obj.run(
-                        input=raw_args,
-                        call_id=tool_call_id,
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        stream=context.stream,
-                        verbose=context.verbose,
-                        conversation_id=context.conversation_id,
-                        message_id=context.message_id,
-                        model_override=self._model_override,
-                        temperature_override=self._temperature_override,
-                        request_context=self._request_context,
-                        cancellation_token=context.cancellation_token,
-                    )
+                    run_kwargs: dict[str, Any] = {
+                        "input": raw_args,
+                        "call_id": tool_call_id,
+                        "parent_call_id": context.call_id,
+                        "root_call_id": context.root_call_id,
+                        "stream": context.stream,
+                        "verbose": context.verbose,
+                        "conversation_id": context.conversation_id,
+                        "message_id": context.message_id,
+                        "model_override": self._model_override,
+                        "temperature_override": self._temperature_override,
+                        "request_context": self._request_context,
+                        "cancellation_token": context.cancellation_token,
+                    }
+                    if self.tool_manager.has_approval_override(tool_name):
+                        run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
+                    runner = tool_obj.run(**run_kwargs)
             else:
                 raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
             if runner is not None:
@@ -839,7 +897,13 @@ class ToolExecutor:
                             except (ValueError, TypeError, RuntimeError):
                                 logger.warning("Failed to persist foreground interaction event", exc_info=True)
 
-                        fire_and_forget(_persist_interaction(), description="persist interaction event")
+                        fire_and_forget(
+                            _persist_interaction(),
+                            description="persist interaction event",
+                            on_error=lambda exc, _ctx=context: _record_context_error(
+                                _ctx, "ExecutionService.record_text_segment (interaction, background)", exc
+                            ),
+                        )
 
                     # When verbose=False, nested events are suppressed, but
                     # user-interaction events (approvals, questions) must
@@ -987,7 +1051,7 @@ class ToolExecutor:
                 else None
             )
             if tool_llmobs_handle is not None:
-                with contextlib.suppress(Exception):
+                try:
                     annotate_llmobs_span(
                         span=tool_llmobs_handle.span,
                         output_data=sanitize_llmobs_value(
@@ -1002,6 +1066,8 @@ class ToolExecutor:
                         metrics={"duration_ms": (time.perf_counter() - tool_start_time) * 1000},
                         tags={**tool_llmobs_tags, "status": exec_status},
                     )
+                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
+                    logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
                 tool_llmobs_handle.close()
 
             if context.conversation_id and tool_call_id:

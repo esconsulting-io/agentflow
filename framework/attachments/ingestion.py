@@ -5,11 +5,11 @@ Handles the processing pipeline: upload -> parse -> validate -> store metadata.
 Metadata is stored in PostgreSQL database (attachments table).
 """
 
-import os
-import uuid
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any
+import uuid
 
 import litellm
 
@@ -154,11 +154,11 @@ async def ingest_file(
         try:
             await save_attachment_metadata(metadata, tenant=normalized_tenant)
         except Exception:
-            logger.error("DB metadata insert failed for %s; deleting orphaned S3 object %s", file_id, s3_key)
+            logger.error(f"DB metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
             try:
                 await s3_service.delete_file(s3_key)
             except (ValueError, TypeError, RuntimeError):
-                logger.warning("Failed to clean up S3 object %s after DB failure", s3_key, exc_info=True)
+                logger.warning(f"Failed to clean up S3 object {s3_key} after DB failure", exc_info=True)
             raise
 
         logger.info(
@@ -298,17 +298,14 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
             try:
                 os.remove(temp_file_path)
             except OSError:
-                logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
+                logger.warning(f"Failed to cleanup temp attachment file {temp_file_path}", exc_info=True)
 
         logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
 
         return {"metadata": metadata, "content": content}
     except Exception as e:
         logger.error(
-            "Error reading attachment from S3 file_id=%s s3_key=%s tenant=%s",
-            normalized_file_id,
-            s3_key,
-            normalized_tenant,
+            f"Error reading attachment from S3 file_id={normalized_file_id} s3_key={s3_key} tenant={normalized_tenant}",
             exc_info=True,
         )
         raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e

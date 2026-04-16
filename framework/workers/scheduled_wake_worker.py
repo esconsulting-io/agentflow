@@ -8,8 +8,8 @@ Can be run as:
 from __future__ import annotations
 
 import argparse
-import os
 from datetime import datetime, timedelta, timezone
+import os
 from typing import Any
 
 from framework.batch.processor import _trigger_scheduled_sleep_followup

@@ -6,8 +6,8 @@ Adapted from Graphiti (Zep) — prevents unbounded fan-out to APIs/databases.
 """
 
 import asyncio
-import os
 from collections.abc import Coroutine
+import os
 from typing import Any
 
 DEFAULT_CONCURRENCY = int(os.getenv("SEMAPHORE_LIMIT", "10"))

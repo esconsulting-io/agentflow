@@ -14,8 +14,8 @@ Tests cover:
 - Score normalization and ranking
 """
 
-import pytest
 from dotenv import load_dotenv
+import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams

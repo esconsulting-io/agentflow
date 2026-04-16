@@ -3,8 +3,8 @@ Sub-agent service for managing dynamic user-created sub-agents.
 """
 
 import asyncio
-import uuid
 from typing import Any
+import uuid
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -207,7 +207,7 @@ class SubAgentService:
                 "group": getattr(tool, "group", None),
                 "tags": getattr(tool, "tags", []),
                 "role": getattr(tool, "role", "tool"),
-                "requires_approval": getattr(tool, "require_approval", False),
+                "requires_approval": bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else False,
             }
             for tool in all_tools
         ]

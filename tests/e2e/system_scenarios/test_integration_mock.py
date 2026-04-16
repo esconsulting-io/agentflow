@@ -30,12 +30,12 @@ Architecture:
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
+from enum import Enum
 import os
 import re
 import sys
 import time
-from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1169,8 +1169,10 @@ async def test_performance_benchmarks(performance_monitor, _enhanced_mock_llm_se
     # Ensure planning tool is available for this integration test
     try:
         # Force-load internal capability tools for registration via decorators
-        from framework.tools import __init__ as _tools_init  # noqa: F401
-        from framework.tools import tool_manager  # noqa: F401
+        from framework.tools import (
+            __init__ as _tools_init,  # noqa: F401
+            tool_manager,  # noqa: F401
+        )
 
         # Attempt import of capability modules to trigger decorator registration
         with contextlib.suppress(Exception):

@@ -29,16 +29,16 @@ This is GOOD - these failures represent real problems that need fixing!
 """
 
 import asyncio
+from dataclasses import dataclass
 import os
 import sys
 import time
-from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from dotenv import load_dotenv
 import httpx
 import pytest
-from dotenv import load_dotenv
 
 # Core imports
 from core.startup import get_application

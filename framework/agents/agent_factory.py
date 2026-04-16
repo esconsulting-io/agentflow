@@ -134,6 +134,8 @@ class AgentFactory:
                     else:
                         logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
 
+            await cls._load_approval_overrides(db, agent, agent_id)
+
             logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
             return agent
 
@@ -177,11 +179,32 @@ class AgentFactory:
 
         agent._register_tools(scoped_tools)
 
+        await cls._load_approval_overrides(db, agent, agent_id)
+
         await cls._load_agent_kbs(db, agent, agent_id)
         await cls._load_sub_agents(db, agent, agent_id)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
+
+    @classmethod
+    async def _load_approval_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:
+        """Load per-agent-tool approval overrides from agent_tools.config."""
+        from framework.models.approval_models import ApprovalConfig
+
+        try:
+            tool_configs = await db.get_agent_tool_configs(agent_id)
+            for tool_name, cfg in tool_configs.items():
+                if "require_approval" in cfg:
+                    if cfg["require_approval"]:
+                        timeout = cfg.get("approval_timeout", 300)
+                        agent.tool_manager.set_approval_override(
+                            tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
+                        )
+                    else:
+                        agent.tool_manager.set_approval_override(tool_name, None)
+        except Exception as e:  # noqa: BLE001 — non-critical enrichment; don't block agent creation
+            logger.warning(f"Failed to load tool configs for agent {agent_id}: {e}")
 
     @classmethod
     async def _load_agent_kbs(cls, db: Any, agent: Agent, agent_id: str) -> None:

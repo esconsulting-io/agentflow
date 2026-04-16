@@ -16,9 +16,9 @@ are injected automatically based on context.
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+import time
 from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
@@ -58,7 +58,7 @@ class PromptBlockRegistry:
 
     def register(self, registration: PromptBlockRegistration) -> None:
         if registration.name in self._blocks:
-            logger.debug("Replacing prompt block '%s'", registration.name)
+            logger.debug(f"Replacing prompt block '{registration.name}'")
         self._blocks[registration.name] = registration
 
     def register_static_block(
@@ -158,7 +158,7 @@ class PromptBlockRegistry:
             try:
                 return reg.sync_renderer(context or {}) or ""
             except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning("Failed to render sync block '%s': %s", name, e)
+                logger.warning(f"Failed to render sync block '{name}': {e}")
                 return ""
 
         return ""
@@ -263,7 +263,7 @@ class PromptBlockRegistry:
 
         for reg, result in zip(to_build, built, strict=True):
             if isinstance(result, BaseException):
-                logger.warning("Prompt block '%s' failed: %s", reg.name, result)
+                logger.warning(f"Prompt block '{reg.name}' failed: {result}")
                 continue
             content, _ = result
             cache_key = self._cache_key(agent_name, reg.name)

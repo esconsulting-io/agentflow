@@ -44,9 +44,39 @@ def fire_and_forget(
             try:
                 on_error(exc)
             except (RuntimeError, ValueError, TypeError, OSError):
-                logger.warning("Background task error handler failed (%s): %s", description, exc)
+                logger.warning(f"Background task error handler failed ({description}): {exc}")
         else:
-            logger.warning("Background task failed (%s): %s", description, exc)
+            logger.warning(f"Background task failed ({description}): {exc}")
 
     task.add_done_callback(_done)
     return task
+
+
+async def drain_background_tasks(*, timeout: float = 10.0) -> None:
+    """Wait for all in-flight fire_and_forget tasks to complete.
+
+    Called from the application shutdown lifespan so a rolling deploy
+    doesn't drop pending DB writes (assistant text segments, tool result
+    persistence, attachment links, conversation titles, etc.) that were
+    scheduled while the process was still draining HTTP connections.
+
+    Tasks that don't finish within *timeout* are cancelled and awaited so
+    they can unwind. Snapshot the set first — the done callback mutates
+    it as tasks finish.
+    """
+    pending = [t for t in _background_tasks if not t.done()]
+    if not pending:
+        return
+    logger.info(f"Draining {len(pending)} background tasks (timeout={timeout}s)")
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*pending, return_exceptions=True),
+            timeout=timeout,
+        )
+        logger.info(f"Background task drain complete ({len(pending)} tasks)")
+    except asyncio.TimeoutError:
+        still_running = [t for t in pending if not t.done()]
+        logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(still_running)} stragglers")
+        for t in still_running:
+            t.cancel()
+        await asyncio.gather(*still_running, return_exceptions=True)

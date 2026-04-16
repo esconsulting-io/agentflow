@@ -41,10 +41,10 @@ Usage:
 """
 
 import asyncio
-import inspect
-import logging
 from collections.abc import Awaitable, Callable
 from functools import wraps
+import inspect
+import logging
 from typing import Any, TypeVar
 
 import httpx
@@ -52,13 +52,11 @@ import httpx
 # Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
     RetryError,
+    retry as tenacity_retry,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
     wait_fixed,
-)
-from tenacity import (
-    retry as tenacity_retry,
 )
 
 from framework.exceptions import ToolNotFoundError, ToolRetryFailedError
@@ -140,10 +138,12 @@ class RetryManager:
                 # Import litellm error types lazily to avoid hard dep at module level
                 _llm_retry_errors: tuple[type, ...] = ()
                 try:
-                    from litellm.exceptions import APIConnectionError as LiteLLMAPIConnectionError
-                    from litellm.exceptions import RateLimitError as LiteLLMRateLimitError
-                    from litellm.exceptions import ServiceUnavailableError as LiteLLMServiceUnavailableError
-                    from litellm.exceptions import Timeout as LiteLLMTimeout
+                    from litellm.exceptions import (
+                        APIConnectionError as LiteLLMAPIConnectionError,
+                        RateLimitError as LiteLLMRateLimitError,
+                        ServiceUnavailableError as LiteLLMServiceUnavailableError,
+                        Timeout as LiteLLMTimeout,
+                    )
 
                     _llm_retry_errors = (
                         LiteLLMRateLimitError,

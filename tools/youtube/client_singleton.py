@@ -5,8 +5,8 @@ import logging
 import os
 from typing import Any
 
-import httpx
 from dotenv import load_dotenv
+import httpx
 
 from framework.base_client import BaseClientSingleton, client
 

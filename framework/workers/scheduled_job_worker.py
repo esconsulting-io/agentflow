@@ -10,9 +10,9 @@ iterating across tenants like the batch worker does.
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -128,7 +128,7 @@ async def poll_tenant(tenant_id: str) -> None:
     if not due_jobs:
         return
 
-    logger.info("Found %d due scheduled job(s) for tenant %s", len(due_jobs), tenant_id)
+    logger.info(f"Found {len(due_jobs)} due scheduled job(s) for tenant {tenant_id}")
 
     for job in due_jobs:
         job_id = str(job["id"])
@@ -139,13 +139,13 @@ async def poll_tenant(tenant_id: str) -> None:
 
         handler = _HANDLERS.get(job_type)
         if not handler:
-            logger.warning("No handler for scheduled job type %s (tenant %s)", job_type, tenant_id)
+            logger.warning(f"No handler for scheduled job type {job_type} (tenant {tenant_id})")
             continue
 
         execution_key = f"{job_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M')}"
         exec_id = await _create_execution(job_id, tenant_id, execution_key)
         if exec_id is None:
-            logger.info("Skipping duplicate execution for job %s (key %s)", job_id, execution_key)
+            logger.info(f"Skipping duplicate execution for job {job_id} (key {execution_key})")
             continue
 
         # Advance next_run_at BEFORE executing the handler so that a
@@ -161,10 +161,10 @@ async def poll_tenant(tenant_id: str) -> None:
             result = await asyncio.wait_for(handler(tenant_id, config), timeout=300)
         except asyncio.TimeoutError:
             error_msg = "Handler timed out after 300s"
-            logger.error("Scheduled job %s timed out (tenant %s)", job_type, tenant_id)
+            logger.error(f"Scheduled job {job_type} timed out (tenant {tenant_id})")
         except Exception as e:
             error_msg = str(e)
-            logger.error("Scheduled job %s failed (tenant %s): %s", job_type, tenant_id, e, exc_info=True)
+            logger.error(f"Scheduled job {job_type} failed (tenant {tenant_id}): {e}", exc_info=True)
 
         duration_ms = (time.monotonic_ns() // 1_000_000) - start_ms
         status = "completed" if error_msg is None else "failed"

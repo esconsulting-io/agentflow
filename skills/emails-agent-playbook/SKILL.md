@@ -53,9 +53,9 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
 5. `get_email(email_id=...)` is the detail fetch tool.
    - Use it only after a search or thread call has identified the exact email that matters.
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
-6. `draft_email(to=..., subject=..., body=...)` handles both new emails and replies.
-   - For fresh outbound drafts: use it with just to, subject, and body.
-   - For replies in an existing thread: pass `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). This ensures the draft lands in the correct thread.
+6. When composing an email, return structured content (to, subject, body) to the parent agent.
+   - For fresh outbound drafts: return to, subject, and body.
+   - For replies in an existing thread: include `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). The parent handles drafting or sending.
    - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `message_id` and `thread_id` fields.
 
 ## Default Evidence Windows
@@ -137,7 +137,7 @@ Prefer thread continuity when possible.
 Preferred path:
 1. Identify the exact email to reply to using `get_email(email_id=...)`.
 2. Read the most recent relevant email body and enough nearby context to avoid a tone or factual mismatch.
-3. Use `draft_email(...)` with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. This ensures the draft appears in the correct thread.
+3. Return composed reply content with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. The parent agent handles drafting or sending.
 4. Keep the reply grounded in the latest ask, promised next step, or requested confirmation.
 
 When deciding whether to reply-all:
@@ -150,8 +150,8 @@ Treat this as a communication task built from meeting evidence, not as a place t
 
 Preferred path:
 1. Use the meeting context already provided to you: meeting name, time, attendee emails, purpose, and any grounded agenda points.
-2. If there is an active customer thread, prefer replying in-thread with `draft_email(...)` using `in_reply_to` and `thread_id`.
-3. If there is no existing thread but the recipients are grounded, use `draft_email(...)` without threading fields.
+2. If there is an active customer thread, prefer replying in-thread — include `in_reply_to` and `thread_id` in the returned content.
+3. If there is no existing thread but the recipients are grounded, return composed content without threading fields.
 4. Confirm attendance or agenda only from actual meeting evidence.
 
 Good uses:

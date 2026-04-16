@@ -72,7 +72,7 @@ async def cancel_all_executions(
         try:
             await _mark_active_execution_children_cancelled(call_id)
         except (RuntimeError, OSError) as e:
-            logger.warning("Failed to mark cancelled child execution parts for %s: %s", call_id, e)
+            logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
 
     logger.info(f"Cancellation requested for {len(cancelled_calls)} active calls")
     return {
@@ -221,7 +221,7 @@ async def cancel_execution(
         try:
             await _mark_active_execution_children_cancelled(call_id)
         except (RuntimeError, OSError) as e:
-            logger.warning("Failed to mark cancelled child execution parts for %s: %s", call_id, e)
+            logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
 
         # Quick poll to see if deregistration already happened (max 1s)
         fully_cancelled = False

@@ -1,20 +1,22 @@
 # pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 """System prompt building, personalization, reminders, and datetime injection."""
 
+from datetime import datetime, timezone
+from functools import cached_property
 import hashlib
 import json
 import time
-from datetime import datetime, timezone
-from functools import cached_property
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.prompts import PromptBuilder, build_prompt
 
 logger = get_logger()
+
+_SNAPSHOT_MISSING = object()
 
 
 class PromptMixin:
@@ -73,7 +75,7 @@ class PromptMixin:
                 builder.set_custom_instructions(self.config.custom_instructions)
 
             result = builder.build(additional_context=self.config.additional_context)
-            if len(self._configured_prompt_cache) >= 10:
+            if len(self._configured_prompt_cache) >= 100:
                 self._configured_prompt_cache.popitem(last=False)  # Evict LRU (oldest access)
             self._configured_prompt_cache[cache_key] = result.prompt
             return result.prompt
@@ -130,7 +132,7 @@ class PromptMixin:
         return True
 
     async def _prepare_request_context(
-        self, request_context: dict[str, Any] | None, _context: ExecutionContext
+        self, request_context: dict[str, Any] | None, context: ExecutionContext
     ) -> dict[str, Any]:
         """Prepare per-request prompt context before LLM execution.
 
@@ -162,11 +164,21 @@ class PromptMixin:
                 all_snapshots = {}
                 ctx["_context_snapshots"] = all_snapshots
 
-            snapshot = all_snapshots.get(self.name)
+            snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             if isinstance(snapshot, dict):
                 registry_blocks = snapshot
                 cache_hit = True
+            elif snapshot is None:
+                # Sentinel: endpoint attempted build_blocks but got empty/timeout.
+                # Don't retry — the service is likely still slow.
+                registry_blocks = {}
+                cache_hit = True
             else:
+                if all_snapshots and self.role != ExecutionType.SUB_AGENT:
+                    logger.warning(
+                        f"Context block snapshot cache miss for root agent '{self.name}' "
+                        f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
+                    )
                 registry_blocks = await global_prompt_block_registry.build_blocks(self.name, tier="session")
                 all_snapshots[self.name] = registry_blocks
 
@@ -175,6 +187,9 @@ class PromptMixin:
                     blocks[key] = value
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
+            # Surface degradation in execution metrics so dashboards catch
+            # silent context loss instead of masking it behind warm-path latency.
+            context.add_custom_metric("prompt_block_registry_failed", True)
 
         ctx["runtime_prompt_blocks"] = blocks
 
@@ -239,12 +254,6 @@ class PromptMixin:
         if not parts:
             return None
         return "\n\n".join(parts).strip()
-
-    @staticmethod
-    def _is_user_message_role(role: Any) -> bool:
-        if role in (MessageRole.USER, "user"):
-            return True
-        return getattr(role, "value", None) == "user"
 
     @staticmethod
     def _append_reminder_to_user_content(
@@ -335,7 +344,7 @@ class PromptMixin:
 
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
-            if self._is_user_message_role(messages[index].get("role")):
+            if normalize_role(messages[index].get("role")) == "user":
                 latest_user_idx = index
                 break
         if latest_user_idx is None:

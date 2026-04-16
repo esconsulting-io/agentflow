@@ -5,9 +5,9 @@ This mixin can be used by any vector database implementation to provide
 consistent hybrid search behavior combining semantic and keyword search.
 """
 
+from abc import abstractmethod
 import asyncio
 import logging
-from abc import abstractmethod
 from typing import Literal
 
 from framework.knowledge.base import Document
@@ -44,8 +44,6 @@ class HybridSearchMixin(MetadataFilterMixin):
     def __init__(self):
         super().__init__()
         self.fusion_strategy = ReciprocalRankFusion()
-        self.doc_content_map: dict[str, str] = {}
-        self.source_doc_map: dict[str, list[Document]] = {}
 
     @abstractmethod
     async def _semantic_search(
@@ -153,7 +151,6 @@ class HybridSearchMixin(MetadataFilterMixin):
             results = await expand_context_window(
                 results,
                 context_window,
-                source_doc_map=self.source_doc_map,
                 chunk_fetcher=self,  # self implements the ChunkFetcher protocol
             )
             results = enrich_context_source_metadata(results)
@@ -251,7 +248,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                     filters_sql,
                 )
             except Exception as e:  # noqa: BLE001
-                logger.warning("PGVector field blending failed, skipping: %s", e)
+                logger.warning(f"PGVector field blending failed, skipping: {e}")
 
         return semantic_results
 

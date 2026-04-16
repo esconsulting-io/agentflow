@@ -3,8 +3,8 @@
 These run without external services (no DB, no Redis, no API keys).
 """
 
-import pytest
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 pytestmark = [pytest.mark.smoke, pytest.mark.critical]
 

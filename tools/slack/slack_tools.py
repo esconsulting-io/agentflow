@@ -5,8 +5,8 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 These tools interact with the Slack endpoints defined in the API's GraphQL schema.
 """
 
-import logging
 from datetime import datetime, timezone
+import logging
 from typing import Any, Literal
 
 from framework.attachments import resolve_file_attachments
@@ -770,6 +770,7 @@ async def _send_slack_message_via_graphql(
 
 @depends_on_client("graphql")
 @tool(
+    agent="MainAgent",
     name="send_slack_message",
     label="Send Slack Message",
     description=(

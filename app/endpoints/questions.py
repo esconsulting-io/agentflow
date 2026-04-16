@@ -52,7 +52,7 @@ async def respond_to_question(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        logger.error("Failed to respond to question %s: %s", question_id, e)
+        logger.error(f"Failed to respond to question {question_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
     if not success:

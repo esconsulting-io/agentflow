@@ -6,10 +6,10 @@ including text, images, tables, and layout information. This is a significant
 upgrade from the basic text-only Document model.
 """
 
-import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 

@@ -26,8 +26,8 @@ from typing import Literal
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import pytest
 from dotenv import load_dotenv
+import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent

@@ -1,9 +1,9 @@
 """Encryption utilities for tenant API keys using AES-256-GCM"""
 
+from base64 import b64decode, b64encode
 import binascii
 import json
 import os
-from base64 import b64decode, b64encode
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM

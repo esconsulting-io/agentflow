@@ -1,17 +1,19 @@
 from __future__ import annotations
 
-import io
-import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import io
 from typing import Any
+import zipfile
 
-import pytest
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 from app.asgi import app
-from app.endpoints.knowledge_bases import create_from_files as create_from_files_endpoints
-from app.endpoints.knowledge_bases import list_get as list_get_endpoints
+from app.endpoints.knowledge_bases import (
+    create_from_files as create_from_files_endpoints,
+    list_get as list_get_endpoints,
+)
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, get_optional_user

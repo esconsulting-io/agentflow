@@ -1,7 +1,7 @@
+from datetime import datetime, timezone
 import importlib
 import sys
 import types
-from datetime import datetime, timezone
 
 import pytest
 

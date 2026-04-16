@@ -129,7 +129,7 @@ async def _fetch_timeline(
         results = await asyncio.gather(*fetch_coros.values(), return_exceptions=True)
         for domain, result in zip(fetch_coros.keys(), results, strict=True):
             if isinstance(result, Exception):
-                logger.warning("Timeline %s fetch failed: %s", domain, result)
+                logger.warning(f"Timeline {domain} fetch failed: {result}")
             else:
                 timeline.extend(result)
 

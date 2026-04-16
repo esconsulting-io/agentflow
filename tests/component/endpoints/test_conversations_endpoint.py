@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import conversations
 from framework.middleware.auth0_middleware import Auth0User

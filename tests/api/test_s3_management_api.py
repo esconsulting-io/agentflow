@@ -7,8 +7,8 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import pytest
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 from app.asgi import app
 from app.endpoints import s3_management as s3_management_endpoints

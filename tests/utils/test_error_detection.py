@@ -6,9 +6,9 @@ real errors are properly caught and tests fail appropriately instead of
 masking failures with false positives.
 """
 
-import re
 from dataclasses import dataclass
 from enum import Enum
+import re
 from typing import Any
 
 import pytest

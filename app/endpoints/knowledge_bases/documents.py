@@ -1,7 +1,7 @@
 """Knowledge Base Document Management Endpoints"""
 
-import uuid as _uuid
 from pathlib import Path as PathLib
+import uuid as _uuid
 
 from fastapi import Depends, File, HTTPException, Path, UploadFile
 

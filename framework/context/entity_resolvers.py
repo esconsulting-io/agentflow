@@ -31,7 +31,7 @@ _resolvers: dict[str, EntityResolverFn] = {}
 
 def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
     _resolvers[system] = resolver
-    logger.debug("Registered entity resolver for system '%s'", system)
+    logger.debug(f"Registered entity resolver for system '{system}'")
 
 
 def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverFn]:
@@ -70,7 +70,7 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if resolver:
             tasks.append((system, resolver(system_refs)))
         else:
-            logger.warning("No entity resolver registered for system '%s'", system)
+            logger.warning(f"No entity resolver registered for system '{system}'")
 
     if not tasks:
         return []
@@ -80,7 +80,7 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     entities: list[dict[str, Any]] = []
     for (system, _), result in zip(tasks, results, strict=False):
         if isinstance(result, Exception):
-            logger.warning("%s entity resolver failed (non-fatal): %s", system, result)
+            logger.warning(f"{system} entity resolver failed (non-fatal): {result}")
         elif isinstance(result, list):
             entities.extend(result)
 

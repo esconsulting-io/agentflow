@@ -5,8 +5,8 @@ Revises: 0008_sched_wakeup_note
 Create Date: 2026-03-10
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0009_bg_model_default"
 down_revision = "0008_sched_wakeup_note"

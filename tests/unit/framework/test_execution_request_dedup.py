@@ -1,7 +1,7 @@
 from unittest.mock import AsyncMock
 
-import pytest
 from fastapi import HTTPException
+import pytest
 
 from framework.middleware.auth0_middleware import Auth0User
 

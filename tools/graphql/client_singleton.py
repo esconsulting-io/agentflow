@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import logging
 import os
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import httpx
 from dotenv import dotenv_values, load_dotenv
+import httpx
 
 from framework.base_client import BaseClientSingleton, client
 from framework.exceptions import ToolError
@@ -296,8 +296,7 @@ class GraphQLClient:
                     for e in errors
                 )
                 if unauthenticated:
-                    logger.error("🚨 GRAPHQL UNAUTHENTICATED - Please sign in again.")
-                    logger.error("   Error details:", error_body)
+                    logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Details: {error_body}")
                     error_message += " - UNAUTHENTICATED: Please sign in again."
                 else:
                     # Check for common authentication error patterns
@@ -311,8 +310,7 @@ class GraphQLClient:
                             "expired",
                         ]
                     ):
-                        logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
-                        logger.error("   Error details:", error_body)
+                        logger.error(f"GRAPHQL TOKEN EXPIRED - Authentication failed. Details: {error_body}")
                         logger.error(
                             "   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env"
                         )
@@ -345,8 +343,7 @@ class GraphQLClient:
                 and str(e.get("extensions", {}).get("code", "")).upper() == "UNAUTHENTICATED"
                 for e in errors
             ):
-                logger.error("🚨 GRAPHQL UNAUTHENTICATED - Please sign in again.")
-                logger.error("   GraphQL Errors:", errors)
+                logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Errors: {errors}")
                 raise ToolError(
                     message="Please sign in again.",
                     tool_name="graphql_client",
@@ -373,9 +370,8 @@ class GraphQLClient:
                     "unauthorized",
                 ]
             ):
-                logger.error("🚨 GRAPHQL AUTHENTICATION ERROR - Token expired or invalid")
-                logger.error("   GraphQL Errors:", errors)
-                logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token")
+                logger.error(f"GRAPHQL AUTHENTICATION ERROR - Token expired or invalid. Errors: {errors}")
+                logger.error("To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token")
                 raise ToolError(
                     message="GraphQL authentication failed - token may be expired",
                     tool_name="graphql_client",

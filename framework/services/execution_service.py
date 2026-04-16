@@ -3,8 +3,8 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 
-import uuid
 from typing import Any
+import uuid
 
 from framework.database.base import (
     EXECUTION_REQUEST_PART_TYPES,
@@ -149,11 +149,19 @@ class ExecutionService:
         seq: int | None = None,
         extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData | None:
-        """Finalize an execution request row and persist a terminal response row."""
+        """Finalize an execution request row and persist a terminal response row.
+
+        The request UPDATE and response UPSERT commit in a single
+        transaction via ``db.complete_execution_part_atomic`` so a
+        connection drop mid-completion can never leave a request marked
+        ``completed`` without a matching response row.
+        """
         db = await get_database()
         completed_at = utc_now_naive()
 
-        # Read the request row to compute duration and derive the response row shape.
+        # Pre-read just to validate the request row exists and has the right
+        # type before issuing the atomic write. The atomic helper re-reads
+        # under the same session so duration is derived from the latest row.
         parts = await db.get_parts_by_call_id(part_id)
         original = next((p for p in parts if p.part_id == part_id), None)
         if original is None:
@@ -169,15 +177,11 @@ class ExecutionService:
         response_part_type = response_part_type_for_request(original.part_type)
         response_seq = seq if isinstance(seq, int) else original.seq
 
-        await db.update_conversation_part(
-            part_id,
-            {
-                "status": status,
-                "completed_at": completed_at,
-                "duration_ms": duration_ms,
-            },
-        )
-
+        request_updates: dict[str, Any] = {
+            "status": status,
+            "completed_at": completed_at,
+            "duration_ms": duration_ms,
+        }
         response_updates: dict[str, Any] = {
             "seq": response_seq,
             "output_data": output_data,
@@ -189,28 +193,30 @@ class ExecutionService:
         if extra_metadata is not None:
             response_updates["extra_metadata"] = extra_metadata
 
-        existing_response = next((p for p in parts if p.part_id == response_part_id), None)
-        if existing_response is not None:
-            return await db.update_conversation_part(response_part_id, response_updates)
+        response_template = ConversationPartData(
+            part_id=response_part_id,
+            conversation_id=original.conversation_id,
+            part_type=response_part_type,
+            seq=response_seq,
+            call_id=original.call_id,
+            parent_call_id=original.parent_call_id,
+            root_call_id=original.root_call_id,
+            tool_name=original.tool_name,
+            output_data=output_data,
+            error_info=error_info,
+            status=status,
+            extra_metadata=extra_metadata,
+            started_at=completed_at,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+        )
 
-        return await db.create_conversation_part(
-            ConversationPartData(
-                part_id=response_part_id,
-                conversation_id=original.conversation_id,
-                part_type=response_part_type,
-                seq=response_seq,
-                call_id=original.call_id,
-                parent_call_id=original.parent_call_id,
-                root_call_id=original.root_call_id,
-                tool_name=original.tool_name,
-                output_data=output_data,
-                error_info=error_info,
-                status=status,
-                extra_metadata=extra_metadata,
-                started_at=completed_at,
-                completed_at=completed_at,
-                duration_ms=duration_ms,
-            )
+        return await db.complete_execution_part_atomic(
+            request_part_id=part_id,
+            response_part_id=response_part_id,
+            request_updates=request_updates,
+            response_part_template=response_template,
+            response_updates=response_updates,
         )
 
     @staticmethod

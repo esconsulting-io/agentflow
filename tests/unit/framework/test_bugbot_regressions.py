@@ -125,12 +125,12 @@ def test_get_display_metadata_returns_copy():
 @pytest.mark.asyncio
 async def test_register_tool_continues_after_target_assignment_failure(monkeypatch: pytest.MonkeyPatch):
     import importlib
+    from pathlib import Path
     import sys
     import types
-    from pathlib import Path
 
-    import framework.tools.tool as tool_module
     from framework.services.tool_service import ToolService
+    import framework.tools.tool as tool_module
 
     endpoints_package = types.ModuleType("app.endpoints")
     endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]

@@ -6,9 +6,9 @@ This module provides the same YAML-based configuration approach you suggested,
 extending your existing configuration system for search constants.
 """
 
-import os
 from dataclasses import asdict, dataclass
 from enum import Enum
+import os
 from typing import Any
 
 import yaml

@@ -5,8 +5,8 @@ Tests for model validation: valid models accepted, invalid models rejected,
 and error messages are helpful.
 """
 
-import pytest
 from pydantic import ValidationError
+import pytest
 
 from app.endpoints.shared import BaseAgentRequest
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model

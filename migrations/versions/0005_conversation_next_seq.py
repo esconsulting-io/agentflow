@@ -5,8 +5,8 @@ Revises: 0004_batch_job_timestamptz
 Create Date: 2026-02-15
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0005_conversation_next_seq"
 down_revision = "0004_batch_job_timestamptz"

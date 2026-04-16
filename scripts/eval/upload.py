@@ -20,8 +20,8 @@ import os
 import sys
 import uuid
 
-import httpx
 from dotenv import load_dotenv
+import httpx
 
 from scripts.eval.utils import parse_run_log, parse_scored_tsv
 

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
 import os
 import sys
 import time
-import warnings
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import urlparse
+import warnings
 
 import litellm
 
@@ -26,6 +28,8 @@ from config.settings import (
     REDIS_URL,
 )
 from framework.cancellation import OperationCancelled
+from framework.context.tool_context import get_tenant_id
+from framework.llm.http_client import install_shared_http_client
 from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import (
     get_model_context_window,
@@ -37,31 +41,16 @@ from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
+    annotate_llm_span,
+    annotation_context,
+    build_input_data,
+    build_metrics,
+    build_output_data,
+    build_prompt_metadata,
+    finish_llm_span,
+    start_llm_span,
 )
-from framework.observability.llmobs import (
-    annotate_llm_span as _llmobs_annotate,
-)
-from framework.observability.llmobs import (
-    annotation_context as _llmobs_annotation_context,
-)
-from framework.observability.llmobs import (
-    build_input_data as _build_llmobs_input_data,
-)
-from framework.observability.llmobs import (
-    build_metrics as _build_llmobs_metrics,
-)
-from framework.observability.llmobs import (
-    build_output_data as _build_llmobs_output_data,
-)
-from framework.observability.llmobs import (
-    build_prompt_metadata as _build_llmobs_prompt_metadata,
-)
-from framework.observability.llmobs import (
-    finish_llm_span as _finish_llmobs_span,
-)
-from framework.observability.llmobs import (
-    start_llm_span as _start_llmobs_span,
-)
+from framework.observability.tracing import start_span
 from framework.services.tenant_llm_service import resolve_tenant_api_key
 from framework.utils.async_tasks import fire_and_forget
 
@@ -200,17 +189,12 @@ def _get_budget_redis() -> Any:
 
 
 def _budget_key(tenant_id: str) -> str:
-    from datetime import datetime, timezone
-
     return f"budget:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
 async def check_tenant_budget(tenant_id: str | None) -> None:
-    # NOTE: There is a known check-then-act race condition between check_tenant_budget
-    # and record_tenant_spend. With high concurrency, multiple requests may pass the
-    # budget check before any records spend, allowing overspend up to
-    # concurrent_requests * max_request_cost. An atomic Lua script could fix this
-    # for Redis-backed budgets but is not yet implemented.
+    # Check-then-act race: concurrent requests can overspend up to
+    # concurrent_requests * max_request_cost before any records spend.
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
@@ -418,10 +402,8 @@ def get_background_service_tier() -> str | None:
 # write rate but keeps the cache hot across longer idle gaps — interactive
 # sessions where a user steps away for 10-30 minutes and comes back.
 #
-# We leave the default at 5m (unchanged behaviour from #204) and let
-# deployments opt into 1h via ``ANTHROPIC_CACHE_TTL=1h``. "5m" and unset are
-# both treated as the 5-minute default so configs can be explicit without
-# changing billing.
+# Deployments opt into 1h via ``ANTHROPIC_CACHE_TTL=1h``. "5m" and unset are
+# both treated as the 5-minute default.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
 
 
@@ -819,8 +801,6 @@ class LiteLLMService:
         # Install shared HTTP/2-enabled client on LiteLLM so all provider
         # calls reuse a single connection pool. Idempotent across service
         # instances; first caller wins and subsequent services inherit.
-        from framework.llm.http_client import install_shared_http_client
-
         install_shared_http_client(_litellm_any)
 
         # Cap concurrent outbound LLM calls to avoid flooding provider rate
@@ -872,8 +852,6 @@ class LiteLLMService:
                 enable_cache = getattr(_litellm_any, "enable_cache", None)
                 if callable(enable_cache):
                     if REDIS_URL:
-                        from urllib.parse import urlparse
-
                         parsed = urlparse(REDIS_URL)
                         enable_cache(
                             type="redis",
@@ -882,16 +860,13 @@ class LiteLLMService:
                             password=parsed.password or None,
                             supported_call_types=cache_call_types,
                         )
-                        call_types_str = ",".join(cache_call_types)
-                        logger.info(
-                            f"LiteLLM request cache: Redis ({parsed.hostname}:{parsed.port}) for {call_types_str}",
-                        )
+                        types = ",".join(cache_call_types)
+                        logger.info(f"LiteLLM request cache: Redis ({parsed.hostname}:{parsed.port}) for {types}")
                     else:
                         enable_cache(type="local", supported_call_types=cache_call_types)
-                        call_types_str = ",".join(cache_call_types)
+                        types = ",".join(cache_call_types)
                         logger.warning(
-                            f"LiteLLM request cache: in-memory for {call_types_str} "
-                            "(set REDIS_URL for cross-replica sharing)",
+                            f"LiteLLM request cache: in-memory for {types} (set REDIS_URL for cross-replica sharing)",
                         )
             except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.warning(f"Failed to enable LiteLLM request cache: {e}")
@@ -1096,10 +1071,10 @@ class LiteLLMService:
                         or "".join(collected_reasoning)
                         or None
                     )
-                    _llmobs_annotate(
+                    annotate_llm_span(
                         span=llmobs_span.span,
                         input_data=llmobs_input_data,
-                        output_data=_build_llmobs_output_data(
+                        output_data=build_output_data(
                             content=output_text,
                             reasoning_summary=reasoning_text,
                             tool_calls=collected_tool_calls or None,
@@ -1109,7 +1084,7 @@ class LiteLLMService:
                             "model_provider": llmobs_model_provider,
                             "operation": llmobs_operation,
                         },
-                        metrics=_build_llmobs_metrics(
+                        metrics=build_metrics(
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
                             total_cost=total_cost,
@@ -1126,9 +1101,9 @@ class LiteLLMService:
                         },
                     )
                 finally:
-                    _finish_llmobs_span(llmobs_span)
+                    finish_llm_span(llmobs_span)
             elif llmobs_span is not None:
-                _finish_llmobs_span(llmobs_span)
+                finish_llm_span(llmobs_span)
 
     async def create_chat_completion(
         self,
@@ -1164,8 +1139,6 @@ class LiteLLMService:
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
         if tenant_id is None:
-            from framework.context.tool_context import get_tenant_id
-
             tenant_id = get_tenant_id()
 
         await check_tenant_budget(tenant_id)
@@ -1182,40 +1155,24 @@ class LiteLLMService:
         if response_format and response_format.get("type") == "json_object":
             working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
 
-        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields).
-        # Fast-path: skip copying if all messages are already valid dicts with string roles.
-        needs_normalization = False
-        for msg in working_messages:
-            if not isinstance(msg, dict) or not msg.get("role"):
-                needs_normalization = True
-                break
-            role = msg["role"]
-            if hasattr(role, "value") or not isinstance(role, str):
-                needs_normalization = True
-                break
-            if role != "user" and "name" in msg:
-                needs_normalization = True
-                break
-
-        if needs_normalization:
-            normalized_messages: list[dict[str, Any]] = []
-            for i, msg in enumerate(working_messages):
-                if not isinstance(msg, dict):
-                    raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
-                role = msg.get("role")
-                if not role:
-                    raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-                if hasattr(role, "value"):
-                    role = role.value  # type: ignore
-                if not isinstance(role, str):
-                    raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
-                nm = dict(msg)
-                nm["role"] = role
-                if role != "user" and "name" in nm:
-                    nm.pop("name", None)
-                normalized_messages.append(nm)
-        else:
-            normalized_messages = [dict(msg) for msg in working_messages]
+        normalized_messages: list[dict[str, Any]] = []
+        for i, msg in enumerate(working_messages):
+            if not isinstance(msg, dict):
+                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+            raw_role = msg.get("role")
+            if not raw_role:
+                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+            if hasattr(raw_role, "value"):
+                role: str = raw_role.value  # type: ignore[attr-defined]
+            elif isinstance(raw_role, str):
+                role = raw_role
+            else:
+                raise ValueError(f"Message {i} role must be string, got {type(raw_role)}: {raw_role}")
+            nm = dict(msg)
+            nm["role"] = role
+            if role != "user":
+                nm.pop("name", None)
+            normalized_messages.append(nm)
 
         # Anthropic prompt caching: tag the system message with an ephemeral
         # cache_control marker so multi-turn conversations pay ~10% cached-token
@@ -1308,17 +1265,6 @@ class LiteLLMService:
             f"{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
-        # GPT-5 accepted the legacy chat content shape unreliably during its early
-        # public release, which used to require a "legacy → responses format"
-        # retry. That retry path is no longer exercised against current OpenAI
-        # or litellm versions, so create_chat_completion sends the normalized
-        # legacy shape directly. If you ever see "Invalid value: 'text'" errors
-        # from OpenAI again, reintroduce the responses-shape fallback via
-        # _normalize_messages_for_model(messages, target_model).
-        litellm_params["messages"] = normalized_messages
-
-        from framework.observability.tracing import start_span as _obs_start_span
-
         _llm_span_tags = {
             "llm.model": target_model,
             "llm.stream": str(stream),
@@ -1327,7 +1273,7 @@ class LiteLLMService:
 
         # --- LLMObs instrumentation (mirrors create_response pattern) ---
         _cc_model_provider = extract_provider(target_model)
-        _cc_llmobs_prompt = _build_llmobs_prompt_metadata(
+        _cc_llmobs_prompt = build_prompt_metadata(
             messages=normalized_messages,
             model=target_model,
             stream=stream,
@@ -1337,7 +1283,7 @@ class LiteLLMService:
             reasoning_summary=None,
             operation="create_chat_completion",
         )
-        _cc_llmobs_input_data = _build_llmobs_input_data(normalized_messages)
+        _cc_llmobs_input_data = build_input_data(normalized_messages)
         _cc_llmobs_tags = {
             "llm.model": target_model,
             "llm.stream": str(stream),
@@ -1348,11 +1294,11 @@ class LiteLLMService:
         if stream:
             # For streaming: manually manage the span so it stays open until
             # the stream is fully consumed in _wrap_stream_with_metrics.
-            _llm_span_cm = _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
+            _llm_span_cm = start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
             _llm_span = _llm_span_cm.__enter__()
             try:
-                with _llmobs_annotation_context(prompt=_cc_llmobs_prompt):
-                    _cc_llmobs_span_handle = _start_llmobs_span(
+                with annotation_context(prompt=_cc_llmobs_prompt):
+                    _cc_llmobs_span_handle = start_llm_span(
                         name="llm",
                         ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
                         model_name=target_model,
@@ -1366,7 +1312,7 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    _llmobs_annotate(
+                    annotate_llm_span(
                         span=_cc_llmobs_span_handle.span,
                         input_data=_cc_llmobs_input_data,
                         metadata={
@@ -1409,16 +1355,16 @@ class LiteLLMService:
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*sys.exc_info())
                 if _cc_llmobs_span_handle is not None:
-                    _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
+                    finish_llm_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
                 logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                 raise
         else:
             # For non-streaming: use a normal context manager -- the response
             # is fully available when the block exits.
-            with _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
+            with start_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
                 try:
-                    with _llmobs_annotation_context(prompt=_cc_llmobs_prompt):
-                        _cc_llmobs_span_handle = _start_llmobs_span(
+                    with annotation_context(prompt=_cc_llmobs_prompt):
+                        _cc_llmobs_span_handle = start_llm_span(
                             name="llm",
                             ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
                             model_name=target_model,
@@ -1432,7 +1378,7 @@ class LiteLLMService:
                             },
                             tags=_cc_llmobs_tags,
                         )
-                        _llmobs_annotate(
+                        annotate_llm_span(
                             span=_cc_llmobs_span_handle.span,
                             input_data=_cc_llmobs_input_data,
                             metadata={
@@ -1510,14 +1456,14 @@ class LiteLLMService:
                                     _raw_tc = getattr(_msg, "tool_calls", None)
                                     if isinstance(_raw_tc, list) and _raw_tc:
                                         _result_tool_calls = [_serialize_tool_call(tc) for tc in _raw_tc]
-                            _llmobs_annotate(
+                            annotate_llm_span(
                                 span=_cc_llmobs_span_handle.span,
-                                output_data=_build_llmobs_output_data(
+                                output_data=build_output_data(
                                     content=_result_content,
                                     reasoning_summary=None,
                                     tool_calls=_result_tool_calls,
                                 ),
-                                metrics=_build_llmobs_metrics(
+                                metrics=build_metrics(
                                     input_tokens=input_tokens,
                                     output_tokens=output_tokens,
                                     total_cost=cost if cost else None,
@@ -1530,7 +1476,7 @@ class LiteLLMService:
                                 },
                             )
                         finally:
-                            _finish_llmobs_span(_cc_llmobs_span_handle)
+                            finish_llm_span(_cc_llmobs_span_handle)
                             _cc_llmobs_span_handle = None
 
                     # Emit DD metrics for non-streaming completion
@@ -1566,7 +1512,7 @@ class LiteLLMService:
 
                 except Exception as e:
                     if _cc_llmobs_span_handle is not None:
-                        _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
+                        finish_llm_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
                     logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                     raise
 
@@ -2032,8 +1978,6 @@ class LiteLLMService:
         - Output keys: response_id, reasoning_summary
         """
         if tenant_id is None:
-            from framework.context.tool_context import get_tenant_id
-
             tenant_id = get_tenant_id()
 
         await check_tenant_budget(tenant_id)
@@ -2181,7 +2125,7 @@ class LiteLLMService:
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         llmobs_model_provider = extract_provider(target_model)
-        llmobs_prompt = _build_llmobs_prompt_metadata(
+        llmobs_prompt = build_prompt_metadata(
             messages=normalized_messages,
             model=target_model,
             stream=stream,
@@ -2190,7 +2134,7 @@ class LiteLLMService:
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
         )
-        llmobs_input_data = _build_llmobs_input_data(normalized_messages)
+        llmobs_input_data = build_input_data(normalized_messages)
         llmobs_tags = {
             "llm.model": target_model,
             "llm.stream": str(stream),
@@ -2204,17 +2148,15 @@ class LiteLLMService:
             f"reasoning={reasoning_param})",
         )
 
-        from framework.observability.tracing import start_span as _resp_start_span
-
         try:
-            _resp_span_cm = _resp_start_span(
+            _resp_span_cm = start_span(
                 "llm.response",
                 resource=target_model,
                 tags=llmobs_tags,
             )
             _resp_span = _resp_span_cm.__enter__()
-            with _llmobs_annotation_context(prompt=llmobs_prompt):
-                llmobs_span_handle = _start_llmobs_span(
+            with annotation_context(prompt=llmobs_prompt):
+                llmobs_span_handle = start_llm_span(
                     name="llm",
                     ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
                     model_name=target_model,
@@ -2228,7 +2170,7 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                _llmobs_annotate(
+                annotate_llm_span(
                     span=llmobs_span_handle.span,
                     input_data=llmobs_input_data,
                     metadata={
@@ -2280,7 +2222,7 @@ class LiteLLMService:
                 with contextlib.suppress(Exception):
                     _resp_span_cm.__exit__(*sys.exc_info())
             if llmobs_span_handle is not None:
-                _finish_llmobs_span(llmobs_span_handle, exc_info=sys.exc_info())
+                finish_llm_span(llmobs_span_handle, exc_info=sys.exc_info())
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 logger.warning(
                     "Responses API previous_response_id '%s' was not found for '%s'",
@@ -2332,8 +2274,6 @@ class LiteLLMService:
         if not message_sets:
             return []
         if cancellation_token and cancellation_token.is_set():
-            from framework.cancellation import OperationCancelled
-
             raise OperationCancelled("batch")
 
         if stream:
@@ -2347,8 +2287,6 @@ class LiteLLMService:
             async with semaphore:
                 try:
                     if cancellation_token and cancellation_token.is_set():
-                        from framework.cancellation import OperationCancelled
-
                         raise OperationCancelled("batch")
                     result: Any = await self.create_chat_completion(
                         messages=messages,
@@ -2415,16 +2353,16 @@ class LiteLLMService:
                         "error": None,
                     }
 
+                except OperationCancelled:
+                    return {
+                        "success": False,
+                        "content": None,
+                        "usage": None,
+                        "cost": None,
+                        "model": model,
+                        "error": "Operation cancelled by user request",
+                    }
                 except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                    if type(e).__name__ == "OperationCancelled":
-                        return {
-                            "success": False,
-                            "content": None,
-                            "usage": None,
-                            "cost": None,
-                            "model": model,
-                            "error": "Operation cancelled by user request",
-                        }
                     logger.error(f"Batch completion item failed: {e}")
                     return {
                         "success": False,
@@ -2457,8 +2395,6 @@ class LiteLLMService:
             else:
                 final_results.append(result)
         if cancellation_token and cancellation_token.is_set():
-            from framework.cancellation import OperationCancelled
-
             raise OperationCancelled("batch")
 
         # Calculate aggregate stats

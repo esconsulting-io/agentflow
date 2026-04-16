@@ -10,14 +10,14 @@ Tenant resolution order:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 import logging
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse, urlunparse
 

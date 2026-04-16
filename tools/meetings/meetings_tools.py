@@ -114,7 +114,7 @@ async def _fetch_meeting_detail(uuid: str) -> dict[str, Any] | None:
         )
         return data.get("meeting") if isinstance(data, dict) else None
     except (RuntimeError, ValueError, KeyError):
-        logger.debug("Failed to fetch meeting detail uuid=%s", uuid)
+        logger.debug(f"Failed to fetch meeting detail uuid={uuid}")
         return None
 
 
@@ -731,7 +731,7 @@ async def check_availability(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
+    agent="MainAgent",
     name="create_meeting",
     label="Create Meeting",
     description=(

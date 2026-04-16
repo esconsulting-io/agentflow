@@ -21,8 +21,8 @@ Usage:
 
 from __future__ import annotations
 
-import json as _json
 from dataclasses import dataclass, field
+import json as _json
 from typing import Any
 
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE

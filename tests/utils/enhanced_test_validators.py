@@ -13,13 +13,13 @@ Key Features:
 - Content quality assessment
 """
 
-import re
 from dataclasses import dataclass
 from enum import Enum
+import re
 from typing import Any
 
-import pytest
 from jsonschema import ValidationError, validate
+import pytest
 
 
 class ValidationSeverity(Enum):

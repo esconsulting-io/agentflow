@@ -707,8 +707,7 @@ async def _consume_background_runner_events(
                 )
             except (ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
-                    "Failed to persist background %s interaction event",
-                    role,
+                    f"Failed to persist background {role} interaction event",
                     extra={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )
         if event.type == EventType.END and isinstance(event.content, dict):
@@ -784,8 +783,7 @@ async def _finalize_background_job(
             await mark_completed(job_id)
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
-                "Failed to mark background %s job completed",
-                role,
+                f"Failed to mark background {role} job completed",
                 extra={"job_id": job_id, "error": str(exc)},
             )
     else:
@@ -796,8 +794,7 @@ async def _finalize_background_job(
                 await mark_failed(job_id, str(background_result))
         except (ConnectionError, TimeoutError, ValueError) as exc:
             logger.error(
-                "Failed to mark background %s job failed",
-                role,
+                f"Failed to mark background {role} job failed",
                 extra={"job_id": job_id, "error": str(exc)},
             )
 
@@ -816,8 +813,7 @@ async def _finalize_background_job(
             )
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
-                "Failed to complete execution part for background %s job",
-                role,
+                f"Failed to complete execution part for background {role} job",
                 extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
             )
 
@@ -826,8 +822,7 @@ async def _finalize_background_job(
             await ConversationService.clear_last_response_id(conversation_id)
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.warning(
-                "Failed to clear stale last_response_id after background %s completion",
-                role,
+                f"Failed to clear stale last_response_id after background {role} completion",
                 extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
             )
 
@@ -851,8 +846,7 @@ async def _finalize_background_job(
             )
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
-                "Failed to trigger background %s follow-up",
-                role,
+                f"Failed to trigger background {role} follow-up",
                 extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
             )
 
@@ -879,7 +873,7 @@ async def _execute_background_job(
     try:
         started = await mark_processing(job_id)
     except (ValueError, TypeError, RuntimeError):
-        logger.warning("mark_processing raised for %s job %s; cleaning up", role, job_id, exc_info=True)
+        logger.warning(f"mark_processing raised for {role} job {job_id}; cleaning up", exc_info=True)
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
@@ -891,15 +885,14 @@ async def _execute_background_job(
                 await runner.aclose()
         await deregister_call(tool_call_id)
         logger.info(
-            "Skipping background %s job because job is not queued",
-            role,
+            f"Skipping background {role} job because job is not queued",
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
     try:
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
     except (ValueError, TypeError, RuntimeError) as e:
-        logger.warning("Failed to mark %s job as running (tool_call_id=%s): %s", role, tool_call_id, e)
+        logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     try:
         background_result = await _await_background_runner_result(
             runner=runner,
@@ -914,8 +907,7 @@ async def _execute_background_job(
         success = not (isinstance(background_result, dict) and "error_message" in background_result)
         if not success:
             logger.error(
-                "Background %s job failed via event stream",
-                role,
+                f"Background {role} job failed via event stream",
                 extra={
                     "job_id": job_id,
                     "tool_call_id": tool_call_id,
@@ -935,7 +927,7 @@ async def _execute_background_job(
         try:
             await save_results(job_id, _single_result(False, background_result))
         except (ConnectionError, TimeoutError, ValueError) as e:
-            logger.warning("Failed to save cancellation result for %s job %s: %s", role, job_id, e)
+            logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
     except asyncio.TimeoutError:
         background_result = {
             "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
@@ -945,21 +937,20 @@ async def _execute_background_job(
         try:
             await save_results(job_id, _single_result(False, background_result))
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("Failed to save timeout result for %s job %s: %s", role, job_id, e)
+            logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
     except asyncio.CancelledError:
         background_result = {
             "error_message": "Background job was cancelled by the task scheduler",
             "error_type": "CancelledError",
         }
         logger.warning(
-            "Background %s job cancelled externally (CancelledError)",
-            role,
+            f"Background {role} job cancelled externally (CancelledError)",
             extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
         )
         try:
             await save_results(job_id, _single_result(False, background_result))
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("Failed to save cancellation result for %s job %s: %s", role, job_id, e)
+            logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
         raise
     except (ValueError, TypeError, RuntimeError) as exc:
         background_result = {
@@ -969,7 +960,7 @@ async def _execute_background_job(
         try:
             await save_results(job_id, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("Failed to save error result for %s job %s: %s", role, job_id, e)
+            logger.warning(f"Failed to save error result for {role} job {job_id}: {e}")
     finally:
         try:
             await _finalize_background_job(

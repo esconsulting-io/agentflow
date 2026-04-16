@@ -3,8 +3,8 @@ Application configuration.
 Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
-import os
 from dataclasses import dataclass
+import os
 from typing import Annotated, Any
 
 from pydantic import field_validator

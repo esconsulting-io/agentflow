@@ -12,10 +12,10 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
-import json
-import uuid
 from datetime import datetime
+import json
 from typing import TYPE_CHECKING, Any
+import uuid
 
 from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -428,6 +428,79 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._conversation_part_to_data(db_part)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation part {part_id}: {e}")
+            raise
+
+    async def complete_execution_part_atomic(
+        self,
+        *,
+        request_part_id: str,
+        response_part_id: str,
+        request_updates: dict[str, Any],
+        response_part_template: ConversationPartData,
+        response_updates: dict[str, Any],
+    ) -> ConversationPartData | None:
+        """Apply request UPDATE + response UPSERT in a single transaction.
+
+        Without this, a connection drop between the request UPDATE and the
+        response INSERT/UPDATE leaves the request row marked ``completed``
+        with no matching response — clients then see "execution finished"
+        with no output. Wrapping all three operations in one session makes
+        the completion all-or-nothing.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                request_row = await session.get(ConversationPart, request_part_id)
+                if request_row is None:
+                    return None
+
+                for key, value in request_updates.items():
+                    if hasattr(request_row, key):
+                        setattr(request_row, key, value)
+                terminal_status = request_updates.get("status") in ("completed", "failed", "cancelled")
+                if terminal_status and not request_row.completed_at:
+                    request_row.completed_at = utc_now_naive()
+
+                response_row = await session.get(ConversationPart, response_part_id)
+                if response_row is not None:
+                    for key, value in response_updates.items():
+                        if hasattr(response_row, key):
+                            setattr(response_row, key, value)
+                    if (
+                        response_updates.get("status") in ("completed", "failed", "cancelled")
+                        and not response_row.completed_at
+                    ):
+                        response_row.completed_at = utc_now_naive()
+                else:
+                    response_row = ConversationPart(
+                        part_id=response_part_template.part_id,
+                        conversation_id=response_part_template.conversation_id,
+                        part_type=response_part_template.part_type,
+                        seq=response_part_template.seq,
+                        content=response_part_template.content,
+                        enrichment_data=response_part_template.enrichment_data,
+                        call_id=response_part_template.call_id,
+                        parent_call_id=response_part_template.parent_call_id,
+                        root_call_id=response_part_template.root_call_id,
+                        tool_name=response_part_template.tool_name,
+                        input_data=response_part_template.input_data,
+                        output_data=response_part_template.output_data,
+                        error_info=response_part_template.error_info,
+                        status=response_part_template.status,
+                        started_at=response_part_template.started_at or utc_now_naive(),
+                        completed_at=response_part_template.completed_at,
+                        duration_ms=response_part_template.duration_ms,
+                        display_metadata=response_part_template.display_metadata,
+                        extra_metadata=response_part_template.extra_metadata,
+                    )
+                    session.add(response_row)
+
+                await session.commit()
+                return self._conversation_part_to_data(response_row)
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to atomically complete execution part "
+                f"request={request_part_id} response={response_part_id}: {e}"
+            )
             raise
 
     async def get_conversation_parts(
@@ -1712,6 +1785,45 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tools for agent {agent_id}: {e}")
+            raise
+
+    async def get_agent_tool_configs(self, agent_id: str) -> dict[str, dict[str, Any]]:
+        """Get config for all tools assigned to an agent. Returns {tool_name: config_dict}."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text("SELECT tool_name, config FROM agent_tools WHERE agent_id = :agent_id AND is_active = true"),
+                    {"agent_id": agent_id},
+                )
+                configs: dict[str, dict[str, Any]] = {}
+                for row in result.fetchall():
+                    cfg = row[1]
+                    if isinstance(cfg, str):
+                        cfg = json.loads(cfg)
+                    configs[row[0]] = cfg or {}
+                return configs
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool configs for agent {agent_id}: {e}")
+            raise
+
+    async def update_agent_tool_config(self, agent_id: str, tool_name: str, config_patch: dict[str, Any]) -> bool:
+        """Merge a config patch into the agent_tools.config JSONB column."""
+        try:
+            async with self.async_session_factory() as session:
+                patch_json = json.dumps(config_patch)
+                result = await session.execute(
+                    text("""
+                        UPDATE agent_tools
+                        SET config = COALESCE(config, '{}'::jsonb) || CAST(:patch AS jsonb),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE agent_id = :agent_id AND tool_name = :tool_name AND is_active = true
+                    """),
+                    {"agent_id": agent_id, "tool_name": tool_name, "patch": patch_json},
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update config for tool '{tool_name}' on agent {agent_id}: {e}")
             raise
 
     # ==========================================================================

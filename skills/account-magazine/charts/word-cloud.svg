@@ -1,0 +1,32 @@
+<!--
+  Word Cloud Template
+  Positioned <text> elements where font-size reflects engagement
+  frequency and fill color distinguishes executives from ICs.
+
+  Replace each DATA_* placeholder:
+    DATA_X, DATA_Y: position (spread across viewBox)
+    DATA_SIZE: font-size proportional to engagement (range: 12-36px)
+    DATA_FILL: color  use var(--accent) for executives, var(--text-secondary) for ICs
+    DATA_TEXT: the contact title (e.g. "VP Engineering")
+
+  Tip: stagger positions to avoid overlap. Use a grid with jitter:
+    row 1: y=30, x positions at 50, 150, 250, 350
+    row 2: y=70, x positions at 100, 200, 300
+    row 3: y=110, x positions at 50, 150, 250, 350
+-->
+<svg viewBox="0 0 400 140" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:400px;">
+  <style>
+    .wc-word { font-family: var(--font-body, sans-serif); text-anchor: middle; dominant-baseline: central; opacity: 0.9; }
+    .wc-word:hover { opacity: 1; }
+    .wc-exec { font-weight: 700; }
+    .wc-ic { font-weight: 400; }
+  </style>
+
+  <text class="wc-word wc-exec" x="DATA_X1" y="DATA_Y1" font-size="DATA_SIZE1" fill="DATA_FILL1">DATA_TEXT1</text>
+  <text class="wc-word wc-ic" x="DATA_X2" y="DATA_Y2" font-size="DATA_SIZE2" fill="DATA_FILL2">DATA_TEXT2</text>
+  <text class="wc-word wc-exec" x="DATA_X3" y="DATA_Y3" font-size="DATA_SIZE3" fill="DATA_FILL3">DATA_TEXT3</text>
+  <text class="wc-word wc-ic" x="DATA_X4" y="DATA_Y4" font-size="DATA_SIZE4" fill="DATA_FILL4">DATA_TEXT4</text>
+  <text class="wc-word wc-ic" x="DATA_X5" y="DATA_Y5" font-size="DATA_SIZE5" fill="DATA_FILL5">DATA_TEXT5</text>
+  <text class="wc-word wc-exec" x="DATA_X6" y="DATA_Y6" font-size="DATA_SIZE6" fill="DATA_FILL6">DATA_TEXT6</text>
+  <!-- Add or remove <text> elements to match the number of contacts -->
+</svg>

@@ -3,9 +3,9 @@ Approval manager for user approval workflows in tool calling.
 """
 
 import asyncio
+from datetime import timezone
 import inspect
 import time
-from datetime import timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -315,8 +315,7 @@ class ApprovalManager:
             logger.warning(f"Approval {request_id} timed out")
         except Exception:
             logger.error(
-                "Approval timeout handler for %s raised; future will be set in finally",
-                request_id,
+                f"Approval timeout handler for {request_id} raised; future will be set in finally",
                 exc_info=True,
             )
         finally:
@@ -344,7 +343,7 @@ class ApprovalManager:
                 request.model_dump_json(),
             )
         except (ConnectionError, TimeoutError, ValueError) as e:
-            logger.warning("Failed to persist approval request %s to Redis: %s", request.id, e)
+            logger.warning(f"Failed to persist approval request {request.id} to Redis: {e}")
 
     async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
         """Update approval statistics for a tool."""
@@ -388,12 +387,12 @@ class ApprovalManager:
         try:
             await self._ensure_persisted_request(request)
         except (ConnectionError, TimeoutError, ValueError):
-            logger.warning("Failed to persist approval artifact for %s", request.id, exc_info=True)
+            logger.warning(f"Failed to persist approval artifact for {request.id}", exc_info=True)
         try:
             if self.redis:
                 await self._store_request_in_redis(request)
         except (ConnectionError, TimeoutError, ValueError):
-            logger.warning("Failed to store approval in Redis for %s", request.id, exc_info=True)
+            logger.warning(f"Failed to store approval in Redis for {request.id}", exc_info=True)
 
     async def _ensure_persisted_request(self, request: ApprovalRequest):
         """Ensure a conversation-scoped approval has a durable artifact row."""
@@ -444,12 +443,12 @@ class ApprovalManager:
         future = self.response_futures.get(request.id)
         if future is not None:
             if future.done():
-                logger.info("Approval %s already resolved, ignoring %s", request.id, response.status)
+                logger.info(f"Approval {request.id} already resolved, ignoring {response.status}")
                 return
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
-                logger.info("Approval %s future resolved concurrently", request.id)
+                logger.info(f"Approval {request.id} future resolved concurrently")
                 return
             await self._persist_response_state(request, response)
             return  # waiter's finally block handles cleanup
@@ -467,7 +466,7 @@ class ApprovalManager:
             try:
                 await self.redis.delete(f"approval:request:{request_id}")
             except (ConnectionError, TimeoutError, ValueError) as e:
-                logger.warning("Failed to delete approval request %s from Redis: %s", request_id, e)
+                logger.warning(f"Failed to delete approval request {request_id} from Redis: {e}")
 
 
 _approval_manager: ApprovalManager | None = None

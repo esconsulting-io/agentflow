@@ -1,8 +1,8 @@
 import json
 import os
 import re
-import uuid
 from typing import Any
+import uuid
 
 import pytest
 import requests

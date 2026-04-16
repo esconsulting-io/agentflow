@@ -4,10 +4,10 @@ SubAgent class - agents that can be called as tools by parent agents.
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
 
-import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import Any
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 

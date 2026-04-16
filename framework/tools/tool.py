@@ -7,14 +7,14 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
-import contextlib
-import inspect
-import time
-import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
+import contextlib
 from dataclasses import replace
 from functools import cached_property
+import inspect
+import time
 from typing import Any, Optional, get_type_hints
+import uuid
 
 from framework.context.tool_context import get_user_id
 from framework.exceptions import (
@@ -51,6 +51,13 @@ from framework.tools.secure_executor import SecureExecutor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
+
+
+class _Sentinel:
+    """Sentinel type to distinguish 'not provided' from None."""
+
+
+_UNSET = _Sentinel()
 
 _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset(
     {
@@ -505,7 +512,11 @@ class Tool(Executable):
         # Create enhanced metadata if not provided
         if metadata is None:
             additional: dict[str, Any] = {}
-            if self.requires_approval():
+            override = kwargs.get("approval_config_override", _UNSET)
+            needs_approval = (
+                self.requires_approval() if override is _UNSET else (override is not None and override.enabled)
+            )
+            if needs_approval:
                 additional["require_approval"] = True
             metadata = EventMetadata(
                 icon=self.icon,
@@ -805,14 +816,24 @@ class Tool(Executable):
         return args
 
     async def _handle_approval_workflow(
-        self, validated_args: dict[str, Any], context: ExecutionContext
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
     ) -> AsyncIterator[Event]:
-        """Handle approval request/response cycle if configured."""
-        if not (self.approval_config and self.approval_config.enabled):
+        """Handle approval request/response cycle if configured.
+
+        Args:
+            approval_config_override: Per-agent approval config from the
+                agent_tools junction table. When provided (including None),
+                it takes priority over self.approval_config.
+        """
+        effective_config = approval_config_override if approval_config_override is not _UNSET else self.approval_config
+        if not (effective_config and effective_config.enabled):
             return
 
         mgr = get_approval_manager()
-        timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
+        timeout = int(getattr(effective_config, "timeout_seconds", 300))
 
         # Create and register the approval request with the manager (streaming-friendly)
         approval_request = ApprovalRequest(
@@ -830,7 +851,7 @@ class Tool(Executable):
 
         future = await mgr.register_pending_request(
             approval_request,
-            self.approval_config,
+            effective_config,
         )
 
         # Emit approval_required with the actual request id
@@ -1087,8 +1108,11 @@ class Tool(Executable):
         # 1. Parse and validate input
         validated_args = self._parse_and_validate_input(input)
 
-        # 2. Handle approval if required
-        async for event in self._handle_approval_workflow(validated_args, context):
+        # 2. Handle approval if required (per-agent override takes priority)
+        approval_override = kwargs.pop("approval_config_override", _UNSET)
+        async for event in self._handle_approval_workflow(
+            validated_args, context, approval_config_override=approval_override
+        ):
             yield event
 
         # 3. Execute with retry

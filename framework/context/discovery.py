@@ -8,9 +8,9 @@ trigger ``@prompt_block`` and ``@entity_resolver`` decorators.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import importlib
 import pkgutil
-from dataclasses import dataclass, field
 
 
 @dataclass(slots=True)

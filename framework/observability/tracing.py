@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 import contextlib
 import os
-from collections.abc import Generator
 from typing import Any
 
 from framework.observability._noop import NOOP_SPAN

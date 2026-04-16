@@ -5,9 +5,9 @@ import re
 import time
 from typing import Any
 
-import litellm
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+import litellm
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_machine_principal, require_user_principal
@@ -793,5 +793,5 @@ async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(g
         api_key = await tenant_service.get_api_key(current_user.tenant_name, provider.lower())
         return {"api_key": api_key}
     except Exception as e:
-        logger.error("Failed to resolve API key for tenant=%s provider=%s: %s", current_user.tenant_name, provider, e)
+        logger.error(f"Failed to resolve API key for tenant={current_user.tenant_name} provider={provider}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to resolve API key: {e}") from e

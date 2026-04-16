@@ -5,8 +5,8 @@ Focuses on real validation behavior: rejected fields, model override
 validation, and required field enforcement.
 """
 
-import pytest
 from pydantic import ValidationError
+import pytest
 
 from app.endpoints.shared import (
     BaseAgentRequest,

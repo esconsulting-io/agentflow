@@ -26,12 +26,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
+    UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
-from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS
 from framework.streaming.plan_payload import (
     compute_plan_render_meta,
     parse_partial_draft_plan_xml,
@@ -73,6 +73,9 @@ def _get_tag_open_pattern() -> re.Pattern:
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
 # buffered until they can be parsed as complete opening/self-closing tags.
 PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
+
+# Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
+_MAGAZINE_DATA_REF_PATTERN = re.compile(r'data-ref="(cr_[a-f0-9]+)"')
 
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
@@ -158,6 +161,15 @@ class ArtifactMiddleware:
         # are not interpreted as executable XML tags.
         self.in_fenced_code_block = False
         self.in_inline_code_span = False
+        # Memoize resolved cache_ref lookups for the lifetime of this stream.
+        # The same ``cr_...`` id can appear multiple times — across chunks (when
+        # an earlier match was skipped because it was inside a markdown fence)
+        # or within a single chunk (when the agent emits the same artifact
+        # twice). Without this cache each occurrence kicks off a fresh
+        # ``cache.get`` round-trip; with it, subsequent occurrences reuse the
+        # first lookup. ``None`` is a valid value (expired ref) so we use a
+        # sentinel to distinguish "not yet looked up" from "looked up, missing".
+        self._resolved_cache_refs: dict[tuple[str, str], Any] = {}
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -169,9 +181,13 @@ class ArtifactMiddleware:
         self.buffer += chunk
 
         if self.in_tag:
-            return await self._process_tag_buffer()
+            output = await self._process_tag_buffer()
         else:
-            return await self._process_normal_buffer()
+            output = await self._process_normal_buffer()
+
+        if output and _MAGAZINE_DATA_REF_PATTERN.search(output):
+            output = await self._resolve_magazine_data_refs(output)
+        return output
 
     async def _expand_cache_refs(self) -> None:
         """Expand self-closing tags with ref="cr_..." into inline data.
@@ -194,8 +210,12 @@ class ArtifactMiddleware:
         if not matches:
             return
 
-        # Collect cache lookups to run in parallel
+        # Collect cache lookups to run in parallel. Skip any cache_id we've
+        # already resolved earlier in this stream (memoized in
+        # ``_resolved_cache_refs``) so a tag that appears more than once costs
+        # one round-trip, not N.
         fetch_tasks: list[tuple[int, str, str, re.Match, asyncio.Task]] = []
+        prefetched: dict[int, Any] = {}
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
@@ -204,6 +224,10 @@ class ArtifactMiddleware:
             if not is_artifact_type and not self.expand_cache_refs:
                 continue
             cache_id = match.group(3)
+            cache_key = (tag_name, cache_id)
+            if cache_key in self._resolved_cache_refs:
+                prefetched[i] = self._resolved_cache_refs[cache_key]
+                continue
             if tag_name == "table":
                 task = asyncio.create_task(cache.get_items(self.conversation_id, cache_id))
             else:
@@ -214,14 +238,15 @@ class ArtifactMiddleware:
         if fetch_tasks:
             await asyncio.gather(*(t[-1] for t in fetch_tasks), return_exceptions=True)
 
-        fetched: dict[int, Any] = {}
-        for i, _tag_name, cache_id, _match, task in fetch_tasks:
+        fetched: dict[int, Any] = dict(prefetched)
+        for i, tag_name, cache_id, _match, task in fetch_tasks:
             exc = task.exception() if task.done() else None
             if exc is not None:
                 logger.warning(f"Cache lookup failed for {cache_id}: {exc}")
                 fetched[i] = None  # treat as expired
             else:
                 fetched[i] = task.result()
+            self._resolved_cache_refs[(tag_name, cache_id)] = fetched[i]
 
         # Build output
         parts: list[str] = []
@@ -261,6 +286,52 @@ class ArtifactMiddleware:
 
         parts.append(self.buffer[last_end:])
         self.buffer = "".join(parts)
+
+    async def _resolve_magazine_data_refs(self, output: str) -> str:
+        """Resolve data-ref="cr_..." attributes in magazine HTML to inline data-values.
+
+        Best-effort: if a data-ref attribute is split across chunks, it passes
+        through unresolved (graceful degradation — the chart renders without data).
+        """
+        from framework.tools.result_cache import get_result_cache
+
+        cache = get_result_cache()
+        matches = list(_MAGAZINE_DATA_REF_PATTERN.finditer(output))
+        if not matches:
+            return output
+
+        # Reuse the cache_ref memo so a magazine that references the same
+        # data-values multiple times pays one round-trip per unique id.
+        magazine_key = "_magazine_data"
+        results: list[Any] = []
+        pending: list[tuple[int, str]] = []
+        for i, m in enumerate(matches):
+            cache_id = m.group(1)
+            cache_key = (magazine_key, cache_id)
+            if cache_key in self._resolved_cache_refs:
+                results.append(self._resolved_cache_refs[cache_key])
+            else:
+                results.append(None)  # placeholder; filled in below
+                pending.append((i, cache_id))
+
+        if pending:
+            fetched = await asyncio.gather(
+                *(cache.get(self.conversation_id, cid) for _, cid in pending),
+                return_exceptions=True,
+            )
+            for (i, cache_id), data in zip(pending, fetched, strict=True):
+                resolved = None if isinstance(data, Exception) else data
+                self._resolved_cache_refs[(magazine_key, cache_id)] = resolved
+                results[i] = resolved
+
+        for match, data in zip(reversed(matches), reversed(results), strict=True):
+            if data is None:
+                continue
+            data_json = json.dumps(data, default=str).replace("'", "&#39;")
+            replacement = f"data-values='{data_json}'"
+            output = output[: match.start()] + replacement + output[match.end() :]
+
+        return output
 
     async def _process_normal_buffer(self) -> str:
         """Process buffer when not inside a tag.
@@ -305,6 +376,8 @@ class ArtifactMiddleware:
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if self.tag_type in get_artifact_types():
                 output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
+            elif self.tag_type == "magazine":
+                output += "<magazine_loading />"
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk

@@ -296,11 +296,11 @@ async def list_tools(
         enriched = []
         for td in tools_api:
             try:
-                tool_obj = agent.tool_manager.get_tool(td.get("name"))
-                if tool_obj and hasattr(tool_obj, "requires_approval"):
-                    td["requires_approval"] = bool(tool_obj.requires_approval())
+                tool_name = td.get("name")
+                effective = agent.tool_manager.get_effective_approval_config(tool_name)
+                td["requires_approval"] = bool(effective and effective.enabled)
             except (RuntimeError, OSError) as e:
-                logger.debug("Could not determine requires_approval for tool '%s': %s", td.get("name"), e)
+                logger.debug(f"Could not determine requires_approval for tool '{td.get('name')}': {e}")
             # Ensure agent context is present for frontend grouping
             td["agent_id"] = td.get("agent_id") or id
             td["agent_name"] = td.get("agent_name") or getattr(agent, "name", None)
@@ -341,7 +341,9 @@ async def get_tool_info(
             parameters=parameters,
             group=getattr(tool, "group", None),
             tags=getattr(tool, "tags", []),
-            requires_approval=(bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else None),
+            requires_approval=bool(
+                (effective_cfg := agent.tool_manager.get_effective_approval_config(tool.name)) and effective_cfg.enabled
+            ),
         )
     except HTTPException:
         raise
@@ -362,16 +364,33 @@ async def update_tool_approval(id: str, tool_identifier: str, update: ToolApprov
         tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
-        if update.enabled:
-            tool.approval_config = ApprovalConfig(
-                enabled=True,
-                timeout_seconds=update.timeout_seconds,
+
+        agent_id = getattr(agent, "_db_agent_id", None) or id
+        db = await get_database()
+        persisted = await db.update_agent_tool_config(
+            agent_id,
+            tool.name,
+            {
+                "require_approval": update.enabled,
+                "approval_timeout": update.timeout_seconds,
+            },
+        )
+        if not persisted:
+            logger.warning(
+                f"No agent_tools row for agent={agent_id} tool={tool.name}; "
+                "approval override is in-memory only until tool is assigned in DB"
             )
-        else:
-            tool.approval_config = None
+
+        override = ApprovalConfig(enabled=True, timeout_seconds=update.timeout_seconds) if update.enabled else None
+        agent.tool_manager.set_approval_override(tool.name, override)
+
+        registry = get_agent_registry()
+        await registry.invalidate_cache(agent_id)
+
+        effective = agent.tool_manager.get_effective_approval_config(tool.name)
         return {
             "success": True,
-            "requires_approval": bool(tool.requires_approval and tool.requires_approval()),
+            "requires_approval": bool(effective and effective.enabled),
         }
     except HTTPException:
         raise

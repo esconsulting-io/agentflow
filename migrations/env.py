@@ -1,8 +1,8 @@
 """Alembic environment configuration for AgentFlow database migrations."""
 
 import importlib.util
-import os
 from logging.config import fileConfig
+import os
 from pathlib import Path
 
 from alembic import context

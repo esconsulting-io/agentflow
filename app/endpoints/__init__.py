@@ -1,8 +1,7 @@
 # Endpoints module
 
 from app.endpoints.activity import router as activity_router
-from app.endpoints.attachments import router as attachments_router
-from app.endpoints.attachments import universal_router as universal_attachments_router
+from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
@@ -10,13 +9,11 @@ from app.endpoints.completions import router as completions_router
 from app.endpoints.context_blocks import router as context_blocks_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.emails import router as emails_router
-from app.endpoints.execution import internal_router as internal_execution_router
-from app.endpoints.execution import router as execution_router
+from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.journey_webhook import router as journey_webhook_router
 from app.endpoints.kb import router as kb_router
-from app.endpoints.llm import internal_router as llm_internal_router
-from app.endpoints.llm import router as llm_router
+from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.prompts import router as prompts_router

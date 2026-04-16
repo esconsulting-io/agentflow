@@ -28,9 +28,9 @@ Redis instance can back multiple caches without collisions.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import time
-from collections import OrderedDict
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger

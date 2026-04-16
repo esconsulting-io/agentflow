@@ -39,14 +39,14 @@ async def _get_active_account_ids(limit: int = ACCOUNT_BATCH_SIZE) -> list[str]:
 async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
     from tools.research.account_research.account_summary import account_summary
 
-    logger.info("Running account_summary_refresh for tenant %s", tenant_id)
+    logger.info(f"Running account_summary_refresh for tenant {tenant_id}")
 
     account_ids = config.get("account_ids") or []
     if not account_ids:
         account_ids = await _get_active_account_ids(config.get("batch_size", ACCOUNT_BATCH_SIZE))
 
     if not account_ids:
-        logger.info("No accounts found for summary refresh (tenant %s)", tenant_id)
+        logger.info(f"No accounts found for summary refresh (tenant {tenant_id})")
         return {"processed": 0, "results": []}
 
     results = []
@@ -55,7 +55,7 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
             await account_summary(account_id=account_id, force_refresh=True)
             results.append({"account_id": account_id, "status": "ok"})
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("account_summary_refresh failed for %s: %s", account_id, e)
+            logger.warning(f"account_summary_refresh failed for {account_id}: {e}")
             results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
     return {"processed": len(results), "results": results}
@@ -64,14 +64,14 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
 async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
     from tools.research.account_research.company_news import company_news
 
-    logger.info("Running account_news_refresh for tenant %s", tenant_id)
+    logger.info(f"Running account_news_refresh for tenant {tenant_id}")
 
     account_ids = config.get("account_ids") or []
     if not account_ids:
         account_ids = await _get_active_account_ids(config.get("batch_size", ACCOUNT_BATCH_SIZE))
 
     if not account_ids:
-        logger.info("No accounts found for news refresh (tenant %s)", tenant_id)
+        logger.info(f"No accounts found for news refresh (tenant {tenant_id})")
         return {"processed": 0, "results": []}
 
     results = []
@@ -80,7 +80,7 @@ async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) ->
             await company_news(account_id=account_id)
             results.append({"account_id": account_id, "status": "ok"})
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("account_news_refresh failed for %s: %s", account_id, e)
+            logger.warning(f"account_news_refresh failed for {account_id}: {e}")
             results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
     return {"processed": len(results), "results": results}

@@ -3,8 +3,8 @@ Agent decorator for configuring Agent classes with common settings.
 @agent(name="MyAgent", description="...", enable_planning=True, ...)
 """
 
-import inspect
 from collections.abc import Callable
+import inspect
 from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError

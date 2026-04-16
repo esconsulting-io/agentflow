@@ -7,14 +7,14 @@ from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+import pytest
 
-import framework.services.s3_service as s3_service_module
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+import framework.services.s3_service as s3_service_module
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 

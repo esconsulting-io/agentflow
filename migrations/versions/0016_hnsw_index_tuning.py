@@ -15,8 +15,8 @@ Also drops any stale IVFFlat indexes on additional vector field columns
 indexes for those fields too.
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0016_hnsw_index_tuning"
 down_revision = "0015_system_context_part_type"

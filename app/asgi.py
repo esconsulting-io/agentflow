@@ -1,13 +1,13 @@
 import asyncio
 import contextlib
+from datetime import datetime
 import logging
 import os
-from datetime import datetime
 
-import psutil
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+import psutil
 
 from app.endpoints import (
     activity_router,
@@ -22,6 +22,7 @@ from app.endpoints import (
     files_router,
     internal_execution_router,
     journey_webhook_router,
+    kb_router as agent_kb_router,
     llm_internal_router,
     llm_router,
     management_router,
@@ -36,14 +37,10 @@ from app.endpoints import (
     universal_attachments_router,
     vapi_webhook_router,
 )
-from app.endpoints import (
-    kb_router as agent_kb_router,
-)
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
-from app.endpoints.knowledge_bases import doc_router
-from app.endpoints.knowledge_bases import router as kb_router
+from app.endpoints.knowledge_bases import doc_router, router as kb_router
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry

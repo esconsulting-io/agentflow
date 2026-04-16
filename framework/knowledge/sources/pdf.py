@@ -1,7 +1,7 @@
 # pyright: reportOptionalMemberAccess=false
+from collections.abc import AsyncGenerator
 import logging
 import os
-from collections.abc import AsyncGenerator
 
 import fitz  # PyMuPDF
 

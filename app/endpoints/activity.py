@@ -6,9 +6,9 @@ This module provides activity timeline data aggregated across domains:
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import re
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -254,7 +254,7 @@ async def _fetch_meeting_attendees_with_fallback(
             bearer_token=bearer_token,
         )
     except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
-        logger.warning("Batch meeting attendee lookup failed, falling back to per-meeting queries: %s", exc)
+        logger.warning(f"Batch meeting attendee lookup failed, falling back to per-meeting queries: {exc}")
 
     fallback_results = await asyncio.gather(
         *(
@@ -662,7 +662,7 @@ async def query_activity_timeline(
             for domain, result in zip(fetch_coros.keys(), results, strict=True):
                 if isinstance(result, Exception):
                     domain_errors[domain] = str(result)
-                    logger.error("Activity timeline %s query failed", domain, exc_info=result)
+                    logger.error(f"Activity timeline {domain} query failed", exc_info=result)
                 else:
                     timeline.extend(result)
 

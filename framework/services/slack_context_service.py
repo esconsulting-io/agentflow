@@ -63,7 +63,7 @@ async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
             directory[u["id"]] = u
         return directory
     except (ValueError, TypeError, RuntimeError) as exc:
-        logger.warning("Failed to fetch Slack user directory: %s", exc)
+        logger.warning(f"Failed to fetch Slack user directory: {exc}")
         return {}
 
 
@@ -118,7 +118,7 @@ async def _fetch_channel_context(
             "content": "\n".join(lines),
         }
     except (ValueError, TypeError, RuntimeError) as exc:
-        logger.warning("Failed to fetch Slack channel context for %s: %s", channel_id, exc)
+        logger.warning(f"Failed to fetch Slack channel context for {channel_id}: {exc}")
         return None
 
 
@@ -167,7 +167,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
 
         return _format_user_entity(user_id, name, matched)
     except (ValueError, TypeError, RuntimeError) as exc:
-        logger.warning("Failed to fetch Slack user context for %s: %s", user_id, exc)
+        logger.warning(f"Failed to fetch Slack user context for {user_id}: {exc}")
         return None
 
 
@@ -213,7 +213,7 @@ async def get_slack_entity_contexts(
         if isinstance(result, dict):
             entities.append(result)
         elif isinstance(result, Exception):
-            logger.warning("Slack context fetch task failed: %s", result)
+            logger.warning(f"Slack context fetch task failed: {result}")
 
     for entry in user_entries:
         uid, uname = entry["id"], entry.get("name", "")

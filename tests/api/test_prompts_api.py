@@ -9,9 +9,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints

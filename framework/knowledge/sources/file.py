@@ -1,10 +1,10 @@
+from collections.abc import AsyncGenerator
 import contextlib
 import logging
 import os
 import tempfile
-import zipfile
-from collections.abc import AsyncGenerator
 from typing import Any
+import zipfile
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (

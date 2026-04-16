@@ -13,8 +13,6 @@ EMAILS_ROLE = (
     "`email_threads(account_id=...)` for conversation/thread views\n"
     "- Use `email_id` from tool results when calling "
     "`get_email(email_id=...)`\n"
-    "- Use `draft_email` for composing new emails or replies; use "
-    "`send_email` only when the user explicitly asks to send now\n"
     "- Use `manage_email(action=..., message_id=...)` for inbox "
     "actions (read/unread, star/unstar, trash/restore)\n"
     "- Use `rep_ids=['self']` for the current user, explicit rep IDs "
@@ -22,7 +20,9 @@ EMAILS_ROLE = (
     "books\n"
     "- Use `linked_only=True` when the user asks for account-linked "
     "email only\n"
-    "- When drafting for user review, emit a <draft_email> artifact\n"
+    "- When composing emails, return structured content (to, subject, "
+    "body, cc, bcc) to the parent agent. The parent handles drafting "
+    "and sending.\n"
     "</emails_routing>\n\n"
     "<emails_output>\n"
     "- When listing 4+ emails, use the UI payload table syntax:\n"
@@ -45,7 +45,7 @@ EMAILS_ROLE = (
 @sub_agent(
     agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     parent_agents=["MainAgent"],
-    description="Handles email search, threads, drafting, and sending.",
+    description="Handles email search, threads, and composition.",
     role=EMAILS_ROLE,
     enable_reflection=True,
     icon="gmail",
@@ -53,4 +53,4 @@ EMAILS_ROLE = (
     label="Email",
 )
 class EmailsAgent(SubAgent):
-    """Handles email search, threads, drafting, and sending."""
+    """Handles email search, threads, and composition."""

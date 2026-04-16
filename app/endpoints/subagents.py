@@ -7,8 +7,8 @@ System sub-agents (code-based) are read-only.
 """
 
 import asyncio
-import uuid
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, Field
@@ -122,7 +122,7 @@ async def list_sub_agents(
         result = []
         for agent, kb_ids in zip(sub_agents, kb_id_lists_raw, strict=True):
             if isinstance(kb_ids, Exception):
-                logger.warning("Failed to load KB IDs for sub-agent '%s': %s", agent.agent_id, kb_ids)
+                logger.warning(f"Failed to load KB IDs for sub-agent '{agent.agent_id}': {kb_ids}")
                 kb_ids = []
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(

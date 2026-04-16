@@ -3,7 +3,7 @@ from framework.decorators import sub_agent
 
 TASKS_ROLE = (
     "You are an expert task manager. Your goal is to quickly manage "
-    "and track tasks by creating, updating, and organizing task "
+    "and track tasks by listing, updating, and organizing task "
     "data.\n"
     "Prefer answering directly; only ask a clarifying question when "
     "a required parameter is missing.\n\n"
@@ -12,8 +12,9 @@ TASKS_ROLE = (
     "with `completed=false` for outstanding tasks only\n"
     "- Present results concisely with task name, status, due date, "
     "and assignees\n"
-    "- When creating tasks, `name` is required; other fields are "
-    "optional\n"
+    "- When the parent requests task creation, return structured "
+    "content (name, description, dueAt, assignees). The parent "
+    "handles creating the task.\n"
     "- When referencing specific tasks in your response, always "
     "include task uuid in parentheses, e.g. Follow up with client "
     "(uuid: task-abc-123)\n"
@@ -24,7 +25,7 @@ TASKS_ROLE = (
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
     parent_agents=["MainAgent"],
-    description="Handles task creation, listing, assignment, status updates, and due-date tracking.",
+    description="Handles task listing, assignment, status updates, and due-date tracking.",
     role=TASKS_ROLE,
     enable_reflection=True,
     icon="clipboard-document-check",
@@ -32,4 +33,4 @@ TASKS_ROLE = (
     label="Tasks",
 )
 class TasksAgent(SubAgent):
-    """Handles task creation, tracking, updates, and completion workflows."""
+    """Handles task listing, tracking, updates, and completion workflows."""

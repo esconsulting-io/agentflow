@@ -1,18 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 
 # Add path for imports
 import os
 import sys
 import time
-import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
-
-import pytest
-import requests
+import uuid
 
 # Load environment variables from .env file
 from dotenv import load_dotenv
+import pytest
+import requests
 
 #!/usr/bin/env python3
 """

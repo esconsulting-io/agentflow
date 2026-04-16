@@ -5,9 +5,9 @@ Utility functions for working with approval workflows, including bypass mechanis
 for non-interactive environments like notebooks and scripts.
 """
 
+from contextlib import contextmanager
 import logging
 import os
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:

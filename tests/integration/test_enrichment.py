@@ -5,8 +5,8 @@ Real tests with actual LLM calls to verify end-to-end functionality.
 No mocks - these make real API calls and cost ~$0.002 total.
 """
 
-import pytest
 from fastapi.testclient import TestClient
+import pytest
 
 pytestmark = [
     pytest.mark.integration,

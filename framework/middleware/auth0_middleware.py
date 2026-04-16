@@ -11,18 +11,18 @@ Matches the EXACT pattern used in the main Syncly API (user/index.ts):
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import threading
-from datetime import datetime, timezone
 from typing import Literal
 
 import boto3
-import jwt
-import requests
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import jwt
 from pydantic import BaseModel, Field
+import requests
 
 from config.settings import settings
 from framework.database.connection import set_current_tenant, validate_tenant_name
@@ -224,7 +224,7 @@ async def _verify_machine_token(token: str) -> dict:
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token") from exc
     except Exception as exc:
-        logger.error("Machine token verification failed: %s", exc)
+        logger.error(f"Machine token verification failed: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to verify machine token at this time.",
@@ -273,7 +273,7 @@ async def _verify_user_token(token: str) -> dict:
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token") from exc
     except Exception as exc:
-        logger.error("User token verification failed: %s", exc)
+        logger.error(f"User token verification failed: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to verify user token at this time.",
@@ -328,7 +328,7 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     try:
         set_current_tenant(tenant_name)
     except (RuntimeError, ValueError) as exc:
-        logger.error("Failed to set tenant context for tenant %s: %s", tenant_name, exc)
+        logger.error(f"Failed to set tenant context for tenant {tenant_name}: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to initialize tenant context for this request.",
@@ -438,7 +438,7 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_403_FORBIDDEN:
-            logger.warning("Rejecting invalid tenant claim for user %s", email)
+            logger.warning(f"Rejecting invalid tenant claim for user {email}")
         raise
     auth0_tenant_id = syncly_data.get("tenant_id")
 
@@ -669,7 +669,7 @@ def _get_dev_user() -> Auth0User:
             db_name = (parsed.path or "").lstrip("/")
             tenant_name = db_name or "seed"
         except ValueError as e:
-            logger.warning("Failed to parse tenant from DATABASE_URL, defaulting to 'seed': %s", e)
+            logger.warning(f"Failed to parse tenant from DATABASE_URL, defaulting to 'seed': {e}")
             tenant_name = "seed"
     return Auth0User(
         auth0_user_id="dev|local-dev-user",

@@ -1,5 +1,5 @@
-import logging
 from collections.abc import AsyncGenerator
+import logging
 
 import aiohttp
 from bs4 import BeautifulSoup

@@ -21,6 +21,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "instructions",
         "answer_format",
         "tool_guidance",
+        "action_guidance",
         "cached_results",
         "error_handling",
         "ui_core",

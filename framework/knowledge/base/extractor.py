@@ -6,9 +6,9 @@ types of content from documents, including text, images, tables, and
 other structured elements.
 """
 
-import logging
 from abc import ABC, abstractmethod
 from enum import Enum
+import logging
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field

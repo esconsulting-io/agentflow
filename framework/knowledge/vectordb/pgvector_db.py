@@ -72,11 +72,27 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             tenant_dsn = _build_tenant_database_url(tenant)
             self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
 
+        # ``table_name`` and ``additional_vector_fields`` are interpolated
+        # directly into SQL (asyncpg can't parameterize identifiers), so
+        # restrict both to unquoted SQL identifiers to remove the injection
+        # surface.
+        if not isinstance(table_name, str) or not table_name.isidentifier():
+            raise ValueError(
+                f"Invalid table_name {table_name!r}: must be a valid SQL identifier "
+                "(letters, digits, underscore; cannot start with a digit)"
+            )
+        resolved_fields = list(additional_vector_fields or [])
+        for field in resolved_fields:
+            if not isinstance(field, str) or not field.isidentifier():
+                raise ValueError(
+                    f"Invalid additional_vector_field {field!r}: must be a valid SQL "
+                    "identifier (letters, digits, underscore; cannot start with a digit)"
+                )
         self._pool: asyncpg.Pool | None = None
         self.table_name = table_name
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
-        self.additional_vector_fields = additional_vector_fields or []
+        self.additional_vector_fields = resolved_fields
 
         # Register with resource manager
         from framework.knowledge.internals.resource_utils import resource_manager

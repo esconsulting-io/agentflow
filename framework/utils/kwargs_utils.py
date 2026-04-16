@@ -7,8 +7,8 @@ across the framework. These utilities eliminate code duplication and provide
 consistent patterns for handling overrides and ID generation.
 """
 
-import uuid
 from typing import Any
+import uuid
 
 from pydantic import BaseModel
 

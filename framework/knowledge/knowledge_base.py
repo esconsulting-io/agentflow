@@ -20,11 +20,11 @@ Usage:
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
 import json
 import os
-import uuid
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
+import uuid
 
 import sqlalchemy as sa
 
@@ -32,8 +32,13 @@ if TYPE_CHECKING:
     from framework.knowledge.kb_config import KBConfig
 
 # Import knowledge base components
-from framework.knowledge.base import BaseEmbedder, BaseKnowledgeSource, BaseReranker, BaseVectorDB
-from framework.knowledge.base import Document as BaseDocument
+from framework.knowledge.base import (
+    BaseEmbedder,
+    BaseKnowledgeSource,
+    BaseReranker,
+    BaseVectorDB,
+    Document as BaseDocument,
+)
 
 # Import constants
 from framework.knowledge.constants import (
@@ -619,8 +624,8 @@ class KnowledgeBase:
                 title_embeddings = embed_result_map.pop("title", None)
                 additional_field_embeddings = embed_result_map
 
-                import hashlib
                 from collections import defaultdict
+                import hashlib
 
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
@@ -1278,7 +1283,7 @@ class KnowledgeBase:
                         )
                         final_documents = [doc for doc, _ in mmr_results]
                     except Exception as e:  # noqa: BLE001
-                        logger.warning("MMR reranking failed, returning unranked results: %s", e)
+                        logger.warning(f"MMR reranking failed, returning unranked results: {e}")
 
             _kb_search_duration = _time.perf_counter() - _kb_search_start
             try:

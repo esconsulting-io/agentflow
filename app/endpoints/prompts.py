@@ -8,9 +8,9 @@ modular prompt system.
 import asyncio
 from typing import Any
 
-import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import litellm
 
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
@@ -272,7 +272,7 @@ async def preview_system_prompt(
             try:
                 return await resolve_entities(request.context_refs)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Context reference resolution failed for preview: %s", exc)
+                logger.warning(f"Context reference resolution failed for preview: {exc}")
                 return []
 
         async def _search_kb() -> dict[str, Any] | None:
@@ -288,7 +288,7 @@ async def preview_system_prompt(
                     enable_query_rewrite=False,
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Knowledge base search failed for preview: %s", exc)
+                logger.warning(f"Knowledge base search failed for preview: {exc}")
                 return None
             if search_result.get("results") and search_result["total_results"] > 0:
                 return search_result
@@ -394,7 +394,7 @@ async def preview_system_prompt(
     except HTTPException:
         raise
     except (RuntimeError, OSError):
-        logger.error("Error previewing system prompt for agent %s", id, exc_info=True)
+        logger.error(f"Error previewing system prompt for agent {id}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to preview system prompt") from None
 
 

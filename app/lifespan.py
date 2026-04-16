@@ -1,13 +1,14 @@
 import asyncio
 import contextlib
-import os
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
 
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
+from framework.utils.async_tasks import drain_background_tasks
 
 logger = get_logger()
 
@@ -96,6 +97,13 @@ async def lifespan(app: FastAPI):
             prewarm_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                 await asyncio.wait_for(prewarm_task, timeout=SHUTDOWN_TASK_TIMEOUT)
+
+        # Drain any in-flight fire_and_forget background tasks before we
+        # tear down database/service registries — otherwise a rolling
+        # deploy can lose persistence writes (assistant text segments,
+        # tool-result rows, attachment links, conversation titles) that
+        # were scheduled while the worker was still draining requests.
+        await drain_background_tasks(timeout=10.0)
 
         try:
             await application.shutdown()

@@ -8,10 +8,10 @@ unconditionally without paying a failure penalty in local/dev environments.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import os
-from dataclasses import dataclass
 from typing import Any
 
 from framework.observability._noop import NOOP_SPAN

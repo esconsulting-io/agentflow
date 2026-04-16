@@ -21,6 +21,23 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
+def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = None) -> Any:
+    """Use cached summary for timeline display when available.
+
+    Tools registered in the summarizer registry produce a compact summary
+    stored in extra_metadata.cached_tool_result. Use that instead of the
+    full output_data to keep the timeline API response small.
+    """
+    cached = (extra_metadata or {}).get("cached_tool_result")
+    if not cached or not isinstance(cached, dict):
+        return output_data
+    summary = cached.get("summary")
+    if not summary or not isinstance(summary, dict):
+        return output_data
+    cache_id = cached.get("cache_id")
+    return {**summary, **({"cache_id": cache_id} if cache_id else {})}
+
+
 def build_assistant_metadata(
     metric: Any | None,
     call_id: str | None,
@@ -382,7 +399,6 @@ class TimelineBuilder:
 
             # Build assistant message with unifiedEvents
             asst_msg = self._build_assistant_message(
-                user_part,
                 all_agent_parts,
                 agent_parts,
                 reasoning_agent_parts,
@@ -464,7 +480,6 @@ class TimelineBuilder:
 
     def _build_assistant_message(
         self,
-        user_part: ConversationPartData | None,
         all_agent_parts: list[ConversationPartData],
         agent_parts: list[ConversationPartData],
         reasoning_agent_parts: list[ConversationPartData],
@@ -507,7 +522,6 @@ class TimelineBuilder:
             metric,
             root_call_id,
             has_background_agent,
-            user_part,
         )
         if is_error_root:
             error_extra = getattr(error_agent_parts[-1], "extra_metadata", None) or {}
@@ -630,7 +644,6 @@ class TimelineBuilder:
         metric: Any | None,
         root_call_id: str | None,
         has_background_agent: bool,
-        user_part: ConversationPartData | None,
     ) -> dict[str, Any]:
         """Build assistant metadata, handling missing metrics gracefully."""
         if has_background_agent:
@@ -644,11 +657,7 @@ class TimelineBuilder:
         try:
             return build_assistant_metadata(metric, root_call_id)
         except ValueError as e:
-            user_extra = getattr(user_part, "extra_metadata", None) or {}
-            if bool(user_extra.get("ui_hidden")):
-                logger.debug("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
-            else:
-                logger.warning("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+            logger.warning(f"Missing execution metric for assistant turn (call_id={root_call_id}): {e}")
             return {}
 
     # ------------------------------------------------------------------
@@ -662,7 +671,10 @@ class TimelineBuilder:
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": terminal_part.output_data,
+            "content": _cap_output_for_timeline(
+                terminal_part.output_data,
+                getattr(terminal_part, "extra_metadata", None),
+            ),
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),
@@ -716,7 +728,11 @@ class TimelineBuilder:
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": terminal_part.output_data or {"cancelled": True},
+            "content": _cap_output_for_timeline(
+                terminal_part.output_data,
+                getattr(terminal_part, "extra_metadata", None),
+            )
+            or {"cancelled": True},
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),

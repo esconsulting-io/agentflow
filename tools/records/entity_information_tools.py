@@ -9,8 +9,8 @@ Aggregates record detail, related records, and recent engagement
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any
 
 from framework.base_client import depends_on_client
@@ -312,17 +312,17 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
             raise val  # CancelledError, KeyboardInterrupt — must propagate
 
     if isinstance(contacts_resp, Exception):
-        logger.warning("get_account_information: contacts sub-query failed for %s: %s", normalized, contacts_resp)
+        logger.warning(f"get_account_information: contacts sub-query failed for {normalized}: {contacts_resp}")
         warnings.append(f"contacts query failed: {contacts_resp}")
         contacts_resp = None
 
     if isinstance(opps_resp, Exception):
-        logger.warning("get_account_information: opportunities sub-query failed for %s: %s", normalized, opps_resp)
+        logger.warning(f"get_account_information: opportunities sub-query failed for {normalized}: {opps_resp}")
         warnings.append(f"opportunities query failed: {opps_resp}")
         opps_resp = None
 
     if isinstance(engagement, Exception):
-        logger.warning("get_account_information: engagement sub-query failed for %s: %s", normalized, engagement)
+        logger.warning(f"get_account_information: engagement sub-query failed for {normalized}: {engagement}")
         warnings.append(f"engagement query failed: {engagement}")
         engagement = None
 

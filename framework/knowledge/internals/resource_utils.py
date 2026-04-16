@@ -6,13 +6,13 @@ memory leaks and connection pool exhaustion in vector databases and other resour
 """
 
 import asyncio
-import logging
-import weakref
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import logging
 from typing import Any, TypeVar
+import weakref
 
 logger = logging.getLogger(__name__)
 

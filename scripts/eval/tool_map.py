@@ -13,10 +13,10 @@ Usage:
 
 import argparse
 import ast
+from collections import defaultdict
 import json
 import os
 import sys
-from collections import defaultdict
 
 
 def _extract_tools_from_file(filepath: str) -> list[dict]:

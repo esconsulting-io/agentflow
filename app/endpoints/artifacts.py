@@ -3,8 +3,8 @@ Artifact Endpoints for managing interactive UI component artifacts.
 """
 
 import asyncio
-import json
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
@@ -529,7 +529,7 @@ async def update_artifact_content(
             state=state_dict,
         )
     except (RuntimeError, OSError) as e:
-        logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
+        logger.warning(f"Failed to write content-update context for {artifact_id}: {e}")
 
     return _artifact_to_response(updated)
 
@@ -571,7 +571,7 @@ async def download_artifact(
 
         docx_bytes = markdown_to_docx(markdown, title=title)
     except Exception as e:  # noqa: BLE001
-        logger.error("Failed to convert report %s to DOCX: %s", artifact_id, e)
+        logger.error(f"Failed to convert report {artifact_id} to DOCX: {e}")
         raise HTTPException(status_code=500, detail="Failed to convert report to DOCX") from e
 
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"

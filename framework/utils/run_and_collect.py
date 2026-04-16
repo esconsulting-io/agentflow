@@ -8,9 +8,9 @@ AgentResult-style return), without changing the server/SSE contract.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+import json
 from typing import Any
 
 from framework.models.executable import Event, EventType, Executable

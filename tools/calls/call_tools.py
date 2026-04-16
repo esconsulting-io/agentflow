@@ -111,7 +111,7 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
 
             local_state = await get_call(call_id)
             if local_state and local_state.status == "ended":
-                logger.info("Call %s ended (detected via webhook state)", call_id)
+                logger.info(f"Call {call_id} ended (detected via webhook state)")
                 try:
                     response = await client.get(
                         f"{VAPI_BASE_URL}/call/{call_id}",
@@ -129,16 +129,16 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                     headers=_vapi_headers(),
                 )
             except httpx.HTTPError as exc:
-                logger.warning("Vapi poll request failed for call %s: %s", call_id, exc)
+                logger.warning(f"Vapi poll request failed for call {call_id}: {exc}")
                 continue
             if response.status_code != 200:
-                logger.warning("Vapi poll returned %d for call %s", response.status_code, call_id)
+                logger.warning(f"Vapi poll returned {response.status_code} for call {call_id}")
                 continue
 
             try:
                 data = response.json()
             except (ValueError, KeyError) as exc:
-                logger.warning("Vapi poll JSON decode failed for call %s: %s", call_id, exc)
+                logger.warning(f"Vapi poll JSON decode failed for call {call_id}: {exc}")
                 continue
 
             await update_from_rest_poll(call_id, data)
@@ -251,10 +251,10 @@ async def make_call(
     """
     system_message = _build_system_message(objective, context, contact_name)
 
-    logger.info("Initiating voice call to %s", phone_number)
+    logger.info(f"Initiating voice call to {phone_number}")
     call_data = await _initiate_call(phone_number, system_message, first_message, contact_name)
     call_id = call_data["id"]
-    logger.info("Call initiated: %s, polling for completion", call_id)
+    logger.info(f"Call initiated: {call_id}, polling for completion")
 
     from tools.calls.call_state import register_call as register_call_state
 
@@ -267,7 +267,7 @@ async def make_call(
 
     completed = await _poll_call_status(call_id)
     result = _extract_result(completed)
-    logger.info("Call %s finished: status=%s, duration=%ss", call_id, result["status"], result["duration_seconds"])
+    logger.info(f"Call {call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
     return result
 
 

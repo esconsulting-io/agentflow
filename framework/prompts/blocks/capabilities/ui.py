@@ -140,6 +140,13 @@ Split example:
 `<bar_chart title="Outbound" x="Q1,Q2,Q3" y="30,28,35" />`
 `</split>`
 
+**Magazine:**
+`<magazine>` ... full self-contained HTML document ... `</magazine>`
+Use for rich editorial layouts, account overviews, and visual presentations. \
+The HTML renders in an isolated iframe with full CSS support \
+(Google Fonts, viewport units, scroll-snap). \
+Load the `account-magazine` skill for design instructions before composing.
+
 """
     + ARTIFACT_CALENDAR
     + "\n\n"

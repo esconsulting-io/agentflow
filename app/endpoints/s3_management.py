@@ -13,8 +13,7 @@ All operations are scoped to the authenticated user's tenant bucket.
 
 import os
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi import Path as FastAPIPath
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path as FastAPIPath, Query, UploadFile
 from pydantic import BaseModel
 
 from app.endpoints.shared import MessageResponse

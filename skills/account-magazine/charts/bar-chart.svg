@@ -1,0 +1,45 @@
+<!--
+  Bar Chart Template
+  Replace DATA_LABELS and DATA_VALUES with real data.
+  Adjust bar count by adding/removing <rect>/<text> pairs.
+  CSS variables from the account theme colors automatically.
+
+  Example: 4 deal stages
+    labels: Discovery, Proposal, Negotiation, Closed
+    values: 12, 8, 5, 3
+    max: 12 (tallest bar = full height)
+-->
+<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:400px;">
+  <style>
+    .bar { fill: var(--accent, #4361ee); opacity: 0.85; }
+    .bar:hover { opacity: 1; }
+    .bar-label { fill: var(--text-secondary, #9ca3af); font-family: var(--font-body, sans-serif); font-size: 11px; text-anchor: middle; }
+    .bar-value { fill: var(--text-primary, #ffffff); font-family: var(--font-display, sans-serif); font-size: 14px; font-weight: 700; text-anchor: middle; }
+  </style>
+
+  <!-- Bar 1 -->
+  <rect class="bar" x="30" y="DATA_Y1" width="60" height="DATA_H1" rx="4" />
+  <text class="bar-value" x="60" y="DATA_Y1" dy="-6">DATA_V1</text>
+  <text class="bar-label" x="60" y="195">DATA_L1</text>
+
+  <!-- Bar 2 -->
+  <rect class="bar" x="120" y="DATA_Y2" width="60" height="DATA_H2" rx="4" />
+  <text class="bar-value" x="150" y="DATA_Y2" dy="-6">DATA_V2</text>
+  <text class="bar-label" x="150" y="195">DATA_L2</text>
+
+  <!-- Bar 3 -->
+  <rect class="bar" x="210" y="DATA_Y3" width="60" height="DATA_H3" rx="4" />
+  <text class="bar-value" x="240" y="DATA_Y3" dy="-6">DATA_V3</text>
+  <text class="bar-label" x="240" y="195">DATA_L3</text>
+
+  <!-- Bar 4 -->
+  <rect class="bar" x="300" y="DATA_Y4" width="60" height="DATA_H4" rx="4" />
+  <text class="bar-value" x="330" y="DATA_Y4" dy="-6">DATA_V4</text>
+  <text class="bar-label" x="330" y="195">DATA_L4</text>
+</svg>
+<!--
+  Computing bar geometry:
+  Max bar height = 160px (y range: 20 to 180)
+  For each value: height = (value / max_value) * 160
+  y position = 180 - height
+-->

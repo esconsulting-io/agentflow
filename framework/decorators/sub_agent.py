@@ -6,8 +6,8 @@ Note: With DB-first architecture, parent_agents parameter is used by seed script
 to populate agent_subagents table. No in-memory registration occurs at decoration time.
 """
 
-import inspect
 from collections.abc import Callable
+import inspect
 from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError

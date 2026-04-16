@@ -12,9 +12,9 @@ not just that requests don't crash.
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 import httpx
 import pytest
-from dotenv import load_dotenv
 
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase

@@ -4,9 +4,9 @@ Question workflow models for structured user elicitation.
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import TypeAlias
+import uuid
 
 from pydantic import BaseModel, Field
 

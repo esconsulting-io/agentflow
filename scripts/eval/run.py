@@ -20,16 +20,16 @@ Usage:
 
 import argparse
 import asyncio
+from dataclasses import dataclass
 import json
 import os
 import re
 import sys
 import time
 import uuid
-from dataclasses import dataclass
 
-import httpx
 from dotenv import load_dotenv
+import httpx
 
 from scripts.eval.models import EvalDataset, EvalRunResult
 

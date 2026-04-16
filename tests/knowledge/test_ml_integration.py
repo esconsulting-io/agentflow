@@ -5,8 +5,8 @@ These tests verify the integration of lightweight ML inference with the knowledg
 processing pipeline, including layout detection and table extraction across various file types.
 """
 
-import tempfile
 from pathlib import Path
+import tempfile
 
 import pytest
 

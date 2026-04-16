@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import json
 import os
-from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.knowledge_base import KnowledgeBase

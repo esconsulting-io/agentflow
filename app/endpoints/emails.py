@@ -13,8 +13,8 @@ import base64
 import html as html_mod
 import logging
 import mimetypes
-import re
 from pathlib import Path
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -723,7 +723,7 @@ async def _fetch_thread_emails(
                 raw = _extract_graphql_result(body_data, "getEmailBody")
                 email["body"] = _strip_html(raw) if raw else None
             except (ConnectionError, TimeoutError, ValueError):
-                logger.debug("Failed to fetch email body for %s", email.get("emailId"), exc_info=True)
+                logger.debug(f"Failed to fetch email body for {email.get('emailId')}", exc_info=True)
         return email
 
     return await asyncio.gather(*(_load_body(e) for e in emails))
@@ -812,7 +812,7 @@ async def _gather_recipient_context(
                 )
                 return (result or {}).get("synclyContact")
             except (ConnectionError, TimeoutError, ValueError):
-                logger.debug("Failed to fetch contact for %s", contact_id, exc_info=True)
+                logger.debug(f"Failed to fetch contact for {contact_id}", exc_info=True)
                 return None
 
         async def _fetch_account() -> dict[str, Any] | None:
@@ -828,7 +828,7 @@ async def _gather_recipient_context(
                 )
                 return (result or {}).get("synclyAccount")
             except (ConnectionError, TimeoutError, ValueError):
-                logger.debug("Failed to fetch account for %s", account_id, exc_info=True)
+                logger.debug(f"Failed to fetch account for {account_id}", exc_info=True)
                 return None
 
         async def _fetch_open_opps() -> list[dict[str, Any]]:
@@ -856,7 +856,7 @@ async def _gather_recipient_context(
                 )
                 return ((result or {}).get("searchSynclyOpportunities") or {}).get("data") or []
             except (ConnectionError, TimeoutError, ValueError):
-                logger.debug("Failed to fetch opportunities for account %s", account_id, exc_info=True)
+                logger.debug(f"Failed to fetch opportunities for account {account_id}", exc_info=True)
                 return []
 
         async def _fetch_other_contacts() -> list[dict[str, Any]]:
@@ -877,7 +877,7 @@ async def _gather_recipient_context(
                 )
                 return ((result or {}).get("searchSynclyContacts") or {}).get("data") or []
             except (ConnectionError, TimeoutError, ValueError):
-                logger.debug("Failed to fetch contacts for account %s", account_id, exc_info=True)
+                logger.debug(f"Failed to fetch contacts for account {account_id}", exc_info=True)
                 return []
 
         contact_detail, account_detail, open_opps, other_contacts = await asyncio.gather(
@@ -893,7 +893,7 @@ async def _gather_recipient_context(
 
         return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
     except (ConnectionError, TimeoutError, ValueError):
-        logger.warning("Failed to gather recipient context for %s", recipient_email, exc_info=True)
+        logger.warning(f"Failed to gather recipient context for {recipient_email}", exc_info=True)
         return ""
 
 
@@ -1191,7 +1191,7 @@ async def _run_draft_agent(
         if event.type == EventType.DELTA and isinstance(event.content, str):
             collected_text.append(event.content)
         elif event.type == EventType.ERROR:
-            logger.error("Agent error during draft: %s", event.content)
+            logger.error(f"Agent error during draft: {event.content}")
             raise HTTPException(status_code=500, detail="Failed to generate draft")
 
     draft_text = "".join(collected_text).strip()

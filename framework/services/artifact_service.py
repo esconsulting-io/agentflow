@@ -6,9 +6,9 @@ UI components (email drafts, meeting schedulers, etc.) with structured content
 and user interaction state.
 """
 
-import uuid
 from datetime import datetime, timezone
 from typing import Any
+import uuid
 
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database

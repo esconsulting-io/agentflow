@@ -5,8 +5,8 @@ Revises: 0002_kb_embedding_dimension
 Create Date: 2026-02-15
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0003_restore_batch_job_tables"
 down_revision = "0002_kb_embedding_dimension"

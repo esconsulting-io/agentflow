@@ -1,0 +1,614 @@
+"""Unit tests for pure helpers and invariants in framework/agents/tool_executor.py.
+
+These cover the low-level functions extracted from ``ToolExecutor.execute()``
+plus the ``remap_history_seq_map`` invariant check. The helpers are pure /
+dataclass-shaped, so they don't need the full tool dispatch scaffolding — a
+plain ``ExecutionContext`` is enough.
+"""
+
+import asyncio
+import logging
+
+import pytest
+
+from framework.agents.tool_executor import (
+    ToolExecutor,
+    _build_non_blocking_result,
+    _emit_non_blocking_start,
+    _normalize_background_status,
+    _record_background_task,
+    _record_context_error,
+    _ToolCallBatch,
+    remap_history_seq_map,
+)
+from framework.models.enums import MessageRole
+from framework.models.executable import Event, EventType, ExecutionContext
+
+pytestmark = [pytest.mark.unit]
+
+
+@pytest.fixture
+def capture_framework_logs():
+    """Capture WARNING-and-above records on the ``agent_framework`` logger.
+
+    The project's ``EnhancedLogger`` sets ``propagate=False`` on its internal
+    ``agent_framework`` logger to avoid double-emission through the root
+    handler. That also means pytest's built-in ``caplog`` (which hooks the
+    root logger) never sees those records. Attach a handler directly to the
+    right logger for the duration of the test.
+    """
+    records: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _ListHandler(level=logging.WARNING)
+    target = logging.getLogger("agent_framework")
+    prior_level = target.level
+    target.addHandler(handler)
+    target.setLevel(logging.WARNING)
+    try:
+        yield records
+    finally:
+        target.removeHandler(handler)
+        target.setLevel(prior_level)
+
+
+# ---------------------------------------------------------------------------
+# _normalize_background_status
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("running", "running"),
+        ("queued", "queued"),
+        ("completed", "completed"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+        # "processing" is folded into "running" so downstream logic has a single
+        # in-flight label to match against.
+        ("processing", "running"),
+        # Falsy → default "running"
+        ("", "running"),
+        (None, "running"),
+        (0, "running"),
+    ],
+)
+def test_normalize_background_status(raw, expected):
+    assert _normalize_background_status(raw) == expected
+
+
+def test_normalize_background_status_coerces_non_strings():
+    # Any truthy non-string is stringified, not crashed on.
+    assert _normalize_background_status(42) == "42"
+
+
+# ---------------------------------------------------------------------------
+# _build_non_blocking_result
+# ---------------------------------------------------------------------------
+
+
+def test_build_non_blocking_result_shape():
+    result = _build_non_blocking_result(status="queued", job_id="tool_abc", tool_call_id="call_123")
+    assert result == {
+        "status": "queued",
+        "task_id": "tool_abc",
+        "tool_call_id": "call_123",
+        "mode": "non_blocking",
+    }
+
+
+def test_build_non_blocking_result_preserves_each_status():
+    for status in ("queued", "running", "completed", "failed", "cancelled"):
+        result = _build_non_blocking_result(status=status, job_id="j", tool_call_id="c")
+        assert result["status"] == status
+        assert result["mode"] == "non_blocking"
+
+
+# ---------------------------------------------------------------------------
+# _record_context_error
+# ---------------------------------------------------------------------------
+
+
+def _make_context(**overrides) -> ExecutionContext:
+    defaults = {"call_id": "call_test"}
+    defaults.update(overrides)
+    return ExecutionContext(**defaults)
+
+
+def test_record_context_error_creates_list_on_first_call():
+    ctx = _make_context()
+    _record_context_error(ctx, "op_a", ValueError("boom"))
+
+    errors = ctx.get_custom_metrics()["persistence_errors"]
+    assert errors == [{"op": "op_a", "error_type": "ValueError", "error_message": "boom"}]
+
+
+def test_record_context_error_appends_across_calls():
+    ctx = _make_context()
+    _record_context_error(ctx, "op_a", ValueError("first"))
+    _record_context_error(ctx, "op_b", RuntimeError("second"))
+
+    errors = ctx.get_custom_metrics()["persistence_errors"]
+    assert len(errors) == 2
+    assert errors[0]["op"] == "op_a"
+    assert errors[0]["error_type"] == "ValueError"
+    assert errors[1]["op"] == "op_b"
+    assert errors[1]["error_type"] == "RuntimeError"
+
+
+def test_record_context_error_resets_non_list_existing_value():
+    # If the metric was clobbered to a non-list value, recording must not raise.
+    ctx = _make_context()
+    ctx.add_custom_metric("persistence_errors", "not-a-list")
+
+    _record_context_error(ctx, "op", ValueError("x"))
+
+    errors = ctx.get_custom_metrics()["persistence_errors"]
+    assert isinstance(errors, list)
+    assert len(errors) == 1
+
+
+# ---------------------------------------------------------------------------
+# _record_background_task
+# ---------------------------------------------------------------------------
+
+
+def test_record_background_task_creates_and_appends():
+    ctx = _make_context()
+    payload_one = {"status": "queued", "task_id": "t1", "tool_call_id": "c1", "mode": "non_blocking"}
+    payload_two = {"status": "running", "task_id": "t2", "tool_call_id": "c2", "mode": "non_blocking"}
+
+    _record_background_task(ctx, payload_one, "send_email")
+    _record_background_task(ctx, payload_two, "search_meetings")
+
+    tasks = ctx.get_custom_metrics()["background_tasks"]
+    assert tasks == [
+        {
+            "task_id": "t1",
+            "tool_call_id": "c1",
+            "tool_name": "send_email",
+            "status": "queued",
+            "mode": "non_blocking",
+        },
+        {
+            "task_id": "t2",
+            "tool_call_id": "c2",
+            "tool_name": "search_meetings",
+            "status": "running",
+            "mode": "non_blocking",
+        },
+    ]
+
+
+def test_record_background_task_missing_fields_become_none():
+    ctx = _make_context()
+    # Payload only supplies task_id; other fields default to None without raising.
+    _record_background_task(ctx, {"task_id": "t1"}, "tool_x")
+
+    entry = ctx.get_custom_metrics()["background_tasks"][0]
+    assert entry == {
+        "task_id": "t1",
+        "tool_call_id": None,
+        "tool_name": "tool_x",
+        "status": None,
+        "mode": None,
+    }
+
+
+def test_record_background_task_resets_non_list_existing_value():
+    ctx = _make_context()
+    ctx.add_custom_metric("background_tasks", {"not": "a list"})
+
+    _record_background_task(ctx, {"task_id": "t1"}, "tool_x")
+
+    assert isinstance(ctx.get_custom_metrics()["background_tasks"], list)
+    assert len(ctx.get_custom_metrics()["background_tasks"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# _emit_non_blocking_start
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_emit_non_blocking_start_enqueues_start_event():
+    ctx = _make_context(call_id="parent_call", root_call_id="root_1")
+    queue: asyncio.Queue = asyncio.Queue()
+
+    await _emit_non_blocking_start(
+        event_queue=queue,
+        context=ctx,
+        role="tool",
+        tool_call_id="call_xyz",
+        tool_name="send_email",
+        tool_args={"to": "a@b.com"},
+        display_metadata=None,
+        execution_status="queued",
+    )
+
+    assert queue.qsize() == 1
+    event = await queue.get()
+    assert isinstance(event, Event)
+    assert event.type == EventType.START
+    assert event.call_id == "call_xyz"
+    assert event.parent_call_id == "parent_call"
+    assert event.root_call_id == "root_1"
+    assert event.content["name"] == "send_email"
+    assert event.content["input"] == {"to": "a@b.com"}
+    # additional_data reflects non-blocking status
+    assert event.metadata.additional_data == {"non_blocking": True, "execution_status": "queued"}
+    # display_name falls back to tool_name when no display_metadata is supplied
+    assert event.metadata.display_name == "send_email"
+
+
+@pytest.mark.asyncio
+async def test_emit_non_blocking_start_merges_display_metadata_and_extras():
+    ctx = _make_context()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    await _emit_non_blocking_start(
+        event_queue=queue,
+        context=ctx,
+        role="sub_agent",
+        tool_call_id="call_1",
+        tool_name="MeetingsAgent",
+        tool_args={"query": "tomorrow"},
+        display_metadata={
+            "icon": "calendar",
+            "icon_color": "blue",
+            "display_name": "Checking calendar",
+            "content_type": "markdown",
+            "show_in_panel": True,
+        },
+        execution_status="running",
+        extra_additional_data={"require_approval": True},
+    )
+
+    event = await queue.get()
+    assert event.metadata.icon == "calendar"
+    assert event.metadata.icon_color == "blue"
+    assert event.metadata.display_name == "Checking calendar"
+    # content_type is normalized to "json" by Event.start regardless of input
+    # (see framework/models/executable.py Event.start), so don't assert on it
+    # here — this test proves the other display_metadata fields pass through.
+    assert event.metadata.show_in_panel is True
+    # extra_additional_data is merged, not replaced
+    assert event.metadata.additional_data == {
+        "non_blocking": True,
+        "execution_status": "running",
+        "require_approval": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# remap_history_seq_map — identity-based remapping + invariant warning
+# ---------------------------------------------------------------------------
+
+
+def test_remap_returns_none_when_prior_seq_map_is_none():
+    prior = [{"role": "user", "content": "hi"}]
+    assert remap_history_seq_map(prior_history=prior, prior_seq_map=None, pruned_history=prior) is None
+
+
+def test_remap_returns_empty_when_pruned_history_is_empty():
+    # Empty prune is legitimate (everything filtered out); must not trip warning.
+    prior = [{"role": "user", "content": "hi"}]
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[1], pruned_history=[])
+    assert result == []
+
+
+def test_remap_preserves_seqs_for_retained_messages():
+    m_user = {"role": "user", "content": "hi"}
+    m_asst = {"role": "assistant", "content": "hello"}
+    m_tool = {"role": "tool", "content": "result"}
+    prior = [m_user, m_asst, m_tool]
+    prior_seqs = [1, 2, 3]
+
+    # Prune drops the middle message; user + tool messages keep their seq.
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=[m_user, m_tool])
+    assert result == [1, 3]
+
+
+def test_remap_assigns_none_to_newly_appended_messages():
+    m_user = {"role": "user", "content": "hi"}
+    m_new = {"role": "user", "content": "follow-up"}  # distinct identity — not in prior
+    prior = [m_user]
+
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[5], pruned_history=[m_user, m_new])
+    assert result == [5, None]
+
+
+def test_remap_handles_none_in_prior_seq_map():
+    # Newly appended messages in prior_seq_map may still be None; remap should
+    # preserve that None (not synthesize an integer).
+    m1 = {"role": "user", "content": "a"}
+    m2 = {"role": "assistant", "content": "b"}
+    prior = [m1, m2]
+    prior_seqs = [10, None]
+
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=[m1, m2])
+    assert result == [10, None]
+
+
+def test_remap_warns_when_identity_invariant_is_broken(capture_framework_logs):
+    # Simulate the bug: caller deep-cloned history between snapshot and prune,
+    # so pruned_history dicts have different ids than prior_history despite
+    # identical content. Every remapped entry becomes None — remap must flag
+    # this with a warning.
+    prior = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    prior_seqs = [1, 2]
+    pruned = [dict(m) for m in prior]  # different dict identities, same content
+
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=pruned)
+
+    assert result == [None, None]
+    assert any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs), (
+        "Expected a warning when all seqs are lost despite prior_seq_map having integer entries"
+    )
+
+
+def test_remap_does_not_warn_when_prior_had_no_int_seqs(capture_framework_logs):
+    # If the prior snapshot already had no integer seqs, losing them on remap
+    # is not a contract break — suppress the warning so it stays meaningful.
+    prior = [{"role": "user", "content": "a"}]
+    prior_seqs = [None]
+    pruned = [{"role": "user", "content": "b"}]  # new message, not in prior
+
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=pruned)
+
+    assert result == [None]
+    assert not any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs)
+
+
+def test_remap_does_not_warn_when_at_least_one_seq_survived(capture_framework_logs):
+    # Partial match on identity still counts as a working invariant.
+    kept = {"role": "user", "content": "a"}
+    prior = [kept, {"role": "assistant", "content": "b"}]
+    pruned = [kept, {"role": "assistant", "content": "new"}]  # second message newly synthesized
+
+    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[1, 2], pruned_history=pruned)
+
+    assert result == [1, None]
+    assert not any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs)
+
+
+# ---------------------------------------------------------------------------
+# _ToolCallBatch
+# ---------------------------------------------------------------------------
+
+
+def test_tool_call_batch_default_fields_are_mutable_and_independent():
+    ctx = _make_context()
+    queue: asyncio.Queue = asyncio.Queue()
+    batch = _ToolCallBatch(
+        context=ctx,
+        event_queue=queue,
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        completed_count=0,
+        expected_tools=3,
+        sibling_failure_event=None,
+    )
+
+    # Mutation of one batch's dicts must not leak through to a fresh instance.
+    batch.tool_results["call_a"] = {"result": 1}
+    batch.completed_count += 1
+
+    fresh = _ToolCallBatch(
+        context=ctx,
+        event_queue=queue,
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        completed_count=0,
+        expected_tools=3,
+        sibling_failure_event=None,
+    )
+    assert fresh.tool_results == {}
+    assert fresh.completed_count == 0
+
+
+def test_tool_call_batch_sibling_failure_event_toggles():
+    ctx = _make_context()
+    ev = asyncio.Event()
+    batch = _ToolCallBatch(
+        context=ctx,
+        event_queue=asyncio.Queue(),
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        completed_count=0,
+        expected_tools=2,
+        sibling_failure_event=ev,
+    )
+
+    assert batch.sibling_failure_event is ev
+    assert not ev.is_set()
+    ev.set()
+    assert batch.sibling_failure_event.is_set()
+
+
+# ---------------------------------------------------------------------------
+# ToolExecutor._append_history_message (static helper)
+# ---------------------------------------------------------------------------
+
+
+def test_append_history_message_without_seq_map():
+    ctx = _make_context()
+    ctx.conversation_history = []
+
+    ToolExecutor._append_history_message(ctx, {"role": "user", "content": "hi"})
+
+    assert ctx.conversation_history == [{"role": "user", "content": "hi"}]
+    # No seq_map on the context, so nothing to track.
+    assert ctx.conversation_history_seq_map is None
+
+
+def test_append_history_message_tracks_seq_when_map_present():
+    ctx = _make_context()
+    ctx.conversation_history = [{"role": "user", "content": "prev"}]
+    ctx.conversation_history_seq_map = [1]
+
+    ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "ok"}, seq=2)
+
+    assert len(ctx.conversation_history) == 2
+    assert ctx.conversation_history_seq_map == [1, 2]
+
+
+def test_append_history_message_defaults_seq_to_none():
+    # Newly-appended messages (e.g. the assistant's tool_calls turn) don't
+    # have a persisted seq yet — the map should get a ``None`` slot so its
+    # length stays in lock-step with conversation_history.
+    ctx = _make_context()
+    ctx.conversation_history = [{"role": "user", "content": "prev"}]
+    ctx.conversation_history_seq_map = [1]
+
+    ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "new"})
+
+    assert ctx.conversation_history_seq_map == [1, None]
+
+
+# ---------------------------------------------------------------------------
+# ToolExecutor.execute — early-return / seq_map mismatch paths
+# ---------------------------------------------------------------------------
+
+
+class _StubToolManager:
+    """Minimal ToolManager stand-in for tests that don't exercise dispatch."""
+
+    def __init__(self) -> None:
+        self.agent_name = "stub"
+
+
+class _StubMemoryManager:
+    """No-op memory manager — pruning leaves history untouched."""
+
+    async def manage_conversation_history(self, history, **_kwargs):  # noqa: ANN001
+        return history
+
+
+def _make_executor() -> ToolExecutor:
+    return ToolExecutor(
+        tool_manager=_StubToolManager(),  # type: ignore[arg-type]
+        sub_agents={},
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_returns_immediately_on_empty_tool_calls():
+    executor = _make_executor()
+    ctx = _make_context(conversation_id="conv_1")
+
+    events = [event async for event in executor.execute(tool_calls=[], context=ctx)]
+
+    assert events == []
+    # Early return must not append an assistant turn or touch the seq_map.
+    assert ctx.conversation_history == []
+    assert ctx.conversation_history_seq_map is None
+
+
+@pytest.mark.asyncio
+async def test_execute_resets_seq_map_on_length_mismatch(capture_framework_logs):
+    """A bad seq_map length disables checkpoint reuse with a warning — it
+    must never silently corrupt the seq_map by appending to a stale list.
+    """
+    executor = _make_executor()
+    ctx = _make_context(conversation_id="conv_1")
+    ctx.conversation_history = [{"role": "user", "content": "hi"}]
+    # Intentionally mismatched: history has 1 entry, seq_map has 2.
+    ctx.conversation_history_seq_map = [1, 2]
+
+    # Force execute() down the assistant-append path without running any tool
+    # by passing a tool_call but stopping the loop quickly via a done event.
+    # We don't actually need the dispatch to succeed — we only care about the
+    # seq_map reset, which happens before any task spawn.
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}
+
+    # Kick off execute but only consume until the assistant message is
+    # appended — the subsequent dispatch will hit the stub tool_manager and
+    # surface errors, which we don't care about here.
+    gen = executor.execute(tool_calls=[tool_call], context=ctx)
+    try:
+        # Consume at most one event (error from unknown tool is fine); we just
+        # need the pre-dispatch invariants to have run.
+        async for _ in gen:
+            break
+    finally:
+        await gen.aclose()
+
+    # The mismatch must trigger a warning...
+    assert any("conversation_history_seq_map length mismatch" in rec.getMessage() for rec in capture_framework_logs), (
+        "Expected length-mismatch warning"
+    )
+    # ...and reset the seq_map so downstream code doesn't append to a stale list.
+    # After reset, execute() re-enables tracking only if it remains None — the
+    # assistant message is appended with no seq_map side effect.
+    assert ctx.conversation_history_seq_map is None
+    # Assistant message is still recorded on the history itself.
+    assert any(m.get("tool_calls") == [tool_call] for m in ctx.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_execute_appends_reasoning_content_when_supplied():
+    """If the LLM produced reasoning content, the assistant tool-turn message
+    must preserve it so Anthropic's stateless thinking API can replay it.
+    """
+    executor = _make_executor()
+    ctx = _make_context(conversation_id="conv_1")
+    ctx.conversation_history = []
+
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}
+
+    gen = executor.execute(
+        tool_calls=[tool_call],
+        context=ctx,
+        content="calling the tool",
+        reasoning_content="I should call the tool to find out.",
+    )
+    try:
+        async for _ in gen:
+            break
+    finally:
+        await gen.aclose()
+
+    assistant_turns = [
+        m
+        for m in ctx.conversation_history
+        if m.get("role") in (MessageRole.ASSISTANT, "assistant") and m.get("tool_calls")
+    ]
+    assert len(assistant_turns) == 1
+    turn = assistant_turns[0]
+    assert turn["content"] == "calling the tool"
+    assert turn["tool_calls"] == [tool_call]
+    assert turn["reasoning_content"] == "I should call the tool to find out."
+
+
+@pytest.mark.asyncio
+async def test_execute_omits_reasoning_content_key_when_empty():
+    """When no reasoning_content is supplied, the key must be absent (not
+    set to empty string) so the downstream serializer doesn't emit a dead
+    ``reasoning_content: ""`` field to the provider.
+    """
+    executor = _make_executor()
+    ctx = _make_context(conversation_id="conv_1")
+    ctx.conversation_history = []
+
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}
+
+    gen = executor.execute(tool_calls=[tool_call], context=ctx, content="")
+    try:
+        async for _ in gen:
+            break
+    finally:
+        await gen.aclose()
+
+    assistant_turns = [m for m in ctx.conversation_history if m.get("tool_calls")]
+    assert len(assistant_turns) == 1
+    assert "reasoning_content" not in assistant_turns[0]

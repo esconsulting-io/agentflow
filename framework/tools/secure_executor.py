@@ -6,6 +6,8 @@ WASM (preferred) or RestrictedPython (fallback).
 """
 
 import contextlib
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 import io
 import json
 import math
@@ -13,8 +15,6 @@ import os
 import statistics
 import sys
 import time
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any
 
 from wasm_exec import WasmExecutor

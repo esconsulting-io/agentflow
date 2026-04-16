@@ -6,8 +6,8 @@ initializes them in a centralized way, outside of the FastAPI lifespan.
 """
 
 import asyncio
-import logging
 from collections.abc import Awaitable, Callable
+import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)

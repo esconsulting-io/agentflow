@@ -7,8 +7,8 @@ Create Date: 2026-03-22
 
 from __future__ import annotations
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "0011_cached_results"

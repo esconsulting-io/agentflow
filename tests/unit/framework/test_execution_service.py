@@ -1,0 +1,427 @@
+"""Unit tests for ``framework.services.execution_service.ExecutionService``.
+
+The service is a thin orchestration layer over ``DatabaseInterface`` —
+these tests mock the DB surface and pin each public method's behavior:
+what it persists, what it reads, and (for ``complete_execution_part``)
+that it delegates to the atomic helper rather than racing the request
+and response writes across multiple sessions.
+"""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.database.base import ConversationPartData, ExecutionMetricData
+from framework.models.enums import ExecutionType
+from framework.models.executable import ExecutionMetrics
+from framework.services.execution_service import (
+    ExecutionService,
+    _build_execution_response_part_id,
+)
+
+pytestmark = pytest.mark.unit
+
+
+# ---------------------------------------------------------------------------
+# _build_execution_response_part_id
+# ---------------------------------------------------------------------------
+
+
+def test_build_execution_response_part_id_appends_suffix():
+    assert _build_execution_response_part_id("call_abc") == "call_abc__response"
+
+
+def test_build_execution_response_part_id_preserves_uuid_shape():
+    # Real call_ids are UUIDs with prefixes; must pass through unchanged.
+    raw = "tool_7d2f3a4b5c6d7e8f9a0b1c2d"
+    assert _build_execution_response_part_id(raw) == f"{raw}__response"
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures / helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_metrics(
+    *,
+    total_tokens: int = 100,
+    input_tokens: int = 60,
+    output_tokens: int = 40,
+    total_cost: float = 0.01,
+    llm_calls: int = 1,
+    duration: float = 1.5,
+    custom: dict | None = None,
+) -> ExecutionMetrics:
+    return ExecutionMetrics(
+        duration=duration,
+        success=True,
+        total_tokens=total_tokens,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_cost=total_cost,
+        llm_calls=llm_calls,
+        models_used=["openai/gpt-5.1-mini"],
+        custom_metrics=custom or {},
+    )
+
+
+@pytest.fixture
+def mock_db():
+    """Return a fresh AsyncMock standing in for ``DatabaseInterface``."""
+    db = AsyncMock()
+    with patch("framework.services.execution_service.get_database", new=AsyncMock(return_value=db)):
+        yield db
+
+
+# ---------------------------------------------------------------------------
+# log_execution_metrics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_log_execution_metrics_tool_forwards_to_db(mock_db):
+    mock_db.create_execution_metric.return_value = "persisted"
+
+    result = await ExecutionService.log_execution_metrics(
+        call_id="call_1",
+        conversation_id="conv_1",
+        execution_type=ExecutionType.TOOL,
+        metrics=_make_metrics(),
+    )
+
+    assert result == "persisted"
+    mock_db.create_execution_metric.assert_awaited_once()
+    persisted: ExecutionMetricData = mock_db.create_execution_metric.call_args.args[0]
+    assert persisted.call_id == "call_1"
+    assert persisted.conversation_id == "conv_1"
+    assert persisted.execution_type == ExecutionType.TOOL
+    assert persisted.total_tokens == 100
+    # duration is seconds on ExecutionMetrics; persisted as ms on the row.
+    assert persisted.duration_ms == 1500
+
+
+@pytest.mark.asyncio
+async def test_log_execution_metrics_agent_warns_on_missing_primaries(mock_db, caplog):
+    # Agent rows must carry primary_* custom metrics for downstream dashboards.
+    # Missing ones log a warning but still persist.
+    import logging
+
+    class _ListHandler(logging.Handler):
+        def __init__(self):
+            super().__init__(level=logging.WARNING)
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    handler = _ListHandler()
+    target = logging.getLogger("agent_framework")
+    target.addHandler(handler)
+    target.setLevel(logging.WARNING)
+    try:
+        mock_db.create_execution_metric.return_value = None
+        await ExecutionService.log_execution_metrics(
+            call_id="call_1",
+            conversation_id="conv_1",
+            execution_type=ExecutionType.AGENT,
+            metrics=_make_metrics(custom={"primary_model": "gpt-5.1-mini"}),
+        )
+
+        mock_db.create_execution_metric.assert_awaited_once()
+        assert any("Missing primary custom metrics" in rec.getMessage() for rec in handler.records)
+    finally:
+        target.removeHandler(handler)
+
+
+@pytest.mark.asyncio
+async def test_log_execution_metrics_handles_zero_duration(mock_db):
+    mock_db.create_execution_metric.return_value = None
+    await ExecutionService.log_execution_metrics(
+        call_id="c",
+        conversation_id="cv",
+        execution_type=ExecutionType.TOOL,
+        metrics=_make_metrics(duration=0.0),
+    )
+    persisted: ExecutionMetricData = mock_db.create_execution_metric.call_args.args[0]
+    # Falsy duration → duration_ms is None, not 0 — differentiates "unmeasured"
+    # from "genuinely instant".
+    assert persisted.duration_ms is None
+
+
+# ---------------------------------------------------------------------------
+# get_* read methods — plain delegations
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_execution_metrics_delegates(mock_db):
+    mock_db.get_execution_metrics.return_value = ["m1"]
+    assert await ExecutionService.get_execution_metrics("call_1") == ["m1"]
+    mock_db.get_execution_metrics.assert_awaited_once_with("call_1")
+
+
+@pytest.mark.asyncio
+async def test_get_conversation_metrics_delegates(mock_db):
+    mock_db.get_conversation_metrics.return_value = ["m1", "m2"]
+    assert await ExecutionService.get_conversation_metrics("conv_1") == ["m1", "m2"]
+    mock_db.get_conversation_metrics.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
+async def test_get_conversation_metrics_summary_delegates(mock_db):
+    mock_db.get_metrics_summary.return_value = {"total": 5}
+    assert await ExecutionService.get_conversation_metrics_summary("conv_1") == {"total": 5}
+    mock_db.get_metrics_summary.assert_awaited_once_with("conv_1")
+
+
+# ---------------------------------------------------------------------------
+# start_execution_part
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_start_execution_part_persists_request_row(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    await ExecutionService.start_execution_part(
+        call_id="call_1",
+        conversation_id="conv_1",
+        tool_name="send_email",
+        part_type="tool_request",
+        input_data={"to": "a@b.com"},
+        parent_call_id="parent_1",
+        root_call_id="root_1",
+        display_metadata={"icon": "mail"},
+        seq=7,
+    )
+
+    mock_db.create_conversation_part.assert_awaited_once()
+    part: ConversationPartData = mock_db.create_conversation_part.call_args.args[0]
+    assert part.part_id == "call_1"
+    assert part.part_type == "tool_request"
+    assert part.input_data == {"to": "a@b.com"}
+    assert part.tool_name == "send_email"
+    assert part.seq == 7
+    assert part.status == "running"  # default when not supplied
+    assert part.display_metadata == {"icon": "mail"}
+
+
+@pytest.mark.asyncio
+async def test_start_execution_part_defaults_root_call_id_to_call_id(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    # No root_call_id supplied — helper uses call_id so downstream scope
+    # resolution can always rely on a non-None root.
+    await ExecutionService.start_execution_part(
+        call_id="call_xyz",
+        conversation_id="conv_1",
+        tool_name="calc",
+        part_type="tool_request",
+        input_data={},
+    )
+
+    part = mock_db.create_conversation_part.call_args.args[0]
+    assert part.root_call_id == "call_xyz"
+
+
+@pytest.mark.asyncio
+async def test_start_execution_part_rejects_response_part_types(mock_db):
+    # Guard: only request part_types can start an execution.
+    with pytest.raises(ValueError, match="Unsupported execution request part_type"):
+        await ExecutionService.start_execution_part(
+            call_id="call_1",
+            conversation_id="conv_1",
+            tool_name="calc",
+            part_type="tool_response",  # wrong direction
+            input_data={},
+        )
+    mock_db.create_conversation_part.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# complete_execution_part
+# ---------------------------------------------------------------------------
+
+
+def _fake_request_part(part_id: str = "call_1") -> ConversationPartData:
+    return ConversationPartData(
+        part_id=part_id,
+        conversation_id="conv_1",
+        part_type="tool_request",
+        seq=5,
+        call_id=part_id,
+        parent_call_id="parent_1",
+        root_call_id="root_1",
+        tool_name="calc",
+        status="running",
+        started_at=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_returns_none_when_request_missing(mock_db):
+    mock_db.get_parts_by_call_id.return_value = []
+
+    result = await ExecutionService.complete_execution_part("call_missing", output_data={"v": 1})
+
+    assert result is None
+    mock_db.complete_execution_part_atomic.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_rejects_non_request_row(mock_db):
+    # Someone passed a response row by mistake — must fail loudly, not
+    # silently overwrite it.
+    bad = _fake_request_part()
+    bad.part_type = "tool_response"
+    mock_db.get_parts_by_call_id.return_value = [bad]
+
+    with pytest.raises(ValueError, match="Execution completion requires a request row"):
+        await ExecutionService.complete_execution_part("call_1", output_data={})
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_delegates_to_atomic_helper(mock_db):
+    request = _fake_request_part()
+    mock_db.get_parts_by_call_id.return_value = [request]
+    mock_db.complete_execution_part_atomic.return_value = "persisted"
+
+    result = await ExecutionService.complete_execution_part(
+        "call_1",
+        output_data={"answer": 42},
+        status="completed",
+        seq=10,
+        extra_metadata={"cached": True},
+    )
+
+    assert result == "persisted"
+    mock_db.complete_execution_part_atomic.assert_awaited_once()
+    kwargs = mock_db.complete_execution_part_atomic.call_args.kwargs
+    assert kwargs["request_part_id"] == "call_1"
+    assert kwargs["response_part_id"] == "call_1__response"
+    assert kwargs["request_updates"]["status"] == "completed"
+    assert kwargs["response_updates"]["output_data"] == {"answer": 42}
+    assert kwargs["response_updates"]["extra_metadata"] == {"cached": True}
+    assert kwargs["response_updates"]["seq"] == 10
+    # Template is built from the original row so response inherits scope.
+    template: ConversationPartData = kwargs["response_part_template"]
+    assert template.part_id == "call_1__response"
+    assert template.part_type == "tool_response"
+    assert template.parent_call_id == "parent_1"
+    assert template.root_call_id == "root_1"
+    assert template.tool_name == "calc"
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_defaults_seq_to_request_seq(mock_db):
+    request = _fake_request_part()  # request.seq == 5
+    mock_db.get_parts_by_call_id.return_value = [request]
+    mock_db.complete_execution_part_atomic.return_value = None
+
+    await ExecutionService.complete_execution_part("call_1", output_data={})
+
+    kwargs = mock_db.complete_execution_part_atomic.call_args.kwargs
+    assert kwargs["response_updates"]["seq"] == 5
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_omits_extra_metadata_when_unset(mock_db):
+    request = _fake_request_part()
+    mock_db.get_parts_by_call_id.return_value = [request]
+    mock_db.complete_execution_part_atomic.return_value = None
+
+    await ExecutionService.complete_execution_part("call_1", output_data={})
+
+    # When the caller doesn't supply extra_metadata, we must not overwrite
+    # any existing extra_metadata on the response row.
+    assert "extra_metadata" not in mock_db.complete_execution_part_atomic.call_args.kwargs["response_updates"]
+
+
+# ---------------------------------------------------------------------------
+# record_text_segment
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_record_text_segment_generates_part_id_when_missing(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.record_text_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="root_1",
+        content="hello world",
+        seq=3,
+    )
+
+    assert result.part_id.startswith("seg_")
+    assert result.part_type == "agent"
+    assert result.content == "hello world"
+    assert result.seq == 3
+
+
+@pytest.mark.asyncio
+async def test_record_text_segment_uses_supplied_part_id(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.record_text_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id=None,
+        content="note",
+        seq=0,
+        part_id="fixed_part_id",
+        status="completed",
+        extra_metadata={"origin": "test"},
+    )
+
+    assert result.part_id == "fixed_part_id"
+    assert result.status == "completed"
+    assert result.extra_metadata == {"origin": "test"}
+
+
+# ---------------------------------------------------------------------------
+# record_delegated_query
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.record_delegated_query(
+        conversation_id="conv_1",
+        parent_call_id="parent_1",
+        root_call_id="root_1",
+        content="find my meetings tomorrow",
+        seq=42,
+    )
+
+    assert result.part_id.startswith("dq_")
+    assert result.part_type == "user"
+    assert result.parent_call_id == "parent_1"
+    assert result.root_call_id == "root_1"
+    assert result.content == "find my meetings tomorrow"
+    assert result.seq == 42
+    # delegated_query is a write from the parent agent's scope — call_id/tool_name
+    # on the user-role part are not meaningful, so they must remain None to
+    # avoid accidentally linking it to an unrelated tool.
+    assert result.call_id is None
+    assert result.tool_name is None

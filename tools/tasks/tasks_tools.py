@@ -235,7 +235,7 @@ query TasksQuery($query: QueryPayload) {
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
+    agent="MainAgent",
     name="create_task",
     label="Create Task",
     description=(

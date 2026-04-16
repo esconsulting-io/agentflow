@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.agent import Agent
 from framework.middleware.auth0_middleware import Auth0User
 
 pytestmark = pytest.mark.unit
@@ -151,8 +152,20 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
         return {}, fake_agent
 
+    class _FakeConversation:
+        metadata = {}
+
     async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
-        return False, object()
+        return False, _FakeConversation()
+
+    # Existing-conversation path triggers an Agent._rebuild_llm_history_from_parts
+    # call. Without stubbing it the test reaches the real PostgreSQL session and
+    # picks up cross-event-loop asyncpg connections leaked by earlier tests in
+    # the suite, manifesting as a flaky "attached to a different loop" failure.
+    async def _fake_rebuild_history(conversation_id, parent_call_id=None, include_seq_map=False, min_seq=None):  # noqa: ARG001
+        return ([], []) if include_seq_map else []
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
 
     async def _fake_fetch_user_profile():
         return {}

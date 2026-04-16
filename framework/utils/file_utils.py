@@ -5,11 +5,11 @@ Extracted from KnowledgeBaseService to follow .cursorrules principle of
 simplicity over extensibility - removing unnecessary service layer abstraction.
 """
 
-import os
-import uuid
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any
+import uuid
 
 try:
     from fastapi import HTTPException, UploadFile  # type: ignore

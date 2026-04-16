@@ -1,6 +1,8 @@
 """Sleep-time memory creation — reviews conversations after they settle and updates memory."""
 
 import asyncio
+from collections import OrderedDict
+import contextlib
 import re
 from typing import Any
 
@@ -22,12 +24,34 @@ _FILTERED_PART_TYPES = frozenset(
     }
 )
 
-# Monotonic counter per conversation to debounce rapid scheduling.
-_schedule_counter: dict[str, int] = {}
-# Substantive part count at last creation, per conversation.
-_last_creation_count: dict[str, int] = {}
+_MAX_TRACKED_CONVERSATIONS = 5000
+
+# Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
+_schedule_counter: OrderedDict[str, int] = OrderedDict()
+# Substantive part count at last creation, per conversation (LRU-bounded).
+_last_creation_count: OrderedDict[str, int] = OrderedDict()
 # Conversations where the agent explicitly wrote memory via the update_memory tool.
-_suppressed_conversations: set[str] = set()
+_suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
+
+_REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
+_REDIS_GEN_TTL_SEC = 300
+_REDIS_LAST_COUNT_PREFIX = "agentflow_sleep_lastcount:"
+_REDIS_LAST_COUNT_TTL_SEC = 3600
+
+
+async def _get_redis() -> Any | None:
+    from framework.utils.redis_pool import get_shared_redis
+
+    return await get_shared_redis()
+
+
+def _lru_touch(od: OrderedDict, key: str, value: Any) -> None:
+    """Insert or update *key* in an OrderedDict with LRU eviction."""
+    od.pop(key, None)
+    while len(od) >= _MAX_TRACKED_CONVERSATIONS:
+        od.popitem(last=False)
+    od[key] = value
+
 
 CREATION_DELAY_SECONDS = 30
 MIN_NEW_PARTS = 4
@@ -107,9 +131,66 @@ def _parse_memory_sections(response_text: str) -> tuple[str, str] | None:
 
 def suppress_memory_creation(conversation_id: str) -> None:
     """Skip the next sleep-time memory creation for this conversation."""
-    if len(_suppressed_conversations) > 5000:
-        _suppressed_conversations.clear()
-    _suppressed_conversations.add(conversation_id)
+    _lru_touch(_suppressed_conversations, conversation_id, True)
+
+
+async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int:
+    """Sync the local generation counter to Redis for cross-worker coordination.
+
+    The local counter is incremented synchronously in schedule_memory_creation
+    to avoid debounce gaps between rapid calls. This function pushes that
+    value to Redis (via INCR for atomicity) so other workers see it too.
+    Returns the authoritative generation — the Redis value if available,
+    otherwise the local value.
+    """
+    redis = await _get_redis()
+    if redis is not None:
+        try:
+            key = f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}"
+            gen = int(await redis.incr(key))
+            await redis.expire(key, _REDIS_GEN_TTL_SEC)
+            _lru_touch(_schedule_counter, conversation_id, gen)
+            return gen
+        except Exception:  # noqa: BLE001
+            pass
+    return local_gen
+
+
+async def _read_generation(conversation_id: str) -> int:
+    """Read the current generation counter without incrementing."""
+    redis = await _get_redis()
+    if redis is not None:
+        try:
+            val = await redis.get(f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}")
+            if val is not None:
+                return int(val)
+        except Exception:  # noqa: BLE001
+            pass
+    return _schedule_counter.get(conversation_id, 0)
+
+
+async def _get_last_creation_count(conversation_id: str) -> int:
+    redis = await _get_redis()
+    if redis is not None:
+        try:
+            val = await redis.get(f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}")
+            if val is not None:
+                return int(val)
+        except Exception:  # noqa: BLE001
+            pass
+    return _last_creation_count.get(conversation_id, 0)
+
+
+async def _set_last_creation_count(conversation_id: str, count: int) -> None:
+    _lru_touch(_last_creation_count, conversation_id, count)
+    redis = await _get_redis()
+    if redis is not None:
+        with contextlib.suppress(Exception):
+            await redis.set(
+                f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}",
+                str(count),
+                ex=_REDIS_LAST_COUNT_TTL_SEC,
+            )
 
 
 def schedule_memory_creation(
@@ -117,22 +198,20 @@ def schedule_memory_creation(
     user_id: str,
     tenant_id: str,
 ) -> None:
-    # Cap dict size to prevent unbounded growth across long-lived processes.
-    if len(_schedule_counter) > 5000:
-        _schedule_counter.clear()
-        _last_creation_count.clear()
-
-    _schedule_counter[conversation_id] = _schedule_counter.get(conversation_id, 0) + 1
-    my_generation = _schedule_counter[conversation_id]
+    # Increment the local counter synchronously so rapid back-to-back calls
+    # always see an updated value before the background task starts.
+    local_gen = _schedule_counter.get(conversation_id, 0) + 1
+    _lru_touch(_schedule_counter, conversation_id, local_gen)
 
     async def _create():
+        my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
 
-        if _schedule_counter.get(conversation_id, 0) != my_generation:
+        if await _read_generation(conversation_id) != my_generation:
             return
 
         if conversation_id in _suppressed_conversations:
-            _suppressed_conversations.discard(conversation_id)
+            _suppressed_conversations.pop(conversation_id, None)
             return
 
         try:
@@ -150,7 +229,8 @@ def schedule_memory_creation(
                 return
 
             substantive_count = sum(1 for p in parts if p.part_type not in _FILTERED_PART_TYPES and p.content)
-            if substantive_count - _last_creation_count.get(conversation_id, 0) < MIN_NEW_PARTS:
+            last_count = await _get_last_creation_count(conversation_id)
+            if substantive_count - last_count < MIN_NEW_PARTS:
                 return
 
             conversation_text = _format_parts(parts)
@@ -175,9 +255,13 @@ def schedule_memory_creation(
             )
 
             raw_content = response.choices[0].message.content
-            _last_creation_count[conversation_id] = substantive_count
             if not raw_content:
                 return
+            # The LLM produced a non-empty response. Persist the creation
+            # count now so malformed/oversized outputs don't trigger
+            # repeated retries (the LLM will produce the same bad output).
+            # Only truly empty responses (above) allow a retry.
+            await _set_last_creation_count(conversation_id, substantive_count)
             content = raw_content.strip()
             if content == "UNCHANGED":
                 return
@@ -185,8 +269,7 @@ def schedule_memory_creation(
             sections = _parse_memory_sections(content)
             if sections is None:
                 logger.warning(
-                    "Sleep-time memory: LLM response missing required tags for user '%s' — skipping write",
-                    user_id,
+                    f"Sleep-time memory: LLM response missing required tags for user '{user_id}' — skipping write",
                 )
                 return
 
@@ -195,27 +278,20 @@ def schedule_memory_creation(
             archival_limit = BLOCK_SIZE_LIMITS["archival"]
             if len(new_core) > core_limit or len(new_archival) > archival_limit:
                 logger.warning(
-                    "Sleep-time memory: LLM produced oversized blocks for user '%s' "
-                    "(core: %d/%d, archival: %d/%d) — skipping write",
-                    user_id,
-                    len(new_core),
-                    core_limit,
-                    len(new_archival),
-                    archival_limit,
+                    f"Sleep-time memory: LLM produced oversized blocks for user '{user_id}' "
+                    f"(core: {len(new_core)}/{core_limit}, "
+                    f"archival: {len(new_archival)}/{archival_limit}) — skipping write",
                 )
                 return
             await update_memory_block(user_id, new_core, "core")
             await update_memory_block(user_id, new_archival, "archival")
             logger.info(
-                "Sleep-time memory updated for user '%s' (core: %d->%d chars, archival: %d->%d chars)",
-                user_id,
-                len(current_core),
-                len(new_core),
-                len(current_archival),
-                len(new_archival),
+                f"Sleep-time memory updated for user '{user_id}' "
+                f"(core: {len(current_core)}->{len(new_core)} chars, "
+                f"archival: {len(current_archival)}->{len(new_archival)} chars)",
             )
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning("Sleep-time memory creation failed for conversation '%s': %s", conversation_id, e)
+            logger.warning(f"Sleep-time memory creation failed for conversation '{conversation_id}': {e}")
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 

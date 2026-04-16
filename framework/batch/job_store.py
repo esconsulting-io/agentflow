@@ -5,10 +5,10 @@ Batch job store for LLM operations.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 from typing import Any
 
 import sqlalchemy as sa
@@ -498,9 +498,7 @@ async def get_pending_jobs(
                     metadata = json.loads(metadata)
                 except json.JSONDecodeError as e:
                     logger.warning(
-                        "Skipping queued batch job with invalid metadata JSON (job_id=%s): %s",
-                        job.get("job_id"),
-                        e,
+                        f"Skipping queued batch job with invalid metadata JSON (job_id={job.get('job_id')}): {e}",
                     )
                     continue
             if tenant_id is not None:
@@ -554,7 +552,7 @@ async def recover_stale_batch_jobs(
         recovered = result.rowcount
         await session.commit()
     if recovered:
-        logger.info("Recovered %d stale batch job(s) for tenant %s", recovered, tenant_id or "all")
+        logger.info(f"Recovered {recovered} stale batch job(s) for tenant {tenant_id or 'all'}")
     return recovered
 
 
@@ -593,9 +591,7 @@ async def recover_stale_async_jobs(
                         metadata = json.loads(metadata)
                     except json.JSONDecodeError as e:
                         logger.warning(
-                            "Skipping stale job with invalid metadata JSON (job_id=%s): %s",
-                            row.job_id,
-                            e,
+                            f"Skipping stale job with invalid metadata JSON (job_id={row.job_id}): {e}",
                         )
                         continue
                 if not isinstance(metadata, dict):
@@ -657,7 +653,7 @@ async def recover_stale_async_jobs(
                         {"job_id": job_id, "original_started_at": row.started_at},
                     )
                     if (cas_result.rowcount or 0) == 0:
-                        logger.info("Skipping stale job %s — started_at changed (worker still alive?)", job_id)
+                        logger.info(f"Skipping stale job {job_id} — started_at changed (worker still alive?)")
                         continue
                     await session.execute(
                         sa.text(

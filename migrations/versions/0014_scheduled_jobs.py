@@ -5,8 +5,8 @@ Revises: 0013_cached_results_ttl
 Create Date: 2026-03-25
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision = "0014_scheduled_jobs"

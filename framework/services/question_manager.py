@@ -61,9 +61,7 @@ class QuestionManager:
 
         if future.done():
             logger.info(
-                "Ignoring late answer for resolved question %s from %s",
-                request_id,
-                responder,
+                f"Ignoring late answer for resolved question {request_id} from {responder}",
             )
             await self._cleanup_request(request_id)
             return False
@@ -78,13 +76,11 @@ class QuestionManager:
             )
         except asyncio.InvalidStateError:
             logger.info(
-                "Question %s future already resolved (concurrent response race) from %s",
-                request_id,
-                responder,
+                f"Question {request_id} future already resolved (concurrent response race) from {responder}",
             )
             await self._cleanup_request(request_id)
             return False
-        logger.info("Question %s answered by %s", request_id, responder)
+        logger.info(f"Question {request_id} answered by {responder}")
         await self._cleanup_request(request_id)
         return True
 
@@ -113,9 +109,9 @@ class QuestionManager:
                             timed_out=True,
                         )
                     )
-                    logger.warning("Question %s timed out after %ds", request_id, timeout_seconds)
+                    logger.warning(f"Question {request_id} timed out after {timeout_seconds}s")
                 except asyncio.InvalidStateError:
-                    logger.info("Question %s future already resolved (concurrent response race)", request_id)
+                    logger.info(f"Question {request_id} future already resolved (concurrent response race)")
             await self._cleanup_request(request_id)
         except asyncio.CancelledError:
             pass
@@ -218,10 +214,9 @@ def get_question_manager() -> QuestionManager:
                 worker_count = _configured_worker_count()
                 if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
                     logger.warning(
-                        "QuestionManager is process-local and not shared across worker processes "
-                        "(configured_workers=%s). Use a single worker or a shared backend for "
-                        "cross-worker question response handling.",
-                        worker_count,
+                        f"QuestionManager is process-local and not shared across worker processes "
+                        f"(configured_workers={worker_count}). Use a single worker or a shared backend for "
+                        f"cross-worker question response handling.",
                     )
                     _question_manager_multi_worker_warning_emitted = True
             return _question_manager
@@ -233,10 +228,9 @@ def get_question_manager() -> QuestionManager:
             worker_count = _configured_worker_count()
             if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
                 logger.warning(
-                    "QuestionManager is process-local and not shared across worker processes "
-                    "(configured_workers=%s). Use a single worker or a shared backend for "
-                    "cross-worker question response handling.",
-                    worker_count,
+                    f"QuestionManager is process-local and not shared across worker processes "
+                    f"(configured_workers={worker_count}). Use a single worker or a shared backend for "
+                    f"cross-worker question response handling.",
                 )
                 _question_manager_multi_worker_warning_emitted = True
         return manager

@@ -10,9 +10,9 @@ Usage:
 """
 
 import argparse
+from dataclasses import dataclass, field
 import os
 import sys
-from dataclasses import dataclass, field
 
 from scripts.eval.utils import parse_scored_tsv
 

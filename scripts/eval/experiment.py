@@ -20,11 +20,11 @@ Usage:
 """
 
 import argparse
+from datetime import datetime, timezone
 import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 
 
 def _run_step(label: str, cmd: list[str], cwd: str) -> subprocess.CompletedProcess:

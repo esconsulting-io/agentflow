@@ -1,0 +1,41 @@
+<!--
+  Sparkline Template
+  A compact line chart for trends over time.
+  Replace DATA_POINTS with computed polyline coordinates.
+
+  Geometry: viewBox 0 0 300 80, usable area y: 5-70
+  For N data points, x spacing = 300 / (N - 1)
+  For each point: y = 70 - ((value - min) / (max - min)) * 65
+
+  Example: values [3, 5, 4, 7, 6, 8, 10], N=7
+    x spacing = 50
+    points: "0,61 50,47 100,54 150,26 200,33 250,19 300,5"
+-->
+<svg viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:300px;">
+  <defs>
+    <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--accent, #4361ee)" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="var(--accent, #4361ee)" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Fill area (close the polygon to bottom) -->
+  <polygon
+    points="DATA_POINTS 300,75 0,75"
+    fill="url(#sparkFill)"
+  />
+
+  <!-- Line -->
+  <polyline
+    points="DATA_POINTS"
+    fill="none"
+    stroke="var(--accent, #4361ee)"
+    stroke-width="2.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- End dot -->
+  <circle cx="DATA_LAST_X" cy="DATA_LAST_Y" r="4"
+    fill="var(--accent, #4361ee)" />
+</svg>

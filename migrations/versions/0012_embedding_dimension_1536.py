@@ -10,8 +10,8 @@ Rebuilds the column + HNSW index at 1536 dimensions to match
 text-embedding-3-small native output.
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0012_embedding_1536"
 down_revision = "0011_cached_results"

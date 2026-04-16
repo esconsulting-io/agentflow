@@ -68,15 +68,12 @@ async def vapi_webhook(request: Request) -> JSONResponse:
     vapi_call_id = call_obj.get("id") or message.get("callId") or ""
 
     if not vapi_call_id:
-        logger.warning(
-            "Vapi webhook received %s event with no call ID; dropping",
-            event_type or "unknown",
-        )
+        logger.warning(f"Vapi webhook received {event_type or 'unknown'} event with no call ID; dropping")
         return JSONResponse(status_code=200, content={})
 
     if event_type == "status-update":
         status = message.get("status", "")
-        logger.info("Vapi status-update for %s: %s", vapi_call_id, status)
+        logger.info(f"Vapi status-update for {vapi_call_id}: {status}")
         await update_status(vapi_call_id, status)
 
     elif event_type == "transcript":
@@ -112,7 +109,7 @@ async def vapi_webhook(request: Request) -> JSONResponse:
         recording = artifact.get("recording") or {}
         recording_url = recording.get("url") or call_obj.get("recordingUrl")
 
-        logger.info("Vapi end-of-call-report for %s: reason=%s", vapi_call_id, ended_reason)
+        logger.info(f"Vapi end-of-call-report for {vapi_call_id}: reason={ended_reason}")
         await finalize_call(
             vapi_call_id,
             ended_reason=ended_reason,

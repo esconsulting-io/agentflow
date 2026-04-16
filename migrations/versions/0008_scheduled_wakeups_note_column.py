@@ -5,8 +5,8 @@ Revises: 0007_scheduled_wakeups
 Create Date: 2026-02-25
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0008_sched_wakeup_note"
 down_revision = "0007_scheduled_wakeups"

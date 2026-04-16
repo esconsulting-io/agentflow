@@ -3,8 +3,8 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
-import uuid
 from typing import Any
+import uuid
 
 from framework.database.base import ConversationData, ConversationPartData
 from framework.database.connection import get_database

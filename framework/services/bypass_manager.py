@@ -2,9 +2,9 @@
 Bypass manager for approval bypass logic with environment detection.
 """
 
+from dataclasses import dataclass
 import os
 import sys
-from dataclasses import dataclass
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (

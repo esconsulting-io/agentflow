@@ -5,8 +5,8 @@ Revises: 0017_add_memory_blocks
 Create Date: 2026-04-08
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0018_kb_documents_uploaded_by"
 down_revision = "0017_add_memory_blocks"

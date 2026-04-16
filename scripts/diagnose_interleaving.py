@@ -11,8 +11,8 @@ Usage:
 """
 
 import asyncio
-import sys
 from collections import defaultdict
+import sys
 
 import asyncpg
 

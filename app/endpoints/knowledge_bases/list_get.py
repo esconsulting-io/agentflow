@@ -1,8 +1,8 @@
 import asyncio
 import uuid as _uuid
 
-import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Path  # type: ignore
+import sqlalchemy as sa
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router

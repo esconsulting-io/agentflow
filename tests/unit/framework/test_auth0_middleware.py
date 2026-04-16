@@ -1,6 +1,6 @@
-import pytest
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+import pytest
 from starlette.requests import Request
 
 from framework.middleware import auth0_middleware

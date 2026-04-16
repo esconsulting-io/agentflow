@@ -9,9 +9,9 @@ schema is up to date, then syncs code-defined agents/tools for that tenant.
 import asyncio
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
-from pathlib import Path
 
 # Add project root to path
 project_root = Path(__file__).parent.parent

@@ -7,10 +7,10 @@ Each tenant gets their own S3 bucket following the Syncly API pattern:
 API verified: boto3 v1.x
 """
 
+from datetime import datetime, timezone
 import mimetypes
 import os
 import threading
-from datetime import datetime, timezone
 from typing import Any
 
 import boto3

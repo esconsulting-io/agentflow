@@ -7,9 +7,9 @@ parameter validation errors and other issues.
 """
 
 import asyncio
+from dataclasses import dataclass
 import json
 import random
-from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 

@@ -5,8 +5,8 @@ Revises: 0003_restore_batch_job_tables
 Create Date: 2026-02-15
 """
 
-import sqlalchemy as sa
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0004_batch_job_timestamptz"
 down_revision = "0003_restore_batch_job_tables"

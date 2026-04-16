@@ -6,10 +6,10 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
-import json
-import uuid
 from datetime import datetime, timezone
+import json
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -56,6 +56,7 @@ from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_personalization
 from framework.database.connection import get_database
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.llm.model_registry import is_supported_model
 from framework.memory.memory_service import get_memory_block
 from framework.memory.recall import search_archival_memory
 from framework.memory.sleep_time import schedule_memory_creation
@@ -98,6 +99,26 @@ security = HTTPBearer(auto_error=False)
 
 # Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
+
+# Per-task timeouts for the parallel pre-LLM gather. Critical tasks
+# (conversation history, attachments) have no timeout; enrichment tasks
+# degrade gracefully on timeout so the request proceeds without them.
+_GATHER_TIMEOUT_CONTEXT_REFS = 8.0
+_GATHER_TIMEOUT_KB_SEARCH = 10.0
+_GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+_GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
+_GATHER_TIMEOUT_USER_PROFILE = 5.0
+_GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
+
+
+async def _with_timeout(coro, timeout_sec: float, default, label: str):
+    """Run a coroutine with a timeout, returning *default* on expiry."""
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        logger.warning(f"Pre-LLM gather task '{label}' timed out after {timeout_sec:.1f}s — proceeding without it")
+        return default
+
 
 IMAGE_FILE_TYPES = FileType.image_types()
 
@@ -149,21 +170,24 @@ async def _persist_user_message(
         if attachment_ids:
             from framework.attachments import link_attachment_to_part
 
-            results = await asyncio.gather(
-                *(
-                    link_attachment_to_part(file_id, message_id, conversation_id=conversation_id)
-                    for file_id in attachment_ids
-                ),
-                return_exceptions=True,
-            )
-            for file_id, result in zip(attachment_ids, results, strict=True):
-                if isinstance(result, Exception):
-                    logger.error(f"Failed to link attachment file_id={file_id} to message_id={message_id}: {result}")
-                elif result is False:
-                    logger.error(
-                        f"Attachment not found during link: file_id={file_id} message_id={message_id} "
-                        f"conversation_id={conversation_id}"
-                    )
+            async def _link_all():
+                results = await asyncio.gather(
+                    *(
+                        link_attachment_to_part(fid, message_id, conversation_id=conversation_id)
+                        for fid in attachment_ids
+                    ),
+                    return_exceptions=True,
+                )
+                for fid, result in zip(attachment_ids, results, strict=True):
+                    if isinstance(result, Exception):
+                        logger.error(f"Failed to link attachment file_id={fid} to message_id={message_id}: {result}")
+                    elif result is False:
+                        logger.error(
+                            f"Attachment not found during link: file_id={fid} message_id={message_id} "
+                            f"conversation_id={conversation_id}"
+                        )
+
+            fire_and_forget(_link_all(), description="link attachments to user message")
     except Exception as e:
         logger.error(
             f"Failed to persist {log_label} user message conversation_id={conversation_id} "
@@ -310,7 +334,7 @@ def _resolve_checkpoint_window(
 
         return covered_until_seq, raw["summary_text"]
     except Exception as e:  # noqa: BLE001
-        logger.debug("Checkpoint window check failed: %s", e)
+        logger.debug(f"Checkpoint window check failed: {e}")
         return None, None
 
 
@@ -392,7 +416,7 @@ async def _persist_error_assistant_message(
             },
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
-        logger.error("Failed to persist error for conversation_id=%s: %s", conversation_id, e)
+        logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
 
 
 async def _generate_title_background(conversation_id: str, user_message: str):
@@ -450,36 +474,10 @@ async def chat_with_agent(
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
-    # Streaming requests can run well past 30s. Use the SSE connection timeout
-    # as the lock window so duplicates are blocked for the full in-flight turn.
-    request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
     try:
-        user_settings, agent = await _init_authenticated_request(
-            current_user=current_user,
-            credentials=credentials,
-            agent_id=id,
-        )
-
-        # Apply user defaults from DB settings (only when request doesn't override)
-        if not request.model_override and (selected_model := user_settings.get("model", {}).get("selectedModel")):
-            request.model_override = selected_model
-        general_settings = user_settings.get("general", {})
-        if request.reasoning_effort is None:
-            settings_effort = general_settings.get("reasoningEffort")
-            if settings_effort is not None:
-                request.reasoning_effort = settings_effort
-        if request.reasoning_summary is None:
-            settings_summary = general_settings.get("reasoningSummary")
-            if settings_summary is not None:
-                request.reasoning_summary = settings_summary
+        # Dedup lock first: reject duplicates before expensive DB work.
         conversation_id, message_id = extract_client_ids(request)
-
-        # Request-level idempotency: reject duplicate (conv_id, message_id)
-        # submissions while the original is still processing, so a client
-        # retry (network hiccup mid-stream, double-click, etc.) does NOT
-        # trigger a second LLM call with full cost. The lock auto-expires
-        # via TTL, and is released explicitly in the finally block below
-        # so legitimate quick retries after completion are not blocked.
+        request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
         _request_lock_acquired = await try_acquire_request_lock(
             tenant_id=current_user.tenant_name,
             conversation_id=conversation_id,
@@ -497,6 +495,29 @@ async def chat_with_agent(
                 ),
             )
         _request_lock_key = (conversation_id, message_id)
+
+        user_settings, agent = await _init_authenticated_request(
+            current_user=current_user,
+            credentials=credentials,
+            agent_id=id,
+        )
+
+        # Apply user defaults from DB settings (only when request doesn't override).
+        # Validate against the model registry so stale persisted values (from
+        # removed/renamed models) don't produce opaque downstream LLM errors.
+        if not request.model_override:
+            selected_model = user_settings.get("model", {}).get("selectedModel")
+            if selected_model and is_supported_model(selected_model):
+                request.model_override = selected_model
+        general_settings = user_settings.get("general", {})
+        if request.reasoning_effort is None:
+            settings_effort = general_settings.get("reasoningEffort")
+            if settings_effort is not None:
+                request.reasoning_effort = settings_effort
+        if request.reasoning_summary is None:
+            settings_summary = general_settings.get("reasoningSummary")
+            if settings_summary is not None:
+                request.reasoning_summary = settings_summary
 
         # Set personalization contextvar early so context blocks can read it
         # during the parallel gather below.
@@ -586,7 +607,7 @@ async def chat_with_agent(
                     return []
                 return await resolve_entities(request.context_refs)
             except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
-                logger.warning("Context reference resolution failed (non-fatal): %s", e)
+                logger.warning(f"Context reference resolution failed (non-fatal): {e}")
                 return []
 
         async def _search_kb():
@@ -604,7 +625,7 @@ async def chat_with_agent(
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
             except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
-                logger.warning("Knowledge base search failed (non-fatal): %s", e)
+                logger.warning(f"Knowledge base search failed (non-fatal): {e}")
             return None
 
         async def _fetch_attachments():
@@ -631,12 +652,22 @@ async def chat_with_agent(
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
-            _resolve_context_refs(),
-            _search_kb(),
-            global_prompt_block_registry.build_blocks(agent.name, tier="session"),
-            _recall_archival_memory(),
-            _fetch_user_profile(),
-            _load_prompt_configs(current_user.auth0_user_id),
+            _with_timeout(_resolve_context_refs(), _GATHER_TIMEOUT_CONTEXT_REFS, [], "context_refs"),
+            _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search"),
+            _with_timeout(
+                global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                None,
+                "context_blocks",
+            ),
+            _with_timeout(_recall_archival_memory(), _GATHER_TIMEOUT_ARCHIVAL_RECALL, None, "archival_recall"),
+            _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile"),
+            _with_timeout(
+                _load_prompt_configs(current_user.auth0_user_id),
+                _GATHER_TIMEOUT_PROMPT_CONFIGS,
+                {},
+                "prompt_configs",
+            ),
         )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
 
         (
@@ -699,8 +730,9 @@ async def chat_with_agent(
             prompt_configs=prompt_configs,
             session_context=getattr(request, "session_context", None),
         )
-        if context_blocks_snapshot:
-            request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
+        # Store the snapshot so _prepare_request_context gets a cache hit.
+        # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
+        request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(
@@ -797,11 +829,8 @@ async def chat_with_agent(
             return {"events": events}
 
     except HTTPException as http_exc:
-        # Release the dedup lock on any *post-acquisition* failure so the
-        # client can retry without waiting out the TTL. The 409 duplicate
-        # path has ``_request_lock_acquired=False`` so it's a no-op here
-        # by construction — we never hold the lock for the request that
-        # triggered the 409.
+        # Release the dedup lock on any post-acquisition failure so the
+        # client can retry without waiting out the TTL.
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
             await release_request_lock(
                 current_user.tenant_name,
@@ -950,7 +979,7 @@ async def run_tool_directly(
             )
             for sub_agent in sub_agents:
                 if isinstance(sub_agent, BaseException):
-                    logger.debug("Sub-agent load failed during tool lookup: %s", sub_agent)
+                    logger.debug(f"Sub-agent load failed during tool lookup: {sub_agent}")
                     continue
                 if not sub_agent:
                     continue
@@ -1449,7 +1478,7 @@ async def compress_conversation_history(
             )
 
         except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
-            logger.error("Error compressing conversation %s: %s", conversation_id, e, exc_info=True)
+            logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
             yield Event.error(
                 call_id=call_id,
                 error_message=str(e),

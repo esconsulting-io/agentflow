@@ -8,9 +8,9 @@ Supports individual files and zip archives.
 import contextlib
 import mimetypes
 import os as _os
+from pathlib import Path
 import tempfile
 import zipfile
-from pathlib import Path
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from starlette.datastructures import UploadFile as StarletteUploadFile
