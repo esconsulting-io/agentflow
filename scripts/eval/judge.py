@@ -96,6 +96,27 @@ def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     return lookup
 
 
+def _base_scenario_id(eval_id: str) -> str:
+    """Strip turn indices and replay suffixes from a scored eval id."""
+    scenario = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
+    return scenario.split("__", 1)[0] if "__" in scenario else scenario
+
+
+def _requested_scenario_ids(result_rows: list[dict[str, str]], explicit_ids: list[str]) -> list[str]:
+    """Return de-duplicated base scenario ids needed for judging."""
+    if explicit_ids:
+        return list(dict.fromkeys(explicit_ids))
+
+    requested: list[str] = []
+    seen: set[str] = set()
+    for row in result_rows:
+        scenario_id = _base_scenario_id(row.get("eval_id", ""))
+        if scenario_id and scenario_id not in seen:
+            seen.add(scenario_id)
+            requested.append(scenario_id)
+    return requested
+
+
 def _resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) -> dict:
     """Resolve references for eval IDs that include run-specific suffixes.
 
@@ -109,11 +130,8 @@ def _resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) -
 
     if "_t" not in eval_id:
         return {}
-    scenario, turn_idx = eval_id.rsplit("_t", 1)
-    if "__" in scenario:
-        base_scenario = scenario.split("__", 1)[0]
-        return turn_lookup.get(f"{base_scenario}_t{turn_idx}", {})
-    return {}
+    _, turn_idx = eval_id.rsplit("_t", 1)
+    return turn_lookup.get(f"{_base_scenario_id(eval_id)}_t{turn_idx}", {})
 
 
 def _clamp(v: float) -> float:
@@ -187,17 +205,7 @@ async def main():
     llm_service = EvalJudgeLLMClient()
 
     result_rows = parse_scored_tsv(args.results)
-    requested_scenarios: list[str] = []
-    seen_scenarios: set[str] = set()
-    if args.scenario_id:
-        requested_scenarios = list(dict.fromkeys(args.scenario_id))
-    else:
-        for row in result_rows:
-            eval_id = row.get("eval_id", "")
-            scenario_id = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
-            if scenario_id and scenario_id not in seen_scenarios:
-                seen_scenarios.add(scenario_id)
-                requested_scenarios.append(scenario_id)
+    requested_scenarios = _requested_scenario_ids(result_rows, args.scenario_id)
 
     try:
         datasets = load_eval_scenarios(args.dataset, requested_scenarios)
