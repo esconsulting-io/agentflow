@@ -69,3 +69,37 @@ def test_parse_scheduled_task_json_artifact() -> None:
     assert parsed["scheduleKind"] == "RECURRING"
     assert parsed["schedule"] == "0 9 * * 1-5"
     assert parsed["timezone"] == "America/New_York"
+
+
+def test_parse_xml_fields_with_attributes_preserves_raw_nested_text() -> None:
+    """Field extraction should support attributed tags and preserve nested XML-like text."""
+    xml_content = (
+        '<report id="art_report_123">'
+        '<title lang="en">Weekly Update</title>'
+        '<content format="markdown">Summary with <cite>Source A</cite> and <mention>@team</mention></content>'
+        "</report>"
+    )
+
+    parsed = parse_artifact_xml("report", xml_content)
+
+    assert parsed["title"] == "Weekly Update"
+    assert parsed["content"] == "Summary with <cite>Source A</cite> and <mention>@team</mention>"
+
+
+def test_parse_xml_fields_keeps_numeric_and_boolean_like_values_as_strings() -> None:
+    """Text field parser must not coerce scalar-looking strings to JSON types."""
+    xml_content = (
+        "<draft_slack_message>"
+        "<thread_ts>1772209677.883789</thread_ts>"
+        "<scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at>"
+        "<send_now>true</send_now>"
+        "<cursor>null</cursor>"
+        "</draft_slack_message>"
+    )
+
+    parsed = parse_artifact_xml("draft_slack_message", xml_content)
+
+    assert parsed["thread_ts"] == "1772209677.883789"
+    assert parsed["scheduled_at"] == "2026-03-07T14:30:00-05:00"
+    assert parsed["send_now"] == "true"
+    assert parsed["cursor"] == "null"
