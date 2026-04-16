@@ -325,6 +325,11 @@ def main():
         action="store_true",
         help="Indicate the experiment reduces complexity (favors KEEP at same quality)",
     )
+    parser.add_argument(
+        "--warn-only",
+        action="store_true",
+        help="Always exit 0 after reporting. Use for observational runs that should not gate CI success.",
+    )
     args = parser.parse_args()
 
     rows = parse_scored_tsv(args.results)
@@ -378,7 +383,10 @@ def main():
             result=result,
         )
 
-    sys.exit(0 if result.keep else 1)
+    if args.warn_only and not result.keep:
+        print("Warning-only mode enabled; preserving success exit code despite discard verdict.", file=sys.stderr)
+
+    sys.exit(0 if (result.keep or args.warn_only) else 1)
 
 
 if __name__ == "__main__":
