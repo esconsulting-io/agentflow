@@ -4,11 +4,12 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from tools.meetings.transcript_summary import extract_transcript_text
 from tools.users.user_tools import fetch_users, match_users_by_name
 
@@ -731,7 +732,7 @@ async def check_availability(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     name="create_meeting",
     label="Create Meeting",
     description=(

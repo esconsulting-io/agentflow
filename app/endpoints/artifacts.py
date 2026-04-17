@@ -22,7 +22,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ArtifactService
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
 

@@ -25,7 +25,6 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
 | `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
-| `agents/general_sub_agent.py` | SubAgent | General-purpose sub-agent (fallback) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
@@ -68,7 +67,7 @@ from framework.decorators import sub_agent
 
 @sub_agent(
     name="ResearchAgent",
-    parent_agents=["MainAgent"],       # str | list[str] | None
+    agent=[MAIN_AGENT_NAME],           # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
     system_prompt="You are a research agent...",
     enable_planning=False,
@@ -79,7 +78,21 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
     pass
 ```
 
-Key parameters: `name`, `label`, `description`, `parent_agents`, `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `enable_retrieval`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`.
+**Always use the list form for `agent=`**, even with a single parent. Adding additional parents later is then a pure addition rather than a type change.
+
+**Topology is fully declarative.** Names in `agent=` can refer to main agents *or* other sub-agents — arbitrary graphs (multi-parent, nested) are supported. The `agent_subagents` table is a plain (parent_id, child_id) many-to-many, and nothing in the framework validates that a parent must be a main agent. All seeded specialist sub-agents currently declare only `MainAgent` as a parent; multi-parent + nesting are capabilities that callers can reach for when a real use case appears:
+
+```python
+# Callable from two different parents:
+@sub_agent(name="ResearchAgent", agent=[MAIN_AGENT_NAME, "SomeOtherAgent"], ...)
+
+# Nested (invoked by another sub-agent, not a main agent):
+@sub_agent(name="DeepDigger", agent=["ResearchAgent"], ...)
+```
+
+Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
+
+Key parameters: `name`, `label`, `description`, `agent` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `enable_retrieval`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`.
 
 ## @tool Decorator
 
@@ -103,7 +116,74 @@ async def search_records(query: str, limit: int = 10) -> dict:
 ```
 
 Supports bare usage (`@tool` with no args) for simple cases.
-Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`.
+Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`, `cache_ref`, `summarizer`.
+
+## @prompt_block Decorator
+
+Registers a lazy prompt-block builder (async or sync) that expands into the system prompt at build time:
+```python
+from framework.prompts.block_registry import prompt_block
+
+@prompt_block(name="crm_context", agent=[MAIN_AGENT_NAME, "RecordsAgent"], tier="session", ttl=1800)
+async def build_crm_context() -> str:
+    ...
+```
+- `name`: unique block id
+- `agent`: `""` / `str` / `list[str]` — which agents receive this block (empty = all)
+- `tier`: `"agent"` | `"session"` | `"turn"` — cache scope (session = per-request, agent = per-agent, turn = ephemeral)
+- `ttl`: TTL seconds for cached content
+- `needs_agent_name=True` — if the builder takes `agent_name: str` (for per-agent customization)
+
+`static_block(name, content, *, category, description)` — immediate one-shot registration for fixed content (no builder function).
+
+## @entity_resolver Decorator
+
+Resolves `@mention` refs in user messages to structured context dicts:
+```python
+from framework.context.entity_resolvers import entity_resolver
+
+@entity_resolver("crm")
+async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
+    ...
+```
+Files in `framework/context/resolvers/*.py` are auto-imported on startup.
+
+## system_kb(...) — Knowledge Base Declaration
+
+Not a decorator; a direct call at import time that declares a KB synced to every tenant DB by `bootstrap_tenant()`:
+```python
+from framework.knowledge.system_kbs import system_kb
+
+system_kb(
+    id="a1b2c3d4-...",
+    name="Playbook",
+    description="Shared playbook content",
+    agents=[MAIN_AGENT_NAME],
+    source_path="data/playbook.pdf",   # optional auto-ingest on first boot
+    icon="book-open",
+)
+```
+Tenant-specific KBs live in `core/seed_kbs.py` (gated by tenant name).
+
+## artifact(...) — Artifact Type Declaration
+
+Not a decorator; a direct call at import time that registers an artifact type for the streaming parser and UI:
+```python
+from framework.artifacts.artifact import artifact
+
+artifact(
+    type="draft_email",
+    label="Email",
+    icon="email",
+    summarizer=_summarize_draft_email,
+    default_status="Draft",
+    streaming_status="Composing",
+    actions={"sent": "sent_at"},
+    prompt=DRAFT_EMAIL_PROMPT,
+    agent=MAIN_AGENT_NAME,
+)
+```
+Use this in `framework/artifacts/specs.py` for LLM-emitted artifacts (XML tags with no producing tool) or tool-produced artifacts that need custom metadata (`display_mode="inline"`, agent-scoped prompt, state-transition actions). For plain tool-result caching, prefer `@tool(cache_ref=True, summarizer=...)` which auto-registers the artifact.
 
 ## Prompt Blocks & Artifacts (folder-per-item)
 All framework prompts and artifact types live in per-folder directories at the repo root:

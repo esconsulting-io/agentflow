@@ -9,11 +9,12 @@ from datetime import datetime, timezone
 import logging
 from typing import Any, Literal
 
+from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
 
@@ -770,7 +771,7 @@ async def _send_slack_message_via_graphql(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     name="send_slack_message",
     label="Send Slack Message",
     description=(

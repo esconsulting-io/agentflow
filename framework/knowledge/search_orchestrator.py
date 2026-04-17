@@ -576,7 +576,7 @@ class SearchOrchestrator:
         Raises:
             SearchError: If search fails critically
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         await self._ensure_initialized()
 
@@ -586,7 +586,7 @@ class SearchOrchestrator:
 
         final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 
-        search_time = (time.time() - start_time) * 1000
+        search_time = (time.monotonic() - start_time) * 1000
 
         response = SearchResponse(
             results=final_documents,

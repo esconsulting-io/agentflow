@@ -5,7 +5,7 @@ from __future__ import annotations
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
 

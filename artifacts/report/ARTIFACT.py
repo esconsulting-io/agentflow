@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework.artifacts import artifact
 
 
@@ -11,7 +12,7 @@ from framework.artifacts import artifact
     type="report",
     label="Report",
     icon="description",
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     actions={"viewed": "viewed_at", "downloaded": "downloaded_at"},
     default_status="Ready",
     streaming_status="Writing",

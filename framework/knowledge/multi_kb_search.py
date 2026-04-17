@@ -6,6 +6,7 @@ Both the retrieval tool and API endpoints should use this to ensure consistent b
 """
 
 import asyncio
+import time
 from typing import Any
 
 from framework.knowledge.base import Document
@@ -130,9 +131,7 @@ async def search_multiple_kbs(
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
-    import time
-
-    start_time = time.time()
+    start_time = time.monotonic()
 
     if not knowledge_bases:
         return {
@@ -183,7 +182,7 @@ async def search_multiple_kbs(
     async def search_single_kb(kb: KnowledgeBase) -> tuple[str, list[Document], float]:
         """Search a single KB with timeout and error handling."""
         async with semaphore:
-            kb_start = time.time()
+            kb_start = time.monotonic()
             kb_timeout = _get_kb_search_timeout()
             try:
                 # Ensure KB is initialized
@@ -196,12 +195,12 @@ async def search_multiple_kbs(
                     timeout=kb_timeout,
                 )
 
-                duration_ms = round((time.time() - kb_start) * 1000, 2)
+                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
                 return kb.name, results, duration_ms
 
             except asyncio.TimeoutError:
-                duration_ms = round((time.time() - kb_start) * 1000, 2)
+                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {
                         "kb_id": kb.id,
@@ -214,7 +213,7 @@ async def search_multiple_kbs(
                 return kb.name, [], duration_ms
 
             except Exception as e:  # noqa: BLE001 — per-KB search isolation; one KB failure shouldn't fail all
-                duration_ms = round((time.time() - kb_start) * 1000, 2)
+                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {
                         "kb_id": kb.id,
@@ -253,7 +252,7 @@ async def search_multiple_kbs(
                 "search_type": search_type,
                 "limit": limit,
                 "explanation": f"No results from {len(knowledge_bases)} knowledge base(s)",
-                "processing_time_ms": round((time.time() - start_time) * 1000, 2),
+                "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
                 "knowledge_bases_searched": [kb.name for kb in knowledge_bases],
                 "errors": per_kb_errors,
                 "kb_timings": per_kb_timings,
@@ -288,7 +287,7 @@ async def search_multiple_kbs(
                 "enable_mmr": enable_mmr,
                 "mmr_lambda": mmr_lambda,
             },
-            "processing_time_ms": round((time.time() - start_time) * 1000, 2),
+            "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
             "knowledge_bases_searched": kb_names_searched,
             "errors": per_kb_errors if per_kb_errors else None,
             "kb_timings": per_kb_timings,

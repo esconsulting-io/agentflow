@@ -12,15 +12,20 @@ from datetime import datetime, timezone
 import json
 from typing import Any
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
+from config.settings import (
+    DEFAULT_TOOL_LLM_MODEL,
+    DEFAULT_TOOL_LLM_TEMPERATURE,
+    DEFAULT_TOOL_MAX_TOKENS,
+    MAIN_AGENT_NAME,
+)
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
-from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
 
@@ -87,7 +92,7 @@ def _summarize_account_summary(result: dict, _tool_name: str) -> dict:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Get Account Summary",
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",

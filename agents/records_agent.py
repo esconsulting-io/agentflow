@@ -1,3 +1,4 @@
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 
@@ -73,7 +74,7 @@ RECORDS_ROLE = (
 @sub_agent(
     agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
-    parent_agents=["MainAgent"],
+    agent=[MAIN_AGENT_NAME],
     description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",
     role=RECORDS_ROLE,
     icon="table_cells",

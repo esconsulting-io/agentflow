@@ -284,7 +284,6 @@ agentflow/ (Backend)
 │   ├── emails_agent.py         # Email operations
 │   ├── tasks_agent.py          # Task management
 │   ├── research_agent.py       # Web search and research
-│   ├── general_sub_agent.py    # General-purpose sub-agent
 │   └── secret_agent.py         # Demo agent
 │
 ├── tools/                      # Tool implementations (domain-organized)

@@ -62,6 +62,7 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.llmobs import resolve_ml_app
 from framework.services import ServiceRegistry
 
 # KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
@@ -1235,7 +1236,7 @@ class KnowledgeBase:
         _kb_llmobs_handle = _kb_start_llmobs_span(
             "retrieval",
             name=f"kb.search:{self.name or 'unknown'}",
-            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow",
+            ml_app=resolve_ml_app("agentflow"),
             input_data=query,
             tags={
                 "kb.name": self.name or "unknown",
@@ -1412,7 +1413,8 @@ class KnowledgeBase:
         if not self._tenant:
             raise ValueError("KnowledgeBase requires tenant for S3 bucket")
         environment = os.getenv("ENVIRONMENT", "dev")
-        s3_bucket = f"syncly-{environment}-{self._tenant}-pipeline"
+        bucket_prefix = os.getenv("BUCKET_PREFIX", "syncly")
+        s3_bucket = f"{bucket_prefix}-{environment}-{self._tenant}-pipeline"
         s3_prefix = f"knowledge_bases/{self._id}/"
 
         async with db.async_session_factory() as session:

@@ -54,6 +54,7 @@ class ConversationService:
         metadata: dict[str, Any] | None = None,
     ) -> ConversationData | None:
         """Create a new conversation."""
+        now = utc_now_naive()
         conversation = ConversationData(
             conversation_id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
             user_id=user_id,  # Auth0 user ID string
@@ -61,8 +62,8 @@ class ConversationService:
             agent_id=agent_id,
             agent_config=agent_config,
             metadata=metadata or {},
-            created_at=utc_now_naive(),
-            updated_at=utc_now_naive(),
+            created_at=now,
+            updated_at=now,
             is_active=True,
         )
         db = await get_database()

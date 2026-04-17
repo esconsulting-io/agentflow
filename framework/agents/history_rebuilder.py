@@ -11,7 +11,10 @@ coroutine which Agent delegates to.
 import json
 from typing import Any
 
+from pydantic import ValidationError
+
 from framework.database.base import (
+    ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
@@ -34,12 +37,14 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
-# across replicas. Each entry holds a ``{history, seq_map, max_seq}`` dict
-# keyed by ``{tenant}:{conversation_id}``. When a request lands on a
-# different worker than the one that built the snapshot, Redis serves
-# the cached history and we only pay for the incremental DB query that
-# picks up any new parts since ``max_seq`` — same logic the per-process
-# cache used, just with cross-worker sharing.
+# across replicas. Each entry holds a ``{parts, history, seq_map, max_seq}``
+# dict keyed by ``{tenant}:{conversation_id}``:
+#   - ``parts``: raw ``ConversationPartData`` rows serialized via
+#     ``model_dump(mode="json")``. Lets the "has new deltas" cache-hit
+#     path merge cached parts + delta and rebuild, instead of re-querying
+#     the entire conversation from DB.
+#   - ``history`` / ``seq_map``: pre-built LLM-ready messages. Serves the
+#     "no new deltas" cache-hit path without even running the rebuilder.
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
@@ -118,16 +123,30 @@ async def rebuild(
                     min_seq=cached_max_seq,
                 )
                 if not new_parts:
-                    # Return fresh list/seq_map containers so caller
-                    # mutations (append, insert) don't leak into the
-                    # cached snapshot. Redis hits already deserialize a
-                    # fresh list; local-fallback hits reuse the stored
-                    # reference so we still need to clone.
+                    # Fast path: cache is still fresh. Return fresh list/
+                    # seq_map containers so caller mutations (append,
+                    # insert) don't leak into the cached snapshot.
                     if include_seq_map:
                         return list(cached_history), list(cached_seq_map)
                     return list(cached_history)
 
-    # Full rebuild (cache miss, expired, malformed, or new parts found)
+                # New parts arrived since we cached. If we also cached the
+                # raw parts, merge cached_parts + new_parts and rebuild —
+                # avoids a full re-query of the conversation. If the raw
+                # parts aren't cached (old cache format or serialization
+                # error on write), fall through to the full re-query path.
+                cached_parts = _deserialize_cached_parts(snapshot.get("parts"))
+                if cached_parts is not None:
+                    merged_parts = cached_parts + list(new_parts)
+                    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, merged_parts)
+                    history, seq_map = rebuilder.run()
+                    if use_cache and history:
+                        await _write_cache_snapshot(conversation_id, merged_parts, history, seq_map)
+                    if include_seq_map:
+                        return history, seq_map
+                    return history
+
+    # Full rebuild (cache miss, expired, malformed, or no cached raw parts)
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
@@ -140,24 +159,60 @@ async def rebuild(
     history, seq_map = rebuilder.run()
 
     if use_cache and history:
-        max_seq_val = _compute_max_seq(all_parts)
-        if max_seq_val is not None:
-            # Snapshot is a plain dict so SharedCache can JSON-serialize it
-            # for Redis. MessageRole values round-trip as strings because
-            # MessageRole subclasses str; downstream consumers already
-            # tolerate both enum and string roles.
-            await _history_cache.set(
-                _cache_key(conversation_id),
-                {
-                    "history": list(history),
-                    "seq_map": list(seq_map),
-                    "max_seq": max_seq_val,
-                },
-            )
+        await _write_cache_snapshot(conversation_id, all_parts, history, seq_map)
 
     if include_seq_map:
         return history, seq_map
     return history
+
+
+def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:
+    """Reconstruct ``ConversationPartData`` objects from a cached list.
+
+    Returns None if the payload is missing or malformed — callers should
+    fall back to a full re-query. Each part is validated independently
+    because a single corrupt row shouldn't strip the whole cache entry.
+    """
+    if not isinstance(raw, list):
+        return None
+    parts: list[ConversationPartData] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            return None
+        try:
+            parts.append(ConversationPartData.model_validate(entry))
+        except ValidationError as e:
+            logger.warning(f"history cache: discarding corrupt part entry: {e}")
+            return None
+    return parts
+
+
+async def _write_cache_snapshot(
+    conversation_id: str,
+    all_parts: list[Any],
+    history: list[dict[str, Any]],
+    seq_map: list[int | None],
+) -> None:
+    """Persist raw parts + rebuilt history under the conversation cache key.
+
+    Raw parts are only cached when every part is a ``ConversationPartData``
+    (so ``model_dump`` can round-trip through JSON). If the input is a
+    mix of other types (e.g. SimpleNamespace stubs in tests) we cache just
+    the rebuilt ``history`` / ``seq_map`` / ``max_seq`` — the next read with
+    new deltas then falls back to the full-requery path instead of the
+    merge path, which is the pre-optimization behavior.
+    """
+    max_seq_val = _compute_max_seq(all_parts)
+    if max_seq_val is None:
+        return
+    snapshot: dict[str, Any] = {
+        "history": list(history),
+        "seq_map": list(seq_map),
+        "max_seq": max_seq_val,
+    }
+    if all(isinstance(p, ConversationPartData) for p in all_parts):
+        snapshot["parts"] = [p.model_dump(mode="json") for p in all_parts]
+    await _history_cache.set(_cache_key(conversation_id), snapshot)
 
 
 # ---------------------------------------------------------------------------

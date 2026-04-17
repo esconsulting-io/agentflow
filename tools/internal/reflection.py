@@ -7,7 +7,7 @@ Performs single LLM call to assess adequacy and provide critique if needed.
 
 from collections.abc import AsyncGenerator
 
-from config.settings import DEFAULT_REFLECTION_LLM_CONFIG
+from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.llm.llm_protocol import LLMService
@@ -24,7 +24,7 @@ logger = get_logger()
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Evaluate Response",
     tags=["reflection", "evaluation"],
     group="Agent Capabilities",

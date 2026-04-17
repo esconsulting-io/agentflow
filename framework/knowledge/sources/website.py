@@ -37,7 +37,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         enrichment_schema=None,
         kb_metadata: dict | None = None,
         timeout: int = 30,
-        user_agent: str = "Mozilla/5.0 (compatible; SynclyBot/1.0)",
+        user_agent: str = "Mozilla/5.0 (compatible; AgentFlowBot/1.0)",
     ):
         self.start_url = url
         self.max_depth = max_depth

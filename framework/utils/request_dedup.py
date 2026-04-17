@@ -79,7 +79,7 @@ def _local_acquire(key: str, ttl_sec: float) -> bool:
     Returns True when the lock is newly acquired, False when another
     caller already holds it and it is not yet expired.
     """
-    now = time.time()
+    now = time.monotonic()
     # Opportunistic cleanup: drop expired entries while we're walking the
     # front of the OrderedDict. Avoids an unbounded scan on every call.
     while _local_locks:
@@ -123,7 +123,7 @@ def _local_mirror(key: str, ttl_sec: float) -> None:
     this never rejects on existing state — Redis is authoritative for
     cluster-wide acquisition, so the local mirror must always match.
     """
-    now = time.time()
+    now = time.monotonic()
     # Pop first so the re-insert lands at the tail, preserving the
     # "entries ordered by expiry" invariant the cleanup scan depends on.
     _local_locks.pop(key, None)

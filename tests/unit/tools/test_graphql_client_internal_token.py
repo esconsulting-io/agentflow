@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from tools.graphql import client_singleton as gql_client
+from framework.services import graphql_client as gql_client
 
 
 def test_get_internal_api_token_prefers_existing_env(monkeypatch, tmp_path):

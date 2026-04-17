@@ -13,14 +13,13 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 main.py                    # Entry point (thin shim, imports app from app/asgi.py)
 app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
 app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
-agents/                    # Agent implementations (8 agents)
+agents/                    # Agent implementations (7 agents)
   main_agent.py            # MainAgent — central orchestrator
   meetings_agent.py        # MeetingsAgent — scheduling
   emails_agent.py          # EmailsAgent — email workflows
   records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
-  general_sub_agent.py     # GeneralSubAgent (DB name: SubAgent) — fallback sub-agent
   secret_agent.py          # SecretAgent (DB name: WordOfTheDayAgent)
 
 framework/                 # Core framework

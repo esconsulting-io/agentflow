@@ -1,3 +1,4 @@
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 
@@ -24,7 +25,7 @@ TASKS_ROLE = (
 
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
-    parent_agents=["MainAgent"],
+    agent=[MAIN_AGENT_NAME],
     description="Handles task listing, assignment, status updates, and due-date tracking.",
     role=TASKS_ROLE,
     enable_reflection=True,

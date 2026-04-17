@@ -4,11 +4,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
@@ -235,7 +236,7 @@ query TasksQuery($query: QueryPayload) {
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     name="create_task",
     label="Create Task",
     description=(

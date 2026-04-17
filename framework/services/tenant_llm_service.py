@@ -1,5 +1,6 @@
 """Tenant-aware LLM configuration and API key management"""
 
+from collections import OrderedDict
 import time
 import uuid
 
@@ -18,6 +19,8 @@ logger = get_logger()
 
 _CUSTOM_KEYS_CACHE_TTL = 60  # seconds
 _KEY_CACHE_TTL = 30  # seconds — short TTL for decrypted API keys (security-sensitive)
+_CUSTOM_KEYS_CACHE_MAX = 500
+_KEY_CACHE_MAX = 1000
 
 
 def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
@@ -47,9 +50,8 @@ class TenantLLMService:
     def __init__(self):
         self.secrets_manager = SecretsManagerService()
         self._encryption = None
-        self._custom_keys_cache: dict[str, tuple[bool, float]] = {}
-        # Cache for decrypted API keys: (tenant_id, provider) -> (key_value, timestamp)
-        self._key_cache: dict[tuple[str, str], tuple[str | None, float]] = {}
+        self._custom_keys_cache: OrderedDict[str, tuple[bool, float]] = OrderedDict()
+        self._key_cache: OrderedDict[tuple[str, str], tuple[str | None, float]] = OrderedDict()
 
     def _get_encryption(self):
         """Lazy-load encryption service only when needed (for tenant keys)"""
@@ -69,8 +71,8 @@ class TenantLLMService:
         Get API key for tenant and provider.
 
         Behavior depends on tenant's opt-in status:
-        - If tenant uses custom keys: ONLY return tenant key (never fallback to Syncly)
-        - If tenant uses Syncly keys: ONLY return Syncly key (never check database)
+        - If tenant uses custom keys: ONLY return tenant key (never fallback to platform-default)
+        - If tenant uses platform-default keys: ONLY return platform-default key (never check database)
 
         Args:
             tenant_id: Tenant identifier
@@ -96,25 +98,25 @@ class TenantLLMService:
                 )
                 return None
         else:
-            # Tenant NOT opted in: ONLY use Syncly default key, skip database lookup
+            # Tenant NOT opted in: ONLY use platform-default default key, skip database lookup
             try:
                 default_key = await self.secrets_manager.get_api_key(provider)
             except ValueError:
-                # Provider not in Syncly's managed set (e.g. cohere, voyage, bedrock) —
+                # Provider not in platform-default's managed set (e.g. cohere, voyage, bedrock) —
                 # not an error, just means litellm should use its own env-var lookup.
                 return None
             if default_key:
-                logger.debug(f"Using default Syncly key for {tenant_id}/{provider}")
+                logger.debug(f"Using default platform-default key for {tenant_id}/{provider}")
                 return default_key
             else:
-                logger.debug(f"No default Syncly API key available for provider {provider}")
+                logger.debug(f"No default platform-default API key available for provider {provider}")
                 return None
 
     async def resolve_api_key(self, tenant_id: str | None, model: str) -> str | None:
         """
         Resolve the API key for a tenant + model string.
 
-        Returns the key if found, None if no tenant or tenant uses Syncly keys.
+        Returns the key if found, None if no tenant or tenant uses platform-default keys.
         Raises RuntimeError if tenant opted into BYOK but has no key for the provider.
         """
         if not tenant_id:
@@ -139,8 +141,10 @@ class TenantLLMService:
         if cached is not None:
             result, expiry = cached
             if time.monotonic() < expiry:
+                self._custom_keys_cache.move_to_end(tenant_id)
                 _emit_cache_metric("custom_keys", hit=True)
                 return result
+            del self._custom_keys_cache[tenant_id]
 
         _emit_cache_metric("custom_keys", hit=False)
         db = await get_database()
@@ -159,16 +163,23 @@ class TenantLLMService:
                     .limit(1)
                 )
                 has_keys = result.scalar_one_or_none() is not None
+                if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
+                    self._custom_keys_cache.popitem(last=False)
                 self._custom_keys_cache[tenant_id] = (has_keys, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
                 return has_keys
 
         except ProgrammingError as e:
             if "does not exist" in str(e):
+                # Same LRU bounding as the happy path above — without this the
+                # cache can grow past ``_CUSTOM_KEYS_CACHE_MAX`` on tenants
+                # whose configuration table hasn't been provisioned yet.
+                if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
+                    self._custom_keys_cache.popitem(last=False)
                 self._custom_keys_cache[tenant_id] = (False, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
                 return False
             raise
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Error checking tenant custom keys flag for {tenant_id}: {e}. Defaulting to Syncly keys.")
+            logger.warning(f"Error checking tenant custom keys for {tenant_id}: {e}. Defaulting to platform keys.")
             return False
 
     async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
@@ -177,7 +188,7 @@ class TenantLLMService:
 
         Args:
             tenant_id: Tenant identifier
-            use_custom: True to use custom keys, False to use Syncly keys
+            use_custom: True to use custom keys, False to use platform-default keys
             session: Database session (must be active)
         """
 
@@ -194,11 +205,15 @@ class TenantLLMService:
         if cached is not None:
             value, expiry = cached
             if time.monotonic() < expiry:
+                self._key_cache.move_to_end(cache_key)
                 _emit_cache_metric("tenant_key", hit=True)
                 return value
+            del self._key_cache[cache_key]
 
         _emit_cache_metric("tenant_key", hit=False)
         key_value = await self._fetch_and_decrypt_tenant_key(tenant_id, provider)
+        if len(self._key_cache) >= _KEY_CACHE_MAX:
+            self._key_cache.popitem(last=False)
         self._key_cache[cache_key] = (key_value, time.monotonic() + _KEY_CACHE_TTL)
         return key_value
 
@@ -231,7 +246,7 @@ class TenantLLMService:
                     # Encryption not configured or decryption failed - fall back to default keys
                     logger.warning(
                         f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. "
-                        "Falling back to default Syncly API keys."
+                        "Falling back to default platform-default API keys."
                     )
                     return None
                 except (TypeError, RuntimeError) as e:
@@ -244,7 +259,7 @@ class TenantLLMService:
             if "does not exist" in str(e) or "llm_configurations" in str(e).lower():
                 logger.debug(
                     f"llm_configurations table not found (migration may not be run). "
-                    f"Falling back to default Syncly API keys for {tenant_id}/{provider}."
+                    f"Falling back to default platform-default API keys for {tenant_id}/{provider}."
                 )
                 return None
             # Re-raise other database errors
@@ -384,7 +399,12 @@ class TenantLLMService:
             if provider:
                 self._key_cache.pop((tenant_id, provider), None)
             else:
-                self._key_cache = {k: v for k, v in self._key_cache.items() if k[0] != tenant_id}
+                # Preserve OrderedDict type so later ``.move_to_end`` /
+                # ``.popitem(last=False)`` calls on ``_key_cache`` still work —
+                # a plain dict comprehension would downgrade to ``dict``.
+                stale_keys = [k for k in self._key_cache if k[0] == tenant_id]
+                for k in stale_keys:
+                    del self._key_cache[k]
 
             logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
             return True

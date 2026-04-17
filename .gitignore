@@ -137,6 +137,7 @@ clients/**/.env.*
 
 # Local eval runtime artifacts (not tracked)
 tmp/evals/
+eval_datasets/
 results.tsv
 scored_results.tsv
 results*.log

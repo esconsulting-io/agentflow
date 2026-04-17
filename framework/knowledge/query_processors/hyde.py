@@ -103,7 +103,7 @@ class HyDEProcessor(BaseQueryProcessor):
         Returns:
             QueryProcessorResult with original query and hypothetical passage
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             # Validate input
@@ -154,7 +154,7 @@ class HyDEProcessor(BaseQueryProcessor):
             if hyde_passage:
                 result_queries.append(hyde_passage)
 
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             logger.debug(f"Generated HyDE passage ({len(hyde_passage)} chars) in {processing_time:.1f}ms")
 
@@ -172,7 +172,7 @@ class HyDEProcessor(BaseQueryProcessor):
             )
 
         except Exception as e:
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             if isinstance(e, QueryProcessorError):
                 raise

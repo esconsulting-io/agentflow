@@ -1,8 +1,8 @@
 """
 S3 service for tenant-scoped file uploads, downloads, and operations.
 
-Each tenant gets their own S3 bucket following the Syncly API pattern:
-  syncly-{ENVIRONMENT}-{tenant}-pipeline
+Each tenant gets their own S3 bucket:
+  {BUCKET_PREFIX}-{ENVIRONMENT}-{tenant}-pipeline
 
 API verified: boto3 v1.x
 """
@@ -39,9 +39,9 @@ class S3Service:
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
 
-        # Per-tenant bucket following Syncly API pattern
         environment = os.getenv("ENVIRONMENT", "dev")
-        self.bucket_name = f"syncly-{environment}-{tenant}-pipeline"
+        bucket_prefix = os.getenv("BUCKET_PREFIX", "syncly")
+        self.bucket_name = f"{bucket_prefix}-{environment}-{tenant}-pipeline"
 
         # Lazy validation flag
         self._bucket_validated = False

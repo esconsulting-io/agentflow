@@ -9,7 +9,7 @@ import asyncio
 from contextvars import ContextVar
 import os
 import re
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote_plus, urlparse, urlunparse
 
 from framework.database.base import DatabaseConfig, DatabaseInterface
 from framework.database.postgresql import PostgreSQLDatabase
@@ -79,7 +79,7 @@ def _build_tenant_database_url(tenant_name: str) -> str:
     Build a tenant-scoped DATABASE_URL (db name == tenant_name).
 
     Priority:
-    - Use AURORA_* env vars (Syncly-aligned)
+    - Use AURORA_* env vars (core API-aligned)
     - Else fall back to rewriting DATABASE_URL
     """
     tenant_name = validate_tenant_name(tenant_name)
@@ -89,8 +89,6 @@ def _build_tenant_database_url(tenant_name: str) -> str:
     port = os.getenv("AURORA_PORT", "5432")
 
     if host and username and password is not None:
-        from urllib.parse import quote_plus
-
         encoded_password = quote_plus(password)
         return f"postgresql+asyncpg://{username}:{encoded_password}@{host}:{port}/{tenant_name}"
 

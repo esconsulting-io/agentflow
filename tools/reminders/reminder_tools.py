@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
 

@@ -7,7 +7,7 @@ from typing import Any
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 USERS_QUERY = """
 query Users {

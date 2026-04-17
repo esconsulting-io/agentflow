@@ -60,7 +60,7 @@ class _InProcessTTLLRU:
         if entry is None:
             return None
         value, written_at = entry
-        if time.time() - written_at > self._ttl_sec:
+        if time.monotonic() - written_at > self._ttl_sec:
             self._store.pop(key, None)
             return None
         self._store.move_to_end(key)
@@ -68,12 +68,12 @@ class _InProcessTTLLRU:
 
     def set(self, key: str, value: Any) -> None:
         if key in self._store:
-            self._store[key] = (value, time.time())
+            self._store[key] = (value, time.monotonic())
             self._store.move_to_end(key)
             return
         while len(self._store) >= self._max_size:
             self._store.popitem(last=False)
-        self._store[key] = (value, time.time())
+        self._store[key] = (value, time.monotonic())
 
 
 class SharedCache:

@@ -1,9 +1,9 @@
 # pyright: reportIndexIssue=false, reportReturnType=false
 """
-Tasks endpoints - Proxy layer for Syncly GraphQL Tasks API.
+Tasks endpoints - Proxy layer for the core GraphQL Tasks API.
 
 This module provides REST-style endpoints that forward authenticated requests
-to the Syncly GraphQL API, automatically filtering tasks by the logged-in user.
+to the core GraphQL API, automatically filtering tasks by the logged-in user.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from tools.graphql.client_singleton import get_graphql_client
+from framework.services.graphql_client import get_graphql_client
 
 # Import GraphQL queries from tasks tools
 from tools.tasks.tasks_tools import (
@@ -130,8 +130,8 @@ async def list_tasks(
         # Extract Auth0 token from request
         bearer_token = extract_bearer_token(request)
 
-        # Build query payload - NO automatic user filtering (like core Syncly)
-        # Core Syncly shows all tasks by default and lets the frontend apply filters
+        # Build query payload - NO automatic user filtering (like the core API)
+        # The core API shows all tasks by default and lets the frontend apply filters
         query_payload: dict[str, Any] = {
             "offset": offset,
         }

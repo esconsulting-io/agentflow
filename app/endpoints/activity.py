@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.emails import RelatedEmailRecipient
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
-from tools.graphql.client_singleton import get_graphql_client
+from framework.services.graphql_client import get_graphql_client
 from tools.records.records_tools import GET_CONTACT_QUERY as CONTACT_LOOKUP_QUERY
 
 logger = logging.getLogger(__name__)

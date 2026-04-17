@@ -1,4 +1,4 @@
-"""AWS Secrets Manager integration for default Syncly API keys"""
+"""AWS Secrets Manager integration for platform-default LLM API keys."""
 
 import asyncio
 import json
@@ -20,9 +20,9 @@ _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing sec
 
 class SecretsManagerService:
     """
-    Manages default Syncly API keys from AWS Secrets Manager with caching.
+    Manages platform-default LLM API keys from AWS Secrets Manager with caching.
 
-    These are Syncly's default API keys used as fallback when tenants
+    These are the platform's default API keys used as fallback when tenants
     don't provide their own keys. Stored in AWS Secrets Manager for security.
     """
 
@@ -44,7 +44,7 @@ class SecretsManagerService:
 
     async def get_api_key(self, provider: str) -> str | None:
         """
-        Get default Syncly API key for provider from AWS Secrets Manager.
+        Get platform-default API key for provider from AWS Secrets Manager.
 
         Secret format: syncly/{environment}/llm/{provider}
         Secret value: {"api_key": "sk-..."}

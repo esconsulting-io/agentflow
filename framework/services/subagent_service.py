@@ -43,6 +43,7 @@ class SubAgentService:
             raise ValueError("Sub-agent name is required")
 
         agent_id = str(uuid.uuid4())
+        _created_at = utc_now_naive()
         metadata = {
             "tool_assignments": tool_assignments or [],
             "ui_created": True,
@@ -78,8 +79,8 @@ class SubAgentService:
             target_conversation_messages=30,
             preserve_recent_turns=10,
             metadata=metadata,
-            created_at=utc_now_naive(),
-            updated_at=utc_now_naive(),
+            created_at=_created_at,
+            updated_at=_created_at,
             is_active=True,
         )
         created = await db.create_agent(agent_config)

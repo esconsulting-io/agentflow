@@ -12,14 +12,19 @@ from datetime import datetime, timezone
 import json
 from typing import Any
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
+from config.settings import (
+    DEFAULT_TOOL_LLM_MODEL,
+    DEFAULT_TOOL_LLM_TEMPERATURE,
+    DEFAULT_TOOL_MAX_TOKENS,
+    MAIN_AGENT_NAME,
+)
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
-from tools.internal.graphql_helper import execute_graphql
 from tools.records.records_tools import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
 from tools.research.search_web import search_web
@@ -84,7 +89,7 @@ def _summarize_company_news(result: dict, _tool_name: str) -> dict:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",

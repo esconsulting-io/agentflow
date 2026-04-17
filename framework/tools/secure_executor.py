@@ -114,7 +114,7 @@ class SecureExecutor:
                 "Cannot execute code without sandboxing for security reasons."
             )
 
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             # Prepare secure execution code
@@ -123,7 +123,7 @@ class SecureExecutor:
             if self._use_wasm and self._executor:
                 # Execute in WASM sandbox
                 result = self._executor.exec(execution_code)
-                execution_time = time.time() - start_time
+                execution_time = time.monotonic() - start_time
 
                 return SecureExecutionResult(
                     success=True,
@@ -136,7 +136,7 @@ class SecureExecutor:
                 return self._execute_with_restricted_python(execution_code, start_time)
 
         except (ValueError, TypeError, RuntimeError) as e:
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
             return SecureExecutionResult(
                 success=False,
                 error=f"Secure execution failed: {str(e)}",
@@ -194,7 +194,7 @@ class SecureExecutor:
             return SecureExecutionResult(
                 success=False,
                 error="RestrictedPython is not installed",
-                execution_time=time.time() - start_time,
+                execution_time=time.monotonic() - start_time,
             )
 
         # Compile with restrictions
@@ -203,14 +203,14 @@ class SecureExecutor:
             return SecureExecutionResult(
                 success=False,
                 error="Code contains restricted operations",
-                execution_time=time.time() - start_time,
+                execution_time=time.monotonic() - start_time,
             )
 
         if np is None or pd is None:
             return SecureExecutionResult(
                 success=False,
                 error="numpy/pandas are required for RestrictedPython execution but are not installed",
-                execution_time=time.time() - start_time,
+                execution_time=time.monotonic() - start_time,
             )
 
         # Create safe builtins with import enabled
@@ -279,7 +279,7 @@ class SecureExecutor:
                 output = captured_output.getvalue() or restricted_globals.get("_print", lambda: "")()
             except (ValueError, TypeError, RuntimeError):
                 output = captured_output.getvalue()
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
 
             # Try to get the result from the execution context
             result = restricted_globals.get("result")
@@ -302,7 +302,7 @@ class SecureExecutor:
             )
 
         except (json.JSONDecodeError, KeyError, TypeError) as e:
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
             return SecureExecutionResult(
                 success=False,
                 error=f"RestrictedPython execution failed: {str(e)}",

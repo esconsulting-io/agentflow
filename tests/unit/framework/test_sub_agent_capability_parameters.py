@@ -24,7 +24,7 @@ pytestmark = [
 @sub_agent(
     name="TestCapabilitySubAgent",
     description="Test sub-agent for capability parameter testing",
-    parent_agents=["MasterAgent"],
+    agent=["MasterAgent"],
     enable_reflection=False,
     enable_planning=False,
     enable_retrieval=False,
@@ -38,7 +38,7 @@ class CapabilitySubAgentForTest(SubAgent):
 @sub_agent(
     name="TestApprovalSubAgent",
     description="Test sub-agent for approval configuration",
-    parent_agents=["MasterAgent"],
+    agent=["MasterAgent"],
     require_approval=True,
 )
 class ApprovalSubAgentForTest(SubAgent):

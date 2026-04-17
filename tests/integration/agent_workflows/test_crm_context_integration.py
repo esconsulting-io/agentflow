@@ -271,7 +271,7 @@ class TestCrmContextBlockIntegration:
         crm_mod = sys.modules["_prompts.crm_context"]
 
         with (
-            patch("tools.graphql.client_singleton.get_graphql_client", return_value=mock_gql),
+            patch("framework.services.graphql_client.get_graphql_client", return_value=mock_gql),
             patch("framework.context.tool_context.get_bearer_token", return_value="test-bearer"),
         ):
             result = await crm_mod.render()

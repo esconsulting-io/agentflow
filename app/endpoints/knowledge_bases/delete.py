@@ -1,8 +1,11 @@
 from fastapi import Depends, Path  # type: ignore
+import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.shared import MessageResponse
+from framework.database.connection import get_database
+from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge import kb_registry
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_utils import cleanup_kb_data
@@ -16,11 +19,6 @@ async def delete_knowledge_base(
     kb = await get_kb_from_database(id)
 
     kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
-
-    import sqlalchemy as sa
-
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
 
     db = await get_database()
 

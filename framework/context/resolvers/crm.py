@@ -12,7 +12,7 @@ from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 from tools.records.records_tools import (
     GET_ACCOUNT_QUERY as _SYNCLY_ACCOUNT_QUERY,
     GET_CONTACT_QUERY as _SYNCLY_CONTACT_QUERY,

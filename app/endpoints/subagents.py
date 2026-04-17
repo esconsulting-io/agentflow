@@ -13,12 +13,13 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, Field
 
-from app.endpoints.shared import config_to_dict
+from app.endpoints.shared import config_to_dict, get_agent_by_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.registry import global_tool_registry
 from framework.services.subagent_service import SubAgentService
+from framework.utils.icon_resolver import IconResolver
 
 logger = get_logger()
 
@@ -103,9 +104,6 @@ async def list_sub_agents(
     System sub-agents have implementation_type='system' (is_system_agent derived from this).
     """
     try:
-        from app.endpoints.shared import get_agent_by_id
-        from framework.utils.icon_resolver import IconResolver
-
         await get_agent_by_id(id)
         db = await get_database()
         sub_agents = await SubAgentService.list_sub_agents(
@@ -256,8 +254,6 @@ async def get_sub_agent(
 
         if not agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
-
-        from framework.utils.icon_resolver import IconResolver
 
         # Resolve icon metadata
         icon_metadata = IconResolver.get_icon_metadata(

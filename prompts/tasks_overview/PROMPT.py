@@ -10,8 +10,11 @@ import asyncio
 from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
+from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
+
+logger = get_logger()
 
 _TASKS_COUNT_QUERY = """\
 query TasksQuery($query: QueryPayload) {
@@ -44,10 +47,25 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
 )
 async def render() -> str:
     """Outstanding and overdue task counts for the current user."""
-    outstanding, overdue = await asyncio.gather(
+    # return_exceptions=True so one failing count doesn't strip the other
+    # from the context block. A transient GraphQL failure should degrade
+    # the block, not remove it entirely.
+    results = await asyncio.gather(
         _get_task_count(completed=False),
         _get_task_count(completed=False, overdue=True),
+        return_exceptions=True,
     )
+    outstanding_raw, overdue_raw = results
+    if isinstance(outstanding_raw, BaseException):
+        logger.warning(f"tasks_overview outstanding count failed: {outstanding_raw}")
+        outstanding = 0
+    else:
+        outstanding = outstanding_raw
+    if isinstance(overdue_raw, BaseException):
+        logger.warning(f"tasks_overview overdue count failed: {overdue_raw}")
+        overdue = 0
+    else:
+        overdue = overdue_raw
 
     if outstanding == 0:
         return ""

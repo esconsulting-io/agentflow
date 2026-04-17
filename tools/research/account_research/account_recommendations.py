@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
 
@@ -52,7 +53,7 @@ def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Get Account Recommendations",
     tags=["account", "recommendations", "intelligence", "artifact"],
     group="Account Intelligence",

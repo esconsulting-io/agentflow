@@ -17,14 +17,14 @@ class EncryptionService:
     """
     Handles encryption/decryption of sensitive data like API keys.
 
-    IMPORTANT: The ENCRYPTION_KEY is Syncly's master key (stored in environment).
+    IMPORTANT: The ENCRYPTION_KEY is the platform's master key (stored in environment).
     Clients only provide their API keys in plaintext - we encrypt them using
     our master key before storing in the database.
     """
 
     def __init__(self):
         # Get encryption key from environment (should be 32 bytes hex)
-        # This is Syncly's master encryption key, NOT provided by clients
+        # This is the platform's master encryption key, NOT provided by clients
         key_hex = os.getenv("ENCRYPTION_KEY")
         if not key_hex:
             raise ValueError("ENCRYPTION_KEY environment variable not set")

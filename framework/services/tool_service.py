@@ -93,6 +93,7 @@ class ToolService:
         }
 
         # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
+        now = utc_now_naive()
         tool_data = ToolData(
             tool_id=tool_id,
             created_by_user_id=user_id,
@@ -102,8 +103,8 @@ class ToolService:
             configuration=configuration,
             is_system_tool=False,
             tool_type=tool_type,
-            created_at=utc_now_naive(),
-            updated_at=utc_now_naive(),
+            created_at=now,
+            updated_at=now,
             is_active=True,
             metadata={"ui_created": True, "created_via": "api", "created_for_agent": agent_id},
         )
@@ -168,20 +169,33 @@ class ToolService:
             return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
-    async def list_tools(include_system: bool = True) -> list[ToolData]:
-        """List all tools in tenant's database.
+    async def list_tools(
+        include_system: bool = True,
+        *,
+        limit: int = 1000,
+        offset: int = 0,
+    ) -> list[ToolData]:
+        """List tools in tenant's database.
+
+        Bounded by ``limit`` (default 1000) to prevent unbounded fetches
+        when a tenant accumulates many user-created tools. Callers that
+        need to iterate the full set must paginate via ``offset``.
 
         Note: To get tools for a specific agent, use the agent_tools junction table.
         """
-        conditions, params = [], {}
+        conditions: list[str] = []
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
         if not include_system:
             conditions.append("is_system_tool = false")
         conditions.append("is_active = true")
 
-        where_clause = " AND ".join(conditions) if conditions else "1=1"
+        where_clause = " AND ".join(conditions)
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
-                sa.text(f"SELECT * FROM tools WHERE {where_clause} ORDER BY created_at DESC"), params
+                sa.text(
+                    f"SELECT * FROM tools WHERE {where_clause} ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+                ),
+                params,
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 

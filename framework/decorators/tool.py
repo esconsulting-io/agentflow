@@ -575,6 +575,10 @@ def _register_cache_ref_artifact(
 
     Derives the artifact type from the tool name (strip ``get_`` prefix)
     and the artifact label from the tool label (strip ``Get `` prefix).
+    Uses panel display mode, non-streaming, and standard ``Done``/``Analyzing``
+    status labels. If you need an inline display, agent-scoped prompt block,
+    custom status labels, or state-transition actions, register the artifact
+    in ``framework/artifacts/specs.py`` instead and omit ``cache_ref`` here.
     """
     from framework.artifacts.artifact import ARTIFACTS, Artifact
     from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig

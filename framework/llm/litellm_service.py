@@ -48,6 +48,7 @@ from framework.observability.llmobs import (
     build_output_data,
     build_prompt_metadata,
     finish_llm_span,
+    resolve_ml_app,
     start_llm_span,
 )
 from framework.observability.tracing import start_span
@@ -1300,7 +1301,7 @@ class LiteLLMService:
                 with annotation_context(prompt=_cc_llmobs_prompt):
                     _cc_llmobs_span_handle = start_llm_span(
                         name="llm",
-                        ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                        ml_app=resolve_ml_app(use_service_fallback=False),
                         model_name=target_model,
                         model_provider=_cc_model_provider,
                         input_data=_cc_llmobs_input_data,
@@ -1366,7 +1367,7 @@ class LiteLLMService:
                     with annotation_context(prompt=_cc_llmobs_prompt):
                         _cc_llmobs_span_handle = start_llm_span(
                             name="llm",
-                            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                            ml_app=resolve_ml_app(use_service_fallback=False),
                             model_name=target_model,
                             model_provider=_cc_model_provider,
                             input_data=_cc_llmobs_input_data,
@@ -2158,7 +2159,7 @@ class LiteLLMService:
             with annotation_context(prompt=llmobs_prompt):
                 llmobs_span_handle = start_llm_span(
                     name="llm",
-                    ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                    ml_app=resolve_ml_app(use_service_fallback=False),
                     model_name=target_model,
                     model_provider=llmobs_model_provider,
                     input_data=llmobs_input_data,

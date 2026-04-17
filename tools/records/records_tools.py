@@ -11,11 +11,12 @@ import asyncio
 import logging
 from typing import Any, Literal
 
+from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.context.tool_context import ensure_request_cache
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
@@ -1792,7 +1793,7 @@ async def get_record(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[RECORDS_AGENT_NAME, "MainAgent"],
+    agent=[RECORDS_AGENT_NAME, MAIN_AGENT_NAME],
     name="list_views",
     label="List Views",
     description=(

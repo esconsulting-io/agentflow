@@ -3,7 +3,7 @@ Tenant Provisioning Service for AgentFlow.
 
 Architecture:
 - Each tenant gets their own PostgreSQL database
-- Database name = tenant name (matching Syncly pattern)
+- Database name = tenant name (matching core API pattern)
 - Alembic migrations are run on the new database
 - Default data (system agents) is seeded
 
@@ -16,6 +16,8 @@ Usage:
 
 import asyncio
 import os
+import subprocess
+import sys
 from urllib.parse import quote_plus
 
 import asyncpg
@@ -120,9 +122,6 @@ class TenantProvisioner:
         Args:
             tenant: The tenant name (database name)
         """
-        import subprocess
-        import sys
-
         try:
             # Get the path to alembic.ini (relative to agentflow directory)
             agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -165,8 +164,6 @@ class TenantProvisioner:
         Args:
             tenant: The tenant name (database name)
         """
-        import os
-
         original_tenant = os.environ.get("TENANT")
         original_context_tenant = get_current_tenant()
         os.environ["TENANT"] = tenant

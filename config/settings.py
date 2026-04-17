@@ -156,8 +156,11 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "The index must be the zero-based index of the best candidate."
 )
 
-# ============ MAIN AGENT ============
+# ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
+
+AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://syncly.us/")
+AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
 
 # ============ CUSTOMER CONTENT EXTENSION ============
 # Additional directories to scan for prompts/<name>/, artifacts/<type>/, and
@@ -353,7 +356,7 @@ __all__ = [
     "DEFAULT_RESEARCH_PLANNING_LLM_CONFIG",
     "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
-    # Master agent and knowledge bases
+    # Main agent name
     "MAIN_AGENT_NAME",
     # Settings instance
     "settings",

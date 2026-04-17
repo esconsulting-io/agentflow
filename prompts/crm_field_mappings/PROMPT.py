@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from framework.prompts.block_registry import prompt_block
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 _MAPPINGS_QUERY = """\
 query GetMappings {

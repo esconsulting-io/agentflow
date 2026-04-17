@@ -107,7 +107,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
         Returns:
             QueryProcessorResult with original and expanded queries
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             # Validate input
@@ -159,7 +159,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             if expanded_query and expanded_query.lower() != query.lower():
                 result_queries.append(expanded_query)
 
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             logger.debug(f"Expanded query to {len(expanded_query)} chars in {processing_time:.1f}ms")
 
@@ -177,7 +177,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             )
 
         except Exception as e:
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             if isinstance(e, QueryProcessorError):
                 raise

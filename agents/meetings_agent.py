@@ -1,3 +1,4 @@
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 
@@ -28,7 +29,7 @@ MEETINGS_ROLE = (
 
 @sub_agent(
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
-    parent_agents=["MainAgent"],
+    agent=[MAIN_AGENT_NAME],
     description="Handles meeting search, availability, transcripts, and calendar operations.",
     role=MEETINGS_ROLE,
     enable_reflection=True,

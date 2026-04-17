@@ -67,7 +67,7 @@ class ApprovalManager:
         self, request: ApprovalRequest, config: ApprovalConfig | None = None
     ) -> ApprovalResponse:
         """Request approval for a tool call and wait for response."""
-        start_time = time.time()
+        start_time = time.monotonic()
         config = config or self.default_config
 
         bypass_manager = get_bypass_manager()
@@ -80,7 +80,7 @@ class ApprovalManager:
                 status=ApprovalStatus.BYPASSED,
                 approver="system",
                 reason=bypass_reason,
-                response_time_seconds=time.time() - start_time,
+                response_time_seconds=time.monotonic() - start_time,
             )
             await self._persist_response_state(request, response)
             return response
@@ -91,7 +91,7 @@ class ApprovalManager:
                 status=ApprovalStatus.TIMEOUT,
                 approver="system",
                 reason=f"Request timed out after {request.timeout_seconds} seconds",
-                response_time_seconds=time.time() - start_time,
+                response_time_seconds=time.monotonic() - start_time,
             )
             await self._persist_response_state(request, response)
             raise ApprovalTimeoutError(request.id, request.timeout_seconds)
@@ -102,18 +102,18 @@ class ApprovalManager:
                 status=ApprovalStatus.APPROVED,
                 approver="system",
                 reason="Auto-approved based on success history",
-                response_time_seconds=time.time() - start_time,
+                response_time_seconds=time.monotonic() - start_time,
                 auto_approved=True,
             )
             await self._persist_response_state(request, response)
-            await self._update_statistics(request, response, time.time() - start_time)
+            await self._update_statistics(request, response, time.monotonic() - start_time)
             return response
 
         future = await self.register_pending_request(request, config)
 
         try:
             response = await future
-            response_time = time.time() - start_time
+            response_time = time.monotonic() - start_time
             response.response_time_seconds = response_time
             await self._update_statistics(request, response, response_time)
 
@@ -130,10 +130,10 @@ class ApprovalManager:
                 status=ApprovalStatus.CANCELLED,
                 approver="system",
                 reason="Request was cancelled",
-                response_time_seconds=time.time() - start_time,
+                response_time_seconds=time.monotonic() - start_time,
             )
             await self._persist_response_state(request, response)
-            await self._update_statistics(request, response, time.time() - start_time)
+            await self._update_statistics(request, response, time.monotonic() - start_time)
             raise
 
         finally:

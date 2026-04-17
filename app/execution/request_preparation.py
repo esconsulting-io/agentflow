@@ -62,7 +62,7 @@ async def _fetch_user_profile() -> dict[str, Any]:
             return dict(cached)
 
     try:
-        from tools.graphql.client_singleton import get_graphql_client
+        from framework.services.graphql_client import get_graphql_client
 
         client = await get_graphql_client()
         if client is None:

@@ -2,7 +2,7 @@
 Account Summary prompt builder.
 
 Builds system and user prompts for generating structured account summaries
-via a one-shot LLM call. Ported from the Syncly API TypeScript implementation.
+via a one-shot LLM call. Ported from the core API TypeScript implementation.
 """
 
 from __future__ import annotations

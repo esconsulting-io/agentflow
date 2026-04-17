@@ -10,11 +10,10 @@
 
 ## 1. Directive
 
-AgentFlow is a production AI agent framework for customer success. Nine agents
+AgentFlow is a production AI agent framework for customer success. Seven agents
 coordinate through a hub-and-spoke architecture: a **MainAgent** routes requests
-to specialized sub-agents (Emails, Meetings, Records, Research, Salesforce,
-Tasks, SecretAgent, GeneralSubAgent), each with its own tools, prompts, and
-LLM configuration.
+to specialized sub-agents (Emails, Meetings, Records, Research, Tasks,
+SecretAgent), each with its own tools, prompts, and LLM configuration.
 
 The meta-agent's objective is to **autonomously iterate on agent configuration
 to maximize quality scores** as measured by the eval harness, subject to:
@@ -48,7 +47,6 @@ touching something outside this list, stop and request human approval.
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
 | `agents/tasks_agent.py` | TasksAgent | Sub-agent |
 | `agents/secret_agent.py` | SecretAgent | Sub-agent |
-| `agents/general_sub_agent.py` | GeneralSubAgent | Sub-agent (fallback) |
 
 Each agent file contains a `@agent` or `@sub_agent` decorator call with
 `system_prompt=`, `description=`, and optional `custom_instructions=`. The

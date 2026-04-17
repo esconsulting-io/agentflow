@@ -151,8 +151,8 @@ async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int
             await redis.expire(key, _REDIS_GEN_TTL_SEC)
             _lru_touch(_schedule_counter, conversation_id, gen)
             return gen
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+            logger.debug(f"sleep_time generation bump via Redis failed, using local fallback: {e}")
     return local_gen
 
 
@@ -164,8 +164,8 @@ async def _read_generation(conversation_id: str) -> int:
             val = await redis.get(f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}")
             if val is not None:
                 return int(val)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+            logger.debug(f"sleep_time generation read via Redis failed, using local fallback: {e}")
     return _schedule_counter.get(conversation_id, 0)
 
 
@@ -176,8 +176,8 @@ async def _get_last_creation_count(conversation_id: str) -> int:
             val = await redis.get(f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}")
             if val is not None:
                 return int(val)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+            logger.debug(f"sleep_time last-count read via Redis failed, using local fallback: {e}")
     return _last_creation_count.get(conversation_id, 0)
 
 

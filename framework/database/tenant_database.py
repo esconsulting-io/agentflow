@@ -6,6 +6,7 @@ This module provides a Database class where each tenant gets their own PostgreSQ
 
 import os
 from typing import Any, ClassVar
+from urllib.parse import quote_plus
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -22,7 +24,7 @@ logger = get_logger()
 
 class TenantDatabase:
     """
-    PostgreSQL database connection manager that mirrors Syncly's Database class.
+    PostgreSQL database connection manager that mirrors the core API's Database class.
 
     Each tenant gets their own PostgreSQL database. The tenant name is used as the
     database name, providing complete data isolation between tenants.
@@ -49,7 +51,7 @@ class TenantDatabase:
         ...     result = await session.execute(text("SELECT 1"))
     """
 
-    # Static cache of engine instances per tenant (mirrors Syncly's sequelizeInstances)
+    # Static cache of engine instances per tenant (mirrors core API's sequelizeInstances)
     _engine_cache: ClassVar[dict[str, AsyncEngine]] = {}
     _session_factories: ClassVar[dict[str, async_sessionmaker[AsyncSession]]] = {}
     _initialized_tenants: ClassVar[set[str]] = set()
@@ -67,8 +69,6 @@ class TenantDatabase:
         if not tenant:
             logger.warning("No tenant provided, falling back to 'seed'")
             tenant = "seed"
-
-        from framework.database.connection import validate_tenant_name
 
         self.tenant = validate_tenant_name(tenant)
         self._ensure_engine_exists()
@@ -129,8 +129,6 @@ class TenantDatabase:
         params = self._get_connection_params()
 
         # URL-encode password in case it contains special characters
-        from urllib.parse import quote_plus
-
         encoded_password = quote_plus(params["password"])
 
         connection_string = (

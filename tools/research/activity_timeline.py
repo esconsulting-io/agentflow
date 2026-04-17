@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_bearer_token
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.graphql.client_singleton import get_graphql_client
+from framework.services.graphql_client import get_graphql_client
 
 logger = get_logger()
 
@@ -163,7 +164,7 @@ def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Get Account Activity Timeline",
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
@@ -199,7 +200,7 @@ async def get_account_activity_timeline(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Get Contact Activity Timeline",
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",

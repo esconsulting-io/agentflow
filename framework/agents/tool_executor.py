@@ -8,7 +8,6 @@ Extracted from Agent to reduce complexity and improve maintainability.
 import asyncio
 import contextlib
 import dataclasses
-import os
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +27,7 @@ from framework.models.executable import (
     sanitize_llmobs_value,
     start_llmobs_span,
 )
+from framework.observability.llmobs import resolve_ml_app
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -558,7 +558,7 @@ class ToolExecutor:
         tool_llmobs_handle = start_llmobs_span(
             _llmobs_span_kind,
             name=tool_name or "<unknown>",
-            ml_app=os.getenv("DD_LLMOBS_ML_APP") or os.getenv("DD_SERVICE") or self.agent_name,
+            ml_app=resolve_ml_app(self.agent_name),
             session_id=context.conversation_id or context.root_call_id or context.call_id,
             tags=build_llmobs_context_tags(
                 context,

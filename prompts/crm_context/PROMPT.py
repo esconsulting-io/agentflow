@@ -9,7 +9,10 @@ import asyncio
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
+from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block
+
+logger = get_logger()
 
 
 def _safe_str(value: Any) -> str:
@@ -52,7 +55,7 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     All other queries run in a single parallel gather.
     """
     from framework.context.tool_context import get_bearer_token
-    from tools.graphql.client_singleton import get_graphql_client
+    from framework.services.graphql_client import get_graphql_client
 
     bearer = get_bearer_token()
     gql = await get_graphql_client()
@@ -65,6 +68,9 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
         return None
     user_id = _safe_str(me.get("userId")).strip()
 
+    # return_exceptions=True so one failing query (e.g. hierarchy) doesn't
+    # strip the remaining three from the context block. Each result is
+    # independently guarded with isinstance checks below.
     integrations_data, hierarchy_data, fiscal, owned_accounts_data = await asyncio.gather(
         gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer),
         gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer),
@@ -75,7 +81,16 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
             variables={"query": {"userId": user_id}},
             bearer_token_override=bearer,
         ),
+        return_exceptions=True,
     )
+    for label, payload in (
+        ("Integrations", integrations_data),
+        ("GetRepHierarchy", hierarchy_data),
+        ("GetAllFiscalQuarters", fiscal),
+        ("GetOwnedAccounts", owned_accounts_data),
+    ):
+        if isinstance(payload, BaseException):
+            logger.warning(f"CRM context query {label} failed: {payload}")
 
     integrations = (integrations_data or {}).get("integrations", []) if isinstance(integrations_data, dict) else []
     crm_user_id: str | None = None
@@ -100,7 +115,7 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
 
     q_list = (fiscal or {}).get("getAllFiscalQuarters") if isinstance(fiscal, dict) else None
 
-    accounts = (owned_accounts_data or {}).get("getOwnedAccounts")
+    accounts = owned_accounts_data.get("getOwnedAccounts") if isinstance(owned_accounts_data, dict) else None
     owned_accounts_count = len(accounts) if isinstance(accounts, list) else 0
 
     return {

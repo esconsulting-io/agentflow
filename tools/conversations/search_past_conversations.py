@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_user_id
 from framework.exceptions import ToolError
@@ -188,7 +189,7 @@ def _render_message_lines(message: dict[str, Any]) -> list[str]:
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Search Past Conversations",
     description=(
         "Search the current user's past conversations and return one reconstructed "

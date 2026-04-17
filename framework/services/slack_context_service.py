@@ -9,7 +9,7 @@ import asyncio
 import logging
 from typing import Any
 
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
 

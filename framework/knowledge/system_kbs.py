@@ -124,68 +124,11 @@ def system_kb(
 
 # ---------------------------------------------------------------------------
 # System KB definitions
+#
+# Tenant-specific KBs live in core/seed_kbs.py rather than the framework
+# layer. Call ``register_seed_kbs(tenant_name)`` during tenant bootstrap
+# to register any KBs appropriate for that tenant.
 # ---------------------------------------------------------------------------
-
-system_kb(
-    id="a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    name="Customer Success Playbook",
-    description="Internal playbook for customer success best practices and workflows",
-    agents=["MainAgent"],
-    source_path="knowledge_bases/customer_success_playbook.txt",
-    tags=["customer-success", "playbook"],
-    icon="book-open",
-    icon_color="green",
-)
-
-system_kb(
-    id="b2c3d4e5-f6a7-8901-bcde-f12345678901",
-    name="Mariana Tek Product Guide",
-    description="Complete guide to Mariana Tek fitness studio management software",
-    agents=["MainAgent"],
-    source_path="knowledge_bases/mariana_tek_product_guide.txt",
-    tags=["mariana-tek", "product-guide"],
-    icon="document-text",
-    icon_color="blue",
-)
-
-system_kb(
-    id="c3d4e5f6-a7b8-9012-cdef-234567890123",
-    name="Palantir Equity Research",
-    description=(
-        "Q4 2025 / FY 2025 equity research report covering financials,"
-        " guidance, and valuation for Palantir Technologies (PLTR)"
-    ),
-    agents=["MainAgent"],
-    source_path="knowledge_bases/palantir_equity_research.md",
-    tags=["palantir", "equity-research", "financial-analysis"],
-    icon="presentation-chart-bar",
-    icon_color="indigo",
-)
-
-system_kb(
-    id="d4e5f6a7-b8c9-0123-defa-345678901234",
-    name="Palantir Competitive Landscape",
-    description=(
-        "2026 competitive analysis of Palantir's positioning in the enterprise AI platform market"
-        " against hyperscalers, defense specialists, and data platforms"
-    ),
-    agents=["MainAgent"],
-    source_path="knowledge_bases/palantir_competitive_landscape.md",
-    tags=["palantir", "competitive-analysis", "market-research"],
-    icon="chart-bar-square",
-    icon_color="violet",
-)
-
-system_kb(
-    id="e5f6a7b8-c9d0-1234-efab-456789012345",
-    name="Palantir Expert Call Transcript",
-    description="AlphaSights expert network call transcript with a former Palantir AIP implementation lead",
-    agents=["MainAgent"],
-    source_path="knowledge_bases/palantir_expert_call_transcript.md",
-    tags=["palantir", "expert-network", "alphasights", "transcript"],
-    icon="microphone",
-    icon_color="amber",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -193,19 +136,27 @@ system_kb(
 # ---------------------------------------------------------------------------
 
 
-async def sync_system_kbs(db: Any) -> dict[str, int]:
-    """Sync ``SYSTEM_KB_SPECS`` into ``knowledge_bases`` and ``agent_kbs``.
+async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+    """Sync system KB specs into ``knowledge_bases`` and ``agent_kbs``.
 
     Idempotent upsert — always converges DB to match code specs.
+
+    ``specs`` defaults to a snapshot of the global ``SYSTEM_KB_SPECS``. Callers
+    that share the global registry across concurrent tenants should pass their
+    own snapshot (taken under a lock) so slow work here — auto-ingestion reads
+    source files and runs embeddings — runs without holding the lock.
     """
     from sqlalchemy import text
+
+    if specs is None:
+        specs = list(SYSTEM_KB_SPECS.values())
 
     kbs_upserted = 0
     assignments_created = 0
     agent_id_cache: dict[str, str | None] = {}
 
     async with db.async_session_factory() as session:
-        for spec in SYSTEM_KB_SPECS.values():
+        for spec in specs:
             params = {
                 "id": spec.id,
                 "name": spec.name,
@@ -259,13 +210,13 @@ async def sync_system_kbs(db: Any) -> dict[str, int]:
 
         await session.commit()
 
-    spec_count = len(SYSTEM_KB_SPECS)
+    spec_count = len(specs)
     if kbs_upserted:
         logger.info(f"System KBs synced: {kbs_upserted}/{spec_count} upserted, {assignments_created} assignments")
     else:
         logger.info(f"System KBs: {spec_count} verified")
 
-    specs_with_sources = [s for s in SYSTEM_KB_SPECS.values() if s.source_path]
+    specs_with_sources = [s for s in specs if s.source_path]
     if specs_with_sources:
         from pathlib import Path
 

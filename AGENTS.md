@@ -19,7 +19,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 |------|--------|
 | `00-project-overview` | Directory structure, architecture, multi-tenancy, deployment |
 | `01-code-conventions` | Imports, formatting (ruff, 120 chars), security, execution protocol |
-| `02-agents-and-tools` | Agent roster, factory registration, @tool/@sub_agent decorators, LLM, skills, SDK |
+| `02-agents-and-tools` | Agent roster, factory registration, all decorators (@agent, @sub_agent, @tool, @prompt_block, @entity_resolver, system_kb, artifact), LLM, skills, SDK |
 | `03-api-and-streaming` | Endpoint files, URL patterns, SSE, cancellation, auth |
 | `04-knowledge-bases` | RAG pipeline, PGVector, document sources, search, KB endpoints |
 | `05-testing-and-ops` | Test runner, quality standards, Makefile, migrations, Docker, debugging |
@@ -33,7 +33,24 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Python**: 3.11 in CI/Docker. 3.11+ minimum local.
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
-- **@sub_agent**: Parameter is `parent_agents=` (plural). Base class is `SubAgent`, not `Agent`.
+- **@sub_agent**: Parameter is `agent=` (names of parent agent(s) that can invoke this sub-agent). Base class is `SubAgent`, not `Agent`.
+
+## Decorators Cheat Sheet
+Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.
+
+| Decorator / Call | Purpose | Registers into | When it fires |
+|---|---|---|---|
+| `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
+| `@sub_agent(..., agent=MAIN_AGENT_NAME)` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
+| `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `global_tool_registry` | Import of `tools/**.py` |
+| `@tool(..., cache_ref=True, summarizer=fn)` | Tool whose result is cached + auto-registered as an artifact | `ARTIFACTS` + `_REGISTRY` | Same as `@tool` |
+| `@prompt_block(name, agent=...)` | Register a lazy prompt-block builder (sync/async) | `global_prompt_block_registry` | Import of `framework/context/blocks/*.py` |
+| `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
+| `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
+| `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `core/seed_kbs.py` |
+| `artifact(type, label, summarizer, ...)` | Register an artifact type (LLM-emitted drafts, reports, custom-metadata tool artifacts) | `ARTIFACTS` | Import of `framework/artifacts/specs.py` |
+
+Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → context modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `framework/context/blocks/` is auto-discovered — no manual import needed.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |

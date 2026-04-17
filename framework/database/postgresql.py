@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
-from typing import TYPE_CHECKING, Any
+from typing import Any
 import uuid
 
 from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
@@ -47,12 +47,11 @@ from framework.database.migration_models import (
     UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
-
-if TYPE_CHECKING:
-    from framework.models.agent_models import AgentConfig
 
 
 class PostgreSQLDatabase(DatabaseInterface):
@@ -2233,8 +2232,6 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
         """Convert SQLAlchemy ExecutionMetric to ExecutionMetricData."""
-        from framework.models.enums import ExecutionType
-
         return ExecutionMetricData(
             metric_id=db_metric.metric_id,
             call_id=db_metric.call_id,
@@ -2271,8 +2268,6 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
         """Convert SQLAlchemy Agent to AgentConfig."""
-        from framework.models.agent_models import AgentConfig
-
         metadata = db_agent.extra_metadata or {}
 
         return AgentConfig(

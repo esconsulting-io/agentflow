@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from config.settings import MAIN_AGENT_NAME
 from framework.artifacts import artifact
 
 
@@ -9,7 +10,7 @@ from framework.artifacts import artifact
     type="slack_channel_history",
     label="Slack Channel History",
     icon="chat",
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     default_status="Loaded",
     streaming_status="Loading",
 )

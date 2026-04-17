@@ -52,7 +52,7 @@ class CacheWarmingRateLimit:
         Returns:
             True if warming is allowed, False if rate limited
         """
-        now = time.time()
+        now = time.monotonic()
 
         # Initialize tracking for new agents
         if agent_id not in self.requests:
@@ -76,7 +76,7 @@ class CacheWarmingRateLimit:
         if agent_id not in self.requests:
             return self.max_requests
 
-        now = time.time()
+        now = time.monotonic()
         active_requests = [req_time for req_time in self.requests[agent_id] if now - req_time < self.window_seconds]
 
         return max(0, self.max_requests - len(active_requests))

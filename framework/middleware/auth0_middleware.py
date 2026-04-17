@@ -2,7 +2,7 @@
 Auth0 JWT authentication middleware for FastAPI.
 
 This middleware validates Auth0 tokens with DynamoDB caching to avoid rate limits.
-Matches the EXACT pattern used in the main Syncly API (user/index.ts):
+Matches the pattern used in the core API (user/index.ts):
 - Decode JWT locally to extract user ID
 - Check DynamoDB cache (30 minute TTL)
 - Only call Auth0 /userinfo if cache miss or expired
@@ -24,7 +24,7 @@ import jwt
 from pydantic import BaseModel, Field
 import requests
 
-from config.settings import settings
+from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, settings
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
@@ -49,7 +49,7 @@ def get_dynamodb():
     Get or create DynamoDB Document client.
 
     Uses DynamoDBDocument (document client) for automatic serialization/deserialization,
-    matching the exact pattern in Syncly API (user/index.ts).
+    matching the core API pattern (user/index.ts).
     """
     global _dynamodb
     if _dynamodb is None:
@@ -109,10 +109,8 @@ class Auth0User(BaseModel):
 # HTTP Bearer token security scheme
 security = HTTPBearer(auto_error=False)
 
-# Auth0 custom claims prefix (matches Syncly API)
-AUTH0_KEY_PREFIX = "https://syncly.us/"
+AUTH0_KEY_PREFIX = AUTH0_CLAIM_NAMESPACE
 
-# Cache TTL: 30 minutes (matches Syncly API pattern)
 CACHE_TTL_MINUTES = 30
 
 # DynamoDB table name (configurable via env var, defaults to next environment)
@@ -310,9 +308,9 @@ def _extract_machine_token_tenant(claims: dict) -> str | None:
         if isinstance(claim_value, str) and claim_value.strip():
             return claim_value.strip()
 
-    syncly_claims = claims.get("syncly")
-    if isinstance(syncly_claims, dict):
-        tenant_value = syncly_claims.get("tenant")
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if isinstance(custom_claims, dict):
+        tenant_value = custom_claims.get("tenant")
         if isinstance(tenant_value, str) and tenant_value.strip():
             return tenant_value.strip()
 
@@ -389,16 +387,16 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
         # Cache miss - call Auth0 to validate and get user info
         logger.debug(f"Cache miss - calling Auth0 for {auth0_user_id[:16]}...")
 
-        # Pass full access_token with "Bearer " prefix (matches Syncly API)
+        # Pass full access_token with "Bearer " prefix (matches core API)
         user_info = await get_user_info_from_auth0(access_token)
 
-        # Parse special keys (https://syncly.us/tenant -> syncly.tenant)
-        # Matches Syncly API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
+        # Parse special keys (namespaced claims -> nested dict)
+        # Matches core API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
         user_info = parse_special_keys(user_info)
 
         # Step 4: Cache the result for future requests
-        # Matches Syncly API lines 79-80: if (userInfo?.syncly?.tenant) { await this.writeUserData(userInfo); }
-        if user_info.get("syncly", {}).get("tenant"):
+        # Matches core API lines 79-80: if (userInfo?.tenant) { await this.writeUserData(userInfo); }
+        if user_info.get(AUTH0_CLAIM_KEY, {}).get("tenant"):
             await write_user_cache(auth0_user_id, user_info)
         else:
             logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
@@ -423,9 +421,9 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
         or None
     )
 
-    # Extract tenant from syncly custom claims (matches Syncly API)
-    syncly_data = user_info.get("syncly", {})
-    tenant_name = syncly_data.get("tenant")
+    # Extract tenant from custom claims (matches core API)
+    claim_data = user_info.get(AUTH0_CLAIM_KEY, {})
+    tenant_name = claim_data.get("tenant")
     if not tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -440,7 +438,7 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
         if exc.status_code == status.HTTP_403_FORBIDDEN:
             logger.warning(f"Rejecting invalid tenant claim for user {email}")
         raise
-    auth0_tenant_id = syncly_data.get("tenant_id")
+    auth0_tenant_id = claim_data.get("tenant_id")
 
     return Auth0User(
         auth0_user_id=auth0_user_id,
@@ -455,7 +453,7 @@ async def read_user_cache(auth0_user_id: str) -> dict | None:
     """
     Read cached user info from DynamoDB.
 
-    EXACT match to Syncly API (user/index.ts readUserData + getUser):
+    Matches core API (user/index.ts readUserData + getUser):
     - Uses document client for automatic deserialization
     - Validates 30-minute TTL on lastUpdated field
     - Returns userInfo if cache valid, None otherwise
@@ -520,14 +518,14 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
     """
     Write user info to DynamoDB cache.
 
-    EXACT match to Syncly API (user/index.ts writeUserData):
+    Matches core API (user/index.ts writeUserData):
     - Uses document client for automatic serialization
     - Writes userInfo, tenant, userId, and lastUpdated fields
-    - Timestamp calculation matches Syncly exactly
+    - Timestamp calculation matches core API exactly
 
     Args:
         auth0_user_id: Auth0 user ID (e.g., "auth0|...")
-        user_info: User info from Auth0 to cache (already has 'sub' and 'syncly.tenant')
+        user_info: User info from Auth0 to cache (already has 'sub' and tenant claims)
     """
     table = get_dynamodb()
     if not table:
@@ -537,8 +535,8 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
     try:
         last_updated = _now_ms()
 
-        # Extract tenant from syncly claims (matches: tenant: userInfo.syncly.tenant)
-        tenant = user_info.get("syncly", {}).get("tenant", "default")
+        # Extract tenant from custom claims
+        tenant = user_info.get(AUTH0_CLAIM_KEY, {}).get("tenant", "default")
 
         def write_to_dynamo():
             # ALWAYS key by the verified `auth0_user_id` from the JWT, NOT
@@ -567,7 +565,7 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
     """
     Get user info from Auth0 by calling /userinfo endpoint.
 
-    EXACT match to Syncly API (user/index.ts getUserInfo):
+    Matches core API (user/index.ts getUserInfo):
     - Calls Auth0's /userinfo endpoint with access token
     - Handles 401 silently (doesn't log), other errors get logged
     - Throws error on failure
@@ -610,7 +608,7 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
         )
 
         if response.status_code == 401:
-            # Don't log 401s (matches Syncly pattern)
+            # Don't log 401s (matches core API pattern)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
         if response.status_code != 200:
@@ -633,17 +631,23 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
 
 def parse_special_keys(payload: dict) -> dict:
     """
-    Parse Auth0 custom claims with syncly.us prefix.
+    Parse Auth0 custom claims with the configured namespace prefix.
 
-    Converts claims like 'https://syncly.us/tenant' to 'syncly.tenant'.
-    Matches Syncly API pattern.
+    Converts namespaced claims to dot-notation under the AUTH0_CLAIM_KEY.
+    Matches core API pattern.
     """
-    payload["syncly"] = {}
+    payload[AUTH0_CLAIM_KEY] = {}
+
+    # An empty prefix would make ``startswith("")`` match every key and move the
+    # entire payload (sub, email, name, …) into the nested claim dict, breaking
+    # auth. Skip the rewrite when the namespace is unconfigured.
+    if not AUTH0_KEY_PREFIX:
+        return payload
 
     for key in list(payload.keys()):
         if key.startswith(AUTH0_KEY_PREFIX):
             parsed_key = key.replace(AUTH0_KEY_PREFIX, "")
-            payload["syncly"][parsed_key] = payload[key]
+            payload[AUTH0_CLAIM_KEY][parsed_key] = payload[key]
             del payload[key]
 
     return payload
@@ -684,7 +688,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     """
     FastAPI dependency to get current authenticated user.
 
-    Implements Syncly API caching pattern to avoid Auth0 rate limits:
+    Implements core API caching pattern to avoid Auth0 rate limits:
     1. Decode JWT locally to get user ID (no Auth0 call)
     2. Check database cache (30 minute TTL)
     3. Only call Auth0 /userinfo if cache miss or expired

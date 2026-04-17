@@ -204,7 +204,7 @@ class PromptBlockRegistry:
             self._cache.pop(k, None)
 
     def _evict_expired(self) -> None:
-        now = time.time()
+        now = time.monotonic()
         expired = [k for k, (_, write_ts, _) in self._cache.items() if now - write_ts > self.MAX_TTL_SEC]
         for k in expired:
             self._cache.pop(k, None)
@@ -248,7 +248,7 @@ class PromptBlockRegistry:
 
         results: dict[str, str] = {}
         to_build: list[PromptBlockRegistration] = []
-        now = time.time()
+        now = time.monotonic()
 
         for reg in candidates:
             if reg.content is not None and reg.builder is None:
@@ -289,10 +289,10 @@ class PromptBlockRegistry:
                 stripped = content.strip()
                 results[reg.name] = stripped
                 if cache_key:
-                    write_now = time.time()
+                    write_now = time.monotonic()
                     self._cache[cache_key] = (stripped, write_now, write_now)
             elif cache_key:
-                write_now = time.time()
+                write_now = time.monotonic()
                 self._cache[cache_key] = ("", write_now, write_now)
 
         self._evict_expired()

@@ -8,6 +8,7 @@ Caches are tenant-scoped: each tenant gets its own cache partition
 to prevent cross-tenant data leakage.
 """
 
+from collections import OrderedDict
 import logging
 import time
 from typing import Any
@@ -44,8 +45,9 @@ class DatabaseBackedRegistry:
                       Set to 0 to disable caching
             llm_service: Optional LLM service to inject into created agents
         """
-        # Tenant-keyed caches: {tenant_key: {agent_id: (Agent, timestamp)}}
-        self._cache: dict[str, dict[str, tuple[Agent, float]]] = {}
+        # Tenant-keyed LRU caches: {tenant_key: {agent_id: (Agent, timestamp)}}
+        self._cache: dict[str, OrderedDict[str, tuple[Agent, float]]] = {}
+        self._cache_max_per_tenant = 100
         self._cache_ttl = cache_ttl
         # Tenant-keyed name-to-id mappings: {tenant_key: {name: agent_id}}
         self._name_to_id_cache: dict[str, dict[str, str]] = {}
@@ -132,27 +134,22 @@ class DatabaseBackedRegistry:
         """
         await self._ensure_tenant_initialized()
         tenant_key = self._tenant_key()
-        tenant_cache = self._cache.setdefault(tenant_key, {})
+        tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
 
-        # Check cache if enabled and requested
         if use_cache and self._cache_ttl > 0 and agent_id in tenant_cache:
             agent, timestamp = tenant_cache[agent_id]
-            if time.time() - timestamp < self._cache_ttl:
-                logger.debug(f"Returning cached agent {agent_id}")
+            if time.monotonic() - timestamp < self._cache_ttl:
+                tenant_cache.move_to_end(agent_id)
                 return agent
-            else:
-                # Cache expired
-                del tenant_cache[agent_id]
-                logger.debug(f"Cache expired for agent {agent_id}")
+            del tenant_cache[agent_id]
 
-        # Load from database
         try:
             agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
 
-            # Cache it if caching is enabled
             if self._cache_ttl > 0:
-                tenant_cache[agent_id] = (agent, time.time())
-                logger.debug(f"Cached agent {agent_id}")
+                if len(tenant_cache) >= self._cache_max_per_tenant:
+                    tenant_cache.popitem(last=False)
+                tenant_cache[agent_id] = (agent, time.monotonic())
 
             return agent
 
@@ -383,7 +380,7 @@ class DatabaseBackedRegistry:
 
         total_cached = len(tenant_cache)
         expired_count = 0
-        current_time = time.time()
+        current_time = time.monotonic()
 
         for _agent_id, (_agent, timestamp) in tenant_cache.items():
             if current_time - timestamp >= self._cache_ttl:
@@ -412,7 +409,7 @@ class DatabaseBackedRegistry:
 
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.get(tenant_key, {})
-        current_time = time.time()
+        current_time = time.monotonic()
         expired = []
 
         for agent_id, (_agent, timestamp) in tenant_cache.items():

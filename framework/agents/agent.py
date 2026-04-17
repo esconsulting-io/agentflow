@@ -9,7 +9,6 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from functools import cached_property
-import os
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
@@ -43,6 +42,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
+from framework.observability.llmobs import resolve_ml_app
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.registry import global_tool_registry
 from framework.services import ServiceRegistry
@@ -214,7 +214,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self._capability_tool_names: set[str] = set()
         self._db_agent_id: str | None = None
         self._sub_agent_ids: list[str] = []
-        self._sub_agents_cache: dict[str, Agent] = {}
+        self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
+        self._sub_agent_load_locks: dict[str, asyncio.Lock] = {}
         self._registered_knowledge_bases: list[str] = []
         # LRU cache for _build_configured_system_prompt keyed on prompt config hash.
         # OrderedDict so .move_to_end() and .popitem(last=False) give LRU eviction.
@@ -460,23 +461,38 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         Raises:
             ImportError: If AgentFactory is not available
         """
-        # Check cache first
         if agent_id in self._sub_agents_cache:
+            self._sub_agents_cache.move_to_end(agent_id)
             return self._sub_agents_cache[agent_id]
 
-        # Load from database using AgentFactory
-        try:
-            from framework.agents.agent_factory import AgentFactory
+        lock = self._sub_agent_load_locks.get(agent_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._sub_agent_load_locks[agent_id] = lock
 
-            sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
-            if sub_agent:
-                self._sub_agents_cache[agent_id] = sub_agent
-                return sub_agent
-            return None
+        # Don't pop the lock after use: a concurrent arrival could then create a
+        # fresh lock and race create_from_db with a coroutine still inside the
+        # critical section. The lock dict is bounded in practice by the number
+        # of unique sub-agent IDs a tenant has — a small, stable set.
+        async with lock:
+            if agent_id in self._sub_agents_cache:
+                self._sub_agents_cache.move_to_end(agent_id)
+                return self._sub_agents_cache[agent_id]
 
-        except Exception as e:  # noqa: BLE001 — fallback on agent load failure
-            logger.error(f"Failed to load sub-agent {agent_id}: {e}", exc_info=True)
-            return None
+            try:
+                from framework.agents.agent_factory import AgentFactory
+
+                sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+                if sub_agent:
+                    if len(self._sub_agents_cache) >= 50:
+                        self._sub_agents_cache.popitem(last=False)
+                    self._sub_agents_cache[agent_id] = sub_agent
+                    return sub_agent
+                return None
+
+            except Exception as e:  # noqa: BLE001 — fallback on agent load failure
+                logger.error(f"Failed to load sub-agent {agent_id}: {e}", exc_info=True)
+                return None
 
     def list_sub_agent_ids(self) -> list[str]:
         """
@@ -1296,7 +1312,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             _do_llmobs_handle = _do_start_llmobs(
                 "agent",
                 name=f"agent.conversation:{self.name}",
-                ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
+                ml_app=resolve_ml_app(self.name),
                 session_id=context.conversation_id or context.root_call_id or context.call_id,
                 input_data=input,
                 tags={

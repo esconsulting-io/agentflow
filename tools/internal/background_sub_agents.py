@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.batch.job_store import get_results, get_status, validate_async_job_access
 from framework.context.tool_context import get_tenant_id, get_user_id
@@ -82,7 +83,7 @@ def _build_status_context(parts: list[Any]) -> list[dict[str, str]]:
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Background Task Status",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -145,7 +146,7 @@ async def get_background_sub_agent_result(
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Check Sub-agent Status",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -262,7 +263,7 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Message Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",

@@ -101,7 +101,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
         Returns:
             QueryProcessorResult with generated query variants
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             # Validate input
@@ -176,7 +176,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     seen.add(q.lower())
                     unique_queries.append(q)
 
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             logger.debug(f"Generated {len(unique_queries)} unique query variants in {processing_time:.1f}ms")
 
@@ -196,7 +196,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             )
 
         except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
-            processing_time = (time.time() - start_time) * 1000
+            processing_time = (time.monotonic() - start_time) * 1000
 
             if isinstance(e, QueryProcessorError):
                 raise

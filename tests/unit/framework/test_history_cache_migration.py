@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -183,6 +184,477 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
         tenant["current"] = "tenant-b"
         hist_b = await history_rebuilder.rebuild("conv-1")
         assert hist_b[0]["content"] == "tenant-b message"
+
+
+@pytest.mark.asyncio
+async def test_merge_path_skips_full_requery_when_parts_are_cached(monkeypatch):
+    """When raw ``ConversationPartData`` rows are cached, a second call
+    with new deltas should merge cached + delta and rebuild locally —
+    the second DB query (full re-fetch) must never fire.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    def _pdata(seq: int, content: str) -> ConversationPartData:
+        return ConversationPartData(
+            part_id=f"p{seq}",
+            conversation_id="conv-1",
+            part_type="user",
+            seq=seq,
+            content=content,
+        )
+
+    initial = [_pdata(1, "hello"), _pdata(2, "second")]
+    delta = [_pdata(3, "follow-up")]
+
+    calls: list[dict[str, Any]] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append({"min_seq": min_seq})
+        if min_seq is None:
+            return initial
+        if min_seq == 2:
+            return delta
+        return []
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        first = await history_rebuilder.rebuild("conv-1")
+        assert len(first) == 2
+
+        # Second call: should hit cache, run one delta query (min_seq=2),
+        # merge cached+delta, rebuild locally, and NOT re-query full list.
+        second = await history_rebuilder.rebuild("conv-1")
+        assert len(second) == 3
+
+    # Expect exactly 2 DB calls: first rebuild (min_seq=None) + delta (min_seq=2).
+    # The old code would have issued a THIRD call with min_seq=None to re-fetch
+    # the full list when the delta was non-empty.
+    assert len(calls) == 2, f"expected 2 DB calls, got {len(calls)}: {calls}"
+    assert calls[0]["min_seq"] is None
+    assert calls[1]["min_seq"] == 2
+
+
+def _realistic_parts_sequence() -> list:
+    """Build a non-trivial conversation across multiple turns:
+
+    turn 1: user → assistant
+    turn 2: user → assistant with tool call → tool result → assistant text
+    turn 3: user → assistant
+
+    Exercises tool_request/tool_response pairing, multi-turn alternation,
+    and agent-text fusion.
+    """
+    from framework.database.base import ConversationPartData
+
+    def _p(**kw) -> ConversationPartData:
+        defaults = {"conversation_id": "conv-1"}
+        defaults.update(kw)
+        return ConversationPartData(**defaults)
+
+    return [
+        # turn 1
+        _p(part_id="u1", part_type="user", seq=1, content="what's the weather?"),
+        _p(part_id="a1", part_type="agent", seq=2, content="let me check", call_id="ac1"),
+        # turn 2
+        _p(part_id="u2", part_type="user", seq=3, content="how about tomorrow?"),
+        _p(
+            part_id="tr1",
+            part_type="tool_request",
+            seq=4,
+            call_id="tc1",
+            parent_call_id="ac2",
+            tool_name="get_weather",
+            input_data={"date": "tomorrow"},
+            status="running",
+        ),
+        _p(
+            part_id="tr1__response",
+            part_type="tool_response",
+            seq=5,
+            call_id="tc1",
+            parent_call_id="ac2",
+            tool_name="get_weather",
+            output_data={"forecast": "sunny"},
+            status="completed",
+        ),
+        _p(part_id="a2", part_type="agent", seq=6, content="sunny tomorrow", call_id="ac2"),
+        # turn 3
+        _p(part_id="u3", part_type="user", seq=7, content="thanks"),
+        _p(part_id="a3", part_type="agent", seq=8, content="you're welcome", call_id="ac3"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_merge_path_output_matches_full_rebuild(monkeypatch):
+    """CORRECTNESS INVARIANT: the merged (cached + delta) rebuild must
+    produce byte-identical history and seq_map to a fresh full rebuild
+    on the same combined part set. This is the safety guarantee that
+    justifies the perf optimization — if the outputs diverge, the
+    optimization is a bug.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    all_parts = _realistic_parts_sequence()
+    split = 5  # cache has parts 1..5, delta has 6..8
+    initial = all_parts[:split]
+    delta = all_parts[split:]
+    initial_max_seq = max(p.seq for p in initial)
+
+    call_log: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        call_log.append(min_seq)
+        if min_seq is None:
+            return initial
+        if min_seq == initial_max_seq:
+            return delta
+        return []
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        # 1st rebuild populates the cache from ``initial``
+        first_history, first_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True)
+        # 2nd rebuild hits cache + delta → merge path
+        merged_history, merged_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True)
+
+    # Now compute the "ground truth" via a fresh rebuild on the full set
+    # (bypass cache by using a different tenant).
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-b")
+
+    async def _get_all(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        return all_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_all,
+    ):
+        truth_history, truth_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True)
+
+    assert merged_history == truth_history, (
+        f"Merge-path history diverges from full-rebuild history:\n  merged: {merged_history}\n  truth:  {truth_history}"
+    )
+    assert merged_seq_map == truth_seq_map, (
+        f"Merge-path seq_map diverges from full-rebuild seq_map:\n  merged: {merged_seq_map}\n  truth:  {truth_seq_map}"
+    )
+    # Sanity: merge path hit the cache + delta, not the full-requery path
+    assert call_log == [None, initial_max_seq], f"unexpected DB calls: {call_log}"
+
+
+@pytest.mark.asyncio
+async def test_merge_handles_tool_request_response_across_cache_boundary(monkeypatch):
+    """Critical edge case: a tool_request row was cached at request time
+    (status='running'), and the tool_response arrives in the delta. The
+    rebuilder must pair them correctly — the final history should show
+    the completed tool result, NOT the 'running' placeholder.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    # Initial state: user + agent-with-tool-call, tool still running
+    initial = [
+        ConversationPartData(part_id="u1", conversation_id="conv-1", part_type="user", seq=1, content="do it"),
+        ConversationPartData(
+            part_id="a1",
+            conversation_id="conv-1",
+            part_type="agent",
+            seq=2,
+            content="",
+            call_id="ac1",
+        ),
+        ConversationPartData(
+            part_id="tr1",
+            conversation_id="conv-1",
+            part_type="tool_request",
+            seq=3,
+            call_id="tc1",
+            parent_call_id="ac1",
+            tool_name="do_thing",
+            input_data={"arg": 1},
+            status="running",
+        ),
+    ]
+    # Delta: tool response + follow-up agent text
+    delta = [
+        ConversationPartData(
+            part_id="tr1__response",
+            conversation_id="conv-1",
+            part_type="tool_response",
+            seq=4,
+            call_id="tc1",
+            parent_call_id="ac1",
+            tool_name="do_thing",
+            output_data={"result": "done"},
+            status="completed",
+        ),
+        ConversationPartData(
+            part_id="a1b",
+            conversation_id="conv-1",
+            part_type="agent",
+            seq=5,
+            content="all set",
+            call_id="ac1",
+        ),
+    ]
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        if min_seq is None:
+            return initial
+        if min_seq == 3:
+            return delta
+        return []
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        await history_rebuilder.rebuild("conv-1")  # prime cache
+        merged = await history_rebuilder.rebuild("conv-1")  # merge path
+
+    # The tool result should be the completed output_data, not a running placeholder
+    tool_msgs = [m for m in merged if m.get("role") in ("tool", MessageRole.TOOL)]
+    assert len(tool_msgs) == 1, f"expected 1 tool message, got {len(tool_msgs)}: {merged}"
+    assert "done" in tool_msgs[0]["content"], f"expected completed tool output, got: {tool_msgs[0]['content']}"
+    assert "running" not in tool_msgs[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_merge_path_updates_cache_for_subsequent_calls(monkeypatch):
+    """After a merge-path rebuild, the cache must be updated with the
+    new max_seq + merged parts so a third call starts from there.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    def _pdata(seq: int, content: str) -> ConversationPartData:
+        return ConversationPartData(
+            part_id=f"p{seq}",
+            conversation_id="conv-1",
+            part_type="user",
+            seq=seq,
+            content=content,
+        )
+
+    parts_by_call: list[list[ConversationPartData]] = [
+        [_pdata(1, "first")],
+        [_pdata(2, "second")],  # delta at call 2
+        [_pdata(3, "third")],  # delta at call 3
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append(min_seq)
+        # First call: full rebuild
+        if min_seq is None:
+            return parts_by_call[0]
+        # Subsequent calls return the delta keyed on min_seq
+        if min_seq == 1:
+            return parts_by_call[1]
+        if min_seq == 2:
+            return parts_by_call[2]
+        return []
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        await history_rebuilder.rebuild("conv-1")  # cache has [p1]
+        await history_rebuilder.rebuild("conv-1")  # merge p1 + p2 → cache has [p1,p2]
+        third = await history_rebuilder.rebuild("conv-1")  # merge p1+p2 + p3 → [p1,p2,p3]
+
+    assert len(third) == 3
+    assert [m["content"] for m in third] == ["first", "second", "third"]
+    # 3 DB calls total: initial + delta + delta — never a full re-query
+    assert calls == [None, 1, 2], f"unexpected DB call sequence: {calls}"
+
+
+@pytest.mark.asyncio
+async def test_old_cache_format_without_parts_falls_back_to_full_requery(monkeypatch):
+    """Backward-compat: an existing cache entry from before the "parts"
+    key was added should still work — the read path must recognize the
+    missing ``parts`` field and fall back to the full-requery path.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    # Manually write an old-format entry (no "parts" key)
+    await history_rebuilder._history_cache.set(
+        "tenant-a:conv-1",
+        {
+            "history": [{"role": "user", "content": "stale"}],
+            "seq_map": [1],
+            "max_seq": 1,
+        },
+    )
+
+    full_parts = [
+        ConversationPartData(part_id="p1", conversation_id="conv-1", part_type="user", seq=1, content="stale"),
+        ConversationPartData(part_id="p2", conversation_id="conv-1", part_type="user", seq=2, content="fresh"),
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append(min_seq)
+        if min_seq == 1:
+            # Delta query returns one new part
+            return [full_parts[1]]
+        # Full re-query returns everything
+        return full_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        result = await history_rebuilder.rebuild("conv-1")
+
+    assert len(result) == 2
+    assert [m["content"] for m in result] == ["stale", "fresh"]
+    # Old cache format → no merge path available → full re-query fires
+    assert calls == [1, None], f"expected delta + full re-query, got: {calls}"
+
+
+@pytest.mark.asyncio
+async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
+    """Defense: if a cached ``parts`` entry is corrupt (wrong shape, missing
+    required field), the read path must not crash — it should skip the
+    merge path and fall back to a full re-query.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    # Corrupt entry: "parts" has a dict missing required fields
+    await history_rebuilder._history_cache.set(
+        "tenant-a:conv-1",
+        {
+            "history": [{"role": "user", "content": "old"}],
+            "seq_map": [1],
+            "max_seq": 1,
+            "parts": [{"part_id": "p1"}],  # missing required fields
+        },
+    )
+
+    full_parts = [
+        ConversationPartData(part_id="p1", conversation_id="conv-1", part_type="user", seq=1, content="old"),
+        ConversationPartData(part_id="p2", conversation_id="conv-1", part_type="user", seq=2, content="new"),
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append(min_seq)
+        if min_seq == 1:
+            return [full_parts[1]]
+        return full_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        result = await history_rebuilder.rebuild("conv-1")
+
+    assert len(result) == 2
+    # Corrupt parts → merge skipped → full re-query fires
+    assert calls == [1, None], f"expected delta + full re-query, got: {calls}"
+
+
+@pytest.mark.asyncio
+async def test_conversation_part_data_roundtrips_through_json(monkeypatch):
+    """``ConversationPartData.model_dump(mode="json")`` → json.dumps →
+    json.loads → ``ConversationPartData.model_validate`` must preserve
+    every field the rebuilder reads. A datetime field that fails to
+    round-trip would silently strip the part.
+    """
+    from datetime import datetime, timezone
+
+    from framework.database.base import ConversationPartData
+
+    original = ConversationPartData(
+        part_id="p1",
+        conversation_id="conv-1",
+        part_type="tool_request",
+        seq=42,
+        content="some text",
+        call_id="tc1",
+        parent_call_id="ac1",
+        root_call_id="ac1",
+        tool_name="do_thing",
+        input_data={"nested": {"key": "value"}},
+        output_data={"result": [1, 2, 3]},
+        error_info=None,
+        status="completed",
+        started_at=datetime(2026, 4, 16, 12, 0, 0, tzinfo=timezone.utc),
+        completed_at=datetime(2026, 4, 16, 12, 0, 1, tzinfo=timezone.utc),
+        duration_ms=1000,
+        display_metadata={"icon": "bolt"},
+        extra_metadata={"cached_tool_result": {"summary": "ok"}},
+    )
+
+    # Round-trip through the exact path SharedCache uses
+    serialized = json.dumps(original.model_dump(mode="json"), default=str)
+    restored_dict = json.loads(serialized)
+    restored = ConversationPartData.model_validate(restored_dict)
+
+    # Core fields the rebuilder reads
+    assert restored.part_id == original.part_id
+    assert restored.part_type == original.part_type
+    assert restored.seq == original.seq
+    assert restored.call_id == original.call_id
+    assert restored.parent_call_id == original.parent_call_id
+    assert restored.tool_name == original.tool_name
+    assert restored.content == original.content
+    assert restored.status == original.status
+    assert restored.input_data == original.input_data
+    assert restored.output_data == original.output_data
+    assert restored.extra_metadata == original.extra_metadata
+
+
+@pytest.mark.asyncio
+async def test_merge_handles_empty_initial_cache_with_only_new_parts(monkeypatch):
+    """Edge case: a conversation where the first rebuild returned no
+    parts (cache miss would just return empty history). On the next
+    call with parts, we fall through to full rebuild via the miss path,
+    not the merge path — no invalid state.
+    """
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    call_log: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        call_log.append(min_seq)
+        # First call: empty conversation
+        if len(call_log) == 1:
+            return []
+        # Second call: parts have been written
+        return [
+            ConversationPartData(
+                part_id="p1",
+                conversation_id="conv-1",
+                part_type="user",
+                seq=1,
+                content="first message",
+            )
+        ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        first = await history_rebuilder.rebuild("conv-1")
+        assert first == []
+
+        second = await history_rebuilder.rebuild("conv-1")
+        assert len(second) == 1
+        assert second[0]["content"] == "first message"
 
 
 @pytest.mark.asyncio

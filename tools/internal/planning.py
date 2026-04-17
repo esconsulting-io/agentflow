@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 import uuid
 
-from config.settings import DEFAULT_PLANNING_LLM_CONFIG
+from config.settings import DEFAULT_PLANNING_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.llm.llm_protocol import LLMService
@@ -27,7 +27,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
 
 
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     label="Create Plan",
     tags=["planning", "capability"],
     group="Agent Capabilities",

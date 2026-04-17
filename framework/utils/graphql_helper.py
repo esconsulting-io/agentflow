@@ -12,7 +12,7 @@ from typing import Any
 
 from framework.context.tool_context import get_bearer_token
 from framework.exceptions import ToolError
-from tools.graphql.client_singleton import get_graphql_client
+from framework.services.graphql_client import get_graphql_client
 
 DEFAULT_GRAPHQL_PROFILE = "default"
 

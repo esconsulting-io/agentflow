@@ -68,6 +68,7 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import fire_and_forget
 
 # Import execution utilities directly
@@ -399,8 +400,6 @@ async def _persist_error_assistant_message(
 ) -> None:
     """Persist an error assistant message so it survives page refresh."""
     try:
-        from framework.services.execution_service import ExecutionService
-
         error_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_text_segment(
             conversation_id=conversation_id,

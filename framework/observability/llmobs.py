@@ -21,6 +21,32 @@ _LLMOBS_LOAD_ERROR: Exception | None = None
 
 _NOOP_SPAN = NOOP_SPAN
 
+# Cached at module import — these env vars don't change during process lifetime.
+_DD_ML_APP_ENV = (os.environ.get("DD_LLMOBS_ML_APP") or "").strip() or None
+_DD_SERVICE_ENV = (os.environ.get("DD_SERVICE") or "").strip() or None
+
+
+def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = True) -> str | None:
+    """Return the ml_app name for LLMObs spans.
+
+    Resolution is ``DD_LLMOBS_ML_APP`` → ``DD_SERVICE`` → caller's ``fallback``.
+    The ``DD_SERVICE`` step mirrors what agent.py, _capability_mixin.py,
+    tool_executor.py, and knowledge_base.py already did inline before the
+    helper existed — in prod (Dockerfile, docker-compose) ``DD_SERVICE`` is
+    set to ``agentflow`` and that's the value LLMObs.enable() uses, so
+    spans must line up with it to avoid fragmenting the ml_app dimension.
+
+    Call sites that historically wrote ``os.environ.get("DD_LLMOBS_ML_APP")
+    or None`` (litellm_service.py) should pass ``use_service_fallback=False``
+    to preserve their strict env-only behavior.
+
+    Returns ``None`` when no source is set — LLMObs span creation treats
+    that as disabled and skips its work.
+    """
+    if use_service_fallback:
+        return _DD_ML_APP_ENV or _DD_SERVICE_ENV or fallback
+    return _DD_ML_APP_ENV or fallback
+
 
 def _llmobs_enabled() -> bool:
     return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes"}

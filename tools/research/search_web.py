@@ -11,7 +11,7 @@ logger = get_logger()
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "ResearchAgent", "SubAgent"],
+    agent=[MAIN_AGENT_NAME, "ResearchAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],

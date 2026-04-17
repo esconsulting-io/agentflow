@@ -9,11 +9,12 @@ import logging
 import re
 from typing import Any, Literal
 
+from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 
 EMAILS_AGENT_NAME = "EmailsAgent"
 
@@ -573,7 +574,7 @@ async def manage_email(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     name="send_email",
     label="Send Email",
     description=(

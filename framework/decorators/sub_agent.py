@@ -1,9 +1,10 @@
 """
 Sub-agent decorator for configuring SubAgent classes with tool capabilities.
-@sub_agent(name="ResearchAgent", parent_agents=["MainAgent"], ...)
+@sub_agent(name="ResearchAgent", agent=MAIN_AGENT_NAME, ...)
 
-Note: With DB-first architecture, parent_agents parameter is used by seed scripts
-to populate agent_subagents table. No in-memory registration occurs at decoration time.
+Note: With DB-first architecture, the `agent` parameter (parent agent names) is
+used by seed scripts to populate agent_subagents. No in-memory registration
+occurs at decoration time.
 """
 
 from collections.abc import Callable
@@ -22,7 +23,7 @@ def sub_agent(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    parent_agents: str | list[str] | None = None,
+    agent: str | list[str] | None = None,
     system_prompt: str | None = None,
     role: str | None = None,
     blocks: list[str] | None = None,
@@ -53,8 +54,9 @@ def sub_agent(
 ) -> Callable:
     """
     Decorator to configure a SubAgent class. Validates SubAgent inheritance, builds an
-    AgentConfig, and stores it as cls._agent_config. parent_agents is stored as
-    cls._parent_agent_names for seed scripts to populate agent_subagents.
+    AgentConfig, and stores it as cls._agent_config. The `agent` parameter (parent
+    agent names) is stored as cls._parent_agent_names for seed scripts to populate
+    agent_subagents.
 
     Raises:
         InvalidAgentDefinitionError: If the class doesn't inherit from SubAgent
@@ -73,10 +75,10 @@ def sub_agent(
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        if isinstance(parent_agents, str):
-            parent_agents_list = [parent_agents]
-        elif isinstance(parent_agents, list):
-            parent_agents_list = parent_agents
+        if isinstance(agent, str):
+            parent_agents_list = [agent]
+        elif isinstance(agent, list):
+            parent_agents_list = agent
         else:
             parent_agents_list = []
 

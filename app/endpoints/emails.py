@@ -25,8 +25,8 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
 from framework.attachments import get_attachment_metadata
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.prompts import build_prompt
+from framework.services.graphql_client import get_graphql_client
 from framework.services.s3_service import get_s3_service
-from tools.graphql.client_singleton import get_graphql_client
 
 logger = logging.getLogger(__name__)
 

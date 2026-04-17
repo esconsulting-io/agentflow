@@ -12,6 +12,7 @@ for all other tenants. Safe to call repeatedly.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 import json
 from typing import Any
@@ -25,6 +26,12 @@ from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+# SYSTEM_KB_SPECS is a module-level global that we clear + re-populate per
+# tenant. If two tenant bootstraps interleave, one tenant's clear() can wipe
+# the other's just-registered specs before ``sync_system_kbs`` finishes
+# iterating. Serialize the clear → register → sync block behind a lock.
+_SYSTEM_KB_SYNC_LOCK = asyncio.Lock()
 
 
 @dataclass
@@ -104,7 +111,13 @@ async def _upsert_system_agents(db: Any) -> int:
 
 
 async def _sync_relationships(db: Any) -> int:
-    """Sync agent_subagents from _parent_agent_names on decorated classes."""
+    """Sync agent_subagents from each sub-agent's declared parents.
+
+    Each `@sub_agent(agent=...)` can list one or more parents. Parents may be
+    main agents or other sub-agents — the relationship graph is arbitrary
+    (multi-parent, nested) and the DB table is a plain (parent_id, child_id)
+    many-to-many so all topologies are supported.
+    """
     implementations = AgentFactory.list_implementations()
 
     parent_children: dict[str, list[str]] = {}
@@ -116,11 +129,6 @@ async def _sync_relationships(db: Any) -> int:
         child_name = (agent_config.name if agent_config else None) or cls.__name__
         for parent_name in parent_agent_names:
             parent_children.setdefault(parent_name, []).append(child_name)
-
-    # SubAgent mirrors MainAgent's children so it can delegate to specialists
-    main_children = parent_children.get("MainAgent", [])
-    if main_children:
-        parent_children["SubAgent"] = [n for n in main_children if n != "SubAgent"]
 
     if not parent_children:
         return 0
@@ -257,9 +265,19 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: relationship sync failed: {e}")
 
     try:
-        from framework.knowledge.system_kbs import sync_system_kbs
+        from core.seed_kbs import register_seed_kbs
+        from framework.database.connection import get_current_tenant
+        from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
 
-        kb_stats = await sync_system_kbs(db)
+        # Hold the lock only for the clear → register → snapshot sequence
+        # (fast, in-memory). Release it before sync_system_kbs, which can run
+        # slow auto-ingestion (file read + chunk + embed) for KBs with a
+        # ``source_path`` — that shouldn't block other tenants' bootstraps.
+        async with _SYSTEM_KB_SYNC_LOCK:
+            SYSTEM_KB_SPECS.clear()
+            register_seed_kbs(get_current_tenant() or "")
+            tenant_specs = list(SYSTEM_KB_SPECS.values())
+        kb_stats = await sync_system_kbs(db, specs=tenant_specs)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")

@@ -1,13 +1,16 @@
 import asyncio
 import os
+import time
 
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
 from config.settings import MAIN_AGENT_NAME
-from framework.database.connection import health_check_database, set_current_tenant
+from framework.database.connection import get_current_tenant, health_check_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.registry import global_tool_registry
+from framework.utils.icon_resolver import IconResolver
 
 router = APIRouter(tags=["system"])
 
@@ -51,9 +54,6 @@ async def list_agents():
 @router.get("/tools", dependencies=[Depends(get_current_user)])
 async def list_all_tools():
     try:
-        from framework.registry import global_tool_registry
-        from framework.utils.icon_resolver import IconResolver
-
         all_tools = []
         # Get all tools including tenant's user-created tools
         scoped_tools = await global_tool_registry.list_all_tools_scoped()
@@ -103,8 +103,6 @@ async def list_all_tools():
     except Exception as e:
         logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
         # Fallback to per-agent enumeration
-        from framework.utils.icon_resolver import IconResolver
-
         all_tools = []
         registry = get_agent_registry()
         agent_configs = await registry.list_active_agents()
@@ -209,12 +207,8 @@ async def get_system_info():
 
 @router.get("/health")
 async def health_check():
-    import time as _time
-
     try:
-        from framework.database.connection import get_current_tenant
-
-        health_status = {"status": "healthy", "timestamp": _time.time(), "checks": {}}
+        health_status = {"status": "healthy", "timestamp": time.time(), "checks": {}}
 
         tenant_name = get_current_tenant() or os.getenv("TENANT")
 
@@ -297,4 +291,4 @@ async def health_check():
         return health_status
     except Exception as e:
         logger.error(f"Error in health check: {e}", exc_info=True)
-        return {"status": "unhealthy", "error": str(e), "timestamp": _time.time()}
+        return {"status": "unhealthy", "error": str(e), "timestamp": time.time()}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework.artifacts import artifact
 
 
@@ -11,7 +12,7 @@ from framework.artifacts import artifact
     type="draft_scheduled_task",
     label="Scheduled Task",
     icon="schedule",
-    agent="MainAgent",
+    agent=MAIN_AGENT_NAME,
     actions={"scheduled": None, "deleted": None},
     streaming_status="Composing",
 )

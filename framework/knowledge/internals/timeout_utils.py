@@ -111,7 +111,7 @@ class CircuitBreaker:
     async def call(self, func: Callable[..., T], *args, **kwargs) -> T | None:
         """Execute function with circuit breaker protection."""
         if self.state == CircuitBreakerState.OPEN:
-            if time.time() - (self.last_failure_time or 0) > self.recovery_timeout:
+            if time.monotonic() - (self.last_failure_time or 0) > self.recovery_timeout:
                 self.state = CircuitBreakerState.HALF_OPEN
                 self.success_count = 0
             else:
@@ -135,7 +135,7 @@ class CircuitBreaker:
 
         except Exception as e:
             self.failure_count += 1
-            self.last_failure_time = time.time()
+            self.last_failure_time = time.monotonic()
 
             if self.failure_count >= self.failure_threshold:
                 self.state = CircuitBreakerState.OPEN
@@ -182,7 +182,7 @@ class TimeoutManager:
         if use_circuit_breaker and operation:
             circuit_breaker = self.get_circuit_breaker(operation)
 
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             if circuit_breaker:
@@ -191,19 +191,19 @@ class TimeoutManager:
                 result = await self._execute_with_timeout_wrapper(func, timeout, *args, **kwargs)
 
             # Record success metrics
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
             self._record_success(operation, execution_time, timeout)
 
             return result
 
         except asyncio.TimeoutError:
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
             self._record_timeout(operation, execution_time, timeout)
             logger.warning(f"Operation {operation} timed out after {execution_time:.2f}s (limit: {timeout}s)")
             raise
 
         except Exception as e:
-            execution_time = time.time() - start_time
+            execution_time = time.monotonic() - start_time
             self._record_failure(operation, execution_time, str(e))
             raise
 

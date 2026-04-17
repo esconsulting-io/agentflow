@@ -14,7 +14,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from framework.utils.graphql_helper import execute_graphql
 from tools.users.user_tools import fetch_users, match_users_by_name
 
 logger = get_logger()

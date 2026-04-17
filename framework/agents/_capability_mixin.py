@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import json
-import os
 from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, ExecutionContext, annotate_llmobs_span, start_llmobs_span
+from framework.observability.llmobs import resolve_ml_app
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ class CapabilityMixin:
         _plan_handle = start_llmobs_span(
             "task",
             name="agent.plan",
-            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
             session_id=conversation_id or root_call_id or call_id,
             input_data=query,
             tags={"capability": "planning", "agent.name": getattr(self, "name", "unknown")},
@@ -127,7 +127,7 @@ class CapabilityMixin:
         _retrieve_handle = start_llmobs_span(
             "retrieval",
             name="agent.retrieve",
-            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
             session_id=conversation_id or root_call_id or call_id,
             input_data=query,
             tags={"capability": "retrieval", "agent.name": getattr(self, "name", "unknown")},
@@ -170,7 +170,7 @@ class CapabilityMixin:
         _reflect_handle = start_llmobs_span(
             "task",
             name="agent.reflect",
-            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
             session_id=conversation_id or root_call_id or call_id,
             input_data=f"query={original_query}",
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
