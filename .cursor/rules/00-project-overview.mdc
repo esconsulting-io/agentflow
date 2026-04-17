@@ -78,7 +78,7 @@ examples/                  # SDK usage examples
 clients/                   # Client-specific integrations
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic: 0001_baseline_schema through 0014_scheduled_jobs
+migrations/versions/       # Alembic migrations (currently through 0020_injection_lookup_idx)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 assets/icons/              # Provider and tool icons (SVG)

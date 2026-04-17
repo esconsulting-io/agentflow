@@ -779,12 +779,13 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger(__name__)
 
-# Log with context
-logger.info("Processing user request", extra={
-    "user_id": "user123",
-    "request_type": "chat",
-    "agent_name": "ExampleAgent"
-})
+# Log message + structured context
+logger.info(
+    "Processing user request",
+    event="request_start",
+    data={"user_id": "user123", "request_type": "chat"},
+    agent="ExampleAgent",
+)
 ```
 
 ### Performance Monitoring
