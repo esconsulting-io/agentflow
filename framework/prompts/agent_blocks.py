@@ -1,140 +1,53 @@
 """
-Agent prompt block registry.
+Agent prompt block lookup — registry-driven.
 
-Maps agent names to their default prompt blocks.
+Each block declares its own ``agent=[...]`` targeting at registration time
+(via ``static_block``, ``@prompt_block``, or ``artifact(prompt=...)``).
+``get_agent_blocks(name)`` computes that agent's base prompt block list from
+the registry rather than from a centralized literal. Block order follows each
+block's explicit ``order=`` value (or registration order when unspecified).
 """
 
-AGENT_BLOCKS: dict[str, list[str]] = {
-    "default": [
-        "role",
-        "communication",
-        "instructions",
-        "ui_core",
-        "tool_guidance",
-        "error_handling",
-    ],
-    "MainAgent": [
-        "soul",
-        "role",
-        "constitution",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "action_guidance",
-        "cached_results",
-        "error_handling",
-        "ui_core",
-    ],
-    "MeetingsAgent": [
-        "role",
-        "sub_agent_context",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-    ],
-    "EmailsAgent": [
-        "role",
-        "sub_agent_context",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-    ],
-    "RecordsAgent": [
-        "role",
-        "sub_agent_context",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-    ],
-    "TasksAgent": [
-        "role",
-        "sub_agent_context",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-    ],
-    "ResearchAgent": [
-        "role",
-        "sub_agent_context",
-        "communication",
-        "instructions",
-        "answer_format",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-    ],
-    # GeneralSubAgent — autonomous delegated agent with MainAgent-like capabilities.
-    # Has soul + constitution (like MainAgent) but no instructions/answer_format
-    # because it receives task-specific instructions via delegation messages.
-    "SubAgent": [
-        "soul",
-        "role",
-        "constitution",
-        "communication",
-        "tool_guidance",
-        "cached_results",
-        "mentions",
-        "citations",
-        "error_handling",
-        "ui_core",
-    ],
-}
+from __future__ import annotations
+
+from framework.prompts.block_registry import global_prompt_block_registry
+
+# Tiebreaker for blocks without an explicit ``order``. Large enough that
+# explicit orders (framework blocks at 10–99, artifacts at 500) all sort
+# first; Python's stable sort preserves registration order within the tie.
+_UNORDERED_SORT_KEY: int = 10_000
 
 
 def get_agent_blocks(agent_name: str) -> list[str]:
-    """Get default block list for an agent.
+    """Return the ordered list of agent-tier block names for ``agent_name``.
 
-    Static blocks from AGENT_BLOCKS are returned first, then any artifact
-    types that declare this agent in their ``agent`` parameter are appended
-    automatically (see ``artifact(..., agent=[...])``).
+    Blocks are included when their targeting matches the agent (empty ``agents``
+    list means all agents, or the name must be in the list). Sync-renderer-only
+    blocks (``datetime``, ``custom``, ``examples``) are excluded — they are
+    called on demand by PromptBuilder rather than auto-injected.
+
+    Blocks are sorted by ``(order, name)``. The ``name`` tiebreaker makes the
+    render sequence deterministic purely from registry state — it does not
+    depend on registration order, discovery-walk order, or filesystem
+    iteration order. Relevant because every auto-registered artifact teaching
+    block shares the same ``order`` value (so only the tiebreaker distinguishes
+    them), and LLM prompt caches depend on byte-identical ordering.
     """
-    if agent_name in AGENT_BLOCKS:
-        blocks = AGENT_BLOCKS[agent_name].copy()
-    else:
-        matched = None
-        for key, static_blocks in AGENT_BLOCKS.items():
-            if key.lower() == agent_name.lower():
-                matched = static_blocks
-                break
-        blocks = (matched or AGENT_BLOCKS["default"]).copy()
-
-    from framework.artifacts.artifact import ARTIFACTS
-
-    for type_name, spec in ARTIFACTS.items():
-        if spec.agents and agent_name in spec.agents:
-            block_id = f"artifact_{type_name}"
-            if block_id not in blocks:
-                blocks.append(block_id)
-
-    return blocks
+    regs = global_prompt_block_registry.get_blocks_for_agent(
+        agent_name,
+        tier="agent",
+        renderable_only=True,
+    )
+    regs.sort(key=lambda r: (r.order if r.order is not None else _UNORDERED_SORT_KEY, r.name))
+    return [r.name for r in regs]
 
 
 def list_agents() -> list[str]:
-    """List all registered agent names."""
-    return list(AGENT_BLOCKS.keys())
+    """List every agent name explicitly targeted by at least one block."""
+    names: set[str] = set()
+    for reg in global_prompt_block_registry.get_all_blocks():
+        names.update(reg.agents)
+    return sorted(names)
 
 
-__all__ = ["AGENT_BLOCKS", "get_agent_blocks", "list_agents"]
+__all__ = ["get_agent_blocks", "list_agents"]

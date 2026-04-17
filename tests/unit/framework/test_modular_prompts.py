@@ -47,6 +47,29 @@ class TestBuildPrompt:
         default_blocks = get_agent_blocks("default")
         assert blocks == default_blocks
 
+    def test_action_guidance_block_registered_and_used_for_main_agent(self):
+        """Regression: action_guidance must be imported and render in MainAgent's prompt.
+
+        action_guidance is listed in AGENT_BLOCKS["MainAgent"] but previously was not
+        imported by framework/prompts/blocks/__init__.py (capabilities/__init__.py was
+        the only importer, and nothing imported that package). The block silently
+        dropped from the rendered prompt.
+        """
+        from framework.prompts.block_registry import global_prompt_block_registry
+
+        # Registered in the registry
+        reg = global_prompt_block_registry.get_block("action_guidance")
+        assert reg is not None, "action_guidance block must be registered at import time"
+        assert reg.content, "action_guidance content must be non-empty"
+
+        # In MainAgent's block list
+        assert "action_guidance" in get_agent_blocks("MainAgent")
+
+        # Rendered in the final prompt
+        result = build_prompt(agent_name="MainAgent")
+        assert "action_guidance" in result.blocks_used
+        assert "Drafting vs. Sending" in result.prompt
+
 
 class TestPromptBuilder:
     """Test the PromptBuilder class."""

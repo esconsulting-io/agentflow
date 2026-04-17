@@ -66,6 +66,9 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "app/asgi.py" = ["ARG001"]
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
+# Artifact teaching prompts are docstrings — line breaks in LLM-facing content
+# are visible, so we prefer readable wrapping even when it runs past 120 chars.
+"artifacts/**/ARTIFACT.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config", "core"]

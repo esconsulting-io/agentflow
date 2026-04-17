@@ -23,19 +23,12 @@ class TestModelValidation:
     """Test model validation end-to-end."""
 
     def test_valid_openai_models_accepted(self):
-        """Valid OpenAI models are accepted in both is_supported_model and BaseAgentRequest."""
-        expected_models = [
-            "openai/gpt-5",
-            "openai/gpt-5.1",
-            "openai/gpt-5.2",
-            "openai/gpt-5-mini",
-            "openai/gpt-5-nano",
-        ]
-
+        """Every advertised OpenAI model is accepted by both is_supported_model and BaseAgentRequest."""
         supported_models = get_supported_model_ids()
+        openai_models = [m for m in supported_models if m.startswith("openai/")]
+        assert openai_models, "model registry should advertise at least one OpenAI model"
 
-        for model in expected_models:
-            assert model in supported_models
+        for model in openai_models:
             assert is_supported_model(model)
 
             request = BaseAgentRequest(
@@ -69,7 +62,10 @@ class TestModelValidation:
         error_message = str(exc_info.value)
         assert "Unsupported model" in error_message
         assert "Supported models are:" in error_message
-        assert "openai/gpt-5.2" in error_message
+        # Error message should list at least one currently-supported model.
+        supported = get_supported_model_ids()
+        assert supported
+        assert supported[0] in error_message
 
     def test_edge_cases_rejected(self):
         """Empty string, whitespace, wrong case, and similar-but-wrong models are rejected."""

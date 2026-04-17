@@ -105,6 +105,52 @@ async def search_records(query: str, limit: int = 10) -> dict:
 Supports bare usage (`@tool` with no args) for simple cases.
 Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`.
 
+## Prompt Blocks & Artifacts (folder-per-item)
+All framework prompts and artifact types live in per-folder directories at the repo root:
+
+| Kind | Folder | Canonical file |
+|---|---|---|
+| Static prompt block | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) |
+| Dynamic prompt block | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async function named `render`) |
+| Artifact type | `artifacts/<type>/` | `ARTIFACT.py` (`@artifact` decorated function; docstring = teaching prompt, body = summarizer) |
+
+**Folder name is canonical.** Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) pin render order — stripped from the block name, used as the `order` field. `_template/` folders in each directory are skipped by discovery and serve as copy-starting-points.
+
+```python
+# prompts/crm_context/PROMPT.py
+from framework.prompts.block_registry import prompt_block
+
+@prompt_block(agent=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
+async def render() -> str:           # name taken from folder (crm_context)
+    ...
+```
+
+```python
+# artifacts/draft_email/ARTIFACT.py
+from framework.artifacts import artifact
+
+@artifact(
+    type="draft_email",              # must equal the folder name
+    label="Email",
+    icon="email",
+    agent=["MainAgent"],
+    actions={"sent": "sent_at"},
+    default_status="Draft",
+    streaming_status="Composing",
+)
+def summarize(content, _type):
+    """**Email Draft:** `<draft_email><to>...</to>...</draft_email>` ..."""   # ← teaching prompt
+    return {"to": content.get("to", "?"), ...}                                 # ← summarizer
+```
+
+**Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents." The `@artifact` decorator auto-registers the docstring as a real `artifact_<type>` prompt block, so no bespoke render path remains.
+
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each path should contain any of `prompts/`, `artifacts/`, `skills/` subdirectories with the same per-folder convention. Discovery picks up customer content at startup without framework edits.
+
+**Introspection**: `GET /agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
+
+**Complete extension guide**: see `docs/extending.md`.
+
 ## Tool Organization
 Tools live in `tools/` organized by domain:
 ```

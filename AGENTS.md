@@ -35,6 +35,21 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `parent_agents=` (plural). Base class is `SubAgent`, not `Agent`.
 
+## Extension Layout (Content Primitives)
+| Kind | Folder | Canonical file | Discovery |
+|---|---|---|---|
+| Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
+| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func) | Auto at startup |
+| Artifact type | `artifacts/<type>/` | `ARTIFACT.py` (`@artifact` decorated func; docstring = teaching prompt, body = summarizer) | Auto at startup |
+| Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
+| Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
+
+Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. `_template/` folders in each of `prompts/`, `artifacts/`, `skills/` are copy-starting-points and are skipped by discovery.
+
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each entry should contain any of `prompts/`, `artifacts/`, `skills/` subdirectories with the same per-item structure. Framework-shipped content still loads first; customer additions layer on top.
+
+**Inspect an agent's full catalog**: `python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
+
 ## Common Commands
 ```bash
 # Format & lint

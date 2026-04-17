@@ -22,7 +22,7 @@ Everything else should be imported from its specific submodule:
 # Import blocks module for its registration side effects — all static/sync blocks
 # are registered in the global PromptBlockRegistry when blocks/__init__.py loads.
 # Core API — the things most callers need
-from framework.prompts.agent_blocks import AGENT_BLOCKS, get_agent_blocks, list_agents
+from framework.prompts.agent_blocks import get_agent_blocks, list_agents
 import framework.prompts.blocks  # noqa: F401
 from framework.prompts.builder import (
     PromptBuilder,
@@ -62,7 +62,6 @@ __all__ = [
     "PromptBuilder",
     "get_agent_blocks",
     "list_agents",
-    "AGENT_BLOCKS",
     "PromptResult",
     "PromptBlock",
     # API

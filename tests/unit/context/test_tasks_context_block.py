@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
+import sys
 
 import pytest
 
-from framework.context.blocks import tasks
+import framework.prompts  # noqa: F401 — trigger content discovery
+
+tasks = sys.modules["_prompts.tasks_overview"]
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 

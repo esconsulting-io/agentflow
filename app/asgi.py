@@ -26,6 +26,7 @@ from app.endpoints import (
     llm_internal_router,
     llm_router,
     management_router,
+    manifests_router,
     memory_router,
     prompts_router,
     s3_management_router,
@@ -136,6 +137,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(kb_router)
 app.include_router(doc_router)
 app.include_router(management_router)
+app.include_router(manifests_router)
 app.include_router(execution_router)
 app.include_router(internal_execution_router)
 app.include_router(capabilities_router)

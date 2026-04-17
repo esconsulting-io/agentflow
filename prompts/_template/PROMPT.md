@@ -1,0 +1,17 @@
+---
+# PROMPT.md — static prompt block template.
+#
+# Copy this folder to prompts/<your_block_name>/, delete this comment, and
+# replace the body below with the text you want rendered into the agent's
+# system prompt.
+#
+# The folder name is the block's canonical identifier. Prefix it with a
+# number (like `15-my_block`) to pin its render order — stripped from the
+# name but used as `order` automatically.
+agents: [MainAgent]            # str or list of agent names; omit for "all agents"
+category: context              # core | capabilities | context
+description: One-line summary for the /capabilities endpoint and inspect CLI
+---
+Replace this body with the prompt content. Plain markdown; no placeholder
+substitution. Use XML tags (`<my_block>…</my_block>`) when the content is
+meant to be consumed by the LLM as structured context rather than prose.

@@ -15,6 +15,7 @@ from app.endpoints.journey_webhook import router as journey_webhook_router
 from app.endpoints.kb import router as kb_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.management import router as management_router
+from app.endpoints.manifests import router as manifests_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
@@ -28,6 +29,7 @@ from app.endpoints.vapi_webhook import router as vapi_webhook_router
 # Export all routers
 __all__ = [
     "management_router",
+    "manifests_router",
     "memory_router",
     "execution_router",
     "internal_execution_router",

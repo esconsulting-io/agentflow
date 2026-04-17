@@ -35,28 +35,28 @@ class TestPromptBlockRegistry:
             builder=AsyncMock(return_value="<test>content</test>"),
             agents=["MainAgent"],
         )
-        fresh_registry.register(reg)
+        fresh_registry._register(reg)
 
         blocks = fresh_registry.get_blocks_for_agent("MainAgent")
         assert len(blocks) == 1
         assert blocks[0].name == "test_block"
 
     async def test_agent_filtering(self, fresh_registry):
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="main_only",
                 builder=AsyncMock(return_value="a"),
                 agents=["MainAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="sfdc_only",
                 builder=AsyncMock(return_value="b"),
                 agents=["RecordsAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="shared",
                 builder=AsyncMock(return_value="c"),
@@ -81,14 +81,14 @@ class TestPromptBlockRegistry:
             call_order.append("b")
             return "<b>content</b>"
 
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="block_a",
                 builder=builder_a,
                 agents=["TestAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="block_b",
                 builder=builder_b,
@@ -110,14 +110,14 @@ class TestPromptBlockRegistry:
         async def bad_builder():
             raise RuntimeError("GraphQL unavailable")
 
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="good",
                 builder=good_builder,
                 agents=["TestAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="bad",
                 builder=bad_builder,
@@ -137,14 +137,14 @@ class TestPromptBlockRegistry:
         async def none_builder():
             return None
 
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="empty",
                 builder=empty_builder,
                 agents=["TestAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="none",
                 builder=none_builder,
@@ -156,14 +156,14 @@ class TestPromptBlockRegistry:
         assert result == {}
 
     async def test_build_blocks_filters_by_names(self, fresh_registry):
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="block_a",
                 builder=AsyncMock(return_value="<a>content</a>"),
                 agents=["TestAgent"],
             )
         )
-        fresh_registry.register(
+        fresh_registry._register(
             PromptBlockRegistration(
                 name="block_b",
                 builder=AsyncMock(return_value="<b>content</b>"),
@@ -264,13 +264,17 @@ class TestCrmContextBlockIntegration:
 
         mock_gql.execute = AsyncMock(side_effect=mock_execute)
 
+        import sys
+
+        import framework.prompts  # noqa: F401
+
+        crm_mod = sys.modules["_prompts.crm_context"]
+
         with (
             patch("tools.graphql.client_singleton.get_graphql_client", return_value=mock_gql),
             patch("framework.context.tool_context.get_bearer_token", return_value="test-bearer"),
         ):
-            from framework.context.blocks.crm import build_crm_context_block
-
-            result = await build_crm_context_block()
+            result = await crm_mod.render()
 
         assert "<crm_context>" in result
         assert "crm_user_id: 005xx" in result
@@ -286,10 +290,14 @@ class TestCrmContextBlockIntegration:
             ]
         }
 
-        with patch("framework.context.blocks.crm.execute_graphql", return_value=mock_data):
-            from framework.context.blocks.crm import build_crm_field_mappings_block
+        import sys
 
-            result = await build_crm_field_mappings_block()
+        import framework.prompts  # noqa: F401
+
+        mappings_mod = sys.modules["_prompts.crm_field_mappings"]
+
+        with patch.object(mappings_mod, "execute_graphql", return_value=mock_data):
+            result = await mappings_mod.render()
 
         assert "<crm_field_mappings>" in result
         assert "accounts:" in result

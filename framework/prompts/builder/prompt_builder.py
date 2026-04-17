@@ -98,34 +98,7 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
 
 def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
     """List all available configurable blocks with metadata."""
-    result: list[PromptBlock] = []
-    seen: set[str] = set()
-
-    for reg in global_prompt_block_registry.get_configurable_blocks():
-        result.append(_reg_to_prompt_block(reg))
-        seen.add(reg.name)
-
-    # Include artifact blocks
-    from framework.artifacts.artifact import ARTIFACTS
-
-    for type_name, spec in ARTIFACTS.items():
-        if not spec.agents:
-            continue
-        block_id = f"artifact_{type_name}"
-        if block_id in seen:
-            continue
-        result.append(
-            PromptBlock(
-                id=block_id,
-                name=spec.label,
-                description=f"{spec.label} artifact prompt block",
-                category=global_prompt_block_registry.get_block_category(block_id),
-                content=spec.prompt or spec.default_prompt,
-                block_type="static",
-            )
-        )
-
-    return result
+    return [_reg_to_prompt_block(reg) for reg in global_prompt_block_registry.get_configurable_blocks()]
 
 
 # =============================================================================
@@ -239,19 +212,6 @@ class PromptBuilder:
             reg = global_prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
-            elif block_id.startswith("artifact_"):
-                from framework.artifacts.artifact import ARTIFACTS
-
-                spec = ARTIFACTS.get(block_id.removeprefix("artifact_"))
-                if spec:
-                    self.blocks[block_id] = PromptBlock(
-                        id=block_id,
-                        name=spec.label,
-                        description=f"{spec.label} artifact prompt block",
-                        category=global_prompt_block_registry.get_block_category(block_id),
-                        block_type="static",
-                        content=spec.prompt or spec.default_prompt,
-                    )
 
     def set_datetime(self, include: bool) -> "PromptBuilder":
         self.include_datetime = include
@@ -299,25 +259,9 @@ class PromptBuilder:
         for block_id in normalize_prompt_block_ids(block_ids):
             if block_id in self.blocks:
                 continue
-
             reg = global_prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
-                continue
-
-            if block_id.startswith("artifact_"):
-                from framework.artifacts.artifact import ARTIFACTS
-
-                spec = ARTIFACTS.get(block_id.removeprefix("artifact_"))
-                if spec:
-                    self.blocks[block_id] = PromptBlock(
-                        id=block_id,
-                        name=spec.label,
-                        description=f"{spec.label} artifact prompt block",
-                        category=global_prompt_block_registry.get_block_category(block_id),
-                        block_type="static",
-                        content=spec.prompt or spec.default_prompt,
-                    )
 
     def build(
         self,

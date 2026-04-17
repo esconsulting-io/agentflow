@@ -1,0 +1,185 @@
+"""User's CRM profile, owned account count, rep hierarchy, fiscal quarters.
+
+All data sourced from the core API via GraphQL; agentflow is CRM-agnostic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from config.settings import MAIN_AGENT_NAME
+from framework.prompts.block_registry import prompt_block
+
+
+def _safe_str(value: Any) -> str:
+    try:
+        return "" if value is None else str(value)
+    except (ValueError, TypeError, RuntimeError):
+        return ""
+
+
+_ME_QUERY = """\
+query Me {
+  me { userId email title department }
+}"""
+
+_REP_HIERARCHY_QUERY = """\
+query GetRepHierarchy {
+  getRepHierarchy { reps tree }
+}"""
+
+_FISCAL_QUARTERS_QUERY = """\
+query GetAllFiscalQuarters {
+  getAllFiscalQuarters { uuid year quarter startDate endDate }
+}"""
+
+_INTEGRATIONS_QUERY = """\
+query Integrations {
+  integrations { uuid type isConnected identity }
+}"""
+
+_OWNED_ACCOUNTS_QUERY = """\
+query GetOwnedAccounts($query: GetOwnedAccountsQuery) {
+  getOwnedAccounts(query: $query) { id }
+}"""
+
+
+async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
+    """Fetch user/org context entirely via GraphQL.
+
+    Only Me must be sequential (provides user_id for OwnedAccounts).
+    All other queries run in a single parallel gather.
+    """
+    from framework.context.tool_context import get_bearer_token
+    from tools.graphql.client_singleton import get_graphql_client
+
+    bearer = get_bearer_token()
+    gql = await get_graphql_client()
+    if gql is None:
+        return None
+
+    me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer)
+    me = (me_data or {}).get("me")
+    if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
+        return None
+    user_id = _safe_str(me.get("userId")).strip()
+
+    integrations_data, hierarchy_data, fiscal, owned_accounts_data = await asyncio.gather(
+        gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer),
+        gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer),
+        gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer),
+        gql.execute(
+            "GetOwnedAccounts",
+            _OWNED_ACCOUNTS_QUERY,
+            variables={"query": {"userId": user_id}},
+            bearer_token_override=bearer,
+        ),
+    )
+
+    integrations = (integrations_data or {}).get("integrations", []) if isinstance(integrations_data, dict) else []
+    crm_user_id: str | None = None
+    for integration in integrations:
+        if not isinstance(integration, dict):
+            continue
+        if integration.get("type") in ("salesforce", "hubspot") and integration.get("isConnected"):
+            identity = integration.get("identity")
+            if isinstance(identity, dict):
+                crm_user_id = _safe_str(identity.get("userId") or identity.get("user_id")).strip() or None
+            break
+
+    rep_h = (hierarchy_data or {}).get("getRepHierarchy") if isinstance(hierarchy_data, dict) else None
+    reps = rep_h.get("reps") if isinstance(rep_h, dict) else None
+    tree = rep_h.get("tree") if isinstance(rep_h, dict) else None
+
+    direct_report_ids: list[str] = []
+    if isinstance(tree, dict):
+        maybe = tree.get(user_id)
+        if isinstance(maybe, list):
+            direct_report_ids = [_safe_str(x) for x in maybe if _safe_str(x).strip()]
+
+    q_list = (fiscal or {}).get("getAllFiscalQuarters") if isinstance(fiscal, dict) else None
+
+    accounts = (owned_accounts_data or {}).get("getOwnedAccounts")
+    owned_accounts_count = len(accounts) if isinstance(accounts, list) else 0
+
+    return {
+        "me": me,
+        "crm_user_id": crm_user_id,
+        "owned_accounts_count": owned_accounts_count,
+        "is_manager": bool(direct_report_ids),
+        "direct_report_ids": direct_report_ids,
+        "reps": reps,
+        "fiscal_quarters": q_list,
+    }
+
+
+def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    me = data["me"]
+
+    title = _safe_str(me.get("title")).strip()
+    dept = _safe_str(me.get("department")).strip()
+    if title or dept:
+        lines.append("  <user>")
+        if title:
+            lines.append(f"    title: {title}")
+        if dept:
+            lines.append(f"    department: {dept}")
+        lines.append("  </user>")
+
+    owned_accounts_count = data.get("owned_accounts_count")
+    if isinstance(owned_accounts_count, int):
+        lines.append(f"  accounts_owned: {owned_accounts_count}")
+
+    is_manager = data.get("is_manager", False)
+    direct_report_ids = data.get("direct_report_ids", [])
+    lines.append("  rep_hierarchy:")
+    lines.append(f"    role: {'manager' if is_manager else 'ic'}")
+
+    if direct_report_ids:
+        lines.append(f"    direct_reports: {len(direct_report_ids)}")
+
+    q_list = data.get("fiscal_quarters")
+    if isinstance(q_list, list) and q_list:
+        lines.append("  fiscal_quarters:")
+        for q in q_list[:8]:
+            if not isinstance(q, dict):
+                continue
+            year = q.get("year")
+            quarter = q.get("quarter")
+            start = q.get("startDate")
+            end = q.get("endDate")
+            parts = []
+            if year is not None and quarter is not None:
+                parts.append(f"FY{_safe_str(year)} Q{_safe_str(quarter)}")
+            if start:
+                parts.append(f"start: {_safe_str(start).split()[0]}")
+            if end:
+                parts.append(f"end: {_safe_str(end).split()[0]}")
+            if parts:
+                lines.append(f"    - {' | '.join(parts)}")
+
+    return lines
+
+
+@prompt_block(
+    name="crm_context",
+    agent=[MAIN_AGENT_NAME, "RecordsAgent"],
+    tier="session",
+    ttl=1800,
+)
+async def render() -> str:
+    data = await _fetch_crm_user_context_data()
+    if data is None:
+        return ""
+
+    lines: list[str] = ["<crm_context>"]
+    if data.get("crm_user_id"):
+        lines.append(f"  crm_user_id: {data['crm_user_id']}")
+    lines.extend(_render_user_context_lines(data))
+    lines.append("</crm_context>")
+
+    if len(lines) <= 2:
+        return ""
+    return "\n".join(lines).strip()

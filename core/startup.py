@@ -79,6 +79,15 @@ class Application:
         # Step 3b: Discover filesystem skills (global)
         await self._discover_skills()
 
+        # Step 3c: Validate every registered content item's agent targeting
+        # and emit the one-line startup summary (prompt/artifact/skill counts).
+        try:
+            from framework.content_validation import validate_and_summarize
+
+            validate_and_summarize()
+        except (ImportError, RuntimeError, ValueError) as e:
+            logger.warning(f"Content validation failed: {e}")
+
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
 
@@ -210,9 +219,10 @@ class Application:
     async def _discover_skills(self) -> None:
         """Discover filesystem skills and populate the global skill registry."""
         try:
+            from framework.content_paths import customer_skill_roots
             from framework.skills import global_skill_registry
 
-            skill_dirs = [Path(__file__).resolve().parent.parent / "skills"]
+            skill_dirs = [Path(__file__).resolve().parent.parent / "skills", *customer_skill_roots()]
             global_skill_registry.discover(skill_dirs)
         except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Error discovering skills: {e}")

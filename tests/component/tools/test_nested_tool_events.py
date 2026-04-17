@@ -91,24 +91,28 @@ class TestNestedToolEventStreaming:
         # Execute sub-agent through master agent's tool system
         # This simulates what happens when LLM calls the sub-agent as a tool
 
-        # Get the registered sub-agent tool
-        sub_agent_tool = master_agent.tool_manager.get_tool("MathSubAgent")
-        assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
+        # Sub-agent dispatch goes through Agent.call_sub_agent; the registered
+        # sub_agent_tool wrapper only exists so the LLM sees a tool schema and
+        # blows up if invoked directly.
+        assert master_agent.tool_manager.get_tool("MathSubAgent") is not None, (
+            "Sub-agent should be registered as a tool schema"
+        )
 
-        # Execute the sub-agent tool and collect all events
         main_call_id = build_call_id("sub_agent_call")
-        async for event in sub_agent_tool.run(
-            input='{"message": "Please add 5 and 3 using the simple_math tool."}',
-            call_id=main_call_id,
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            stream=True,
-            verbose=True,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
+        async for event in master_agent.call_sub_agent(
+            agent_name="MathSubAgent",
+            message="Please add 5 and 3 using the simple_math tool.",
+            context=context,
             conversation_history=[],
         ):
+            # Normalise call_id on the first START so downstream ordering checks
+            # in the test use a stable reference. call_sub_agent builds its own
+            # call_id; we capture it from the first START event below.
             events.append(event)
+        # Pick up the sub-agent's actual call_id for ordering assertions.
+        first_start = next((e for e in events if e.type == EventType.START), None)
+        if first_start is not None:
+            main_call_id = first_start.call_id
 
         # CRITICAL REGRESSION TEST ASSERTIONS
         # These assertions would have caught the original bugs we fixed

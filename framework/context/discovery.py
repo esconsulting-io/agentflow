@@ -1,9 +1,10 @@
 """
-Context module discovery.
+Context module discovery — entity resolvers only.
 
-Mirrors ``framework.tools.discovery.import_tool_modules`` -- scans
-``framework/context/blocks/`` and ``framework/context/resolvers/`` to
-trigger ``@prompt_block`` and ``@entity_resolver`` decorators.
+Prompt blocks moved to the top-level ``prompts/`` directory and are now
+loaded by ``framework.prompts.discovery.discover_prompts``. This module
+still scans ``framework/context/resolvers/`` to trigger
+``@entity_resolver`` decorators for ``@mention`` dereferencing.
 """
 
 from __future__ import annotations
@@ -47,8 +48,7 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
 
 
 def import_context_modules() -> ContextDiscoveryResult:
-    """Discover and import all context block and entity resolver modules."""
+    """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
-    _scan_package("framework.context.blocks", result)
     _scan_package("framework.context.resolvers", result)
     return result

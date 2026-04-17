@@ -159,6 +159,16 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 # ============ MAIN AGENT ============
 MAIN_AGENT_NAME = "MainAgent"
 
+# ============ CUSTOMER CONTENT EXTENSION ============
+# Additional directories to scan for prompts/<name>/, artifacts/<type>/, and
+# skills/<name>/. Each entry is a filesystem path; its ``prompts/``,
+# ``artifacts/``, and ``skills/`` subdirectories (any that exist) are scanned
+# with the same conventions used for framework-shipped content. Set via the
+# ``ADDITIONAL_CONTENT_PATHS`` env var as a comma-separated list.
+ADDITIONAL_CONTENT_PATHS: list[str] = [
+    p.strip() for p in os.getenv("ADDITIONAL_CONTENT_PATHS", "").split(",") if p.strip()
+]
+
 
 logger = get_logger()
 

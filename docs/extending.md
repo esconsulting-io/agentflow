@@ -1,0 +1,172 @@
+# Extending AgentFlow
+
+Every piece of content an agent consumes lives in one of four top-level
+directories, and every addition is a single folder. The pattern is the same
+whether you're adding static guidance, a live-data block, a structured output
+type, or a playbook:
+
+```
+prompts/<name>/PROMPT.md      # static prompt block (markdown + YAML frontmatter)
+prompts/<name>/PROMPT.py      # dynamic prompt block (@prompt_block async fn)
+artifacts/<type>/ARTIFACT.py  # structured output the LLM emits (@artifact fn)
+skills/<name>/SKILL.md        # on-demand playbook loaded by the agent
+```
+
+Folder name = canonical identifier. Template folders (`prompts/_template/`,
+`artifacts/_template/`, `skills/_template/`) exist as copy-starting-points.
+
+---
+
+## Adding a static prompt block
+
+Drop a folder in `prompts/` with a `PROMPT.md` inside:
+
+```
+prompts/fiscal_year/PROMPT.md
+```
+
+```markdown
+---
+agents: [MainAgent]          # optional — omit for "all agents"
+category: context            # core | capabilities | context
+description: Fiscal calendar reference for MainAgent
+---
+Our fiscal year starts February 1.
+Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
+```
+
+That's it. At startup, discovery registers the block. `python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), prefix the folder with a number: `prompts/15-fiscal_year/`. The number is stripped from the name but sets the `order` field.
+
+## Adding a dynamic prompt block
+
+When the block needs code — fetching live data, varying by agent — use a `PROMPT.py`:
+
+```
+prompts/active_deals/PROMPT.py
+```
+
+```python
+from framework.prompts.block_registry import prompt_block
+from framework.context.tool_context import get_user_id
+
+
+@prompt_block(agent=["MainAgent"], tier="session", ttl=300)
+async def render() -> str:
+    user_id = get_user_id()
+    if not user_id:
+        return ""
+    deals = await _fetch_top_deals(user_id)
+    return f"<active_deals>{deals}</active_deals>"
+
+
+async def _fetch_top_deals(user_id: str) -> str:
+    ...
+```
+
+Convention: the decorated function is named `render`. The folder name becomes the block name — no need to repeat it in the decorator. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
+
+If you need per-agent variation, add an `agent_name: str` parameter — the framework detects it via `inspect.signature` and passes the current agent's name at build time.
+
+## Adding an artifact type
+
+Drop a folder in `artifacts/` with an `ARTIFACT.py`:
+
+```
+artifacts/schedule_followup/ARTIFACT.py
+```
+
+```python
+from framework.artifacts import artifact
+
+
+@artifact(
+    type="schedule_followup",        # must match the folder name
+    label="Follow-up",
+    icon="clock",
+    agent=["MainAgent"],
+    actions={"scheduled": "scheduled_at"},
+)
+def summarize(content, _type):
+    """**Follow-up:** `<schedule_followup><when>ISO</when><who>email</who></schedule_followup>`
+    To revise: add `id="art_xxx"` attribute.
+    """
+    return {"when": content.get("when"), "who": content.get("who")}
+```
+
+Three facets, one declaration:
+- **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
+- **Docstring** — the teaching prompt that tells the LLM when and how to emit this XML. Auto-registered as a prompt block named `artifact_<type>` targeting the same agents.
+- **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
+
+The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the teaching block, and `inspect_agent MainAgent` lists the artifact.
+
+What stays manual (by design — domain business logic):
+- HTTP handlers for user-initiated actions (e.g. `POST /artifacts/{id}/send-email`) live in `app/endpoints/artifacts.py`.
+- Frontend UI rendering.
+
+## Adding a skill
+
+Skills are long-form playbooks loaded on demand (not always-injected into the prompt). Same folder pattern:
+
+```
+skills/qbr-prep/SKILL.md
+```
+
+```markdown
+---
+agents: [MainAgent]
+description: How to prepare for a customer QBR
+---
+
+# QBR Prep Playbook
+...
+```
+
+The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
+
+---
+
+## Customer / external extension
+
+A tenant or external package ships its own content without editing framework source. Put content at any filesystem path with the same shape:
+
+```
+my_app/content/
+  prompts/
+    my_fiscal_year/PROMPT.md
+  artifacts/
+    my_custom_type/ARTIFACT.py
+  skills/
+    my_playbook/SKILL.md
+```
+
+Set the env var:
+
+```bash
+export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
+```
+
+(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log — last registration wins.
+
+---
+
+## Verifying changes
+
+```bash
+# Text table of everything MainAgent sees
+python scripts/inspect_agent.py MainAgent
+
+# Same data as JSON (same shape as GET /agents/MainAgent/manifest)
+python scripts/inspect_agent.py MainAgent --json
+
+# Full test + snapshot suite
+python tests/runners/unified_test_runner.py --profile quick
+```
+
+Startup emits a one-line summary log:
+
+```
+[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8. Validation: OK.
+```
+
+Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion — typos don't silently hide.

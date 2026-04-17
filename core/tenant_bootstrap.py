@@ -185,8 +185,8 @@ async def _sync_prompt_defaults(db: Any) -> int:
     """Seed code-defined default block lists into prompt_configs as tenant defaults.
 
     For each system agent, inserts a tenant-default prompt_config row (user_id=NULL)
-    with the code-defined block_ids from AGENT_BLOCKS + artifact auto-append.
-    Existing tenant defaults are preserved (ON CONFLICT DO NOTHING).
+    with the code-defined block_ids computed by get_agent_blocks() from the prompt
+    block registry. Existing tenant defaults are preserved (ON CONFLICT DO NOTHING).
     """
     from framework.prompts.agent_blocks import get_agent_blocks
 

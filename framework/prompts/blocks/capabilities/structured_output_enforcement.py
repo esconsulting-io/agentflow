@@ -1,13 +1,14 @@
 """
-Structured Output Enforcement prompt block - ensures strict schema compliance.
+Schema-enforcement template for strict-JSON tool outputs.
+
+This is a template string (note ``{SCHEMA_JSON_HERE}`` placeholder), not a
+prompt block. It is filled in per-call by ``get_structured_output_enforcement``
+at the moment a tool needs to constrain the LLM to a specific schema. It is
+intentionally *not* registered in the prompt-block registry — registering it
+would leak the unfilled placeholder into every agent's system prompt.
 """
 
-from framework.prompts.block_registry import static_block
-
-# Structured output enforcement for JSON schema compliance
-STRUCTURED_OUTPUT_ENFORCEMENT = static_block(
-    "structured_output_enforcement",
-    """<structured_output_enforcement>
+STRUCTURED_OUTPUT_ENFORCEMENT = """<structured_output_enforcement>
 <goal>Always return output that exactly matches a target schema.</goal>
 <schema_contract>
   - You MUST output ONLY valid JSON (no markdown fences) matching this schema:
@@ -25,20 +26,9 @@ STRUCTURED_OUTPUT_ENFORCEMENT = static_block(
   - Use lowercase snake_case keys unless schema specifies otherwise.
 </formatting_rules>
 <example_hint>If unsure, emit the minimal valid instance per schema.</example_hint>
-</structured_output_enforcement>""",
-    category="capabilities",
-    description="Schema validation for strict JSON output",
-)
+</structured_output_enforcement>"""
 
 
 def get_structured_output_enforcement(schema_json: str) -> str:
-    """
-    Generate structured output enforcement block with specific schema.
-
-    Args:
-        schema_json: The JSON schema to enforce
-
-    Returns:
-        Formatted structured output enforcement block
-    """
+    """Return the enforcement block with the target JSON schema substituted in."""
     return STRUCTURED_OUTPUT_ENFORCEMENT.replace("{SCHEMA_JSON_HERE}", schema_json)

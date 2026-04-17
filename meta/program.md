@@ -58,43 +58,43 @@ role strings, block overrides, and decorator parameters.
 
 ### 2.2 Prompt Blocks
 
-Modular prompt building blocks that compose into system prompts. These are the
-reusable primitives.
+Modular prompt building blocks that compose into system prompts. Each block
+lives in its own folder under `prompts/` at the repo root (see
+`docs/extending.md` for the full extension guide).
 
-**Core blocks** (`framework/prompts/blocks/core.py`):
-- `SOUL` -- Agent identity, personality, core beliefs
-- `ROLE` -- Capability summary
-- `CONSTITUTION` -- Company worldview and operating principles
-- `COMMUNICATION` -- Communication style guidelines
-- `INSTRUCTIONS` -- Task execution instructions
-- `ANSWER_FORMAT` -- Response formatting rules
+**Static blocks** (`prompts/<order>-<name>/PROMPT.md`):
+- `10-soul/` -- Agent identity, personality, core beliefs
+- `20-role/` -- Capability summary
+- `25-sub_agent_context/` -- Sub-agent delegation context
+- `30-constitution/` -- Company worldview and operating principles
+- `40-communication/` -- Communication style guidelines
+- `50-instructions/` -- Task execution instructions
+- `60-answer_format/` -- Response formatting rules
+- `70-tool_guidance/` -- Tool usage patterns
+- `75-action_guidance/` -- Drafting vs action-tool rules
+- `80-cached_results/` -- Cached tool result handling
+- `85-mentions/` -- Entity @mention syntax
+- `87-citations/` -- Source citation syntax
+- `90-error_handling/` -- Error recovery patterns
+- `99-ui_core/` -- Tables, charts, artifacts, mentions, citations
 
-**Capability blocks** (`framework/prompts/blocks/capabilities/`):
-- `cached_results.py` -- Cached result handling
-- `capabilities_summary.py` -- Capability overview
-- `citations.py` -- Source attribution rules
-- `crm_operations.py` -- CRM-specific guidance
-- `error_handling.py` -- Error recovery patterns
-- `mentions.py` -- @mention handling
-- `structured_output_enforcement.py` -- Output structure rules
-- `sub_agent_context.py` -- Sub-agent delegation context
-- `tool_guidance.py` -- Tool usage patterns
-- `ui.py` -- UI artifacts (email drafts, meeting invites, tasks, Slack)
+**Dynamic blocks** (`prompts/<name>/PROMPT.py` with `@prompt_block` on an async `render`):
+- `crm_context/`, `crm_field_mappings/` -- CRM user/org context via GraphQL
+- `knowledge_bases/` -- Available KB catalog
+- `tasks_overview/` -- Outstanding/overdue task counts
+- `user_memory/`, `personalization/` -- Stored profile + preferences
+- `artifact_catalog/` -- Available artifact ref tags
 
-**Context blocks** (`framework/prompts/blocks/context/`):
-- `custom.py` -- Custom per-agent context injection
-- `datetime.py` -- Current datetime context
-- `examples.py` -- Few-shot examples
+**Sync renderers** (internal helpers in `framework/prompts/blocks/`, called on demand by `PromptBuilder`):
+- `datetime` -- Current datetime
+- `examples` -- Few-shot examples
+- `custom` -- Agent-config-injected custom context
 
 ### 2.3 Prompt Block Assignments
 
-Which blocks compose each agent's system prompt. Single source of truth:
+Targeting is declared per-block via `agents:` in frontmatter (for `.md`) or `agent=[...]` in the `@prompt_block` decorator (for `.py`). Empty list means "all agents." `get_agent_blocks(name)` in `framework/prompts/agent_blocks.py` computes each agent's block list from the registry — no centralized `AGENT_BLOCKS` dict to keep in sync.
 
-- `framework/prompts/registry.py` -- `AGENT_BLOCKS` dict maps agent names to
-  ordered lists of block IDs.
-
-Adding, removing, or reordering blocks for an agent changes what the agent
-"knows" at the system prompt level.
+Adding, removing, or reordering blocks for an agent is a one-folder edit.
 
 ### 2.4 Tool-Agent Assignments and Tool Metadata
 
@@ -491,7 +491,7 @@ and shorter system prompts are all improvements when quality is maintained.
 
 - **Prompt token count.** Fewer tokens in the system prompt is simpler.
   Track this across experiments.
-- **Block count.** Fewer blocks in `AGENT_BLOCKS` registry is simpler.
+- **Block count.** Fewer folders in `prompts/` is simpler.
 - **Tool count per agent.** Fewer tools assigned to an agent is simpler
   (less confusion for the LLM, faster tool selection).
 - **Decorator parameter count.** Fewer explicit overrides means more reliance
@@ -525,16 +525,20 @@ agents/                          # Agent implementations (EDITABLE)
   research_agent.py              #   Web and account research
   tasks_agent.py                 #   Task management
   secret_agent.py                #   Internal/admin
-  general_sub_agent.py           #   Fallback sub-agent
 
-framework/prompts/               # Prompt system (EDITABLE)
-  blocks/core.py                 #   SOUL, ROLE, CONSTITUTION, etc.
-  blocks/capabilities/*.py       #   11 capability block files
-  blocks/context/*.py            #   3 context block files
-  registry.py                    #   Agent-to-block assignments
+prompts/                         # Prompt blocks — one folder per block (EDITABLE)
+  10-soul/PROMPT.md              #   order-prefixed static blocks render first
+  20-role/PROMPT.md
+  ...
+  crm_context/PROMPT.py          #   dynamic blocks (@prompt_block async render)
+  knowledge_bases/PROMPT.py
+
+artifacts/                       # Artifact types — one folder per type (EDITABLE)
+  draft_email/ARTIFACT.py        #   @artifact decorated fn; docstring = teaching, body = summarizer
+  report/ARTIFACT.py
 
 framework/registry.py            # Tool-agent assignments (EDITABLE via @tool decorators)
-tools/**/*.py                    # 62 tool files across 16 categories (target_agents EDITABLE)
+tools/**/*.py                    # 62 tool files across 16 categories (agent= EDITABLE)
 
 scripts/eval/                    # Eval harness (FIXED)
   run.py                         #   Replay runner (hits /agent/{id}/chat)

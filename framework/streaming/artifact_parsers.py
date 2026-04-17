@@ -4,9 +4,9 @@ Artifact parsers for converting XML content to structured data.
 Uses generic XML-to-dict parsing for all artifact types.
 
 ``ARTIFACT_TYPES`` and ``STREAMING_ARTIFACT_TYPES`` are derived from the
-``ARTIFACTS`` registry (populated by ``framework.artifacts.specs`` at import
-time). Use the ``get_*`` helpers to access them lazily so import ordering
-does not matter.
+``ARTIFACTS`` registry (populated by ``@artifact`` decorators in
+``artifacts/<type>/ARTIFACT.py`` at discovery time). Use the ``get_*``
+helpers to access them lazily so import ordering does not matter.
 """
 
 import json

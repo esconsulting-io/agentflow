@@ -400,7 +400,7 @@ class UnifiedTestRunner:
                 "Model Validation",
                 TestCategory.CORE,
                 TestSpeed.MEDIUM,
-                "python tests/component/streaming/test_model_validation.py",
+                "python -m pytest tests/component/streaming/test_model_validation.py -v",
                 45,
                 description="Pydantic model validation and error handling",
             ),
@@ -634,6 +634,14 @@ class UnifiedTestRunner:
                 command,
                 count=1,
             )
+            # pytest-cov is on by default via pyproject addopts. Multiple
+            # pytest subprocesses running in parallel contend on the SQLite
+            # coverage DB and crash with a "no such table: file" INTERNALERROR
+            # even though the tests themselves pass. Turn coverage off for
+            # parallel subprocess runs — run pytest with --cov directly if you
+            # want coverage data.
+            if re.search(r"\bpytest\b", command) and "--no-cov" not in command:
+                command = re.sub(r"\bpytest\b", "pytest --no-cov", command, count=1)
             result = subprocess.run(
                 command,
                 shell=True,

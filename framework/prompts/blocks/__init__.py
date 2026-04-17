@@ -1,13 +1,24 @@
 """
-Prompt blocks for agent system prompts.
+Runtime-injected prompt helpers.
 
-All blocks self-register in the global PromptBlockRegistry when their module
-is imported. This file imports all block modules to trigger registration.
+This module used to host every framework-shipped prompt block. Static content
+now lives in ``prompts/<name>/PROMPT.md`` at the repo root and is registered
+by ``framework.prompts.discovery.discover_prompts`` at startup. Dynamic
+``@prompt_block`` async functions live in ``prompts/<name>/PROMPT.py`` and
+are imported the same way.
 
-Block types:
-  - Static blocks (core.py, capabilities/*.py): use static_block() to register
-  - Sync dynamic blocks (context/*.py): registered here via register_sync_block()
-  - Async runtime blocks (framework/context/blocks/*.py): use @prompt_block decorator
+What remains here:
+
+* Sync renderers (``datetime``, ``examples``, ``custom``) — these are stateless
+  Python functions called at prompt-build time, not always-on blocks, so they
+  don't fit the filesystem-discovered pattern.
+* The ``available_skills`` block — a hybrid with both an async builder and a
+  sync renderer, wired manually because its rendering depends on the skill
+  registry's state at call time.
+* Helper functions imported by non-block callers (``get_knowledge_bases_context``
+  is used by ``app/endpoints/emails.py``; ``get_examples_context`` by
+  ``PromptBuilder.build``; ``get_structured_output_enforcement`` by
+  tool-invocation paths).
 """
 
 from html import escape
@@ -17,58 +28,33 @@ import sqlalchemy as sa
 
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistration, global_prompt_block_registry
+from framework.prompts.blocks.capabilities.structured_output_enforcement import (  # noqa: F401
+    STRUCTURED_OUTPUT_ENFORCEMENT,
+    get_structured_output_enforcement,
+)
+from framework.prompts.blocks.context.custom import get_custom_context
+from framework.prompts.blocks.context.datetime import get_datetime_context
+from framework.prompts.blocks.context.examples import get_examples_context
 from framework.prompts.utils import truncate_text
 
 logger = get_logger()
 
 # ============================================================================
-# Import block modules to trigger self-registration via static_block()
+# Sync renderers — called on demand by PromptBuilder, not auto-included.
 # ============================================================================
-
-# Core blocks
-# Capability blocks
-from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS  # noqa: F401
-from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES  # noqa: F401
-from framework.prompts.blocks.capabilities.citations import CITATIONS  # noqa: F401
-from framework.prompts.blocks.capabilities.crm_operations import CRM_OPERATIONS  # noqa: F401
-from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING  # noqa: F401
-from framework.prompts.blocks.capabilities.mentions import MENTIONS  # noqa: F401
-from framework.prompts.blocks.capabilities.structured_output_enforcement import (  # noqa: F401
-    STRUCTURED_OUTPUT_ENFORCEMENT,
-    get_structured_output_enforcement,
-)
-from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT  # noqa: F401
-from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE  # noqa: F401
-from framework.prompts.blocks.capabilities.ui import UI_CORE  # noqa: F401
-
-# ============================================================================
-# Sync dynamic blocks (registered here — these are functions, not strings)
-# ============================================================================
-from framework.prompts.blocks.context.custom import get_custom_context
-from framework.prompts.blocks.context.datetime import get_datetime_context
-from framework.prompts.blocks.context.examples import get_examples_context
-from framework.prompts.blocks.core import (  # noqa: F401
-    ANSWER_FORMAT,
-    COMMUNICATION,
-    CONSTITUTION,
-    INSTRUCTIONS,
-    ROLE,
-    SOUL,
-)
-
-global_prompt_block_registry.register_sync_block(
+global_prompt_block_registry._register_sync_block(
     "datetime",
     get_datetime_context,
     category="context",
     description="Current date, time, and timezone (UTC + user-local) — rebuilt every turn",
 )
-global_prompt_block_registry.register_sync_block(
+global_prompt_block_registry._register_sync_block(
     "examples",
     get_examples_context,
     category="context",
     description="Example input/output pairs for few-shot prompting",
 )
-global_prompt_block_registry.register_sync_block(
+global_prompt_block_registry._register_sync_block(
     "custom",
     get_custom_context,
     category="context",
@@ -77,10 +63,8 @@ global_prompt_block_registry.register_sync_block(
 
 
 # ============================================================================
-# Async runtime blocks with sync fallback
+# Helpers used by other modules (not themselves blocks)
 # ============================================================================
-
-
 async def get_knowledge_bases_context(
     max_kbs: int = 15,
     max_desc_chars: int = 180,
@@ -169,7 +153,10 @@ async def _build_available_skills_runtime(agent_name: str) -> str:
     return get_available_skills_context({"agent_name": agent_name})
 
 
-global_prompt_block_registry.register(
+# ============================================================================
+# Hybrid block: async builder + sync renderer, both valid at different times.
+# ============================================================================
+global_prompt_block_registry._register(
     PromptBlockRegistration(
         name="available_skills",
         description="Catalog of skills the agent can invoke, rendered as XML metadata",
@@ -177,7 +164,6 @@ global_prompt_block_registry.register(
         agents=[],
         builder=_build_available_skills_runtime,
         sync_renderer=get_available_skills_context,
-        needs_agent_name=True,
         ttl=600,
         category="context",
         configurable=True,
@@ -190,23 +176,29 @@ def get_block_category(block_id: str) -> str:
     return global_prompt_block_registry.get_block_category(block_id)
 
 
+# ============================================================================
+# Trigger filesystem discovery of prompts/<name>/PROMPT.md and PROMPT.py.
+# Runs last so any block name that clashes with the manually-wired ones above
+# (``datetime``, ``examples``, ``custom``, ``available_skills``) wins — the
+# filesystem file takes precedence via register-replace semantics.
+# ============================================================================
+from framework.content_paths import customer_prompt_roots  # noqa: E402
+from framework.prompts.discovery import default_prompt_root, discover_prompts  # noqa: E402
+
+for _root in [default_prompt_root(), *customer_prompt_roots()]:
+    _discovery = discover_prompts(_root)
+    if _discovery.errors:
+        for _path, _err in _discovery.errors.items():
+            logger.warning(f"Prompt discovery error at {_path}: {_err}")
+
+# Artifact teaching prompts are a subset of the prompt-block registry — each
+# artifact declares a prompt block via @artifact. Trigger artifact discovery
+# here so a caller who imports framework.prompts gets the complete picture
+# (base prompt blocks + every artifact_<type> teaching block) in one shot.
+import framework.artifacts  # noqa: E402, F401 — side-effect discovery
+
 __all__ = [
     "get_block_category",
-    "SOUL",
-    "ROLE",
-    "CONSTITUTION",
-    "COMMUNICATION",
-    "INSTRUCTIONS",
-    "ANSWER_FORMAT",
-    "CACHED_RESULTS",
-    "CAPABILITIES",
-    "ERROR_HANDLING",
-    "SUB_AGENT_CONTEXT",
-    "TOOL_GUIDANCE",
-    "UI_CORE",
-    "CITATIONS",
-    "MENTIONS",
-    "CRM_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
     "get_datetime_context",

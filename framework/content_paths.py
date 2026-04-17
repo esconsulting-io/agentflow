@@ -1,0 +1,49 @@
+"""
+Resolution helpers for customer content roots.
+
+A customer extends AgentFlow by setting ``ADDITIONAL_CONTENT_PATHS`` to one
+or more base directories. Each base directory has the same shape as the
+framework's top-level layout:
+
+    <base>/
+      prompts/<name>/PROMPT.md|PROMPT.py
+      artifacts/<type>/ARTIFACT.py
+      skills/<name>/SKILL.md
+
+This module is the single source of truth for converting the env-var
+setting into a list of ``Path`` objects for each content kind.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from config.settings import ADDITIONAL_CONTENT_PATHS
+
+
+def _base_dirs() -> list[Path]:
+    """Resolve every configured content root to an absolute Path that exists."""
+    dirs: list[Path] = []
+    for entry in ADDITIONAL_CONTENT_PATHS:
+        path = Path(entry).expanduser().resolve()
+        if path.is_dir():
+            dirs.append(path)
+    return dirs
+
+
+def customer_prompt_roots() -> list[Path]:
+    """Return ``<base>/prompts`` for each configured ``ADDITIONAL_CONTENT_PATHS``."""
+    return [base / "prompts" for base in _base_dirs() if (base / "prompts").is_dir()]
+
+
+def customer_artifact_roots() -> list[Path]:
+    """Return ``<base>/artifacts`` for each configured ``ADDITIONAL_CONTENT_PATHS``."""
+    return [base / "artifacts" for base in _base_dirs() if (base / "artifacts").is_dir()]
+
+
+def customer_skill_roots() -> list[Path]:
+    """Return ``<base>/skills`` for each configured ``ADDITIONAL_CONTENT_PATHS``."""
+    return [base / "skills" for base in _base_dirs() if (base / "skills").is_dir()]
+
+
+__all__ = ["customer_artifact_roots", "customer_prompt_roots", "customer_skill_roots"]

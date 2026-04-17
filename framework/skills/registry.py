@@ -14,8 +14,7 @@ from pathlib import Path
 from typing import Any
 import unicodedata
 
-import yaml
-
+from framework.content_frontmatter import parse_frontmatter
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -186,7 +185,8 @@ class SkillRegistry:
         if skill_md_path is None:
             raise ValueError("Missing required file: SKILL.md")
 
-        metadata, body = self._parse_skill_document(skill_md_path)
+        metadata, raw_body = parse_frontmatter(skill_md_path)
+        body = raw_body.strip()
         errors = self._validate_metadata(metadata, skill_dir)
         if errors:
             raise ValueError("; ".join(errors))
@@ -209,31 +209,6 @@ class SkillRegistry:
             if candidate.exists() and candidate.is_file():
                 return candidate
         return None
-
-    def _parse_skill_document(self, skill_md_path: Path) -> tuple[dict[str, Any], str]:
-        content = skill_md_path.read_text(encoding="utf-8")
-        if content.startswith("\ufeff"):
-            content = content.lstrip("\ufeff")
-
-        if not content.startswith("---"):
-            raise ValueError("SKILL.md must start with YAML frontmatter (---)")
-
-        parts = content.split("---", 2)
-        if len(parts) < 3:
-            raise ValueError("SKILL.md frontmatter not properly closed with ---")
-
-        frontmatter = parts[1]
-        body = parts[2].strip()
-
-        try:
-            metadata = yaml.safe_load(frontmatter) or {}
-        except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML in SKILL.md frontmatter: {e}") from e
-
-        if not isinstance(metadata, dict):
-            raise ValueError("SKILL.md frontmatter must be a YAML mapping")
-
-        return metadata, body
 
     def _validate_metadata(self, metadata: dict[str, Any], skill_dir: Path) -> list[str]:
         errors: list[str] = []

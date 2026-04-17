@@ -2,17 +2,20 @@
 
 import pytest
 
+import framework.artifacts  # noqa: F401 — trigger filesystem discovery of artifacts/<type>/ARTIFACT.py
 from framework.artifacts.artifact import ARTIFACTS, Artifact
-from framework.artifacts.specs import (
-    _summarize_calendar,
-    _summarize_draft_email,
-    _summarize_draft_meeting_invite,
-    _summarize_draft_plan,
-    _summarize_draft_scheduled_task,
-    _summarize_draft_slack_message,
-    _summarize_draft_task,
-    _summarize_report,
-)
+
+# Summarizers used to live in framework/artifacts/specs.py; they now live inside
+# each artifact's folder (artifacts/<type>/ARTIFACT.py as the decorated function).
+# Pull them through the registry to keep these tests lossless across the move.
+_summarize_draft_email = ARTIFACTS["draft_email"].summarizer
+_summarize_draft_meeting_invite = ARTIFACTS["draft_meeting_invite"].summarizer
+_summarize_draft_slack_message = ARTIFACTS["draft_slack_message"].summarizer
+_summarize_draft_task = ARTIFACTS["draft_task"].summarizer
+_summarize_draft_scheduled_task = ARTIFACTS["draft_scheduled_task"].summarizer
+_summarize_draft_plan = ARTIFACTS["draft_plan"].summarizer
+_summarize_report = ARTIFACTS["report"].summarizer
+_summarize_calendar = ARTIFACTS["calendar"].summarizer
 
 # ---------------------------------------------------------------------------
 # _summarize_draft_email

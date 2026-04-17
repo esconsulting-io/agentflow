@@ -1,0 +1,36 @@
+"""Artifact registration for ``report``."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from framework.artifacts import artifact
+
+
+@artifact(
+    type="report",
+    label="Report",
+    icon="description",
+    agent="MainAgent",
+    actions={"viewed": "viewed_at", "downloaded": "downloaded_at"},
+    default_status="Ready",
+    streaming_status="Writing",
+)
+def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    """
+    **Report:**
+    `<report><title>...</title><content>...markdown...</content></report>`
+    Required: title, content.
+    The `content` field is full Markdown — use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.
+    Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
+    Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
+    For charts, embed a fenced code block with language `chart` containing a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
+    Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
+    Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
+    To revise: add `id="art_xxx"` attribute.
+    """
+    body = content.get("content") or ""
+    return {
+        "title": content.get("title", "?"),
+        "content_preview": body[:200] if isinstance(body, str) else "",
+    }
