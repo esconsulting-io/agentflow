@@ -427,3 +427,33 @@ def test_parse_special_keys_extracts_syncly_claims():
     assert parsed["syncly"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
     assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant" not in parsed
     assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id" not in parsed
+
+
+def test_parse_special_keys_accepts_namespace_without_trailing_slash(monkeypatch):
+    monkeypatch.setattr(auth0_middleware, "AUTH0_CLAIM_NAMESPACE", "https://tenant.example.com")
+    monkeypatch.setattr(auth0_middleware, "AUTH0_KEY_PREFIX", "https://tenant.example.com/")
+
+    payload = {
+        "sub": "auth0|user-1",
+        "https://tenant.example.com/tenant": "tenant-good",
+        "https://tenant.example.com/tenant_id": "tenant-id-1",
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["syncly"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
+    assert "https://tenant.example.com/tenant" not in parsed
+    assert "https://tenant.example.com/tenant_id" not in parsed
+
+
+def test_extract_machine_token_tenant_accepts_namespace_without_trailing_slash(monkeypatch):
+    monkeypatch.setattr(auth0_middleware, "AUTH0_CLAIM_NAMESPACE", "https://tenant.example.com")
+    monkeypatch.setattr(auth0_middleware, "AUTH0_KEY_PREFIX", "https://tenant.example.com/")
+
+    claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        "https://tenant.example.com/tenant": "tenant-good",
+    }
+
+    assert auth0_middleware._extract_machine_token_tenant(claims) == "tenant-good"

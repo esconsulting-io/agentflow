@@ -109,14 +109,40 @@ class Auth0User(BaseModel):
 # HTTP Bearer token security scheme
 security = HTTPBearer(auto_error=False)
 
-AUTH0_KEY_PREFIX = AUTH0_CLAIM_NAMESPACE
-
 CACHE_TTL_MINUTES = 30
 
 # DynamoDB table name (configurable via env var, defaults to next environment)
 USER_TENANTS_TABLE = os.getenv("USER_TENANTS_TABLE", "user-tenants-next")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
+
+
+def _normalize_claim_namespace(namespace: str) -> str:
+    """Normalize claim namespace prefixes for robust key parsing.
+
+    Auth0 custom claim keys are typically shaped like:
+    ``https://example.com/tenant``.
+    Operators sometimes configure ``AUTH0_CLAIM_NAMESPACE`` without a
+    trailing slash. Normalize the runtime prefix to always include one,
+    while still supporting the raw configured value for backward-compatible
+    parsing in case existing tokens used the unsuffixed form.
+    """
+    cleaned = namespace.strip()
+    if not cleaned:
+        return ""
+    return cleaned if cleaned.endswith("/") else f"{cleaned}/"
+
+
+AUTH0_KEY_PREFIX = _normalize_claim_namespace(AUTH0_CLAIM_NAMESPACE)
+
+
+def _claim_prefixes() -> tuple[str, ...]:
+    """Return distinct claim namespace prefixes (longest-first)."""
+    prefixes: list[str] = []
+    for prefix in (AUTH0_KEY_PREFIX, AUTH0_CLAIM_NAMESPACE.strip()):
+        if prefix and prefix not in prefixes:
+            prefixes.append(prefix)
+    return tuple(sorted(prefixes, key=len, reverse=True))
 
 
 def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
@@ -299,10 +325,8 @@ def _extract_token_scopes(claims: dict) -> list[str]:
 
 
 def _extract_machine_token_tenant(claims: dict) -> str | None:
-    raw_claim_keys = (
-        f"{AUTH0_KEY_PREFIX}tenant",
-        "tenant",
-    )
+    raw_claim_keys = [f"{prefix}tenant" for prefix in _claim_prefixes()]
+    raw_claim_keys.append("tenant")
     for claim_key in raw_claim_keys:
         claim_value = claims.get(claim_key)
         if isinstance(claim_value, str) and claim_value.strip():
@@ -641,14 +665,18 @@ def parse_special_keys(payload: dict) -> dict:
     # An empty prefix would make ``startswith("")`` match every key and move the
     # entire payload (sub, email, name, …) into the nested claim dict, breaking
     # auth. Skip the rewrite when the namespace is unconfigured.
-    if not AUTH0_KEY_PREFIX:
+    prefixes = _claim_prefixes()
+    if not prefixes:
         return payload
 
     for key in list(payload.keys()):
-        if key.startswith(AUTH0_KEY_PREFIX):
-            parsed_key = key.replace(AUTH0_KEY_PREFIX, "")
-            payload[AUTH0_CLAIM_KEY][parsed_key] = payload[key]
-            del payload[key]
+        for prefix in prefixes:
+            if key.startswith(prefix):
+                parsed_key = key.removeprefix(prefix).lstrip("/")
+                if parsed_key:
+                    payload[AUTH0_CLAIM_KEY][parsed_key] = payload[key]
+                    del payload[key]
+                break
 
     return payload
 
