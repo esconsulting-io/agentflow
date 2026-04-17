@@ -37,6 +37,7 @@ _SYSTEM_KB_SYNC_LOCK = asyncio.Lock()
 @dataclass
 class BootstrapResult:
     agents_upserted: int = 0
+    orphans_deleted: int = 0
     relationships_synced: int = 0
     kbs_synced: int = 0
     counts_updated: int = 0
@@ -59,13 +60,11 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     return llm_config
 
 
-def _build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
-    """Build agent data dict from a decorated class and its dumped config."""
-    agent_name = config.get("name") or cls.__name__
-
+def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Build an ``agents`` row dict from a registered name + its dumped decorator config."""
     agent_data: dict[str, Any] = {
-        "name": agent_name,
-        "description": config.get("description", f"System agent: {agent_name}"),
+        "name": name,
+        "description": config.get("description", f"System agent: {name}"),
         "icon": config.get("icon") or "cog",
         "icon_type": config.get("icon_type", "heroicon"),
         "system_prompt": config.get("system_prompt"),
@@ -88,26 +87,46 @@ def _build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
 
 async def _upsert_system_agents(db: Any) -> int:
     """Upsert all registered system agent implementations into the DB."""
-    implementations = AgentFactory.list_implementations()
     upserted = 0
 
-    for _agent_name, cls in implementations.items():
-        agent_config = getattr(cls, "_agent_config", None)
-        if agent_config is None:
-            continue
-        config = agent_config.model_dump()
-
-        agent_data = _build_agent_data(cls, config)
-        name = agent_data["name"]
-
+    for name, cls in AgentFactory.list_implementations().items():
         existing = await db.get_agent_by_name(name)
         if existing and getattr(existing, "implementation_type", "user") != "system":
             continue
 
-        await db.upsert_agent(agent_data)
+        # Dynamically-registered classes or those missing an @agent/@sub_agent
+        # decorator may not carry ``_agent_config``; skip them loudly rather
+        # than crashing the whole bootstrap with AttributeError.
+        agent_config = getattr(cls, "_agent_config", None)
+        if agent_config is None:
+            logger.warning("System agent '%s' has no _agent_config; skipping upsert", name)
+            continue
+
+        await db.upsert_agent(_build_agent_data(name, agent_config.model_dump()))
         upserted += 1
 
     return upserted
+
+
+async def _delete_orphaned_system_agents(db: Any) -> int:
+    """Hard-delete system agent rows whose Python class no longer exists.
+
+    Reconciliation convergence: when an implementation is removed from code,
+    its DB row must go with it. FKs on ``agent_subagents``, ``agent_tools``,
+    ``agent_kbs``, and ``prompt_configs`` cascade; ``conversations.agent_id``
+    is set to NULL by its own FK rule.
+    """
+    desired_names = list(AgentFactory.list_implementations().keys())
+    if not desired_names:
+        return 0
+
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text("DELETE FROM agents WHERE implementation_type = 'system' AND NOT (name = ANY(:names))"),
+            {"names": desired_names},
+        )
+        await session.commit()
+        return result.rowcount or 0
 
 
 async def _sync_relationships(db: Any) -> int:
@@ -118,16 +137,11 @@ async def _sync_relationships(db: Any) -> int:
     (multi-parent, nested) and the DB table is a plain (parent_id, child_id)
     many-to-many so all topologies are supported.
     """
-    implementations = AgentFactory.list_implementations()
-
     parent_children: dict[str, list[str]] = {}
-    for _name, cls in implementations.items():
+    for child_name, cls in AgentFactory.list_implementations().items():
         if not issubclass(cls, SubAgentBase):
             continue
-        parent_agent_names = getattr(cls, "_parent_agent_names", [])
-        agent_config = getattr(cls, "_agent_config", None)
-        child_name = (agent_config.name if agent_config else None) or cls.__name__
-        for parent_name in parent_agent_names:
+        for parent_name in getattr(cls, "_parent_agent_names", []):
             parent_children.setdefault(parent_name, []).append(child_name)
 
     if not parent_children:
@@ -198,16 +212,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
     """
     from framework.prompts.agent_blocks import get_agent_blocks
 
-    implementations = AgentFactory.list_implementations()
-
-    # Collect agent names from decorator configs
-    agent_names: list[str] = []
-    for _name, cls in implementations.items():
-        agent_config = getattr(cls, "_agent_config", None)
-        if agent_config is None:
-            continue
-        agent_names.append(agent_config.name or cls.__name__)
-
+    agent_names = list(AgentFactory.list_implementations().keys())
     if not agent_names:
         return 0
 
@@ -259,6 +264,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: agent upsert failed: {e}")
 
     try:
+        result.orphans_deleted = await _delete_orphaned_system_agents(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
+        result.errors.append(f"Orphan cleanup failed: {e}")
+        logger.warning(f"Tenant bootstrap: orphan cleanup failed: {e}")
+
+    try:
         result.relationships_synced = await _sync_relationships(db)
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Relationship sync failed: {e}")
@@ -269,12 +280,15 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         from framework.database.connection import get_current_tenant
         from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
 
-        # Hold the lock only for the clear → register → snapshot sequence
+        # Hold the lock only for the register → snapshot sequence
         # (fast, in-memory). Release it before sync_system_kbs, which can run
         # slow auto-ingestion (file read + chunk + embed) for KBs with a
         # ``source_path`` — that shouldn't block other tenants' bootstraps.
         async with _SYSTEM_KB_SYNC_LOCK:
-            SYSTEM_KB_SPECS.clear()
+            # register_seed_kbs internally removes the PREVIOUS tenant's
+            # seeded entries (scoped to names this module owns) so framework-
+            # level system_kb() calls registered at module import time are
+            # preserved across tenant bootstraps.
             register_seed_kbs(get_current_tenant() or "")
             tenant_specs = list(SYSTEM_KB_SPECS.values())
         kb_stats = await sync_system_kbs(db, specs=tenant_specs)
@@ -296,7 +310,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 
     logger.info(
-        f"Tenant bootstrap: {result.agents_upserted} agents, "
+        f"Tenant bootstrap: {result.agents_upserted} agents upserted, "
+        f"{result.orphans_deleted} orphans deleted, "
         f"{result.relationships_synced} relationships, {result.kbs_synced} KBs, "
         f"{result.prompt_defaults_seeded} prompt defaults"
     )

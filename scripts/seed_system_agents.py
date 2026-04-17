@@ -53,7 +53,8 @@ async def main():
     result = await bootstrap_tenant(db)
 
     logger.info(
-        f"Bootstrap complete: {result.agents_upserted} agents, "
+        f"Bootstrap complete: {result.agents_upserted} agents upserted, "
+        f"{result.orphans_deleted} orphans deleted, "
         f"{result.relationships_synced} relationships, {result.kbs_synced} KBs, "
         f"{result.counts_updated} counts updated"
     )

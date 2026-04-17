@@ -77,8 +77,8 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
     monkeypatch.setattr(
         "core.tenant_bootstrap.AgentFactory.list_implementations",
         lambda: {
-            "main": _ConfiguredAgent,
-            "ghost": _MissingInDbAgent,
+            "MainAgent": _ConfiguredAgent,
+            "GhostAgent": _MissingInDbAgent,
         },
     )
     monkeypatch.setattr(
@@ -111,6 +111,7 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
 
     with (
         patch("core.tenant_bootstrap._upsert_system_agents", _ok_int),
+        patch("core.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
         patch("core.tenant_bootstrap._sync_relationships", _ok_int),
         patch("core.tenant_bootstrap._sync_counts", _ok_int),
         patch("core.tenant_bootstrap._sync_prompt_defaults", _boom),
@@ -122,6 +123,7 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
         result = await bootstrap_tenant(_FakeDb())
 
     assert result.agents_upserted == 1
+    assert result.orphans_deleted == 1
     assert result.relationships_synced == 1
     assert result.kbs_synced == 2
     assert result.counts_updated == 1

@@ -1,7 +1,6 @@
 ---
 agents:
 - MainAgent
-- SubAgent
 category: core
 description: Business worldview and decision-making framework
 ---

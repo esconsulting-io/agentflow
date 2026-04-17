@@ -32,12 +32,17 @@ _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 class NodeExecutionPayload(BaseModel):
     journeyUuid: str
+    journeyName: str = ""
+    journeyVersion: int = 0
     instanceUuid: str
     tenantName: str
     requestedByUserId: str
+    triggeredByUserId: str | None = None
+    triggerType: str | None = None
+    entryTriggerId: int | None = None
     nodeId: int
     nodeKey: str
-    object: dict[str, Any]
+    nodeLabel: str | None = None
     context: dict[str, Any]
     config: dict[str, Any]
     correlationId: str
@@ -150,40 +155,95 @@ def _is_duplicate_part_error(exc: Exception) -> bool:
     return False
 
 
-def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, Any]:
-    """Build request_context from the journey payload so the agent knows its operating context.
+def _xml_escape(value: Any) -> str:
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
-    Equivalent of _build_request_context in the interactive chat path: the agent's
-    system prompt will include this as a structured context block alongside its
-    instructions.  Any data the API enriches into primary_object.properties
-    (account identity, object fields from earlier nodes) flows through automatically.
-    """
-    primary_object = payload.context.get("primary_object") or {}
-    primary_properties = primary_object.get("properties") or {}
-    object_type = primary_object.get("type", "")
-    object_id = primary_object.get("id", "")
 
-    lines: list[str] = ["<context>"]
-    if object_type:
-        lines.append(f"  object_type: {object_type}")
-    if object_id:
-        lines.append(f"  object_id: {object_id}")
-    for key, value in primary_properties.items():
-        if key.startswith("_"):
+def _format_attrs(attrs: dict[str, Any]) -> str:
+    """Format a dict of attribute → value pairs as ` key="value"` tokens, skipping empties."""
+    out: list[str] = []
+    for key, value in attrs.items():
+        if value is None:
             continue
-        if value is not None and str(value).strip():
-            lines.append(f"  {key}: {value}")
-    lines.append("</context>")
+        stringified = str(value).strip()
+        if not stringified:
+            continue
+        out.append(f' {key}="{_xml_escape(stringified)}"')
+    return "".join(out)
 
-    if len(lines) <= 2:
-        return {}
 
-    return {
+def _render_primary_object_block(primary: dict[str, Any]) -> str | None:
+    """Render a structured <primary_object> block for the agent's system prompt.
+
+    Relies on API-side enrichment to populate kind/name/account_id/account_name
+    at the top level of primary_object. Returns None when kind is missing or
+    unsupported (e.g. legacy journey types) so the block is simply omitted.
+    """
+    kind = primary.get("kind")
+    if kind not in ("account", "contact", "opportunity"):
+        return None
+
+    object_id = str(primary.get("id") or "").strip()
+    object_name = str(primary.get("name") or "").strip()
+    account_id = str(primary.get("account_id") or "").strip()
+    account_name = str(primary.get("account_name") or "").strip()
+    properties = primary.get("properties") or {}
+
+    header = f"<primary_object{_format_attrs({'kind': kind, 'id': object_id, 'name': object_name})}"
+
+    owner_id = str(properties.get("owner_user_id") or "").strip()
+    owner_name = str(properties.get("owner_name") or "").strip()
+    owner_email = str(properties.get("owner_email") or "").strip()
+    owner_tag = ""
+    if owner_id or owner_name or owner_email:
+        owner_attrs = _format_attrs({"id": owner_id, "name": owner_name, "email": owner_email})
+        owner_tag = f"  <owner{owner_attrs}/>\n"
+
+    account_tag = ""
+    if kind != "account" and (account_id or account_name):
+        account_attrs = _format_attrs({"id": account_id, "name": account_name})
+        account_tag = f"  <account{account_attrs}/>\n"
+
+    extras = ""
+    if kind == "contact":
+        extras = _format_attrs(
+            {
+                "email": properties.get("email"),
+                "title": properties.get("title"),
+            }
+        )
+    elif kind == "opportunity":
+        extras = _format_attrs(
+            {
+                "stage": properties.get("stageName"),
+                "amount": properties.get("amount"),
+                "close_date": properties.get("closeDate"),
+            }
+        )
+
+    inner = account_tag + owner_tag
+    if not inner:
+        return f"{header}{extras}/>"
+    return f"{header}{extras}>\n{inner}</primary_object>"
+
+
+def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, Any]:
+    """Build request_context for the journey agent run.
+
+    Produces one structured <primary_object> block (registered under its own
+    runtime_prompt_blocks key, not the overloaded "context") so the system
+    prefix stays cache-stable via _build_session_context_block.
+    """
+    request_context: dict[str, Any] = {
         "user_company": payload.tenantName,
-        "runtime_prompt_blocks": {
-            "context": "\n".join(lines),
-        },
     }
+
+    primary_object = payload.context.get("primary_object") or {}
+    block = _render_primary_object_block(primary_object)
+    if block:
+        request_context["runtime_prompt_blocks"] = {"primary_object": block}
+
+    return request_context
 
 
 def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
@@ -254,14 +314,24 @@ async def execute_journey_agentflow_chat(
         runtime_call_id = _journey_chat_call_id(payload.correlationId)
         message_id = _journey_chat_part_id(payload.correlationId)
 
-        # primary_object is preserved from the trigger (contact, opportunity, etc.)
-        # with account_id/account_name enriched by the API's buildAgentflowChatContext.
+        # primary_object is enriched by the API's resolvePrimaryObject at run
+        # time. Top-level fields (kind, id, name, account_id, account_name) are
+        # guaranteed for supported kinds; `properties` carries raw CRM fields.
         primary_object = payload.context.get("primary_object") or {}
-        primary_properties = primary_object.get("properties") or {}
-        object_type = primary_object.get("type")
-        object_id = primary_object.get("id")
-        account_id = primary_properties.get("account_id")
-        account_name = primary_properties.get("account_name")
+        primary_kind = primary_object.get("kind")
+        primary_id = str(primary_object.get("id") or "")
+        primary_name = str(primary_object.get("name") or "")
+        primary_account_id = str(primary_object.get("account_id") or "")
+        primary_account_name = str(primary_object.get("account_name") or "")
+
+        def _build_result_primary_object() -> dict[str, Any]:
+            return {
+                "kind": primary_kind,
+                "id": primary_id,
+                "name": primary_name,
+                "account_id": primary_account_id,
+                "account_name": primary_account_name,
+            }
 
         db = await get_database()
         existing_parts = await db.get_parts_by_call_id(runtime_call_id)
@@ -286,15 +356,8 @@ async def execute_journey_agentflow_chat(
                 "owner_user_id": user_id,
                 "already_processed": True,
                 "in_progress": not has_terminal_part,
+                "primary_object": _build_result_primary_object(),
             }
-            if object_type:
-                result_payload["object_type"] = object_type
-            if object_id:
-                result_payload["object_id"] = object_id
-            if account_id:
-                result_payload["account_id"] = account_id
-            if account_name:
-                result_payload["account_name"] = account_name
             store_key = str(config.get("store_as") or "agentflow_chat")
             return NodeExecutionResponse(
                 success=True,
@@ -313,12 +376,19 @@ async def execute_journey_agentflow_chat(
             "system_generated": True,
             "source": "system",
             "journey_uuid": payload.journeyUuid,
+            "journey_name": payload.journeyName,
+            "journey_version": payload.journeyVersion,
             "instance_uuid": payload.instanceUuid,
             "node_key": payload.nodeKey,
+            "node_label": payload.nodeLabel,
             "correlation_id": payload.correlationId,
-            "object_type": payload.object.get("type", ""),
-            "object_id": payload.object.get("id", ""),
+            "primary_object_kind": primary_kind,
+            "primary_object_id": primary_id,
+            "trigger_type": payload.triggerType,
+            "entry_trigger_id": payload.entryTriggerId,
         }
+        if payload.triggeredByUserId:
+            metadata["triggered_by_user_id"] = payload.triggeredByUserId
         if isinstance(config.get("type"), str) and config.get("type"):
             metadata["type"] = config["type"]
         if isinstance(config.get("source_ref"), dict):
@@ -387,7 +457,7 @@ async def execute_journey_agentflow_chat(
             collect_events_to_json(
                 main_agent.run(
                     input=rendered_prompt,
-                    stream=config.get("stream", False),
+                    stream=False,
                     verbose=config.get("verbose", False),
                     call_id=runtime_call_id,
                     conversation_id=conversation_id,
@@ -432,15 +502,8 @@ async def execute_journey_agentflow_chat(
             "assistant_message": assistant_message,
             "assistant_part_id": assistant_part_id,
             "owner_user_id": user_id,
+            "primary_object": _build_result_primary_object(),
         }
-        if object_type:
-            result_payload["object_type"] = object_type
-        if object_id:
-            result_payload["object_id"] = object_id
-        if account_id:
-            result_payload["account_id"] = account_id
-        if account_name:
-            result_payload["account_name"] = account_name
 
         store_key = str(config.get("store_as") or "agentflow_chat")
         updated_context = {"related_objects": {store_key: [result_payload]}}

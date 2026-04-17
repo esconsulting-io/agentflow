@@ -1,7 +1,6 @@
 ---
 agents:
 - MainAgent
-- SubAgent
 category: capabilities
 description: Tables, charts, artifacts, mentions, and citations
 ---

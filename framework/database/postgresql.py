@@ -287,13 +287,25 @@ class PostgreSQLDatabase(DatabaseInterface):
         source: str | None = None,
         exclude_source: str | None = None,
     ) -> list[ConversationData]:
-        """List conversations with pagination, optionally filtered by user."""
+        """List conversations with pagination, optionally filtered by user.
+
+        When `user_id` is provided, matches conversations where the user is
+        either the row owner OR the trigger-firer stamped into
+        extra_metadata.triggered_by_user_id at journey-instance creation.
+        This lets record owners (owner path) and workflow enrollers (firer
+        path) both see journey-sourced chats in their "my chats" list.
+        """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation).where(Conversation.is_active)
 
                 if user_id:
-                    stmt = stmt.where(Conversation.user_id == user_id)
+                    stmt = stmt.where(
+                        or_(
+                            Conversation.user_id == user_id,
+                            Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
+                        )
+                    )
 
                 if agent_id:
                     stmt = stmt.where(Conversation.agent_id == agent_id)
@@ -2196,14 +2208,19 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Access control operations
     async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
-        """Verify user has access to conversation within this tenant's database."""
+        """Verify the conversation exists within this tenant's database.
+
+        Tenant scoping is enforced by the per-tenant DB connection; we no
+        longer filter by the viewer's user_id. The `user_id` parameter is
+        accepted for backward compatibility with existing call sites and is
+        logged on failure for audit, but does not restrict access. Any
+        authenticated tenant member holding the conversation id can load it
+        (owner + trigger-firer still get it in their listings via
+        list_conversations).
+        """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation).where(Conversation.conversation_id == conversation_id)
-
-                if user_id:
-                    stmt = stmt.where(Conversation.user_id == user_id)
-
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:

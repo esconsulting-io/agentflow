@@ -6,22 +6,45 @@ called during tenant bootstrap.
 """
 
 from config.settings import MAIN_AGENT_NAME
-from framework.knowledge.system_kbs import system_kb
+from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, system_kb
+
+# Track which KB names were added by this module so that a subsequent
+# tenant bootstrap can remove just those entries, without wiping any
+# framework-level system KBs that might be registered at module import time.
+_SEEDED_NAMES: set[str] = set()
+
+
+def _add_seed(**kwargs) -> None:
+    """Register a seed KB and remember its name for later scoped cleanup."""
+    system_kb(**kwargs)
+    _SEEDED_NAMES.add(kwargs["name"])
+
+
+def reset_seed_kbs() -> None:
+    """Remove only the entries added by register_seed_kbs (previous tenant).
+
+    Preserves framework-level system_kb() calls that live elsewhere.
+    """
+    for name in _SEEDED_NAMES:
+        SYSTEM_KB_SPECS.pop(name, None)
+    _SEEDED_NAMES.clear()
 
 
 def register_seed_kbs(tenant_name: str) -> None:
     """Register seed KBs for a specific tenant.
 
-    Called after SYSTEM_KB_SPECS.clear() in bootstrap_tenant, so every
-    call must re-register from scratch. The system_kb() calls are cheap
-    dict inserts; sync_system_kbs handles DB idempotency via ON CONFLICT.
+    Clears the PREVIOUS tenant's seed entries first (scoped to names this
+    module owns — framework-level KBs are preserved), then re-registers
+    from scratch for the current tenant. ``sync_system_kbs`` handles DB
+    idempotency via ON CONFLICT.
     """
+    reset_seed_kbs()
     if tenant_name == "syncly":
         _register_syncly_kbs()
 
 
 def _register_syncly_kbs() -> None:
-    system_kb(
+    _add_seed(
         id="a1b2c3d4-e5f6-7890-abcd-ef1234567890",
         name="Customer Success Playbook",
         description="Internal playbook for customer success best practices and workflows",
@@ -32,7 +55,7 @@ def _register_syncly_kbs() -> None:
         icon_color="green",
     )
 
-    system_kb(
+    _add_seed(
         id="b2c3d4e5-f6a7-8901-bcde-f12345678901",
         name="Mariana Tek Product Guide",
         description="Complete guide to Mariana Tek fitness studio management software",
@@ -43,7 +66,7 @@ def _register_syncly_kbs() -> None:
         icon_color="blue",
     )
 
-    system_kb(
+    _add_seed(
         id="c3d4e5f6-a7b8-9012-cdef-234567890123",
         name="Palantir Equity Research",
         description=(
@@ -57,7 +80,7 @@ def _register_syncly_kbs() -> None:
         icon_color="indigo",
     )
 
-    system_kb(
+    _add_seed(
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         name="Palantir Competitive Landscape",
         description=(
@@ -71,7 +94,7 @@ def _register_syncly_kbs() -> None:
         icon_color="violet",
     )
 
-    system_kb(
+    _add_seed(
         id="e5f6a7b8-c9d0-1234-efab-456789012345",
         name="Palantir Expert Call Transcript",
         description="AlphaSights expert network call transcript with a former Palantir AIP implementation lead",

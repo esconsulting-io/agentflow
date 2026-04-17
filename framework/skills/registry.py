@@ -5,6 +5,10 @@ Progressive disclosure for LLM context:
 - Level 1 (system prompt): skill name + description, injected at startup
 - Level 2 (on activation): full SKILL.md body, returned via load_skill tool
 - Level 3 (on demand): support files, returned via load_skill with file_path
+
+Underscore-prefixed folders (``_example``, ``_template``) are skipped; they
+exist for copy-from-template workflows, matching the ``prompts/`` and
+``artifacts/`` discovery conventions.
 """
 
 from __future__ import annotations
@@ -69,7 +73,10 @@ class SkillRegistry:
                 logger.warning(f"Skill path is not a directory, skipping: {root}")
                 continue
 
-            skill_dirs_in_root = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name)
+            skill_dirs_in_root = sorted(
+                (p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_") and not p.name.startswith(".")),
+                key=lambda p: p.name,
+            )
             for skill_dir in skill_dirs_in_root:
                 try:
                     skill = self._load_skill(skill_dir)

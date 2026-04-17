@@ -5,7 +5,6 @@ agents:
 - RecordsAgent
 - TasksAgent
 - ResearchAgent
-- SubAgent
 category: capabilities
 description: XML syntax for entity mentions in responses
 ---
