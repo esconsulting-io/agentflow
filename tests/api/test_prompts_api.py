@@ -474,7 +474,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints.global_prompt_block_registry, "build_blocks", _build_context_blocks)
-    monkeypatch.setattr(prompts_endpoints, "get_memory_block", AsyncMock(return_value=None))
+    monkeypatch.setattr(prompts_endpoints, "recall_archival", AsyncMock(return_value=None))
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user

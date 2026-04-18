@@ -57,8 +57,7 @@ from framework.context.tool_context import set_personalization
 from framework.database.connection import get_database
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.llm.model_registry import is_supported_model
-from framework.memory.memory_service import get_memory_block
-from framework.memory.recall import search_archival_memory
+from framework.memory.memory_service import recall_archival
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import FileType
@@ -648,10 +647,7 @@ async def chat_with_agent(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def _recall_archival_memory():
-            block = await get_memory_block(current_user.auth0_user_id, "archival")
-            if not block or not block.content:
-                return None
-            return search_archival_memory(block.content, request.message or "") or None
+            return await recall_archival(current_user.auth0_user_id, request.message or "") or None
 
         (
             conv_history_result,

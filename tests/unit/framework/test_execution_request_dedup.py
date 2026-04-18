@@ -118,7 +118,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(exec_mod, "get_memory_block", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "recall_archival", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
 

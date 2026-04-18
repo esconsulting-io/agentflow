@@ -35,7 +35,8 @@ async def test_update_memory_returns_error_on_oversized_content():
     with patch.object(memory_tools, "update_memory_block", side_effect=ValueError("too big")):
         result = await memory_tools.update_memory("x" * 10000)
 
-    assert "too large" in result.lower()
+    assert "rejected" in result.lower()
+    assert "too big" in result.lower()
 
 
 async def test_update_memory_rejects_invalid_block_type():

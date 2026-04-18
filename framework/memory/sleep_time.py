@@ -4,6 +4,7 @@ import asyncio
 from collections import OrderedDict
 import contextlib
 import json
+import logging
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
@@ -86,7 +87,7 @@ CORE MEMORY contains durable facts the assistant should ALWAYS have in context:
 - Identity (role, team, company, manager, timezone)
 - Corrections the user has made (terminology, tools, processes)
 - Behavioral patterns (what frustrates them, what they value)
-Keep core memory under 15 entries. Every entry should matter on most turns.
+Keep core memory under 20 entries. Every entry should matter on most turns.
 
 ARCHIVAL MEMORY contains specific facts useful when relevant:
 - Active projects, deals, accounts, deadlines
@@ -193,21 +194,28 @@ def schedule_memory_creation(
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
     _lru_touch(_schedule_counter, conversation_id, local_gen)
 
+    def _outcome(name: str, level: int = logging.INFO, **fields: Any) -> None:
+        extra = " ".join(f"{k}={v}" for k, v in fields.items())
+        msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
+        logger.log(level, msg)
+
     async def _create():
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
 
         if await _read_generation(conversation_id) != my_generation:
+            _outcome("skipped_superseded")
             return
 
         if conversation_id in _suppressed_conversations:
             _suppressed_conversations.pop(conversation_id, None)
+            _outcome("skipped_suppressed")
             return
 
         try:
             from framework.context.tool_context import set_full_context
             from framework.database.connection import get_database, set_current_tenant
-            from framework.memory.memory_service import get_memory_block, update_memory_block
+            from framework.memory.memory_service import cas_update_memory_blocks_atomic, get_memory_block
             from framework.services.service_registry import ServiceRegistry
 
             set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
@@ -216,11 +224,13 @@ def schedule_memory_creation(
             db = await get_database()
             parts = await db.get_conversation_parts(conversation_id)
             if not parts:
+                _outcome("skipped_no_parts")
                 return
 
             substantive_count = sum(1 for p in parts if p.part_type not in _FILTERED_PART_TYPES and p.content)
             last_count = await _get_last_creation_count(conversation_id)
             if substantive_count - last_count < MIN_NEW_PARTS:
+                _outcome("skipped_min_parts", new_parts=substantive_count - last_count)
                 return
 
             conversation_text = _format_parts(parts)
@@ -228,6 +238,10 @@ def schedule_memory_creation(
             archival_block = await get_memory_block(user_id, "archival")
             current_core = core_block.content if core_block else ""
             current_archival = archival_block.content if archival_block else ""
+            # Capture pre-LLM updated_at for CAS so a concurrent user/agent
+            # edit during the LLM call rejects this write.
+            core_expected_at = core_block.updated_at if core_block else None
+            archival_expected_at = archival_block.updated_at if archival_block else None
 
             llm_service = ServiceRegistry.get("llm_service")
             prompt = _CREATION_PROMPT.format(
@@ -247,6 +261,7 @@ def schedule_memory_creation(
 
             raw_content = response.choices[0].message.content
             if not raw_content:
+                _outcome("skipped_empty_response")
                 return
             # The LLM produced a non-empty response. Persist the creation
             # count now so malformed/oversized outputs don't trigger
@@ -256,11 +271,10 @@ def schedule_memory_creation(
             try:
                 payload = json.loads(raw_content)
             except json.JSONDecodeError as exc:
-                logger.warning(
-                    f"Sleep-time memory: LLM returned non-JSON despite schema for user '{user_id}': {exc}",
-                )
+                _outcome("skipped_malformed", level=logging.WARNING, error=repr(str(exc)))
                 return
             if payload.get("unchanged"):
+                _outcome("unchanged")
                 return
 
             new_core = str(payload.get("core") or "").strip()
@@ -269,39 +283,46 @@ def schedule_memory_creation(
             # Guard per-block: the LLM may signal "no change to this
             # block" by returning it empty while legitimately updating the
             # other. Preserve the existing block instead of wiping it.
-            # Also handles the case where both blocks are empty (same
-            # semantics as `unchanged=true`).
             if not new_core:
                 new_core = current_core
             if not new_archival:
                 new_archival = current_archival
             if new_core == current_core and new_archival == current_archival:
-                logger.debug(
-                    f"Sleep-time memory: LLM returned unchanged=false but neither block "
-                    f"changed for user '{user_id}' — skipping write"
-                )
+                _outcome("unchanged")
                 return
 
             core_limit = BLOCK_SIZE_LIMITS["core"]
             archival_limit = BLOCK_SIZE_LIMITS["archival"]
             if len(new_core) > core_limit or len(new_archival) > archival_limit:
-                logger.warning(
-                    f"Sleep-time memory: LLM produced oversized blocks for user '{user_id}' "
-                    f"(core: {len(new_core)}/{core_limit}, "
-                    f"archival: {len(new_archival)}/{archival_limit}) — skipping write",
+                _outcome(
+                    "skipped_oversize",
+                    level=logging.WARNING,
+                    core_chars=len(new_core),
+                    archival_chars=len(new_archival),
                 )
                 return
+
+            updates: list[tuple[str, str, Any]] = []
             if new_core != current_core:
-                await update_memory_block(user_id, new_core, "core")
+                updates.append(("core", new_core, core_expected_at))
             if new_archival != current_archival:
-                await update_memory_block(user_id, new_archival, "archival")
-            logger.info(
-                f"Sleep-time memory updated for user '{user_id}' "
-                f"(core: {len(current_core)}->{len(new_core)} chars, "
-                f"archival: {len(current_archival)}->{len(new_archival)} chars)",
+                updates.append(("archival", new_archival, archival_expected_at))
+            try:
+                result = await cas_update_memory_blocks_atomic(user_id, updates)
+                if result is None:
+                    _outcome("skipped_cas_conflict")
+                    return
+            except ValueError as e:
+                _outcome("skipped_invariant", level=logging.WARNING, error=repr(str(e)))
+                return
+
+            _outcome(
+                "updated",
+                core_delta=f"{len(current_core)}->{len(new_core)}",
+                archival_delta=f"{len(current_archival)}->{len(new_archival)}",
             )
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Sleep-time memory creation failed for conversation '{conversation_id}': {e}")
+            _outcome("error", level=logging.WARNING, error=repr(str(e)))
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 

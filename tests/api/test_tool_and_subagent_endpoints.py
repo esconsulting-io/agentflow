@@ -68,7 +68,7 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr(execution_endpoints, "get_memory_block", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "recall_archival", AsyncMock(return_value=None))
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     try:

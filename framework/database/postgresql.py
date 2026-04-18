@@ -599,32 +599,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
             raise
 
-    async def get_parts_by_parent_call_id(
-        self, parent_call_id: str, *, limit: int | None = None
-    ) -> list[ConversationPartData]:
-        """Get parts for a specific parent_call_id ordered by seq ASC."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = (
-                    select(ConversationPart)
-                    .where(
-                        ConversationPart.parent_call_id == parent_call_id,
-                    )
-                    .order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.part_id,
-                    )
-                )
-                if limit is not None:
-                    stmt = stmt.limit(limit)
-                result = await session.execute(stmt)
-                parts = result.scalars().all()
-                return [self._conversation_part_to_data(p) for p in parts]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get parts by parent_call_id {parent_call_id}: {e}")
-            raise
-
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
         try:
@@ -917,21 +891,6 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
-            raise
-
-    async def get_part_attachments(self, part_id: str) -> list[AttachmentData]:
-        """Get attachments for a conversation part."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(Attachment).where(Attachment.part_id == part_id).order_by(Attachment.uploaded_at)
-
-                result = await session.execute(stmt)
-                attachments = result.scalars().all()
-
-                return [self._attachment_to_data(att) for att in attachments]
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get attachments for part {part_id}: {e}")
             raise
 
     async def delete_attachment(self, attachment_id: str) -> bool:
@@ -1480,68 +1439,14 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to search agents: {e}")
             raise
 
-    async def get_agents_by_capability(self, capability: str, limit: int = 20) -> list[AgentConfig]:
-        """Get agents that have a specific capability enabled."""
+    async def count_agents(self) -> int:
+        """Return the total number of agents."""
         try:
             async with self.async_session_factory() as session:
-                capability_map = {
-                    "planning": Agent.enable_planning,
-                    "reflection": Agent.enable_reflection,
-                    "retrieval": Agent.enable_retrieval,
-                }
-
-                if capability not in capability_map:
-                    logger.warning(f"Unknown capability: {capability}")
-                    return []
-
-                stmt = (
-                    select(Agent)
-                    .where(and_(Agent.is_active, capability_map[capability]))
-                    .order_by(desc(Agent.updated_at))
-                    .limit(limit)
-                )
-
-                result = await session.execute(stmt)
-                agents = result.scalars().all()
-
-                return [self._agent_to_data(agent) for agent in agents]
-
+                result = await session.execute(select(func.count(Agent.agent_id)))
+                return result.scalar_one()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agents by capability {capability}: {e}")
-            raise
-
-    async def get_agent_stats(self) -> dict[str, Any]:
-        """Get aggregated statistics about agents."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(
-                    func.count(Agent.agent_id).label("total_agents"),
-                    func.sum(cast(Agent.is_active, Integer)).label("active_agents"),
-                    func.sum(cast(Agent.enable_planning, Integer)).label("planning_agents"),
-                    func.sum(cast(Agent.enable_reflection, Integer)).label("reflection_agents"),
-                    func.sum(cast(Agent.enable_retrieval, Integer)).label("retrieval_agents"),
-                    func.avg(Agent.tool_count).label("avg_tool_count"),
-                    func.avg(Agent.sub_agent_count).label("avg_sub_agent_count"),
-                )
-
-                result = await session.execute(stmt)
-                row = result.first()
-
-                if not row:
-                    return {}
-
-                return {
-                    "total_agents": row.total_agents or 0,
-                    "active_agents": row.active_agents or 0,
-                    "planning_agents": row.planning_agents or 0,
-                    "reflection_agents": row.reflection_agents or 0,
-                    "retrieval_agents": row.retrieval_agents or 0,
-                    "avg_tool_count": float(row.avg_tool_count or 0),
-                    "avg_sub_agent_count": float(row.avg_sub_agent_count or 0),
-                }
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get agent stats: {e}")
+            logger.error(f"Failed to count agents: {e}")
             raise
 
     # ==========================================================================
@@ -1900,49 +1805,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get KBs for agent {agent_id}: {e}")
             raise
 
-    # Bulk operations
-    async def bulk_create_agents(self, agents: list[AgentConfig]) -> list[AgentConfig]:
-        """Create multiple agents in a single transaction."""
-        try:
-            async with self.async_session_factory() as session:
-                db_agents = []
-                for agent in agents:
-                    db_agent = Agent(
-                        agent_id=agent.agent_id,
-                        name=agent.name,
-                        description=agent.description,
-                        icon=agent.icon,
-                        icon_type=getattr(agent, "icon_type", "heroicon"),
-                        tool_count=agent.tool_count,
-                        sub_agent_count=agent.sub_agent_count,
-                        llm_config=agent.llm_config,
-                        system_prompt=agent.system_prompt,
-                        custom_instructions=agent.custom_instructions,
-                        additional_context=agent.additional_context,
-                        max_turns=agent.max_turns,
-                        enable_planning=agent.enable_planning,
-                        enable_reflection=agent.enable_reflection,
-                        enable_retrieval=agent.enable_retrieval,
-                        max_reflection_attempts=agent.max_reflection_attempts,
-                        max_conversation_messages=agent.max_conversation_messages,
-                        target_conversation_messages=agent.target_conversation_messages,
-                        preserve_recent_turns=agent.preserve_recent_turns,
-                        extra_metadata=agent.metadata,
-                        created_at=agent.created_at,
-                        updated_at=agent.updated_at,
-                        is_active=agent.is_active,
-                    )
-                    db_agents.append(db_agent)
-                    session.add(db_agent)
-
-                await session.commit()
-                return [self._agent_to_data(db_agent) for db_agent in db_agents]
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to bulk create agents: {e}")
-            raise
-
-    # Search and analytics
     async def search_conversations(
         self,
         query: str,
@@ -1997,62 +1859,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to search conversations: {e}")
             raise
 
-    async def get_usage_stats(self, start_date: datetime, end_date: datetime) -> dict[str, Any]:
-        """Get usage statistics for a date range."""
-        try:
-            async with self.async_session_factory() as session:
-                # Conversation stats
-                conv_stmt = select(func.count(Conversation.conversation_id).label("total_conversations")).where(
-                    and_(
-                        Conversation.created_at >= start_date,
-                        Conversation.created_at <= end_date,
-                    )
-                )
-
-                # Message stats
-                msg_stmt = select(func.count(ConversationPart.part_id).label("total_messages")).where(
-                    and_(
-                        ConversationPart.part_type.in_(("user", "agent")),
-                        ConversationPart.started_at >= start_date,
-                        ConversationPart.started_at <= end_date,
-                    )
-                )
-
-                # Metrics stats
-                metrics_stmt = select(
-                    func.sum(ExecutionMetric.total_tokens).label("total_tokens"),
-                    func.sum(ExecutionMetric.total_cost).label("total_cost"),
-                    func.count(ExecutionMetric.metric_id).label("total_executions"),
-                ).where(
-                    and_(
-                        ExecutionMetric.timestamp >= start_date,
-                        ExecutionMetric.timestamp <= end_date,
-                    )
-                )
-
-                conv_result = await session.execute(conv_stmt)
-                msg_result = await session.execute(msg_stmt)
-                metrics_result = await session.execute(metrics_stmt)
-
-                conv_row = conv_result.first()
-                msg_row = msg_result.first()
-                metrics_row = metrics_result.first()
-
-                return {
-                    "total_conversations": conv_row.total_conversations or 0,
-                    "total_messages": msg_row.total_messages or 0,
-                    "total_tokens": metrics_row.total_tokens or 0,
-                    "total_cost": float(metrics_row.total_cost or 0),
-                    "total_executions": metrics_row.total_executions or 0,
-                    "start_date": start_date.isoformat(),
-                    "end_date": end_date.isoformat(),
-                }
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get usage stats: {e}")
-            raise
-
-    # User settings operations
     async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
         """Get user settings by Auth0 user ID."""
         try:
@@ -2361,19 +2167,47 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def upsert_memory_block(
-        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str, content: str
-    ) -> MemoryBlockData:
-        """Create or update a memory block."""
+        self,
+        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
+        block_type: str,
+        content: str,
+        *,
+        expected_updated_at: datetime | None = None,
+        check_cas: bool = False,
+    ) -> MemoryBlockData | None:
+        """Create or update a memory block.
+
+        When ``check_cas`` is True, the write is rejected (returns None)
+        unless row presence and ``updated_at`` match expectation:
+        ``expected_updated_at=None`` means "expect no row to exist";
+        a datetime means "expect a row with this updated_at". Background
+        writers use this to avoid clobbering concurrent user/agent edits.
+        """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(MemoryBlock).where(
-                    MemoryBlock.owner_user_id == owner_user_id,
-                    MemoryBlock.subject_type == subject_type,
-                    MemoryBlock.subject_id == subject_id,
-                    MemoryBlock.block_type == block_type,
+                # SELECT FOR UPDATE locks the row so the CAS check + UPDATE
+                # are atomic against concurrent writers in the same table.
+                stmt = (
+                    select(MemoryBlock)
+                    .where(
+                        MemoryBlock.owner_user_id == owner_user_id,
+                        MemoryBlock.subject_type == subject_type,
+                        MemoryBlock.subject_id == subject_id,
+                        MemoryBlock.block_type == block_type,
+                    )
+                    .with_for_update()
                 )
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
+
+                if check_cas:
+                    expected_present = expected_updated_at is not None
+                    if (row is not None) != expected_present:
+                        return None
+                    if row is not None and row.updated_at != expected_updated_at:
+                        return None
 
                 now = utc_now_naive()
                 if row:
@@ -2397,6 +2231,66 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._memory_block_to_data(row)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            raise
+
+    async def cas_update_memory_blocks_atomic(
+        self,
+        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
+        updates: list[tuple[str, str, datetime | None]],
+    ) -> list[MemoryBlockData] | None:
+        """CAS-update multiple memory blocks in one transaction.
+
+        ``updates`` is a list of ``(block_type, content, expected_updated_at)``.
+        Returns None if any CAS check fails — no writes are committed in that
+        case. Prevents silent data loss when the LLM moves entries between
+        blocks and one block's CAS succeeds while another's fails.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                rows: list[MemoryBlock] = []
+                for block_type, content, expected_updated_at in updates:
+                    stmt = (
+                        select(MemoryBlock)
+                        .where(
+                            MemoryBlock.owner_user_id == owner_user_id,
+                            MemoryBlock.subject_type == subject_type,
+                            MemoryBlock.subject_id == subject_id,
+                            MemoryBlock.block_type == block_type,
+                        )
+                        .with_for_update()
+                    )
+                    result = await session.execute(stmt)
+                    row = result.scalar_one_or_none()
+
+                    expected_present = expected_updated_at is not None
+                    if (row is not None) != expected_present:
+                        return None
+                    if row is not None and row.updated_at != expected_updated_at:
+                        return None
+
+                    now = utc_now_naive()
+                    if row:
+                        row.content = content
+                        row.updated_at = now
+                    else:
+                        row = MemoryBlock(
+                            owner_user_id=owner_user_id,
+                            subject_type=subject_type,
+                            subject_id=subject_id,
+                            block_type=block_type,
+                            content=content,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        session.add(row)
+                    rows.append(row)
+
+                await session.commit()
+                return [self._memory_block_to_data(row) for row in rows]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to atomically upsert memory blocks for {owner_user_id}: {e}")
             raise
 
     async def list_memory_blocks(self, owner_user_id: str, subject_type: str | None = None) -> list[MemoryBlockData]:

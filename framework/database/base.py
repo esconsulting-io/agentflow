@@ -351,13 +351,6 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_parts_by_parent_call_id(
-        self, parent_call_id: str, *, limit: int = 1000
-    ) -> list[ConversationPartData]:
-        """Get parts for a specific parent_call_id ordered by seq ASC."""
-        pass
-
-    @abstractmethod
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
         pass
@@ -402,11 +395,6 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_part_attachments(self, part_id: str) -> list[AttachmentData]:
-        """Get attachments for a conversation part."""
-        pass
-
-    @abstractmethod
     async def update_attachment_part(
         self, attachment_id: str, part_id: str, conversation_id: str | None = None
     ) -> bool:
@@ -418,13 +406,6 @@ class DatabaseInterface(ABC):
         """Delete an attachment record."""
         pass
 
-    # Bulk operations
-    @abstractmethod
-    async def bulk_create_agents(self, agents: list["AgentConfig"]) -> list["AgentConfig"]:
-        """Create multiple agents in a single transaction."""
-        pass
-
-    # Search and analytics
     @abstractmethod
     async def search_conversations(
         self,
@@ -433,11 +414,6 @@ class DatabaseInterface(ABC):
         user_id: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
-        pass
-
-    @abstractmethod
-    async def get_usage_stats(self, start_date: datetime, end_date: datetime) -> dict[str, Any]:
-        """Get usage statistics for a date range."""
         pass
 
     # Agent operations
@@ -479,13 +455,8 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_agents_by_capability(self, capability: str, limit: int = 20) -> list["AgentConfig"]:
-        """Get agents that have a specific capability enabled."""
-        pass
-
-    @abstractmethod
-    async def get_agent_stats(self) -> dict[str, Any]:
-        """Get aggregated statistics about agents."""
+    async def count_agents(self) -> int:
+        """Return the total number of agents."""
         pass
 
     # User settings operations

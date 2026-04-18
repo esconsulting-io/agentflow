@@ -338,8 +338,7 @@ class DatabaseBackedRegistry:
 
         try:
             db = await get_database()
-            stats = await db.get_agent_stats()
-            return stats.get("total_agents", 0)
+            return await db.count_agents()
         except (ConnectionError, RuntimeError, OSError) as e:
             logger.error(f"Error getting agent count: {e}")
             return 0

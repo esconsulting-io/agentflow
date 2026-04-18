@@ -2,11 +2,9 @@ from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.memory.memory_service import (
     BLOCK_SIZE_LIMITS,
-    delete_memory_block,
-    get_memory_block,
+    recall_archival,
     update_memory_block,
 )
-from framework.memory.recall import search_archival_memory
 from framework.memory.sleep_time import suppress_memory_creation
 
 
@@ -37,9 +35,8 @@ async def update_memory(content: str, block_type: str = "core", **kwargs) -> str
     user_id = get_user_id()
     try:
         await update_memory_block(user_id, content, block_type)
-    except ValueError:
-        limit = BLOCK_SIZE_LIMITS[block_type]
-        return f"Memory too large. Keep it under {limit} characters — be more concise."
+    except ValueError as e:
+        return f"Memory rejected: {e}. Be more concise."
     conversation_id = kwargs.get("conversation_id")
     if conversation_id:
         suppress_memory_creation(conversation_id)
@@ -66,26 +63,9 @@ async def recall_memory(query: str = "") -> str:
         query: Search text. Empty string returns all archival memory.
     """
     user_id = get_user_id()
-    block = await get_memory_block(user_id, "archival")
-    if not block or not block.content:
+    results = await recall_archival(user_id, query)
+    if results is None:
         return "No memories stored."
-    results = search_archival_memory(block.content, query)
     if not results:
         return "No matching memories found."
     return "\n".join(results)
-
-
-@tool(
-    agent=[],
-    name="delete_memory",
-    label="Forget",
-    description="Clear all memory about the current user. This permanently removes both core and archival memory.",
-    tags=["memory", "internal"],
-    group="Memory",
-    icon="brain",
-)
-async def delete_memory() -> str:
-    user_id = get_user_id()
-    core_deleted = await delete_memory_block(user_id, "core")
-    archival_deleted = await delete_memory_block(user_id, "archival")
-    return "Memory cleared." if core_deleted or archival_deleted else "No memory to clear."
