@@ -334,6 +334,62 @@ def _is_anthropic_model(model_name: str | None) -> bool:
     return extract_provider(model_name, default=None) == "anthropic"
 
 
+def fold_thinking_delta(
+    delta_blocks: Any,
+    *,
+    pending_text: list[str],
+    buffer: list[dict[str, Any]],
+) -> None:
+    """Fold streaming Anthropic ``thinking_blocks`` frames into signed blocks.
+
+    LiteLLM surfaces ``thinking_blocks`` on chat-completion deltas as
+    partial frames: text-only entries during the thinking window, then a
+    signature-bearing entry at the end. Anthropic requires the final
+    combined ``{thinking, signature}`` block when replayed on a
+    continuation turn that carries ``tool_use``, so we assemble frames
+    eagerly rather than keeping raw deltas around.
+
+    Mirrors ``ChunkProcessor.get_combined_thinking_content`` in LiteLLM
+    (streaming_chunk_builder_utils.py) but runs inline on each delta so
+    the caller doesn't need to buffer every chunk.
+
+    Callers pass mutable ``pending_text`` and ``buffer`` lists; the
+    function mutates both. ``pending_text`` holds accumulated text that
+    has not yet received a signature and is cleared on flush / redacted
+    frame. Partial blocks left in ``pending_text`` when the stream ends
+    are dropped (no valid signature to pair with).
+    """
+    if not delta_blocks:
+        return
+    for raw_block in delta_blocks:
+        if isinstance(raw_block, dict):
+            block = raw_block
+        elif hasattr(raw_block, "model_dump"):
+            block = raw_block.model_dump()
+        else:
+            continue
+        block_type = block.get("type")
+        if block_type == "redacted_thinking":
+            pending_text.clear()
+            data = block.get("data")
+            if data:
+                buffer.append({"type": "redacted_thinking", "data": data})
+        elif block_type == "thinking":
+            text = block.get("thinking")
+            if text:
+                pending_text.append(text)
+            signature = block.get("signature")
+            if signature and pending_text:
+                buffer.append(
+                    {
+                        "type": "thinking",
+                        "thinking": "".join(pending_text),
+                        "signature": signature,
+                    }
+                )
+                pending_text.clear()
+
+
 # OpenAI / xAI Responses-API ``service_tier`` controls.
 #
 # OpenAI exposes a ``service_tier`` parameter with the following values:
@@ -1672,29 +1728,6 @@ class LiteLLMService:
         return converted
 
     @staticmethod
-    def _assistant_content_for_responses_input(
-        content: Any,
-        *,
-        reasoning_content: Any,
-        model: str | None,
-    ) -> Any:
-        if not isinstance(reasoning_content, str) or not reasoning_content.strip():
-            return content
-
-        provider = extract_provider(model, default=None) if isinstance(model, str) else None
-        if provider != "anthropic":
-            return content
-
-        # LiteLLM's Responses bridge drops assistant.reasoning_content for Anthropic,
-        # so fold it into the assistant text using Anthropic's expected thinking tags.
-        tagged_reasoning = f"<thinking>{reasoning_content}</thinking>"
-        if isinstance(content, str) and content:
-            return f"{tagged_reasoning}\n\n{content}"
-        if content in (None, ""):
-            return tagged_reasoning
-        return content
-
-    @staticmethod
     def _messages_to_responses_input(
         messages: list[dict],
         *,
@@ -1721,16 +1754,19 @@ class LiteLLMService:
                     }
                 )
             elif role == "assistant":
-                assistant_content = LiteLLMService._assistant_content_for_responses_input(
-                    content,
-                    reasoning_content=msg.get("reasoning_content"),
-                    model=model,
-                )
-                if assistant_content is not None and assistant_content != "":
+                # Reasoning payloads are not round-tripped on this path.
+                # OpenAI and xAI (the only providers reaching this function)
+                # manage reasoning state server-side via ``previous_response_id``
+                # — passing the text back here would double-count tokens and
+                # invalidate the Responses cache. Providers that need message
+                # history (Anthropic, Gemini, DeepSeek, …) bypass this entirely
+                # via the ``_supports_previous_response_id`` dispatch in
+                # ``create_response``.
+                if content is not None and content != "":
                     items.append(
                         {
                             "role": role,
-                            "content": _normalize_responses_input_content(assistant_content, model),
+                            "content": _normalize_responses_input_content(content, model),
                         }
                     )
 
@@ -1978,14 +2014,55 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
         """
-        if tenant_id is None:
-            tenant_id = get_tenant_id()
-
-        await check_tenant_budget(tenant_id)
-
         target_model = model or self.default_model
         if not target_model:
             raise ValueError("Model must be specified")
+
+        # Providers that don't benefit from the Responses API server-side
+        # state (Anthropic, Gemini, DeepSeek, Bedrock, etc.) go straight to
+        # chat completions. LiteLLM's Responses→chat-completions bridge
+        # drops provider-native reasoning payloads on the input side — most
+        # notably Anthropic ``thinking_blocks`` with their signatures, which
+        # silently downgrades extended thinking to non-thinking after turn
+        # 1. The native chat-completions adapter round-trips them correctly.
+        #
+        # Dispatched before tenant resolution / budget check so we don't
+        # double-charge the budget gate (``create_chat_completion`` runs
+        # its own).
+        #
+        # ``response_metadata`` is NOT forwarded: it's a Responses-API
+        # carrier for ``response_id`` (server-side chaining) and the
+        # ``reasoning_summary`` emitted by ``response.completed``. Neither
+        # concept exists on the chat-completions path. The agent loop
+        # falls back to accumulating ``reasoning_content`` from delta
+        # events (see agent.py), and ``ResponseChainManager.record`` is a
+        # no-op for providers outside ``_CHAINABLE_PROVIDERS``, so the
+        # un-populated metadata dict is handled end-to-end.
+        if not self._supports_previous_response_id(target_model):
+            return await self.create_chat_completion(
+                messages=messages,
+                model=target_model,
+                temperature=temperature,
+                stream=stream,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
+                stop=stop,
+                seed=seed,
+                context=context,
+                reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
+                service_tier=service_tier,
+            )
+
+        if tenant_id is None:
+            tenant_id = get_tenant_id()
+        await check_tenant_budget(tenant_id)
+
         if response_metadata is None:
             response_metadata = {}
         previous_response_id = response_metadata.get("previous_response_id")

@@ -135,7 +135,16 @@ class TestMessagesToResponsesInput:
         result = LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
         assert result == [{"role": "user", "content": "test"}]
 
-    def test_anthropic_reasoning_content_preserved_in_assistant_input(self):
+    def test_assistant_reasoning_content_not_round_tripped_on_responses_path(self):
+        # Only OpenAI/xAI reach _messages_to_responses_input (see the
+        # _supports_previous_response_id dispatch in create_response).
+        # Those providers manage reasoning state server-side via
+        # ``previous_response_id``; passing reasoning back here would
+        # double-count tokens and invalidate the Responses cache.
+        # Providers that need explicit history (Anthropic, Gemini, ...)
+        # bypass this function entirely and use chat completions, where
+        # LiteLLM's native adapter preserves provider-specific reasoning
+        # payloads (e.g. Anthropic ``thinking_blocks`` with signatures).
         result = LiteLLMService._messages_to_responses_input(
             [
                 {
@@ -154,13 +163,11 @@ class TestMessagesToResponsesInput:
                     ],
                 }
             ],
-            model="anthropic/claude-sonnet-4-20250514",
+            model="openai/gpt-5",
         )
+        # Empty content → only the function_call item is emitted; reasoning
+        # is dropped (no <thinking> wrap, no text round-trip).
         assert result == [
-            {
-                "role": "assistant",
-                "content": ("<thinking>Need to inspect Salesforce before querying.</thinking>"),
-            },
             {
                 "type": "function_call",
                 "call_id": "call_salesforce_1",
@@ -545,25 +552,25 @@ class TestStreamAdapter:
 
 class TestCreateResponse:
     @pytest.mark.asyncio
-    async def test_anthropic_calls_aresponses(self):
-        """Anthropic models now go through aresponses() (LiteLLM bridges internally)."""
+    async def test_anthropic_routes_to_chat_completions(self):
+        """Anthropic bypasses the Responses API bridge and calls acompletion().
+
+        LiteLLM's Responses→Messages bridge drops Anthropic ``thinking_blocks``
+        on the input side, which silently downgrades extended thinking after
+        turn 1. The native chat-completions adapter round-trips them
+        correctly, so non-``previous_response_id`` providers dispatch there.
+        """
         service = LiteLLMService()
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="hello")
             yield SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(id="resp_anthro", output=[]),
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="hello", tool_calls=None), finish_reason=None)]
             )
 
         meta: dict = {}
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
-            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
-            mock_litellm.num_retries = 3
-            mock_litellm.request_timeout = 60
-            mock_litellm.max_budget = 100
-            mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
@@ -586,10 +593,11 @@ class TestCreateResponse:
                     if delta_content:
                         content += delta_content
 
-            mock_litellm.aresponses.assert_called_once()
-            call_kwargs = mock_litellm.aresponses.call_args[1]
+            mock_litellm.acompletion.assert_called_once()
+            mock_litellm.aresponses.assert_not_called()
+            call_kwargs = mock_litellm.acompletion.call_args[1]
             assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
-            assert call_kwargs["max_output_tokens"] == 200
+            assert call_kwargs["max_tokens"] == 200
             assert call_kwargs["top_p"] == 0.8
             assert call_kwargs["frequency_penalty"] == 0.1
             assert call_kwargs["presence_penalty"] == 0.2
@@ -598,22 +606,30 @@ class TestCreateResponse:
             assert content == "hello"
 
     @pytest.mark.asyncio
-    async def test_anthropic_bridge_request_keeps_assistant_reasoning_history(self):
+    async def test_anthropic_thinking_blocks_round_trip_through_chat_completions(self):
+        """Signed Anthropic ``thinking_blocks`` on assistant history are
+        forwarded to LiteLLM's chat-completions adapter verbatim.
+
+        LiteLLM's native Anthropic adapter lifts ``thinking_blocks`` into the
+        Messages API ``content`` array, so signatures survive the round-trip
+        and extended thinking stays enabled on turn 2+.
+        """
         service = LiteLLMService()
 
         async def fake_stream():
             yield SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(id="resp_reasoning_history", output=[]),
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")]
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
-            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
-            mock_litellm.num_retries = 3
-            mock_litellm.request_timeout = 60
-            mock_litellm.max_budget = 100
-            mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            thinking_block = {
+                "type": "thinking",
+                "thinking": "I should inspect Salesforce before querying.",
+                "signature": "Eq0BCkg...",
+            }
 
             stream = await service.create_response(
                 messages=[
@@ -621,6 +637,7 @@ class TestCreateResponse:
                         "role": "assistant",
                         "content": "",
                         "reasoning_content": "I should inspect Salesforce before querying.",
+                        "thinking_blocks": [thinking_block],
                         "tool_calls": [
                             {
                                 "id": "call_salesforce_1",
@@ -641,19 +658,12 @@ class TestCreateResponse:
             async for _ in stream:
                 pass
 
-            call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["input"] == [
-                {
-                    "role": "assistant",
-                    "content": ("<thinking>I should inspect Salesforce before querying.</thinking>"),
-                },
-                {
-                    "type": "function_call",
-                    "call_id": "call_salesforce_1",
-                    "name": "query_salesforce",
-                    "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
-                },
-            ]
+            mock_litellm.acompletion.assert_called_once()
+            mock_litellm.aresponses.assert_not_called()
+            call_kwargs = mock_litellm.acompletion.call_args[1]
+            assistant_msgs = [m for m in call_kwargs["messages"] if m.get("role") == "assistant"]
+            assert len(assistant_msgs) == 1
+            assert assistant_msgs[0]["thinking_blocks"] == [thinking_block]
 
     @pytest.mark.asyncio
     async def test_openai_calls_aresponses(self):
@@ -743,22 +753,20 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):
-        """Anthropic ignores previous_response_id; full history is sent instead."""
+        """Non-server-side providers (Anthropic, Gemini, ...) dispatch to
+        chat completions and send full history. ``previous_response_id`` is
+        ignored regardless of what the caller passes because those providers
+        don't manage state server-side."""
         service = LiteLLMService()
 
         async def fake_stream():
             yield SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(id="resp_anthro", output=[]),
+                choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=None), finish_reason="stop")]
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
-            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
-            mock_litellm.num_retries = 3
-            mock_litellm.request_timeout = 60
-            mock_litellm.max_budget = 100
-            mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
 
             stream = await service.create_response(
                 messages=[
@@ -774,10 +782,11 @@ class TestCreateResponse:
             async for _ in stream:
                 pass
 
-            call_kwargs = mock_litellm.aresponses.call_args[1]
+            mock_litellm.acompletion.assert_called_once()
+            mock_litellm.aresponses.assert_not_called()
+            call_kwargs = mock_litellm.acompletion.call_args[1]
             assert "previous_response_id" not in call_kwargs
-            assert isinstance(call_kwargs["input"], list)
-            assert len(call_kwargs["input"]) == 3
+            assert len(call_kwargs["messages"]) == 3
 
     @pytest.mark.asyncio
     async def test_previous_response_id_with_tool_results_sends_function_call_outputs(self):
@@ -1040,7 +1049,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "think about this"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=True,
                 reasoning_effort="low",
@@ -1244,15 +1253,15 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch(
-                "framework.llm.litellm_service._llmobs_annotation_context",
+                "framework.llm.litellm_service.annotation_context",
                 side_effect=fake_annotation_context,
             ) as mock_annotation_context,
             patch(
-                "framework.llm.litellm_service._start_llmobs_span",
+                "framework.llm.litellm_service.start_llm_span",
                 return_value=fake_llmobs_span,
             ) as mock_start_llmobs_span,
-            patch("framework.llm.litellm_service._llmobs_annotate") as mock_llmobs_annotate,
-            patch("framework.llm.litellm_service._finish_llmobs_span") as mock_finish_llmobs_span,
+            patch("framework.llm.litellm_service.annotate_llm_span") as mock_llmobs_annotate,
+            patch("framework.llm.litellm_service.finish_llm_span") as mock_finish_llmobs_span,
             patch("framework.llm.litellm_service._litellm_cost_breakdown", return_value=(0.125, 0.25)),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
@@ -1269,7 +1278,7 @@ class TestCreateResponseLLMObs:
                     {"role": "system", "content": "Be helpful."},
                     {"role": "user", "content": "What is the weather in Paris?"},
                 ],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=True,
                 tools=[
@@ -1342,7 +1351,7 @@ class TestCreateResponseLLMObs:
             assert final_annotation["metrics"]["input_cost"] == 0.125
             assert final_annotation["metrics"]["output_cost"] == 0.25
             assert final_annotation["tags"] == {
-                "llm.model": "openai/gpt-5.2",
+                "llm.model": "openai/gpt-5.4-mini",
                 "llm.stream": "True",
                 "llm.operation": "responses_api",
             }
@@ -1373,16 +1382,16 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch(
-                "framework.llm.litellm_service._llmobs_annotation_context",
+                "framework.llm.litellm_service.annotation_context",
                 side_effect=fake_annotation_context,
             ),
             patch(
-                "framework.llm.litellm_service._start_llmobs_span",
+                "framework.llm.litellm_service.start_llm_span",
                 return_value=fake_llmobs_span,
             ),
-            patch("framework.llm.litellm_service._llmobs_annotate"),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
             patch(
-                "framework.llm.litellm_service._finish_llmobs_span",
+                "framework.llm.litellm_service.finish_llm_span",
                 side_effect=lambda *args, **kwargs: finished.append((args, kwargs)),
             ),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
@@ -1398,7 +1407,7 @@ class TestCreateResponseLLMObs:
             with pytest.raises(RuntimeError):
                 await service.create_response(
                     messages=[{"role": "user", "content": "Hi"}],
-                    model="openai/gpt-5.2",
+                    model="openai/gpt-5.4-mini",
                     temperature=0.7,
                     stream=True,
                     response_metadata={},

@@ -207,11 +207,19 @@ class PromptBuilder:
         self._load_default_blocks()
 
     def _load_default_blocks(self) -> None:
-        """Load default blocks for the agent from registry."""
+        """Load default blocks for the agent from registry.
+
+        ``self.blocks`` insertion order IS the prompt render order and
+        feeds the provider prompt cache, so we sort canonically here
+        rather than trust ``get_agent_blocks`` to keep doing it. A
+        future regression in that helper would otherwise surface as
+        mysterious cache-miss cost/latency spikes with no obvious link.
+        """
         for block_id in get_agent_blocks(self.agent_name):
             reg = global_prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
+        self.blocks = dict(sorted(self.blocks.items(), key=self._canonical_sort_key))
 
     def set_datetime(self, include: bool) -> "PromptBuilder":
         self.include_datetime = include
@@ -240,28 +248,50 @@ class PromptBuilder:
         *,
         allow_missing_known_blocks: bool = False,
     ) -> "PromptBuilder":
+        """Mark the listed block_ids enabled and the rest disabled.
+
+        ``block_ids`` is treated as a SET — render order is driven by each
+        block's registry ``order`` (derived from the folder's ``NN-name``
+        prefix, see ``framework/prompts/discovery.py``). Two configurations
+        that enable the same set of blocks produce byte-identical prompts
+        regardless of the list's order, which keeps provider prompt caches
+        warm across tenants that happen to persist their selection in
+        different orders.
+        """
         if allow_missing_known_blocks:
             self._ensure_known_blocks(block_ids)
-        ordered_block_ids = normalize_prompt_block_ids(block_ids, allowed_block_ids=set(self.blocks))
-        ordered_blocks: dict[str, PromptBlock] = {block_id: self.blocks[block_id] for block_id in ordered_block_ids}
+        selected = set(normalize_prompt_block_ids(block_ids, allowed_block_ids=set(self.blocks)))
         for block_id, block in self.blocks.items():
-            if block_id not in ordered_blocks:
-                ordered_blocks[block_id] = block
-
-        selected_block_ids = set(ordered_block_ids)
-        self.blocks = ordered_blocks
-        for block_id, block in self.blocks.items():
-            block.enabled = block_id in selected_block_ids
+            block.enabled = block_id in selected
         return self
 
     def _ensure_known_blocks(self, block_ids: list[str]) -> None:
-        """Ensure all requested block_ids exist in self.blocks, loading from registry."""
+        """Load any requested block_ids that aren't in the agent's defaults.
+
+        Newly loaded blocks are re-sorted into canonical position so
+        ``self.blocks`` iteration order tracks registry ``order`` regardless
+        of the order they appeared in ``block_ids``.
+        """
+        added = False
         for block_id in normalize_prompt_block_ids(block_ids):
             if block_id in self.blocks:
                 continue
             reg = global_prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
+                added = True
+        if added:
+            self.blocks = dict(sorted(self.blocks.items(), key=self._canonical_sort_key))
+
+    @staticmethod
+    def _canonical_sort_key(item: tuple[str, PromptBlock]) -> tuple[int, str]:
+        block_id, _block = item
+        reg = global_prompt_block_registry.get_block(block_id)
+        # Matches the tiebreaker in ``framework.prompts.agent_blocks``:
+        # blocks without an explicit order sort after framework-provided
+        # ones, then alphabetically by name.
+        order = reg.order if reg is not None and reg.order is not None else 10_000
+        return (order, block_id)
 
     def build(
         self,

@@ -8,6 +8,7 @@ Extracted from Agent to reduce complexity and improve maintainability.
 import asyncio
 import contextlib
 import dataclasses
+import os
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,16 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 MAX_SUB_AGENT_DEPTH = 4
+
+# Cap on tools that actually run concurrently within a single LLM turn.
+# A well-behaved agent emits 1-5 parallel tool_calls; capping prevents a
+# hallucinated response with hundreds of tool_use blocks (or a pathological
+# prompt) from exhausting DB pools, external API rate limits, and the
+# asyncio scheduler. Excess tools queue on the semaphore and run in waves.
+# Floored at 1: a zero or negative value would deadlock the executor
+# (every task blocked on ``async with semaphore``), so that misconfig
+# gets silently corrected to serial execution.
+MAX_CONCURRENT_TOOLS = max(1, int(os.getenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", "10")))
 
 
 @dataclasses.dataclass
@@ -234,6 +245,7 @@ class ToolExecutor:
         *,
         content: str = "",
         reasoning_content: str = "",
+        thinking_blocks: list[dict[str, Any]] | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
         max_tokens_override: int | None = None,
@@ -275,8 +287,19 @@ class ToolExecutor:
             )
             context.conversation_history_seq_map = None
 
-        # Include reasoning_content so Anthropic's stateless thinking API
-        # can replay it on the next turn (LiteLLM handles the passback).
+        # Preserve provider-native reasoning payloads on the assistant turn
+        # so the next request can round-trip them correctly.
+        #
+        # ``thinking_blocks`` are Anthropic extended-thinking blocks with
+        # cryptographic signatures — they MUST be sent back verbatim on the
+        # continuation turn that carries the matching ``tool_result`` or
+        # Anthropic rejects the request. LiteLLM's native Anthropic adapter
+        # forwards them into the Messages API content array automatically.
+        #
+        # ``reasoning_content`` is the concatenated text from those blocks
+        # (or the equivalent field emitted by non-Anthropic reasoning
+        # providers). It's kept for UI/transcript rendering; it is NOT what
+        # Anthropic relies on for signature validation.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
             "content": content,
@@ -284,6 +307,8 @@ class ToolExecutor:
         }
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
+        if thinking_blocks:
+            assistant_msg["thinking_blocks"] = thinking_blocks
         assistant_tool_turn_index = len(context.conversation_history)
         self._append_history_message(context, assistant_msg)
 
@@ -309,8 +334,20 @@ class ToolExecutor:
         )
         _te_dispatch_span = _te_dispatch_cm.__enter__()
         try:
+            # Cap concurrent execution to ``MAX_CONCURRENT_TOOLS``. All tasks
+            # are created immediately so event ordering in ``batch`` matches
+            # the LLM's ``tool_call`` order; the semaphore throttles how many
+            # actually execute in parallel. Excess tool_calls queue on the
+            # semaphore and run in waves without blowing up DB pools or
+            # downstream rate limits.
+            tool_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
+
+            async def _run_throttled(call: dict[str, Any]) -> None:
+                async with tool_semaphore:
+                    await self._run_single_tool(call, batch)
+
             for tool_call in tool_calls:
-                spawned_tasks.append(asyncio.create_task(self._run_single_tool(tool_call, batch)))
+                spawned_tasks.append(asyncio.create_task(_run_throttled(tool_call)))
 
             from config.settings import DEFAULT_TOOL_TIMEOUT
 

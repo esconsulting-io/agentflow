@@ -84,6 +84,28 @@ class TestPromptBuilder:
         assert result.token_count > 0
         assert "role" not in result.blocks_used
 
+    def test_init_sorts_blocks_canonically_even_if_registry_returns_unsorted(self, monkeypatch):
+        # PromptBuilder's render order = ``self.blocks`` iteration order =
+        # the provider prompt-cache key. The builder used to rely on
+        # ``get_agent_blocks`` sorting upstream; that's a silent contract.
+        # Patch the helper to return reverse order and confirm the
+        # builder still lands in canonical order.
+        from framework.prompts import agent_blocks
+
+        real = agent_blocks.get_agent_blocks
+        monkeypatch.setattr(
+            "framework.prompts.builder.prompt_builder.get_agent_blocks",
+            lambda name: list(reversed(real(name))),
+        )
+        builder = PromptBuilder("MainAgent")
+        got = list(builder.blocks.keys())
+        expected = real("MainAgent")
+        assert got == expected, (
+            "_load_default_blocks must re-sort so caller order into "
+            "get_agent_blocks doesn't leak into the cache-bearing "
+            "self.blocks sequence"
+        )
+
 
 class TestPromptValidation:
     """Test prompt validation and preview APIs."""
@@ -106,14 +128,27 @@ class TestPromptValidation:
         assert "blocks_used" in preview
         assert "estimated_tokens" in preview
 
-    def test_build_prompt_preview_preserves_requested_order(self):
-        preview = build_prompt_preview(
+    def test_build_prompt_preview_renders_in_canonical_order(self):
+        # ``block_ids`` is a SET of enabled blocks. Render order is driven
+        # by the folder's ``NN-name`` numeric prefix (see
+        # framework/prompts/discovery.py), so caller input order must not
+        # affect the rendered prompt — otherwise two tenants that persist
+        # the same selection in different orders would each blow their own
+        # prompt cache without any real configuration difference.
+        preview_a = build_prompt_preview(
             agent_name="MainAgent",
             block_ids=["communication", "role"],
         )
+        preview_b = build_prompt_preview(
+            agent_name="MainAgent",
+            block_ids=["role", "communication"],
+        )
 
-        assert preview["blocks_used"][:2] == ["communication", "role"]
-        assert preview["preview"].index("<communication>") < preview["preview"].index("<role>")
+        # ``20-role/`` is ordered before ``40-communication/`` on disk, so
+        # that's the render order regardless of caller input.
+        assert preview_a["preview"].index("<role>") < preview_a["preview"].index("<communication>")
+        assert preview_a["preview"] == preview_b["preview"]
+        assert preview_a["blocks_used"] == preview_b["blocks_used"]
 
     def test_get_block_details_returns_prompt_block_shape(self):
         details = get_block_details("role", "MainAgent")

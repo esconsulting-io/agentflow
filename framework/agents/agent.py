@@ -34,7 +34,7 @@ from framework.agents.response_chain import ResponseChainManager, _resolve_provi
 from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_id
-from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
+from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService, fold_thinking_delta
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
@@ -712,6 +712,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         processed_buffer = ""  # Processed output with artifact markers
         tool_calls_buffer = {}
         reasoning_content_buffer = ""
+        # Assembled Anthropic thinking blocks (text + signature) that we
+        # replay verbatim on the next turn so extended thinking stays
+        # enabled after turn 1. LiteLLM's stream emits these as partial
+        # frames — text-only deltas followed by a signature-only delta —
+        # so we accumulate text and flush on signature arrival, mirroring
+        # ``ChunkProcessor.get_combined_thinking_content`` in LiteLLM.
+        thinking_blocks_buffer: list[dict[str, Any]] = []
+        pending_thinking_text: list[str] = []
 
         # Create artifact middleware for processing artifact XML during streaming.
         # Clients receive structured artifact markers instead of raw XML.
@@ -793,6 +801,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
+            fold_thinking_delta(
+                getattr(delta, "thinking_blocks", None),
+                pending_text=pending_thinking_text,
+                buffer=thinking_blocks_buffer,
+            )
+
         # Flush any remaining content from artifact middleware
         if artifact_middleware:
             try:
@@ -845,6 +859,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 "final_response": processed_buffer,
                 "tool_calls": tool_calls_list,
                 "reasoning_summary": reasoning_summary,
+                "thinking_blocks": thinking_blocks_buffer or None,
             },
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -920,6 +935,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         reasoning_segment_start_seq: int | None = None
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
+        turn_thinking_blocks: list[dict[str, Any]] | None = None
 
         async for event in self.chat(
             messages=context.conversation_history,
@@ -982,6 +998,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             )
                     tool_calls = event.content.get("tool_calls", []) or []
                     turn_reasoning = event.content.get("reasoning_summary") or ""
+                    raw_blocks = event.content.get("thinking_blocks")
+                    turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
                     break
                 elif isinstance(event.content, str):
                     if getattr(event.metadata, "content_type", None) == "reasoning":
@@ -1008,6 +1026,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,
                 reasoning_start_seq=reasoning_segment_start_seq,
+                thinking_blocks=turn_thinking_blocks,
             ),
         )
 
@@ -1425,6 +1444,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     context=context,
                     content=turn_result.content,
                     reasoning_content=turn_result.reasoning,
+                    thinking_blocks=turn_result.thinking_blocks,
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,

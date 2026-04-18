@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 from datetime import datetime
 import logging
 import os
@@ -49,10 +48,9 @@ from app.lifespan import lifespan
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import get_current_user
 from framework.middleware.compression_middleware import SelectiveGZipMiddleware
 from framework.middleware.tracing_middleware import TracingMiddleware
-from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -227,23 +225,15 @@ async def readiness_check():
     dependencies=[Depends(get_current_user)],
 )
 async def get_agent_stats():
-    try:
-        registry = get_agent_registry()
-        cache_stats = registry.get_cache_stats()
-        agent_count = await registry.get_agent_count()
-        agent_configs = await registry.list_active_agents()
-        agent_names = [config.name for config in agent_configs]
-
-        return {
-            "total_agents": agent_count,
-            "active_agents": len(agent_names),
-            "agent_names": agent_names,
-            "cache_stats": cache_stats,
-            "source": "database",
-        }
-    except Exception as e:
-        logger.error(f"Error getting agent stats: {e}", exc_info=True)
-        return {"error": str(e), "total_agents": 0, "source": "error"}
+    registry = get_agent_registry()
+    agent_configs = await registry.list_active_agents()
+    return {
+        "total_agents": await registry.get_agent_count(),
+        "active_agents": len(agent_configs),
+        "agent_names": [config.name for config in agent_configs],
+        "cache_stats": registry.get_cache_stats(),
+        "source": "database",
+    }
 
 
 @app.get(
@@ -261,61 +251,63 @@ async def list_agents():
         *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
+    # A single broken agent shouldn't 500 the whole listing — skip & log,
+    # so the admin UI still renders the agents that did load.
     for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-        if isinstance(agent, Exception) or agent is None:
+        if isinstance(agent, Exception):
+            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: {agent}")
+            continue
+        if agent is None:
+            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: registry returned None")
             continue
         try:
             agent_dict = agent.to_dict()
-            agent_dict["id"] = cfg.agent_id
-            agent_dict["status"] = "active"
-            response_agents.append(agent_dict)
-        except Exception as e:
-            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
+            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: to_dict failed: {exc}")
+            continue
+        agent_dict["id"] = cfg.agent_id
+        agent_dict["status"] = "active"
+        response_agents.append(agent_dict)
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents
 
 
-@app.get("/models", tags=["models"], summary="List Available Models")
-async def list_available_models(current_user: Auth0User = Depends(get_current_user)):
-    try:
-        with contextlib.suppress(ValueError):
-            ServiceRegistry.get("llm_service")
+@app.get(
+    "/models",
+    tags=["models"],
+    summary="List Available Models",
+    dependencies=[Depends(get_current_user)],
+)
+async def list_available_models():
+    available_models = []
 
-        available_models = []
+    for model_str in get_supported_model_ids():
+        spec = get_model_spec(model_str)
+        if not spec or "/" not in model_str:
+            continue
 
-        for model_str in get_supported_model_ids():
-            provider = extract_provider(model_str, default="unknown")
+        model_info = {
+            "id": model_str,
+            "name": spec.name,
+            "provider": extract_provider(model_str, default="unknown"),
+            "description": spec.description or f"{spec.name} model",
+            "capabilities": {
+                "contextWindow": spec.context_window,
+                "supportsVision": supports_vision(model_str),
+                "supportsStreaming": True,
+                "supportsTools": True,
+                "supportsReasoning": spec.supported_reasoning_efforts is not None,
+            },
+            "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+            "available": True,
+        }
+        if spec.cost_per_1k_tokens is not None:
+            model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
+        if spec.max_tokens is not None:
+            model_info["maxTokens"] = spec.max_tokens
 
-            spec = get_model_spec(model_str)
-            if not spec:
-                continue
+        available_models.append(model_info)
 
-            model_info = {
-                "id": model_str,
-                "name": spec.name,
-                "provider": provider,
-                "description": spec.description or f"{spec.name} model",
-                "capabilities": {
-                    "contextWindow": spec.context_window,
-                    "supportsVision": supports_vision(model_str),
-                    "supportsStreaming": True,
-                    "supportsTools": True,
-                    "supportsReasoning": spec.supported_reasoning_efforts is not None,
-                },
-                "supportedReasoningEfforts": spec.supported_reasoning_efforts,
-                "available": True,
-            }
-            if spec.cost_per_1k_tokens is not None:
-                model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
-            if spec.max_tokens is not None:
-                model_info["maxTokens"] = spec.max_tokens
-
-            if "/" in model_str:
-                available_models.append(model_info)
-
-        logger.info(f"Returning {len(available_models)} available models")
-        return available_models
-    except Exception as e:
-        logger.error(f"Error fetching available models: {e}", exc_info=True)
-        return []
+    logger.info(f"Returning {len(available_models)} available models")
+    return available_models

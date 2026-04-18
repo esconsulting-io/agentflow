@@ -20,9 +20,9 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import httpx
 import jwt
 from pydantic import BaseModel, Field
-import requests
 
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, settings
 from framework.database.connection import set_current_tenant, validate_tenant_name
@@ -611,25 +611,14 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
     # Build auth0 base URL
     auth0_base = f"https://{settings.AUTH0_DOMAIN}"
 
+    headers = {
+        "Authorization": access_token if access_token.startswith("Bearer") else f"Bearer {access_token}",
+        "Accept": "application/json",
+        "User-Agent": "AgentFlow",
+    }
     try:
-
-        def _call_userinfo():
-            return requests.get(
-                f"{auth0_base}/userinfo",
-                headers={
-                    "Authorization": (access_token if access_token.startswith("Bearer") else f"Bearer {access_token}"),
-                    "Accept": "application/json",
-                    "User-Agent": "AgentFlow",
-                },
-                timeout=10,
-            )
-
-        response = await run_with_timeout(
-            _call_userinfo,
-            timeout=15,
-            timeout_type="general",
-            wrap_errors=False,
-        )
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(f"{auth0_base}/userinfo", headers=headers)
 
         if response.status_code == 401:
             # Don't log 401s (matches core API pattern)
@@ -643,11 +632,10 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
         return response.json()
 
     except HTTPException:
-        # Re-raise HTTPExceptions as-is
         raise
-    except requests.RequestException as e:
-        # Log network errors
-        logger.error(f"[Auth0] Failed to call /userinfo: {str(e)}")
+    except httpx.HTTPError as e:
+        # Network-level failures (timeout, DNS, TLS, read error, etc.)
+        logger.error(f"[Auth0] Failed to call /userinfo: {e}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate token with Auth0"
         ) from e

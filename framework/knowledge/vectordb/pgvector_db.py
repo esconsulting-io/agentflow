@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 from typing import Any, Literal
 
 import asyncpg
@@ -868,13 +869,19 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     ) -> list[tuple[Document, float]]:
         await self._ensure_pool()
 
-        # Only push down kb_id and raw filters_sql. Apply metadata_filters in Python for correctness.
+        # Push every filter into the DB so selectivity is applied BEFORE the
+        # ``LIMIT top_k`` cut — otherwise a selective metadata filter against
+        # the top vector matches can silently return zero rows even when
+        # matching documents exist further down the ranking.
         params: list[Any] = []
         where_parts: list[str] = []
         if self.kb_id:
-            kb_pos = len(params) + 1
-            where_parts.append(f"kb_id = ${kb_pos}")
             params.append(self.kb_id)
+            where_parts.append(f"kb_id = ${len(params)}")
+        meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
+        if meta_where:
+            where_parts.append(meta_where)
+            params.extend(meta_params)
         fs = self._sanitize_filters_sql(filters_sql)
         if fs:
             where_parts.append(f"({fs})")
@@ -965,16 +972,15 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     rows = await conn.fetch(sql_final, *bind_params)
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-                    md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
-                    if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
+                    if similarity < threshold:
                         continue
-                    if similarity >= threshold:
-                        # Include the embedding for downstream MMR (avoids re-embedding via API)
-                        raw_emb = row.get("embedding")
-                        if raw_emb is not None:
-                            md["embedding"] = list(raw_emb) if not isinstance(raw_emb, list) else raw_emb
-                        doc = Document(id=row["id"], content=row["content"], metadata=md)
-                        results.append((doc, similarity))
+                    md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
+                    # Include the embedding for downstream MMR (avoids re-embedding via API)
+                    raw_emb = row.get("embedding")
+                    if raw_emb is not None:
+                        md["embedding"] = list(raw_emb) if not isinstance(raw_emb, list) else raw_emb
+                    doc = Document(id=row["id"], content=row["content"], metadata=md)
+                    results.append((doc, similarity))
             except Exception as e:
                 logger.error(f"PGVector semantic search failed: {e}", exc_info=True)
                 raise
@@ -990,8 +996,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         Args:
             query: Search query string
             top_k: Number of results to return
-            metadata_filters: Optional metadata filters (applied in Python)
-            filters_sql: Optional raw SQL filter clause (applied in DB)
+            metadata_filters: Optional metadata filters (pushed into the SQL
+                WHERE clause so they apply before ``LIMIT top_k``)
+            filters_sql: Optional raw SQL filter clause
 
         Returns:
             List of (document, score) tuples from keyword search
@@ -1009,6 +1016,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if self.kb_id:
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
+
+        meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
+        if meta_where:
+            where_parts.append(meta_where)
+            params.extend(meta_params)
 
         fs = self._sanitize_filters_sql(filters_sql)
         if fs:
@@ -1045,8 +1057,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         row,
                         extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank},
                     )
-                    if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
-                        continue
                     doc = Document(id=row["id"], content=row["content"], metadata=md)
                     raw_results.append((doc, rank))
 
@@ -1226,14 +1236,39 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         """Initialize connection pool."""
         await self._bootstrap()
 
-    def _compile_filters(self, filters: dict[str, Any] | None) -> tuple[str, list[Any]]:
+    # Range operators keyed by filter DSL token. Unknown ``$``-prefixed ops
+    # fall through to ``=`` via the ``_RANGE_OPS.get(..., "=")`` lookup below.
+    _RANGE_OPS: dict[str, str] = {"$gte": ">=", "$lte": "<=", "$gt": ">", "$lt": "<"}
+    _LOGICAL_OPS = ("$and", "$or", "$not")
+    # Metadata fields are spliced into SQL string-literal positions via
+    # f-string (``chunk_metadata->> 'field'``) because asyncpg can't
+    # parameterize JSON path keys. Restrict to a plain identifier shape so
+    # a caller-supplied key can't break out of the literal and inject SQL.
+    _VALID_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
+        """Compile a metadata-filter dict into a SQL ``WHERE`` fragment and bind params.
+
+        ``start_param`` is the first placeholder index to emit. Callers that
+        already have bound params should pass ``len(existing_params) + 1`` so
+        the emitted placeholders line up at dispatch time.
+
+        Raises ``ValueError`` when a field key isn't a simple identifier.
+        Field keys are spliced directly into the SQL text (JSON path keys
+        can't be parameterized), so anything beyond plain identifiers is
+        rejected rather than sanitized.
+        """
         if not filters:
             return "", []
 
         params: list[Any] = []
 
-        def add_simple_clause(field: str, value: Any):
+        def add_simple_clause(field: str, value: Any) -> str:
+            if not self._VALID_FIELD_RE.match(field):
+                raise ValueError(f"Invalid metadata filter field {field!r}: must match [A-Za-z_][A-Za-z0-9_]*")
             is_date_field = field in ("created_date", "modified_date", "date")
+            cast = "date" if is_date_field else "text"
+            left = f"(chunk_metadata->> '{field}')" + ("::date" if is_date_field else "")
 
             def _to_param(v: Any) -> Any:
                 if is_date_field and isinstance(v, str):
@@ -1246,62 +1281,46 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             if isinstance(value, dict) and any(op.startswith("$") for op in value):
                 parts = []
                 for op, v in value.items():
-                    idx_inner = len(params) + 1
-                    if op == "$gte":
-                        if is_date_field:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
-                        else:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$') >= ${idx_inner}::text")
-                    elif op == "$lte":
-                        if is_date_field:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
-                        else:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$') <= ${idx_inner}::text")
-                    elif op == "$gt":
-                        if is_date_field:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
-                        else:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$') > ${idx_inner}::text")
-                    elif op == "$lt":
-                        if is_date_field:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
-                        else:
-                            parts.append(f"(chunk_metadata->> '$${{f}}$$') < ${idx_inner}::text")
-                    else:
-                        parts.append(f"(chunk_metadata->> '$${{f}}$$') = ${idx_inner}::text")
+                    sql_op = self._RANGE_OPS.get(op, "=")
                     params.append(_to_param(v))
-                clause = " AND ".join(parts).replace("$${f}$$", field)
-                return f"({clause})"
-            elif isinstance(value, list):
-                # IN list
+                    idx = len(params) + start_param - 1
+                    parts.append(f"{left} {sql_op} ${idx}::{cast}")
+                return "(" + " AND ".join(parts) + ")"
+
+            if isinstance(value, list):
+                # ``IN ()`` is a Postgres syntax error. An empty allow-list
+                # means "match nothing", so emit FALSE rather than crashing.
+                if not value:
+                    return "FALSE"
                 placeholders = []
                 for v in value:
                     params.append(_to_param(v))
-                    placeholders.append(f"${len(params)}")
-                return ("(chunk_metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")").replace("$${f}$$", field)
-            else:
-                params.append(_to_param(value))
-                return f"(chunk_metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
+                    placeholders.append(f"${len(params) + start_param - 1}::{cast}")
+                # Use ``left`` so date fields get the ``::date`` cast on the
+                # column expression, matching the scalar/range branches.
+                return f"{left} IN (" + ", ".join(placeholders) + ")"
+
+            params.append(_to_param(value))
+            idx = len(params) + start_param - 1
+            return f"{left} = ${idx}::{cast}"
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):
                 return ""
             if "$and" in node:
-                parts = [compile_node(n) for n in node["$and"]]
-                parts = [p for p in parts if p]
+                parts = [p for p in (compile_node(n) for n in node["$and"]) if p]
                 return "(" + " AND ".join(parts) + ")" if parts else ""
             if "$or" in node:
-                parts = [compile_node(n) for n in node["$or"]]
-                parts = [p for p in parts if p]
+                parts = [p for p in (compile_node(n) for n in node["$or"]) if p]
                 return "(" + " OR ".join(parts) + ")" if parts else ""
             if "$not" in node:
-                inner = compile_node(node["$not"]) or ""
+                inner = compile_node(node["$not"])
                 return f"NOT ({inner})" if inner else ""
             local_clauses: list[str] = []
             for field, value in node.items():
-                if field in ("$and", "$or", "$not"):
+                if field in self._LOGICAL_OPS:
                     continue
-                # Alias mapping for date
+                # ``date`` aliases both ``created_date`` and ``modified_date``.
                 if field == "date":
                     clause_created = add_simple_clause("created_date", value)
                     clause_modified = add_simple_clause("modified_date", value)
@@ -1310,8 +1329,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     local_clauses.append(add_simple_clause(field, value))
             return " AND ".join(local_clauses)
 
-        where_sql = compile_node(filters)
-        return where_sql, params
+        return compile_node(filters), params
 
     async def get_stats(self) -> dict[str, Any]:
         """

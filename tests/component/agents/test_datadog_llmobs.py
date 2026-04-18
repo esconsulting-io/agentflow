@@ -105,6 +105,9 @@ class _FakeToolManager:
     def get_tool(self, name):
         return self.tools.get(name)
 
+    def has_approval_override(self, _tool_name: str) -> bool:
+        return False
+
 
 class _RootExecutable(Executable):
     _role = ExecutionType.AGENT

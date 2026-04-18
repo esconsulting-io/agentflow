@@ -13,6 +13,11 @@ class ChatTurnResult:
     reasoning: str
     content_start_seq: int
     reasoning_start_seq: int | None
+    # Provider-native reasoning blocks (Anthropic extended thinking). Each
+    # block carries a signature required for round-trip on continuation
+    # turns with tool_use; passing the plain ``reasoning`` text alone loses
+    # the signature and silently downgrades extended thinking on turn 2+.
+    thinking_blocks: list[dict[str, Any]] | None = None
 
 
 @dataclasses.dataclass
