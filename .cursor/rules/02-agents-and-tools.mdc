@@ -194,7 +194,7 @@ All framework prompts and artifact types live in per-folder directories at the r
 | Dynamic prompt block | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async function named `render`) |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` (`@artifact` decorated function; docstring = teaching prompt, body = summarizer) |
 
-**Folder name is canonical.** Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) pin render order — stripped from the block name, used as the `order` field. `_template/` folders in each directory are skipped by discovery and serve as copy-starting-points.
+**Folder name is canonical.** Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) pin render order — stripped from the block name, used as the `order` field. Underscore-prefixed folders (for example `_template/`, `_example/`) are skipped by discovery and serve as copy-starting-points.
 
 ```python
 # prompts/crm_context/PROMPT.py

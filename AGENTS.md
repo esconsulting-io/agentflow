@@ -63,7 +63,7 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
 | Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
 
-Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. `_template/` folders in each of `prompts/`, `artifacts/`, `skills/` are copy-starting-points and are skipped by discovery.
+Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each entry should contain any of `prompts/`, `artifacts/`, `skills/` subdirectories with the same per-item structure. Framework-shipped content still loads first; customer additions layer on top.
 
