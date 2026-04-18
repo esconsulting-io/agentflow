@@ -44,6 +44,41 @@ def _scheduled_task_payload() -> dict[str, str]:
     }
 
 
+def _journey_chat_payload() -> dict[str, object]:
+    return {
+        "journeyUuid": "journey_123",
+        "journeyName": "Customer Follow-up",
+        "journeyVersion": 7,
+        "instanceUuid": "instance_123",
+        "tenantName": "tenant-a",
+        "requestedByUserId": "auth0|user_123",
+        "triggeredByUserId": "auth0|trigger_123",
+        "triggerType": "automation",
+        "entryTriggerId": 99,
+        "nodeId": 1,
+        "nodeKey": "agentflow_chat",
+        "nodeLabel": "AgentFlow Chat",
+        "context": {
+            "primary_object": {
+                "kind": "contact",
+                "id": "003123",
+                "name": "Ada <Lovelace>",
+                "account_id": "001123",
+                "account_name": "Acme & Co",
+                "properties": {
+                    "owner_user_id": "005123",
+                    "owner_name": "Jane Owner",
+                    "owner_email": "jane@example.com",
+                    "email": "ada@example.com",
+                    "title": "CTO",
+                },
+            }
+        },
+        "config": {"prompt_template": "Write a follow-up for {{primary_object.name}}"},
+        "correlationId": "corr_123",
+    }
+
+
 def test_execute_scheduled_task_returns_already_processed_when_execution_exists():
     app = _build_test_app()
     app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
@@ -168,3 +203,157 @@ def test_execute_scheduled_task_rejects_payload_tenant_mismatch():
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Payload tenantName must match authenticated tenant context."}
+
+
+def test_build_journey_request_context_omits_unsupported_primary_object_kind():
+    payload = _journey_chat_payload()
+    payload["context"]["primary_object"]["kind"] = "legacy"
+
+    request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
+
+    assert request_context == {"user_company": "tenant-a"}
+
+
+def test_execute_journey_chat_returns_already_processed_result_with_primary_object():
+    app = _build_test_app()
+    app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    existing_parts = [
+        SimpleNamespace(
+            conversation_id="conv_123",
+            status="completed",
+            part_type="user",
+            seq=1,
+            content="Hidden prompt",
+            part_id="part_user_1",
+            extra_metadata={},
+        ),
+        SimpleNamespace(
+            conversation_id="conv_123",
+            status="completed",
+            part_type="agent",
+            seq=2,
+            content="Assistant answer",
+            part_id="part_agent_1",
+            extra_metadata={},
+        ),
+        SimpleNamespace(
+            conversation_id="conv_123",
+            status="completed",
+            part_type="agent",
+            seq=3,
+            content="Reasoning text",
+            part_id="part_reasoning_1",
+            extra_metadata={"content_type": "reasoning"},
+        ),
+    ]
+    mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=existing_parts))
+    fake_registry = SimpleNamespace(
+        get_agent_by_name=AsyncMock(return_value=SimpleNamespace(_db_agent_id="agent_main_123"))
+    )
+
+    with (
+        patch.object(journey_webhook, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(journey_webhook, "get_agent_registry", return_value=fake_registry),
+    ):
+        response = client.post("/internal/journey/chat", json=_journey_chat_payload())
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["result"]["already_processed"] is True
+    assert body["result"]["assistant_message"] == "Assistant answer"
+    assert body["result"]["assistant_part_id"] == "part_agent_1"
+    assert body["result"]["primary_object"] == {
+        "kind": "contact",
+        "id": "003123",
+        "name": "Ada <Lovelace>",
+        "account_id": "001123",
+        "account_name": "Acme & Co",
+    }
+    assert "object_type" not in body["result"]
+    assert body["updatedContext"]["related_objects"]["agentflow_chat"][0]["conversation_id"] == "conv_123"
+
+
+def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run():
+    app = _build_test_app()
+    app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    async def _empty_stream():
+        if False:
+            yield None
+
+    fake_main_agent = SimpleNamespace(
+        _db_agent_id="agent_main_123",
+        run=Mock(return_value=_empty_stream()),
+    )
+    fake_registry = SimpleNamespace(get_agent_by_name=AsyncMock(return_value=fake_main_agent))
+    mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[]))
+    payload = _journey_chat_payload()
+    runtime_call_id = journey_webhook._journey_chat_call_id(payload["correlationId"])
+
+    with (
+        patch.object(journey_webhook, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(journey_webhook, "get_agent_registry", return_value=fake_registry),
+        patch.object(
+            journey_webhook.ConversationService,
+            "ensure_conversation",
+            new=AsyncMock(return_value=(SimpleNamespace(user_id="auth0|user_123"), True)),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "reserve_seq_block",
+            new=AsyncMock(return_value=10),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "add_user_message_part",
+            new=AsyncMock(),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(
+                return_value=[
+                    SimpleNamespace(
+                        seq=11,
+                        part_type="agent",
+                        root_call_id=runtime_call_id,
+                        content="All set.",
+                        part_id="agent_part_11",
+                        extra_metadata={},
+                    ),
+                    SimpleNamespace(
+                        seq=12,
+                        part_type="agent",
+                        root_call_id=runtime_call_id,
+                        content="Reasoning details",
+                        part_id="agent_reasoning_12",
+                        extra_metadata={"content_type": "reasoning"},
+                    ),
+                ]
+            ),
+        ),
+        patch.object(
+            journey_webhook,
+            "collect_events_to_json",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        response = client.post("/internal/journey/chat", json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["result"]["assistant_message"] == "All set."
+    assert body["result"]["primary_object"]["kind"] == "contact"
+
+    fake_main_agent.run.assert_called_once()
+    run_kwargs = fake_main_agent.run.call_args.kwargs
+    assert run_kwargs["stream"] is False
+    assert run_kwargs["request_context"]["user_company"] == "tenant-a"
+    assert "context" not in run_kwargs["request_context"].get("runtime_prompt_blocks", {})
+    assert "<primary_object" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
+    assert "Ada &lt;Lovelace&gt;" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
