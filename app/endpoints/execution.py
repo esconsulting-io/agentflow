@@ -614,13 +614,26 @@ async def chat_with_agent(
             if not request.knowledge_base_ids:
                 return None
             try:
+                # Only load history + enable rewrite when the caller opted in.
+                # Auto-enabling whenever history existed would add an LLM call
+                # to every multi-turn KB search without explicit consent.
+                history_for_rewrite = (
+                    await ConversationService.recent_history_for_rewrite(conversation_id)
+                    if request.enable_query_rewrite
+                    else None
+                )
+                # Respect the caller's flag verbatim — the rewriter already
+                # no-ops on empty history. Gating the flag on bool(history)
+                # silently overrode the caller's intent when a conversation
+                # existed but had no qualifying parts yet.
                 search_result = await search_knowledge_bases_by_ids(
                     query=request.message,
                     kb_ids=request.knowledge_base_ids,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    enable_query_rewrite=False,
+                    enable_query_rewrite=request.enable_query_rewrite,
+                    conversation_history=history_for_rewrite,
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result

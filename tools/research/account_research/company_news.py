@@ -22,6 +22,7 @@ from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
@@ -30,6 +31,31 @@ from tools.research.account_research.sources.sec_edgar import fetch_company_fili
 from tools.research.search_web import search_web
 
 logger = get_logger()
+
+# Source objects returned alongside the synthesis summary.
+# Field names match SYNTHESIS_SYSTEM_PROMPT and the frontend renderer
+# (snc-spa CompanyNewsTag reads `published_date`, not `date`).
+_COMPANY_NEWS_SCHEMA = strict_json_schema(
+    "company_news_synthesis",
+    properties={
+        "summary": {"type": "string"},
+        "sources": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "url": {"type": "string"},
+                    "snippet": {"type": "string"},
+                    "published_date": {"type": ["string", "null"]},
+                },
+                "required": ["title", "url", "snippet", "published_date"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    required=["summary", "sources"],
+)
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -181,15 +207,11 @@ async def company_news(
         ],
         temperature=DEFAULT_TOOL_LLM_TEMPERATURE,
         max_tokens=DEFAULT_TOOL_MAX_TOKENS,
-        response_format={"type": "json_object"},
+        response_format=_COMPANY_NEWS_SCHEMA,
         stream=False,
         tenant_id=get_tenant_id(),
     )
-
-    content = ""
-    if hasattr(response, "choices") and response.choices:
-        content = response.choices[0].message.content or ""
-
+    content = response.choices[0].message.content or "" if response and response.choices else ""
     summary_text, sources = _parse_synthesis_response(content)
 
     try:

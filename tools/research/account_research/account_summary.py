@@ -22,10 +22,49 @@ from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
+
+# Recommendation types — must stay in sync with SUMMARY_SYSTEM_PROMPT and
+# the frontend recommendation renderer (snc-spa renders per-type cards).
+_RECOMMENDATION_TYPES = [
+    "get_wider",
+    "get_higher",
+    "increase_awareness",
+    "increase_adoption",
+    "escalate_issue",
+    "advocate_product_request",
+    "schedule_qbr_ebr",
+    "schedule_onboarding",
+    "plan_renewal",
+    "other",
+]
+
+_ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
+    "account_summary",
+    properties={
+        "summary": {"type": "string"},
+        "recommendations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "type": {"type": "string", "enum": _RECOMMENDATION_TYPES},
+                    "customType": {"type": ["string", "null"]},
+                    "proposedAction": {"type": ["string", "null"]},
+                },
+                "required": ["title", "description", "type", "customType", "proposedAction"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    required=["summary", "recommendations"],
+)
 
 logger = get_logger()
 
@@ -71,8 +110,8 @@ Each recommendation must include:
   - "schedule_onboarding": Schedule an onboarding session for new users or features
   - "plan_renewal": Plan for upcoming renewal conversation
   - "other": Custom recommendation (provide customType field)
-- "customType": (only required if type is "other") A descriptive name for the custom action
-- "proposedAction": (optional) A specific next step to take (e.g., "Send calendar invite for next Tuesday")
+- "customType": A descriptive name for the custom action when type is "other"; null otherwise
+- "proposedAction": A specific next step to take (e.g., "Send calendar invite for next Tuesday"); null if not applicable
 
 Choose the most appropriate recommendation type from the list. Use \
 "other" only when none of the predefined types fit."""
@@ -186,19 +225,15 @@ async def account_summary(
             ],
             temperature=DEFAULT_TOOL_LLM_TEMPERATURE,
             max_tokens=DEFAULT_TOOL_MAX_TOKENS,
-            response_format={"type": "json_object"},
+            response_format=_ACCOUNT_SUMMARY_SCHEMA,
             stream=False,
             tenant_id=get_tenant_id(),
         )
-
-        content = ""
-        if hasattr(response, "choices") and response.choices:
-            content = response.choices[0].message.content or ""
-
+        content = response.choices[0].message.content or "" if response and response.choices else ""
         parsed = safe_json_loads(content, fallback=None)
-        if not isinstance(parsed, dict) or "summary" not in parsed or "recommendations" not in parsed:
+        if not isinstance(parsed, dict):
             raise ToolError(
-                f"LLM returned invalid response for account {account_id}.",
+                f"LLM returned non-JSON response for account {account_id}.",
                 tool_name="account_summary",
                 error_type="PARSE_ERROR",
             )

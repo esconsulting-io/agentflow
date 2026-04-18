@@ -83,8 +83,8 @@ class KBConfig:
     # Reranking config
     reranker_top_n: int = 10
 
-    # Query processing
-    enable_query_processors: bool | None = None
+    # Query processing — per-processor config overrides for
+    # MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
     query_processor_config: dict[str, Any] = field(default_factory=dict)
 
     # Website crawling
@@ -127,10 +127,6 @@ class KBConfig:
                 for field, alpha in self.default_field_alphas.items()
                 if field in self.multi_vector_fields and isinstance(alpha, int | float)
             }
-
-        # Query processors off by default — opt in per search for research/complex queries
-        if self.enable_query_processors is None:
-            self.enable_query_processors = False
 
         # Fall back to current request tenant if not explicitly set
         if self.tenant is None:

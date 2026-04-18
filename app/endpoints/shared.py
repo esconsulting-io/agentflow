@@ -116,6 +116,11 @@ class BaseAgentRequest(BaseModel):
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
+    # Conversation-aware KB query rewriting (off by default — costs one
+    # extra LLM call per KB search). When True and there's prior
+    # conversation history, the rewriter resolves pronouns/ellipsis
+    # against the last few turns before the vector search.
+    enable_query_rewrite: bool = False
 
     # Reasoning parameters (for GPT-5, o1, etc.)
     reasoning_effort: str | None = None  # "none", "low", "medium", "high", "xhigh"

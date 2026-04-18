@@ -295,7 +295,14 @@ def create_sse_response(
                 release_sse_slot()
 
         async def _cancel_agent_on_disconnect() -> None:
-            """Best-effort cancellation of the agent execution when the client disconnects."""
+            """Best-effort cancellation of the agent execution when the client disconnects.
+
+            Admin wildcard (no owner kwargs) is correct here: this handler is
+            cancelling the very call_id it opened the stream with, so there's
+            no cross-tenant risk. Re-reading ContextVars at disconnect time
+            would be fragile — FastAPI may have torn them down by the time
+            the async generator observes the cancel.
+            """
             if last_root_call_id:
                 try:
                     from framework.cancellation import cancel_call

@@ -67,7 +67,10 @@ async def cancel_all_executions(
     Returns:
         List of call IDs that were cancelled
     """
-    cancelled_calls = await cancel_all_calls()
+    cancelled_calls = await cancel_all_calls(
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
     for call_id in cancelled_calls:
         try:
             await _mark_active_execution_children_cancelled(call_id)
@@ -93,7 +96,10 @@ async def get_active_executions(
     Returns:
         List of active call IDs
     """
-    active_calls = await get_active_calls()
+    active_calls = await get_active_calls(
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
     return {
         "success": True,
@@ -168,7 +174,11 @@ async def cancel_background_task(
             detail=f"Background task '{task_id}' is missing a cancellation handle",
         )
 
-    cancellation_requested = await cancel_call(tool_call_id.strip())
+    cancellation_requested = await cancel_call(
+        tool_call_id.strip(),
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
     if not cancellation_requested:
         fresh = await get_status(task_id)
         fresh_status = str(fresh.get("status") or "unknown") if fresh else "unknown"
@@ -215,7 +225,11 @@ async def cancel_execution(
     Returns:
         Success message if cancellation was requested, error if call not found
     """
-    success = await cancel_call(call_id)
+    success = await cancel_call(
+        call_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
     if success:
         try:

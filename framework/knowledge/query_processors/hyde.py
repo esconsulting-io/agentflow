@@ -1,15 +1,16 @@
 """
-HyDE (Hypothetical Document Embeddings) processor for improved semantic search.
+HyDE (Hypothetical Document Embeddings) processor.
 
-Based on the paper "Precise Zero-Shot Dense Retrieval without Relevance Labels"
-by Gao et al. (2022). This technique generates a hypothetical answer to the query,
-then uses that answer's embedding for retrieval, which often matches relevant
-documents better than the query embedding alone.
+Based on Gao et al. 2022, "Precise Zero-Shot Dense Retrieval without
+Relevance Labels". Generates a hypothetical answer passage to the query
+and uses it as an additional search target — real answer passages are
+typically closer in embedding space to real documents than questions are.
 """
 
 import asyncio
+import json
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
@@ -22,38 +23,44 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorError,
     QueryProcessorResult,
 )
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
 
-# Lazy import to avoid circular dependency
-_HYDE_PROMPT = None
 
-
-def _get_hyde_prompt() -> str:
-    """Get HYDE prompt with lazy loading to avoid circular imports."""
-    global _HYDE_PROMPT
-    if _HYDE_PROMPT is None:
-        from framework.prompts.kb_prompts import HYDE_PROMPT
-
-        _HYDE_PROMPT = HYDE_PROMPT
-    return _HYDE_PROMPT
+# JSON-schema response format for HyDE. The LLM is constrained to emit
+# `{"passage": "..."}` so we never have to strip chatty prefixes like
+# "Here's a hypothetical passage:" or clean markdown wrappers.
+_HYDE_RESPONSE_FORMAT = strict_json_schema(
+    "hyde_passage",
+    properties={
+        "passage": {
+            "type": "string",
+            "description": (
+                "A plausible answer passage to the user's question, written "
+                "as if extracted from a real document. Detailed and "
+                "informative; no preamble, no meta commentary."
+            ),
+        },
+    },
+    required=["passage"],
+)
 
 
 class HyDEProcessor(BaseQueryProcessor):
-    """
-    HyDE (Hypothetical Document Embeddings) processor.
+    """Generate a hypothetical answer passage and search on its embedding.
 
-    Generates a hypothetical document passage that would answer the query,
-    then uses both the original query and the hypothetical passage for search.
-    This improves semantic matching by bridging the query-document vocabulary gap.
+    Output queries list contains the original query (if
+    `include_original=True`) followed by the hypothetical passage. Both
+    get embedded and searched; results are fused downstream.
 
     Example:
         Input: "What causes climate change?"
         Output: [
-            "What causes climate change?",  # Original
-            "Climate change is primarily caused by human activities, particularly..."  # HyDE
+            "What causes climate change?",
+            "Climate change is primarily caused by human activities, particularly...",
         ]
     """
 
@@ -62,72 +69,41 @@ class HyDEProcessor(BaseQueryProcessor):
         llm_service: Optional["LLMService"] = None,
         config: QueryProcessorConfig | None = None,
     ):
-        """
-        Initialize the HyDE processor.
-
-        Args:
-            llm_service: LLM service for generating hypothetical documents.
-                         If None, will get from ServiceRegistry on first use.
-            config: Configuration for the processor
-        """
         default_config = QueryProcessorConfig(
             enabled=True,
-            parallel=True,  # Can run in parallel with other processors
-            priority=40,  # Higher priority than multi-query (runs earlier)
+            parallel=True,
+            priority=40,  # higher priority than multi-query — runs earlier
             config={
                 "include_original": True,
                 "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
-                "temperature": 0.7,  # Higher temp for creative generation
-                "max_tokens": 300,
-                "prompt_template": None,  # Will use DEFAULT_PROMPT_TEMPLATE at runtime
+                "temperature": 0.7,  # higher for creative passage generation
+                "max_tokens": 400,
             },
         )
-
-        # Merge with provided config
         if config:
             default_config.enabled = config.enabled
             default_config.parallel = config.parallel
             default_config.priority = config.priority
             default_config.config.update(config.config)
-
         super().__init__(default_config, llm_service)
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
-        """
-        Generate a hypothetical document passage for the query.
-
-        Args:
-            query: The original user query
-            **kwargs: Additional arguments (can override config values)
-
-        Returns:
-            QueryProcessorResult with original query and hypothetical passage
-        """
+        """Generate a hypothetical passage via an LLM call with JSON-schema output."""
         start_time = time.monotonic()
+        if not query or not query.strip():
+            raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
+
+        include_original = kwargs.get("include_original", self.get_config("include_original", True))
+        model = kwargs.get("model", self.get_config("model", DEFAULT_QUERY_PROCESSOR_LLM_MODEL))
+        temperature = kwargs.get("temperature", self.get_config("temperature", 0.7))
+        max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 400))
+
+        # Lazy prompt import — kb_prompts imports this module indirectly via registry.
+        from framework.prompts.kb_prompts import HYDE_PROMPT
+
+        prompt = HYDE_PROMPT.format(question=query)
 
         try:
-            # Validate input
-            if not query or not query.strip():
-                raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
-
-            # Get configuration
-            include_original = kwargs.get("include_original", self.get_config("include_original", True))
-            from config.settings import DEFAULT_TOOL_LLM_MODEL
-
-            model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
-            temperature = kwargs.get("temperature", self.get_config("temperature", 0.7))
-            max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 300))
-            config_template = self.get_config("prompt_template", None)
-            if config_template is None:
-                config_template = _get_hyde_prompt()
-            prompt_template = kwargs.get("prompt_template", config_template)
-
-            logger.debug(f"Generating HyDE passage for: '{query}'")
-
-            # Prepare the prompt
-            prompt = prompt_template.format(question=query)
-
-            # Generate hypothetical document using LLM
             completion = await asyncio.wait_for(
                 self._get_llm_service().create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
@@ -135,59 +111,57 @@ class HyDEProcessor(BaseQueryProcessor):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     stream=False,
+                    response_format=_HYDE_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
                 ),
                 timeout=get_timeout("knowledge_embedding"),
             )
+        except Exception as e:  # noqa: BLE001 — degrade gracefully
+            raise QueryProcessorError(f"Failed to generate HyDE passage: {e}", self.processor_type, query) from e
 
-            # Parse the response
-            if not completion or not hasattr(completion, "choices") or not completion.choices:
-                raise QueryProcessorError("LLM returned invalid response", self.processor_type, query)
+        passage = _parse_passage(completion, query, self.processor_type)
 
-            hyde_passage = completion.choices[0].message.content.strip()
+        result_queries: list[str] = []
+        if include_original:
+            result_queries.append(query)
+        if passage:
+            result_queries.append(passage)
 
-            # Build result queries
-            result_queries = []
-            if include_original:
-                result_queries.append(query)
+        processing_time = (time.monotonic() - start_time) * 1000
+        logger.debug(f"Generated HyDE passage ({len(passage)} chars) in {processing_time:.1f}ms")
 
-            if hyde_passage:
-                result_queries.append(hyde_passage)
-
-            processing_time = (time.monotonic() - start_time) * 1000
-
-            logger.debug(f"Generated HyDE passage ({len(hyde_passage)} chars) in {processing_time:.1f}ms")
-
-            return QueryProcessorResult(
-                queries=result_queries,
-                original_query=query,
-                processor_type=self.processor_type,
-                processing_time_ms=processing_time,
-                metadata={
-                    "hyde_passage_length": len(hyde_passage),
-                    "include_original": include_original,
-                    "model": model,
-                    "temperature": temperature,
-                },
-            )
-
-        except Exception as e:
-            processing_time = (time.monotonic() - start_time) * 1000
-
-            if isinstance(e, QueryProcessorError):
-                raise
-
-            logger.error(f"HyDE processing failed: {str(e)}")
-            raise QueryProcessorError(
-                f"Failed to generate HyDE passage: {str(e)}",
-                self.processor_type,
-                query,
-            ) from e
+        return QueryProcessorResult(
+            queries=result_queries,
+            original_query=query,
+            processor_type=self.processor_type,
+            processing_time_ms=processing_time,
+            metadata={
+                "hyde_passage_length": len(passage),
+                "include_original": include_original,
+                "model": model,
+                "temperature": temperature,
+            },
+        )
 
     def __repr__(self) -> str:
         include_original = self.get_config("include_original", True)
         status = "enabled" if self.config.enabled else "disabled"
         return f"HyDEProcessor({status}, include_original={include_original})"
+
+
+def _parse_passage(completion: Any, query: str, processor_type: str) -> str:
+    """Extract `passage` from a structured-output completion."""
+    if not completion or not getattr(completion, "choices", None):
+        raise QueryProcessorError("LLM returned empty response", processor_type, query)
+    content = (completion.choices[0].message.content or "").strip()
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise QueryProcessorError(f"LLM returned non-JSON despite schema constraint: {e}", processor_type, query) from e
+    passage = payload.get("passage") if isinstance(payload, dict) else None
+    if not isinstance(passage, str):
+        raise QueryProcessorError("LLM response missing `passage` string", processor_type, query)
+    return passage.strip()
 
 
 __all__ = ["HyDEProcessor"]

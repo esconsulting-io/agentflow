@@ -55,14 +55,17 @@ def cancellation_harness(monkeypatch):
             name="Cancel Tester",
         )
 
-    async def _cancel_all_calls() -> list[str]:
+    async def _cancel_all_calls(*, tenant=None, user_id=None) -> list[str]:
+        state.setdefault("cancel_all_owner_args", []).append((tenant, user_id))
         return list(state["cancel_all_calls_return"])
 
-    async def _get_active_calls() -> list[str]:
+    async def _get_active_calls(*, tenant=None, user_id=None) -> list[str]:
+        state.setdefault("get_active_owner_args", []).append((tenant, user_id))
         return list(state["active_calls"])
 
-    async def _cancel_call(call_id: str) -> bool:
+    async def _cancel_call(call_id: str, *, tenant=None, user_id=None) -> bool:
         state["cancel_call_calls"].append(call_id)
+        state.setdefault("cancel_call_owner_args", []).append((tenant, user_id))
         return bool(state["cancel_call_map"].get(call_id, state["cancel_call_default"]))
 
     async def _is_call_active(call_id: str) -> bool:
@@ -156,6 +159,8 @@ async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellat
         "active_calls": ["call-1", "call-2"],
         "count": 2,
     }
+    # Owner-scoped list — regression guard for cross-tenant disclosure.
+    assert cancellation_harness["get_active_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
 
 
 async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):
@@ -170,6 +175,8 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
     assert payload["cancelled_calls"] == ["call-a", "call-b"]
     assert payload["count"] == 2
     assert cancellation_harness["mark_children_calls"] == ["call-a", "call-b"]
+    # Owner-scoped cancel_all — regression guard for cross-tenant DoS.
+    assert cancellation_harness["cancel_all_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
 
 
 async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClient, cancellation_harness):
@@ -185,6 +192,8 @@ async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClien
     assert payload["call_id"] == call_id
     assert payload["fully_cancelled"] is True
     assert cancellation_harness["mark_children_calls"] == [call_id]
+    # Owner-scoped cancel — regression guard for cross-user cancellation.
+    assert cancellation_harness["cancel_call_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
 
 
 async def test_cancel_execution_can_return_not_fully_cancelled(api_client: AsyncClient, cancellation_harness):

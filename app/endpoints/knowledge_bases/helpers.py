@@ -4,14 +4,39 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from typing import Any
 
 from fastapi import HTTPException
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.services.access_control_service import verify_conversation_access
+from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
+
+
+async def resolve_history_for_rewrite(
+    *,
+    conversation_id: str | None,
+    enable_query_rewrite: bool,
+) -> list[dict[str, Any]] | None:
+    """Fetch recent turns for conversation-aware KB query rewriting.
+
+    Returns None when the caller didn't opt in (`enable_query_rewrite=False`
+    or no `conversation_id`). When opted in, a missing/inaccessible
+    conversation degrades silently to "no history" — the KB search itself
+    shouldn't 404 because an optional enrichment can't find its context.
+    """
+    if not enable_query_rewrite or not conversation_id:
+        return None
+    if not await verify_conversation_access(conversation_id):
+        logger.warning(
+            f"Query rewrite requested against inaccessible conversation_id={conversation_id!r}; skipping rewrite"
+        )
+        return None
+    return await ConversationService.recent_history_for_rewrite(conversation_id)
 
 
 async def ensure_kb_initialized(kb: KnowledgeBase) -> None:

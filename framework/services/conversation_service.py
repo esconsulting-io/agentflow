@@ -298,6 +298,60 @@ class ConversationService:
             min_seq=min_seq,
         )
 
+    # Turns the rewriter consumes. The fetch pulls all parts for the
+    # conversation (ordered seq ASC by the backend) and the slice below
+    # takes the most-recent N after filtering out non-user/agent parts.
+    # Bounding the DB fetch by `limit` doesn't work — that returns the
+    # OLDEST N parts, not the newest.
+    REWRITE_HISTORY_TURNS = 6
+
+    @staticmethod
+    async def recent_history_for_rewrite(conversation_id: str | None) -> list[dict[str, Any]]:
+        """Return the most recent user/agent turns as role/content dicts for
+        the conversation-aware KB query rewriter.
+
+        Empty list on no conversation / fetch failure — the rewriter no-ops
+        on empty history so callers can treat "no history" uniformly.
+        """
+        if not conversation_id:
+            return []
+
+        # Pull recent user/agent parts with a DB-side DESC + LIMIT. The
+        # buffer (4×) covers interleaved tool/system parts the filter
+        # drops. For pathological conversations with many consecutive
+        # non-user/non-agent parts the buffer can under-fill, but the
+        # rewriter handles short history gracefully.
+        import sqlalchemy as sa
+
+        from framework.database.connection import get_database
+        from framework.database.migration_models import ConversationPart
+
+        limit = ConversationService.REWRITE_HISTORY_TURNS * 4
+        try:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                stmt = (
+                    sa.select(ConversationPart.part_type, ConversationPart.content)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.part_type.in_(("user", "agent")),
+                    )
+                    .order_by(ConversationPart.seq.desc())
+                    .limit(limit)
+                )
+                rows = (await session.execute(stmt)).all()
+        except Exception as exc:  # noqa: BLE001 — history is optional; degrade silently
+            logger.warning(f"Could not load history for query rewrite: {exc}")
+            return []
+
+        # rows came back in DESC order; reverse for chronological output.
+        messages: list[dict[str, Any]] = []
+        for part_type, content in reversed(rows):
+            if not content:
+                continue
+            messages.append({"role": "user" if part_type == "user" else "assistant", "content": content})
+        return messages[-ConversationService.REWRITE_HISTORY_TURNS :]
+
     @staticmethod
     async def get_sub_agent_history(
         conversation_id: str,

@@ -135,7 +135,6 @@ class KnowledgeBase:
         # Reranking config
         reranker_top_n: int = 10,
         # Query processing
-        enable_query_processors: bool | None = None,
         query_processor_config: dict[str, Any] | None = None,
         # Website crawling
         max_crawl_depth: int = 3,
@@ -196,7 +195,6 @@ class KnowledgeBase:
                 default_title_alpha=default_title_alpha,
                 default_field_alphas=default_field_alphas,
                 reranker_top_n=reranker_top_n,
-                enable_query_processors=enable_query_processors,
                 query_processor_config=query_processor_config or {},
                 max_crawl_depth=max_crawl_depth,
                 max_crawl_pages=max_crawl_pages,
@@ -275,8 +273,8 @@ class KnowledgeBase:
         self.reranker_model = cfg.reranker_model
         self.reranker_top_n = cfg.reranker_top_n
 
-        # Query processing configuration
-        self.enable_query_processors = cfg.enable_query_processors if cfg.enable_query_processors is not None else False
+        # Query processing configuration — per-processor config overrides
+        # for MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
         self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
 
         # Website crawling configuration
@@ -520,11 +518,17 @@ class KnowledgeBase:
         return self._reranker  # type: ignore[return-value]
 
     @property
-    def query_rewriter(self) -> LLMQueryRewriter:
-        """Get query rewriter for conversation-aware query enhancement."""
+    def query_rewriter(self) -> LLMQueryRewriter | None:
+        """Get query rewriter for conversation-aware query enhancement.
+
+        Returns None when the LLM service isn't registered (e.g. during
+        tests with partial bootstrapping). Callers gate on
+        `bool(query_rewriter)`.
+        """
         if self._query_rewriter is None:
-            llm_service = ServiceRegistry.get("llm_service")
-            self._query_rewriter = LLMQueryRewriter(llm_service=llm_service)
+            if not ServiceRegistry.has("llm_service"):
+                return None
+            self._query_rewriter = LLMQueryRewriter(llm_service=ServiceRegistry.get("llm_service"))
         return self._query_rewriter
 
     @property

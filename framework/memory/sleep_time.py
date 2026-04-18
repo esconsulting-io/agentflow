@@ -3,11 +3,12 @@
 import asyncio
 from collections import OrderedDict
 import contextlib
-import re
+import json
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import BLOCK_SIZE_LIMITS
 from framework.utils.async_tasks import fire_and_forget
@@ -76,15 +77,9 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return the complete updated memory using this exact format:
-
-<core_memory>
-(updated core memory here)
-</core_memory>
-
-<archival_memory>
-(updated archival memory here)
-</archival_memory>
+Return the complete updated memory as JSON with three fields: `unchanged` \
+(boolean), `core` (updated core memory string; may be empty when unchanged=true), \
+and `archival` (updated archival memory string; may be empty when unchanged=true).
 
 CORE MEMORY contains durable facts the assistant should ALWAYS have in context:
 - Communication preferences (format, tone, style)
@@ -110,23 +105,18 @@ Update rules for BOTH sections:
 leaves archival; a new preference goes to core).
 - Aim for the smallest set that captures everything durable and useful.
 
-If nothing should change in either section, respond with exactly: UNCHANGED"""
-
-_CORE_PATTERN = re.compile(r"<core_memory>\s*(.*?)\s*</core_memory>", re.DOTALL)
-_ARCHIVAL_PATTERN = re.compile(r"<archival_memory>\s*(.*?)\s*</archival_memory>", re.DOTALL)
+If nothing should change in either section, set `unchanged` to true."""
 
 
-def _parse_memory_sections(response_text: str) -> tuple[str, str] | None:
-    """Extract core and archival content from the LLM response.
-
-    Returns (core, archival) if both tags are present, or None if the
-    response is malformed. Callers should skip writes on None.
-    """
-    core_match = _CORE_PATTERN.search(response_text)
-    archival_match = _ARCHIVAL_PATTERN.search(response_text)
-    if not core_match or not archival_match:
-        return None
-    return core_match.group(1).strip(), archival_match.group(1).strip()
+_MEMORY_UPDATE_SCHEMA = strict_json_schema(
+    "memory_update",
+    properties={
+        "unchanged": {"type": "boolean"},
+        "core": {"type": "string"},
+        "archival": {"type": "string"},
+    },
+    required=["unchanged", "core", "archival"],
+)
 
 
 def suppress_memory_creation(conversation_id: str) -> None:
@@ -251,6 +241,7 @@ def schedule_memory_creation(
                 temperature=0.0,
                 stream=False,
                 max_tokens=3000,
+                response_format=_MEMORY_UPDATE_SCHEMA,
                 tenant_id=get_tenant_id(),
             )
 
@@ -262,18 +253,35 @@ def schedule_memory_creation(
             # repeated retries (the LLM will produce the same bad output).
             # Only truly empty responses (above) allow a retry.
             await _set_last_creation_count(conversation_id, substantive_count)
-            content = raw_content.strip()
-            if content == "UNCHANGED":
+            try:
+                payload = json.loads(raw_content)
+            except json.JSONDecodeError as exc:
+                logger.warning(
+                    f"Sleep-time memory: LLM returned non-JSON despite schema for user '{user_id}': {exc}",
+                )
+                return
+            if payload.get("unchanged"):
                 return
 
-            sections = _parse_memory_sections(content)
-            if sections is None:
-                logger.warning(
-                    f"Sleep-time memory: LLM response missing required tags for user '{user_id}' — skipping write",
+            new_core = str(payload.get("core") or "").strip()
+            new_archival = str(payload.get("archival") or "").strip()
+
+            # Guard per-block: the LLM may signal "no change to this
+            # block" by returning it empty while legitimately updating the
+            # other. Preserve the existing block instead of wiping it.
+            # Also handles the case where both blocks are empty (same
+            # semantics as `unchanged=true`).
+            if not new_core:
+                new_core = current_core
+            if not new_archival:
+                new_archival = current_archival
+            if new_core == current_core and new_archival == current_archival:
+                logger.debug(
+                    f"Sleep-time memory: LLM returned unchanged=false but neither block "
+                    f"changed for user '{user_id}' — skipping write"
                 )
                 return
 
-            new_core, new_archival = sections
             core_limit = BLOCK_SIZE_LIMITS["core"]
             archival_limit = BLOCK_SIZE_LIMITS["archival"]
             if len(new_core) > core_limit or len(new_archival) > archival_limit:
@@ -283,8 +291,10 @@ def schedule_memory_creation(
                     f"archival: {len(new_archival)}/{archival_limit}) — skipping write",
                 )
                 return
-            await update_memory_block(user_id, new_core, "core")
-            await update_memory_block(user_id, new_archival, "archival")
+            if new_core != current_core:
+                await update_memory_block(user_id, new_core, "core")
+            if new_archival != current_archival:
+                await update_memory_block(user_id, new_archival, "archival")
             logger.info(
                 f"Sleep-time memory updated for user '{user_id}' "
                 f"(core: {len(current_core)}->{len(new_core)} chars, "

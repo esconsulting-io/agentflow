@@ -34,6 +34,7 @@ async def search_knowledge_bases_by_ids(
     enable_query_rewrite: bool = False,
     enable_mmr: bool = True,
     mmr_lambda: float = 0.5,
+    conversation_history: list[dict[str, Any]] | None = None,
     **kwargs,
 ) -> dict[str, Any]:
     """
@@ -80,6 +81,7 @@ async def search_knowledge_bases_by_ids(
         enable_query_rewrite=enable_query_rewrite,
         enable_mmr=enable_mmr,
         mmr_lambda=mmr_lambda,
+        conversation_history=conversation_history,
         **kwargs,
     )
 
@@ -109,6 +111,7 @@ async def search_multiple_kbs(
     field_alphas: dict[str, float] | None = None,
     rerank: bool | None = None,
     reranker_model: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
     max_concurrency: int = 5,
 ) -> dict[str, Any]:
     """
@@ -164,14 +167,15 @@ async def search_multiple_kbs(
         neighboring_chunks_count=neighboring_chunks_count or 0,
         metadata_filters=metadata_filters,
         filters_sql=filters_sql,
-        alpha=alpha or 0.5,
-        rrf_k=rrf_k or 60,
+        alpha=alpha if alpha is not None else 0.5,
+        rrf_k=rrf_k if rrf_k is not None else 60,
         freshness_boost=freshness_boost,
         freshness_half_life_days=freshness_half_life_days,
         title_alpha=title_alpha,
         field_alphas=field_alphas,
         rerank=rerank,
         reranker_model=reranker_model,
+        conversation_history=conversation_history,
     )
 
     # Track per-KB results and errors

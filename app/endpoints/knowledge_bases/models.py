@@ -10,13 +10,21 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda
 
 
 class KBSearchRequest(BaseModel):
-    """Request model for knowledge base search (strict validation)."""
+    """Request model for knowledge base search (strict validation).
+
+    ``extra="forbid"`` so removed fields (e.g. ``reranker_model``) raise
+    ValidationError rather than being silently accepted — lets clients
+    discover that a per-request reranker model override is no longer
+    available (pinned at KB creation).
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     query: str = Field(
         ...,
@@ -84,9 +92,16 @@ class KBSearchRequest(BaseModel):
     title_alpha: float | None = Field(default=None, ge=0.0, le=1.0)
     field_alphas: dict[str, float] | None = Field(default=None)
 
-    # Reranking
+    # Reranking — the model is pinned at KB creation. Allowing clients to
+    # pick any reranker model per-request is a cost/abuse vector.
     rerank: bool | None = Field(default=None)
-    reranker_model: str | None = Field(default=None, max_length=200)
+
+    # Optional conversation context for query rewriting. When set alongside
+    # enable_query_rewrite=True, the server fetches the last few turns from
+    # this conversation and passes them to the rewriter. The caller must
+    # have tenant access to the conversation (verified server-side); we
+    # never accept client-supplied history because it can't be trusted.
+    conversation_id: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def _normalize_and_validate(self) -> KBSearchRequest:

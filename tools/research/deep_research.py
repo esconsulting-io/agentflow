@@ -25,6 +25,7 @@ from config.settings import (
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
 from framework.models.core_models import RetryConfig
@@ -42,105 +43,81 @@ MAX_RECENT_FINDINGS = 10
 MAX_RECENT_QUERIES = 5
 
 
-# Utility functions to reduce code duplication
-async def _parse_llm_json_response(
+# Strict JSON schemas for each research-phase LLM call. Using structured
+# output eliminates the previous fence-stripping + brace-matching helper
+# and guarantees the LLM emits a well-typed dict.
+
+_PLANNING_SCHEMA = strict_json_schema(
+    "research_plan",
+    properties={
+        "search_strategies": {"type": "array", "items": {"type": "string"}},
+        "information_areas": {"type": "array", "items": {"type": "string"}},
+        "priority_sources": {"type": "array", "items": {"type": "string"}},
+        "methodology_notes": {"type": "string"},
+    },
+    required=["search_strategies", "information_areas", "priority_sources", "methodology_notes"],
+)
+
+_QUERIES_SCHEMA = strict_json_schema(
+    "research_queries",
+    properties={"queries": {"type": "array", "items": {"type": "string"}}},
+    required=["queries"],
+)
+
+_GAP_ANALYSIS_SCHEMA = strict_json_schema(
+    "gap_analysis",
+    properties={
+        "knowledge_gaps": {"type": "array", "items": {"type": "string"}},
+        "quality_score": {"type": "number"},
+        "assessment_notes": {"type": "string"},
+    },
+    required=["knowledge_gaps", "quality_score", "assessment_notes"],
+)
+
+_QUALITY_ASSESSMENT_SCHEMA = strict_json_schema(
+    "quality_assessment",
+    properties={
+        "quality_score": {"type": "number"},
+        "coverage_score": {"type": "number"},
+        "depth_score": {"type": "number"},
+        "reliability_score": {"type": "number"},
+        "is_complete": {"type": "boolean"},
+        "assessment_reasoning": {"type": "string"},
+    },
+    required=[
+        "quality_score",
+        "coverage_score",
+        "depth_score",
+        "reliability_score",
+        "is_complete",
+        "assessment_reasoning",
+    ],
+)
+
+
+async def _llm_structured_json(
     llm_service: Any,
     prompt: str,
     config: dict[str, Any],
-    response_format: dict[str, Any] | None = None,
+    response_format: dict[str, Any],
 ) -> dict[str, Any]:
+    """Call the LLM with a strict json_schema response_format and return the parsed payload.
+
+    The schema guarantees shape, so this is a thin wrapper — any failure is
+    surfaced to the caller which already has phase-specific fallbacks.
     """
-    Common function to handle LLM JSON responses with consistent error handling.
-
-    Args:
-        llm_service: The LLM service instance
-        prompt: The prompt to send to the LLM
-        config: LLM configuration dictionary (from config.py)
-        response_format: Optional response format override. Defaults to json_object mode.
-
-    Returns:
-        Parsed JSON response as dictionary
-    """
-    try:
-        model = config["model"]  # No fallback - config must provide model
-        temperature = config.get("temperature", 0.3)
-
-        logger.debug(f"Making LLM call with model: {model}, temperature: {temperature}")
-        logger.debug(f"Prompt length: {len(prompt)} characters")
-
-        response = await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=model,
-            temperature=temperature,
-            stream=False,
-            response_format=response_format or {"type": "json_object"},
-            tenant_id=get_tenant_id(),
-        )
-
-        content = response.choices[0].message.content
-        logger.debug(f"LLM response length: {len(content) if content else 0}")
-
-        if not content:
-            logger.warning("Empty LLM response")
-            raise ValueError("Empty LLM response")
-
-        # Clean up the response to extract JSON
-        json_content = content.strip()
-
-        # Look for JSON block markers and extract content between them
-        if "```json" in json_content.lower():
-            start_marker = json_content.lower().find("```json") + 7
-            end_marker = json_content.find("```", start_marker)
-            if end_marker != -1:
-                json_content = json_content[start_marker:end_marker].strip()
-            else:
-                json_content = json_content[start_marker:].strip()
-        elif "```" in json_content:
-            start_marker = json_content.find("```") + 3
-            end_marker = json_content.find("```", start_marker)
-            if end_marker != -1:
-                json_content = json_content[start_marker:end_marker].strip()
-            else:
-                json_content = json_content[start_marker:].strip()
-
-        # Remove any leading text before the JSON starts
-        if "{" in json_content:
-            json_start = json_content.find("{")
-            json_content = json_content[json_start:]
-
-        # Try to find complete JSON by looking for matching braces
-        if json_content.startswith("{"):
-            brace_count = 0
-            json_end = 0
-            for i, char in enumerate(json_content):
-                if char == "{":
-                    brace_count += 1
-                elif char == "}":
-                    brace_count -= 1
-                    if brace_count == 0:
-                        json_end = i + 1
-                        break
-
-            if json_end > 0:
-                json_content = json_content[:json_end]
-
-        json_content = json_content.strip()
-        logger.debug(f"Extracted JSON content: {json_content[:200]}...")
-
-        if not json_content:
-            logger.warning("No JSON content found after extraction")
-            raise ValueError("No JSON content found after extraction")
-
-        return json.loads(json_content)
-
-    except json.JSONDecodeError as e:
-        logger.warning(
-            f"JSON parsing failed: {e}. Content was: {content[:500] if 'content' in locals() else 'No content'}"
-        )
-        raise
-    except Exception as e:
-        logger.warning(f"LLM call failed: {e}")
-        raise
+    response = await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=config["model"],
+        temperature=config.get("temperature", 0.3),
+        stream=False,
+        response_format=response_format,
+        tenant_id=get_tenant_id(),
+    )
+    content = response.choices[0].message.content
+    if not content:
+        raise ValueError("Empty LLM response")
+    return json.loads(content)
 
 
 @dataclass
@@ -605,22 +582,12 @@ Generate a strategic research plan that includes:
 1. Multiple diverse search query variations that approach the topic from different angles
 2. Key information areas to investigate
 3. Potential sources and domains to prioritize
-4. Research methodology considerations
-
-Return your response as JSON with this structure:
-{{
-    "search_strategies": ["query1", "query2", "query3"],
-    "information_areas": ["area1", "area2"],
-    "priority_sources": ["source_type1", "source_type2"],
-    "methodology_notes": "research approach description"
-}}"""
+4. Research methodology considerations"""
 
     try:
-        logger.debug("Starting planning phase LLM call")
-        # Use dedicated research planning config
-        result = await _parse_llm_json_response(llm_service, planning_prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
-        logger.debug(f"Planning phase result: {result}")
-        return result
+        return await _llm_structured_json(
+            llm_service, planning_prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG, _PLANNING_SCHEMA
+        )
     except Exception as e:
         logger.error(f"Planning phase failed: {e}")
         raise RuntimeError(f"Research planning phase failed: {e}") from e
@@ -633,18 +600,17 @@ async def _generate_initial_queries(llm_service: Any, query: str) -> list[str]:
 Create queries that:
 1. Cover different aspects and perspectives
 2. Use varied search strategies (specific terms, questions, broader concepts)
-3. Target different information types (factual, analytical, recent developments)
-
-Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
+3. Target different information types (factual, analytical, recent developments)"""
 
     try:
-        logger.debug("Starting initial query generation LLM call")
-        # Use planning config for query generation
-        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
-        return result.get("queries", [query])
-    except Exception as e:
-        logger.error(f"Initial query generation failed: {e}")
-        raise RuntimeError(f"Query generation failed: {e}") from e
+        result = await _llm_structured_json(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG, _QUERIES_SCHEMA)
+        return result.get("queries") or [query]
+    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
+        # Match the graceful-degradation pattern used by every other phase
+        # in this file — a transient LLM hiccup on the FIRST iteration
+        # shouldn't fail the entire deep research run.
+        logger.warning(f"Initial query generation failed, falling back to original query: {e}")
+        return [query]
 
 
 async def _generate_gap_targeted_queries(
@@ -669,16 +635,12 @@ Knowledge Gaps: {", ".join(knowledge_gaps) if knowledge_gaps else "None identifi
 
 Queries Already Tried: {", ".join(tried_queries[-MAX_RECENT_QUERIES:]) if tried_queries else "None"}
 
-Generate specific, targeted queries that will fill the identified gaps. Avoid repeating previous queries.
-
-Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
+Generate specific, targeted queries that will fill the identified gaps. Avoid repeating previous queries."""
 
     try:
-        logger.debug("Starting gap-targeted query generation LLM call")
-        # Use planning config for gap-targeted queries
-        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
-        return result.get("queries", [f"{original_query} additional information"])
-    except (RuntimeError, ValueError, KeyError) as e:
+        result = await _llm_structured_json(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG, _QUERIES_SCHEMA)
+        return result.get("queries") or [f"{original_query} additional information"]
+    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Gap-targeted query generation failed: {e}")
         return [
             f"{original_query} missing details",
@@ -700,22 +662,14 @@ Current Findings ({len(state.all_findings)} total):
 
 Queries Tried: {", ".join(state.search_queries_tried) if state.search_queries_tried else "None"}
 
-Analyze what key information is missing to fully answer the query and rate current research quality.
-
-Return JSON:
-{{
-    "knowledge_gaps": ["gap1", "gap2"],
-    "quality_score": 0.75,
-    "assessment_notes": "Brief explanation"
-}}"""
+Analyze what key information is missing to fully answer the query and rate \
+current research quality (0.0-1.0)."""
 
     try:
-        logger.debug("Starting gap analysis LLM call")
-        # Use reflection config for gap analysis
-        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
-        logger.debug(f"Gap analysis result: {result}")
-        return result
-    except (RuntimeError, ValueError, KeyError) as e:
+        return await _llm_structured_json(
+            llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG, _GAP_ANALYSIS_SCHEMA
+        )
+    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Gap analysis failed: {e}")
         return {
             "knowledge_gaps": ["Additional research needed"],
@@ -749,29 +703,19 @@ Recent Findings (sample of {len(sampled_findings)} most recent):
 
 Knowledge Gaps: {", ".join(state.knowledge_gaps) if state.knowledge_gaps else "None"}
 
-Evaluate on 0.0-1.0 scale:
+Evaluate each dimension on a 0.0-1.0 scale:
 1. Coverage: Does research address all aspects of the query?
 2. Depth: Is information sufficiently detailed?
 3. Reliability: Are findings consistent and credible?
 4. Completeness: Can the query be confidently answered?
 
-Return JSON:
-{{
-    "quality_score": 0.85,
-    "coverage_score": 0.9,
-    "depth_score": 0.8,
-    "reliability_score": 0.9,
-    "is_complete": true,
-    "assessment_reasoning": "Detailed explanation"
-}}"""
+Set is_complete=true iff quality_score >= the threshold AND coverage_score is high."""
 
     try:
-        logger.debug("Starting quality assessment LLM call")
-        # Use reflection config for quality assessment
-        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
-        logger.debug(f"Quality assessment result: {result}")
-        return result
-    except (RuntimeError, ValueError, KeyError) as e:
+        return await _llm_structured_json(
+            llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG, _QUALITY_ASSESSMENT_SCHEMA
+        )
+    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Quality assessment failed: {e}")
         # More conservative fallback scoring
         fallback_score = min(state.current_quality_score, 0.6)  # Cap at 60% if assessment fails

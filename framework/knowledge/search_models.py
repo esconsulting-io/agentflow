@@ -64,11 +64,20 @@ class SearchParams:
     similarity_threshold: float | None = None  # Uses YAML config default if None
 
     # Query enhancement
+    # - enable_query_rewrite: single conversation-aware rewrite, runs before
+    #   the pipeline, replaces the query. Requires conversation_history.
+    # - enable_query_expansion: generate N diverse alternative queries via
+    #   MultiQueryProcessor; each variant is searched and results fused.
+    # - enable_hyde: hypothetical-answer embedding (HyDE).
     enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
     enable_hyde: bool = False
-    enable_query_processors: bool | None = None
+    # Optional per-processor config overrides. Keys: "multi_query", "hyde".
     query_processor_config: dict[str, dict[str, Any]] | None = None
+    # Recent conversation turns for conversation-aware query rewriting.
+    # The rewriter ignores it when `enable_query_rewrite` is False and
+    # no-ops when the list is empty.
+    conversation_history: list[dict[str, Any]] | None = None
 
     # Result processing
     enable_mmr: bool = True

@@ -7,7 +7,7 @@ smaller, focused components that each handle a specific responsibility.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.base import Document
 
@@ -33,15 +33,15 @@ class QueryProcessor:
     Handles all query transformation steps before search execution.
 
     Responsibilities:
-    - Query rewriting (conversation-aware, standalone query generation)
-    - Query expansion (synonym/related term addition via pipeline processor)
+    - Query rewriting (conversation-aware, single self-contained rewrite;
+      runs BEFORE the pipeline and replaces the query)
+    - Query expansion (generates N diverse alternative queries via the
+      MultiQueryProcessor; each variant is searched and results are fused)
     - HyDE (Hypothetical Document Embeddings via pipeline processor)
-    - Multi-query generation (creating diverse query variants for improved recall)
 
-    All query enhancement features are implemented as QueryPipeline processors:
+    Pipeline processors:
     - HyDEProcessor: Generates hypothetical answer passages
-    - QueryExpansionProcessor: Adds synonyms and related terms
-    - MultiQueryProcessor: Generates multiple query variants
+    - MultiQueryProcessor: Generates alternative phrasings of the query
 
     Does NOT handle:
     - Search execution (use SearchExecutor)
@@ -76,11 +76,30 @@ class QueryProcessor:
         processed = ProcessedQuery(original_query=request.query, processed_query=request.query)
 
         # Apply query rewriting first (conversation-aware)
+        rewrite_applied = False
         if await self._should_use_query_rewrite(request):
-            processed.processed_query = await self._apply_query_rewrite(processed.processed_query, processed)
+            rewritten = await self._apply_query_rewrite(
+                processed.processed_query, processed, request.conversation_history
+            )
+            if rewritten and rewritten != processed.processed_query:
+                processed.processed_query = rewritten
+                rewrite_applied = True
 
         # All other enhancements go through the pipeline
         queries = await self._apply_pipeline_processing(processed.processed_query, request, processed)
+
+        if rewrite_applied:
+            # Keep the literal user query in the search set — if the rewriter
+            # hallucinates, the pipeline has no fallback to true user intent.
+            # Also ensure the rewritten query is present (a pipeline
+            # processor with include_original=False can drop it).
+            prepend: list[str] = []
+            if processed.processed_query not in queries:
+                prepend.append(processed.processed_query)
+            if request.query not in queries and request.query not in prepend:
+                prepend.append(request.query)
+            if prepend:
+                queries = [*prepend, *queries]
 
         return processed, queries
 
@@ -90,12 +109,22 @@ class QueryProcessor:
             return bool(self.kb.query_rewriter)
         return False
 
-    async def _apply_query_rewrite(self, query: str, processed: ProcessedQuery) -> str:
-        """Apply query rewriting if available."""
+    async def _apply_query_rewrite(
+        self,
+        query: str,
+        processed: ProcessedQuery,
+        conversation_history: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Apply query rewriting if available.
+
+        `conversation_history` lets the rewriter resolve pronouns, ellipsis,
+        and topical references against recent turns. When absent (no history
+        available), the rewriter degrades to no-op via its own history guard.
+        """
         if not self.kb.query_rewriter:
             return query
 
-        rewritten = await self.kb.query_rewriter.rewrite(query, None)
+        rewritten = await self.kb.query_rewriter.rewrite(query, conversation_history)
         processed.add_processing_step("query_rewrite", {"original": query, "rewritten": rewritten})
         return rewritten
 
@@ -106,12 +135,11 @@ class QueryProcessor:
         Apply query processing through the pipeline with dynamically enabled processors.
 
         This method builds a temporary pipeline with processors enabled based on
-        the request flags (enable_hyde, enable_query_expansion, enable_query_processors).
+        the request flags (`enable_hyde`, `enable_query_expansion`).
         """
         from framework.knowledge.query_processors import (
             HyDEProcessor,
             MultiQueryProcessor,
-            QueryExpansionProcessor,
             QueryPipeline,
             QueryProcessorConfig,
         )
@@ -128,53 +156,36 @@ class QueryProcessor:
             logger.debug("LLM service not available, skipping query enhancement processors")
             return [query]
 
-        try:
-            # Add HyDE processor if requested
-            if request.enable_hyde:
-                hyde_config = QueryProcessorConfig(
-                    enabled=True,
-                    parallel=True,
-                    priority=40,
-                    config=request.query_processor_config.get("hyde", {}) if request.query_processor_config else {},
-                )
-                pipeline.add_processor(HyDEProcessor(config=hyde_config))
-                processors_added.append("hyde")
+        processor_config_overrides = request.query_processor_config or {}
 
-            # Add query expansion processor if requested
-            if request.enable_query_expansion:
-                expansion_config = QueryProcessorConfig(
-                    enabled=True,
-                    parallel=True,
-                    priority=45,
-                    config=request.query_processor_config.get("expansion", {})
-                    if request.query_processor_config
-                    else {},
+        # Add HyDE processor if requested
+        if request.enable_hyde:
+            pipeline.add_processor(
+                HyDEProcessor(
+                    config=QueryProcessorConfig(
+                        enabled=True,
+                        parallel=True,
+                        priority=40,
+                        config=processor_config_overrides.get("hyde", {}),
+                    )
                 )
-                pipeline.add_processor(QueryExpansionProcessor(config=expansion_config))
-                processors_added.append("query_expansion")
-
-            # Add multi-query processor if query processors are enabled
-            use_query_processors = (
-                request.enable_query_processors
-                if request.enable_query_processors is not None
-                else self.kb.enable_query_processors
             )
+            processors_added.append("hyde")
 
-            if use_query_processors:
-                multi_config = QueryProcessorConfig(
-                    enabled=True,
-                    parallel=True,
-                    priority=50,
-                    config=request.query_processor_config.get("multi_query", {})
-                    if request.query_processor_config
-                    else {},
+        # Add MultiQueryProcessor to generate N diverse alternative
+        # queries for improved recall — the per-request "expansion" feature.
+        if request.enable_query_expansion:
+            pipeline.add_processor(
+                MultiQueryProcessor(
+                    config=QueryProcessorConfig(
+                        enabled=True,
+                        parallel=True,
+                        priority=50,
+                        config=processor_config_overrides.get("multi_query", {}),
+                    )
                 )
-                pipeline.add_processor(MultiQueryProcessor(config=multi_config))
-                processors_added.append("multi_query")
-
-        except Exception as e:  # noqa: BLE001 — query processors are optional enhancements; degrade to original query
-            logger.warning(f"Failed to initialize query processors: {e}")
-            return [query]
+            )
+            processors_added.append("multi_query")
 
         # If no processors were added, return original query
         if not processors_added:
@@ -238,7 +249,10 @@ class SearchExecutor:
         self.kb = kb
 
     async def execute_searches(
-        self, queries: list[str], request: SearchParams
+        self,
+        queries: list[str],
+        request: SearchParams,
+        primary_query: str | None = None,
     ) -> tuple[list[SearchResult], list[float] | None]:
         """
         Execute searches for all queries and collect results.
@@ -249,6 +263,11 @@ class SearchExecutor:
         Args:
             queries: List of processed queries to search
             request: Search request with parameters
+            primary_query: Which query's embedding to return for MMR reuse.
+                Defaults to `queries[0]`, but the orchestrator passes the
+                rewritten query when `enable_query_rewrite` fired so MMR
+                diversifies against the clarified intent rather than the
+                ambiguous pre-rewrite text.
 
         Returns:
             Tuple of (SearchResult list, primary query embedding or None)
@@ -368,8 +387,11 @@ class SearchExecutor:
                 details={"all_errors": search_errors},
             )
 
-        # Return primary query embedding (first query, first embedding) for MMR reuse
-        primary_embedding = embedding_cache.get(queries[0]) if queries else None
+        # Return the embedding of the caller's designated primary query (the
+        # rewritten query when rewrite fired; otherwise queries[0]). MMR needs
+        # the embedding of the intent we want to diversify against.
+        primary_key = primary_query if primary_query in embedding_cache else (queries[0] if queries else None)
+        primary_embedding = embedding_cache.get(primary_key) if primary_key else None
         return all_results, primary_embedding
 
     async def _execute_single_search(
@@ -582,7 +604,9 @@ class SearchOrchestrator:
 
         processed_query, search_queries = await self.query_processor.process_query(request)
 
-        search_results, primary_embedding = await self.search_executor.execute_searches(search_queries, request)
+        search_results, primary_embedding = await self.search_executor.execute_searches(
+            search_queries, request, primary_query=processed_query.processed_query
+        )
 
         final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 

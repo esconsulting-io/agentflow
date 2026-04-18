@@ -41,6 +41,7 @@ async def process_batch_job(
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str | None,
+    user_id: str | None = None,
 ) -> None:
     """
     Process a batch job in the background.
@@ -49,6 +50,11 @@ async def process_batch_job(
         job_id: Unique job identifier
         request_payload: Serialized CompletionRequest
         tenant_id: Tenant identifier for multi-tenancy
+        user_id: Auth0 user id of the submitter, recorded as the
+            cancellation owner. Required when the job is spawned from
+            the batch worker or FastAPI BackgroundTasks, where the
+            request ContextVars are already torn down and
+            `register_call` can't auto-capture.
     """
     started = await mark_processing(job_id)
     if not started:
@@ -58,7 +64,7 @@ async def process_batch_job(
         )
         return
     batch_call_id = f"batch_{job_id}"
-    cancellation_token = await register_call(batch_call_id)
+    cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
 
     try:
         # Import inside function to avoid circular import

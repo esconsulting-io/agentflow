@@ -15,8 +15,7 @@ from typing import Any
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
-
-# Core imports
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 
 # Optional imports for enhanced metadata extraction
@@ -31,6 +30,16 @@ except ImportError:
     LANGCHAIN_AVAILABLE = False
 
 logger = get_logger()
+
+# Strict JSON schema for the enrichment LLM call — summary + topics.
+_METADATA_ENRICHMENT_SCHEMA = strict_json_schema(
+    "document_enrichment",
+    properties={
+        "summary": {"type": "string"},
+        "topics": {"type": "array", "items": {"type": "string"}},
+    },
+    required=["summary", "topics"],
+)
 
 
 class MetadataType(str, Enum):
@@ -161,9 +170,8 @@ class MetadataExtractor:
 
             prompt = (
                 "You are helping to catalog a document.\n"
-                "Given the document content below, provide: \n"
-                "1) A 1-3 sentence summary (concise, factual).\n"
-                "2) 5-10 key topics as a comma-separated list.\n\n"
+                "Produce a concise 1-3 sentence factual summary and 5-10 "
+                "key topics.\n\n"
                 f"Document path: {file_path}\n\n"
                 "Document content (truncated if long):\n" + content[:4000]
             )
@@ -175,28 +183,21 @@ class MetadataExtractor:
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
                 temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
+                response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
             )
 
-            if completion and hasattr(completion, "choices") and completion.choices:
-                output = completion.choices[0].message.content or ""
-                lines = [line.strip() for line in output.split("\n") if line.strip()]
-                summary_text = None
-                topics_list: list[str] = []
-                if lines:
-                    summary_text = " ".join(lines[:3])
+            if completion and getattr(completion, "choices", None):
+                raw = (completion.choices[0].message.content or "").strip()
+                import json as _json
 
-                for line in lines:
-                    lowered = line.lower()
-                    if lowered.startswith("topics:"):
-                        topic_str = line.split(":", 1)[1]
-                        topics_list = [t.strip() for t in topic_str.split(",") if t.strip()]
-                        break
-                if not topics_list:
-                    last = lines[-1] if lines else ""
-                    if last.count(",") >= 2:
-                        topics_list = [t.strip() for t in last.split(",") if t.strip()]
-
+                try:
+                    payload = _json.loads(raw)
+                except _json.JSONDecodeError as exc:
+                    logger.warning(f"LLM metadata enrichment returned non-JSON: {exc}")
+                    payload = {}
+                summary_text = str(payload.get("summary") or "").strip()
+                topics_list = [t.strip() for t in payload.get("topics") or [] if isinstance(t, str) and t.strip()]
                 if summary_text:
                     metadata.summary = summary_text
                 if topics_list:

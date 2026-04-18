@@ -13,9 +13,43 @@ from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.llm.llm_protocol import LLMService
+from framework.llm.response_formats import strict_json_schema
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
+
+# KB preview suggestions response — drives UX chips for metadata/multi-vector
+# field recommendations. Strict schema so a missing/renamed field fails loudly
+# rather than silently disabling a suggestion category.
+_KB_PREVIEW_SCHEMA = strict_json_schema(
+    "kb_preview_suggestions",
+    properties={
+        "recommended_metadata_fields": {"type": "array", "items": {"type": "string"}},
+        "multi_vector_fields": {"type": "array", "items": {"type": "string"}},
+        "enrichment_helpful": {"type": "boolean"},
+        "kb_description": {"type": "string"},
+        "metadata_suggestions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["key", "value", "confidence"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    required=[
+        "recommended_metadata_fields",
+        "multi_vector_fields",
+        "enrichment_helpful",
+        "kb_description",
+        "metadata_suggestions",
+    ],
+)
 
 
 def _strategy_from_str(name: str | None) -> ChunkingStrategy | None:
@@ -390,13 +424,13 @@ async def preview_knowledge_base(
             preview_blob = "\n---\n".join(preview_texts[:4])
             prompt = (
                 "You are helping configure a retrieval knowledge base. "
-                "Given sample chunk previews and discovered metadata keys, suggest: "
-                "(1) the top 3 metadata fields to standardize for filtering, "
-                "(2) up to 4 multi-vector fields "
-                "(title, section_title, summary, description, or any robust field present), "
-                "(3) whether LLM enrichment is likely helpful. "
-                "Respond as JSON with keys: recommended_metadata_fields (array), "
-                "multi_vector_fields (array), enrichment_helpful (boolean).\n\n"
+                "Given sample chunk previews and discovered metadata keys, "
+                "recommend: up to 3 metadata fields to standardize for "
+                "filtering; up to 4 multi_vector_fields (title, section_title, "
+                "summary, description, or any robust field present); whether "
+                "LLM enrichment would be helpful; a short kb_description (≤2 "
+                "sentences); and sample metadata_suggestions ({key, value, "
+                "confidence 0-1}).\n\n"
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
@@ -407,49 +441,45 @@ async def preview_knowledge_base(
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
                 temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
+                response_format=_KB_PREVIEW_SCHEMA,
+                tenant_id=current_user.tenant_name,
             )
-            content = None
-            try:
-                if completion and hasattr(completion, "choices") and completion.choices:
-                    content = completion.choices[0].message.content
-            except (AttributeError, IndexError, TypeError):
-                content = None
+            content = completion.choices[0].message.content if completion and completion.choices else None
             if content:
                 parsed = json.loads(content)
+                # Strict schema SHOULD enforce these shapes, but LiteLLM can
+                # silently degrade `json_schema` → `json_object` on providers
+                # that don't support structured output, so we still type-check
+                # each field before slicing / assigning.
                 if isinstance(parsed, dict):
-                    if isinstance(parsed.get("recommended_metadata_fields"), list):
+                    recommended = parsed.get("recommended_metadata_fields")
+                    if isinstance(recommended, list):
                         suggestions["kb_metadata_keys"] = list(
-                            {
-                                *suggestions["kb_metadata_keys"],
-                                *[str(x) for x in parsed["recommended_metadata_fields"]][:10],
-                            }
+                            {*suggestions["kb_metadata_keys"], *(str(x) for x in recommended[:10])}
                         )[:20]
-                    if isinstance(parsed.get("multi_vector_fields"), list):
-                        suggestions["multi_vector_fields"] = [str(x) for x in parsed["multi_vector_fields"]][:4]
+                    mv_fields = parsed.get("multi_vector_fields")
+                    if isinstance(mv_fields, list):
+                        suggestions["multi_vector_fields"] = [str(x) for x in mv_fields[:4]]
                     if isinstance(parsed.get("enrichment_helpful"), bool):
-                        suggestions["llm_enrichment_recommended"] = bool(parsed["enrichment_helpful"])
-                    # Optional description and metadata kv suggestions
+                        suggestions["llm_enrichment_recommended"] = parsed["enrichment_helpful"]
                     if isinstance(parsed.get("kb_description"), str):
-                        suggestions["kb_description"] = parsed["kb_description"]
-                    if isinstance(parsed.get("metadata_suggestions"), list):
-                        # Expect list of {key,value,confidence?}
-                        safe = []
-                        for item in parsed["metadata_suggestions"]:
-                            if isinstance(item, dict) and "key" in item and "value" in item:
-                                safe.append(
-                                    {
-                                        "key": str(item["key"]),
-                                        "value": item["value"],
-                                        "confidence": (
-                                            float(item.get("confidence", 0.0))
-                                            if isinstance(item.get("confidence"), (int, float))
-                                            else None
-                                        ),
-                                    }
-                                )
-                        suggestions["metadata_suggestions"] = safe[:10]
-        except (json.JSONDecodeError, KeyError, ConnectionError, TimeoutError, ValueError):
-            pass
+                        suggestions["kb_description"] = parsed["kb_description"] or None
+                    meta_sugs = parsed.get("metadata_suggestions")
+                    if isinstance(meta_sugs, list):
+                        suggestions["metadata_suggestions"] = [
+                            item for item in meta_sugs[:10] if isinstance(item, dict)
+                        ]
+        except (
+            json.JSONDecodeError,
+            KeyError,
+            AttributeError,
+            TypeError,
+            IndexError,
+            ConnectionError,
+            TimeoutError,
+            ValueError,
+        ) as exc:
+            logger.debug(f"KB preview LLM suggestions failed (non-fatal): {exc}")
 
         if flatten:
             # Build table-friendly rows across all files/chunks

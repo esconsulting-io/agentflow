@@ -120,6 +120,13 @@ async def cancel_batch(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    # Only the batch submitter can cancel. Fail-closed: if the job has no
+    # `created_by_user_id` recorded (legacy row, script-created, or a code
+    # path that didn't populate the field), reject rather than admit — an
+    # "allow-on-missing" check can be exploited by pre-field jobs.
+    if job.get("created_by_user_id") != current_user.auth0_user_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+
     current_status = str(job.get("status") or "")
     if current_status == "cancelled":
         return {
@@ -134,7 +141,11 @@ async def cancel_batch(
             detail=f"Cannot cancel batch job in terminal state '{current_status}'",
         )
 
-    await cancel_call(f"batch_{batch_id}")
+    await cancel_call(
+        f"batch_{batch_id}",
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
     metadata = job.get("metadata")
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
@@ -144,7 +155,11 @@ async def cancel_batch(
         if isinstance(config, dict):
             tool_call_id = config.get("tool_call_id")
     if isinstance(tool_call_id, str) and tool_call_id:
-        await cancel_call(tool_call_id)
+        await cancel_call(
+            tool_call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
 
     cancelled = await mark_cancelled(batch_id, "Operation cancelled by user request")
     if not cancelled:

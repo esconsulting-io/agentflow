@@ -156,7 +156,12 @@ class BatchJobWorker(PollingWorker):
                 )
             else:
                 await asyncio.wait_for(
-                    process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant),
+                    process_batch_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
+                        user_id=job.get("created_by_user_id"),
+                    ),
                     timeout=600,  # 10 minute timeout per batch job
                 )
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])

@@ -10,7 +10,11 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database, serialize_kb_summary
+from app.endpoints.knowledge_bases.helpers import (
+    get_kb_from_database,
+    resolve_history_for_rewrite,
+    serialize_kb_summary,
+)
 from app.endpoints.knowledge_bases.models import KBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import get_agent_by_id, logger
@@ -91,27 +95,32 @@ async def search_agent_knowledge_base(
 
     kb = await get_kb_from_database(kb_id)
 
+    history_for_rewrite = await resolve_history_for_rewrite(
+        conversation_id=request.conversation_id,
+        enable_query_rewrite=bool(request.enable_query_rewrite),
+    )
+
     params = SearchParams(
         limit=request.limit,
         search_type=request.search_type,
         similarity_threshold=request.similarity_threshold,
         enable_query_rewrite=request.enable_query_rewrite or False,
-        enable_query_expansion=request.enable_query_expansion or False,
-        enable_hyde=request.enable_hyde or False,
-        enable_surrounding_chunks=request.enable_surrounding_chunks or False,
-        neighboring_chunks_count=request.neighboring_chunks_count or 0,
-        enable_mmr=request.enable_mmr or False,
-        mmr_lambda=request.mmr_lambda or 0.5,
+        enable_query_expansion=request.enable_query_expansion,
+        enable_hyde=request.enable_hyde,
+        enable_surrounding_chunks=request.enable_surrounding_chunks,
+        neighboring_chunks_count=request.neighboring_chunks_count,
+        enable_mmr=request.enable_mmr,
+        mmr_lambda=request.mmr_lambda,
         metadata_filters=request.metadata_filters,
         filters_sql=request.filters_sql,
-        alpha=request.alpha or 0.5,
-        rrf_k=request.rrf_k or 60,
+        alpha=request.alpha if request.alpha is not None else 0.5,
+        rrf_k=request.rrf_k if request.rrf_k is not None else 60,
         freshness_boost=request.freshness_boost,
         freshness_half_life_days=request.freshness_half_life_days,
         title_alpha=request.title_alpha,
         field_alphas=request.field_alphas,
         rerank=request.rerank,
-        reranker_model=request.reranker_model,
+        conversation_history=history_for_rewrite,
     )
     docs = await kb.search(query=request.query, params=params)
 

@@ -1,6 +1,7 @@
 import asyncio
+import json
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
@@ -13,35 +14,40 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorError,
     QueryProcessorResult,
 )
-
-# LLMService imported lazily to avoid circular imports
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
 
-# Lazy import to avoid circular dependency
-_MULTI_QUERY_PROMPT = None
 
-
-def _get_multi_query_prompt() -> str:
-    """Get multi-query prompt with lazy loading to avoid circular imports."""
-    global _MULTI_QUERY_PROMPT
-    if _MULTI_QUERY_PROMPT is None:
-        from framework.prompts.kb_prompts import MULTI_QUERY_EXPANSION_PROMPT
-
-        _MULTI_QUERY_PROMPT = MULTI_QUERY_EXPANSION_PROMPT
-    return _MULTI_QUERY_PROMPT
+# JSON-schema response format for the multi-query LLM call. The model is
+# forced to return {"queries": ["...", "..."]} — no line splitting, no list
+# markers, no numbering regex on our side. Paired with MULTI_QUERY_EXPANSION_PROMPT.
+_MULTI_QUERY_RESPONSE_FORMAT = strict_json_schema(
+    "multi_query_expansion",
+    properties={
+        "queries": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Alternative phrasings of the original question.",
+        },
+    },
+    required=["queries"],
+)
 
 
 class MultiQueryProcessor(BaseQueryProcessor):
     """
-    Multi-Query processor that generates multiple query variants for improved retrieval.
+    Generate multiple query variants for improved retrieval recall.
 
-    Based on LangChain's MultiQueryRetriever approach, this processor:
-    1. Takes a user query and generates 3-5 alternative phrasings
-    2. Helps overcome limitations of distance-based similarity search
-    3. Provides different perspectives on the same information need
+    Follows LangChain's MultiQueryRetriever pattern: one LLM call produces
+    N alternative phrasings of the original query. Each variant is searched
+    independently and the results are fused downstream.
+
+    The LLM is constrained via a strict JSON schema response format, so
+    the response is always a well-typed list of strings — no regex, no
+    newline parsing, no list-marker stripping.
 
     Example:
         Input: "What is machine learning?"
@@ -59,75 +65,43 @@ class MultiQueryProcessor(BaseQueryProcessor):
         llm_service: Optional["LLMService"] = None,
         config: QueryProcessorConfig | None = None,
     ):
-        """
-        Initialize the Multi-Query processor.
-
-        Args:
-            llm_service: LLM service for generating query variants. If None, will get from ServiceRegistry on first use.
-            config: Configuration for the processor
-        """
-        # Set default configuration
         default_config = QueryProcessorConfig(
             enabled=True,
-            parallel=True,  # Can run in parallel with other processors
-            priority=50,  # Medium priority
+            parallel=True,
+            priority=50,
             config={
                 "num_queries": 5,
                 "include_original": True,
                 "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
                 "temperature": 0.3,
-                "max_tokens": 200,
-                "prompt_template": None,  # Will use lazy-loaded prompt at runtime
+                "max_tokens": 400,
             },
         )
-
-        # Merge with provided config
         if config:
             default_config.enabled = config.enabled
             default_config.parallel = config.parallel
             default_config.priority = config.priority
             default_config.config.update(config.config)
-
         super().__init__(default_config, llm_service)
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
-        """
-        Generate multiple query variants using LLM.
-
-        Args:
-            query: The original user query
-            **kwargs: Additional arguments (can override config values)
-
-        Returns:
-            QueryProcessorResult with generated query variants
-        """
+        """Generate multiple query variants via an LLM call with JSON-schema output."""
         start_time = time.monotonic()
+        if not query or not query.strip():
+            raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
+
+        num_queries = kwargs.get("num_queries", self.get_config("num_queries", 5))
+        include_original = kwargs.get("include_original", self.get_config("include_original", True))
+        model = kwargs.get("model", self.get_config("model", DEFAULT_QUERY_PROCESSOR_LLM_MODEL))
+        temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
+        max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 400))
+
+        # Prompt loaded lazily to avoid a circular import at module load.
+        from framework.prompts.kb_prompts import MULTI_QUERY_EXPANSION_PROMPT
+
+        prompt = MULTI_QUERY_EXPANSION_PROMPT.format(num_queries=num_queries, question=query)
 
         try:
-            # Validate input
-            if not query or not query.strip():
-                raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
-
-            # Get configuration (kwargs can override config)
-            num_queries = kwargs.get("num_queries", self.get_config("num_queries", 3))
-            include_original = kwargs.get("include_original", self.get_config("include_original", True))
-            from config.settings import DEFAULT_TOOL_LLM_MODEL
-
-            model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
-            temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
-            max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 200))
-            config_template = self.get_config("prompt_template", None)
-            if config_template is None:
-                config_template = _get_multi_query_prompt()
-            prompt_template = kwargs.get("prompt_template", config_template)
-
-            logger.debug(f"Generating {num_queries} query variants for: '{query}'")
-
-            # Prepare the prompt
-            prompt = prompt_template.format(num_queries=num_queries, question=query)
-
-            # Generate query variants using LLM
-            # Use asyncio.wait_for to properly await the async coroutine with timeout
             completion = await asyncio.wait_for(
                 self._get_llm_service().create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
@@ -135,100 +109,79 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     stream=False,
+                    response_format=_MULTI_QUERY_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
                 ),
                 timeout=get_timeout("knowledge_embedding"),
             )
+        except Exception as e:  # noqa: BLE001 — degrade gracefully
+            raise QueryProcessorError(f"Failed to generate query variants: {e}", self.processor_type, query) from e
 
-            # Parse the response
-            if not completion or not hasattr(completion, "choices") or not completion.choices:
-                raise QueryProcessorError("LLM returned invalid response", self.processor_type, query)
+        generated = _parse_queries(completion, query, self.processor_type)
+        generated = [q for q in generated if q and q != query][:num_queries]
 
-            response_text = completion.choices[0].message.content.strip()
+        # Dedupe case-insensitively while preserving order; optionally prepend the original.
+        seen: set[str] = set()
+        unique_queries: list[str] = []
+        candidates = ([query] if include_original else []) + generated
+        for q in candidates:
+            key = q.lower()
+            if key not in seen:
+                seen.add(key)
+                unique_queries.append(q)
 
-            # Split into individual queries and clean them
-            generated_queries = []
-            for line in response_text.split("\n"):
-                cleaned_query = line.strip()
-                # Remove numbering (e.g., "1. ", "- ", etc.)
-                if cleaned_query and cleaned_query[0].isdigit():
-                    cleaned_query = cleaned_query.split(".", 1)[-1].strip()
-                if cleaned_query.startswith("- "):
-                    cleaned_query = cleaned_query[2:].strip()
+        processing_time = (time.monotonic() - start_time) * 1000
+        logger.debug(f"Generated {len(unique_queries)} unique query variants in {processing_time:.1f}ms")
 
-                if cleaned_query and cleaned_query != query:
-                    generated_queries.append(cleaned_query)
-
-            # Limit to requested number of queries
-            generated_queries = generated_queries[:num_queries]
-
-            # Include original query if requested
-            all_queries = []
-            if include_original:
-                all_queries.append(query)
-            all_queries.extend(generated_queries)
-
-            # Remove duplicates while preserving order
-            seen = set()
-            unique_queries = []
-            for q in all_queries:
-                if q.lower() not in seen:
-                    seen.add(q.lower())
-                    unique_queries.append(q)
-
-            processing_time = (time.monotonic() - start_time) * 1000
-
-            logger.debug(f"Generated {len(unique_queries)} unique query variants in {processing_time:.1f}ms")
-
-            return QueryProcessorResult(
-                queries=unique_queries,
-                original_query=query,
-                processor_type=self.processor_type,
-                processing_time_ms=processing_time,
-                metadata={
-                    "num_requested": num_queries,
-                    "num_generated": len(generated_queries),
-                    "num_unique": len(unique_queries),
-                    "include_original": include_original,
-                    "model": model,
-                    "temperature": temperature,
-                },
-            )
-
-        except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
-            processing_time = (time.monotonic() - start_time) * 1000
-
-            if isinstance(e, QueryProcessorError):
-                raise
-
-            logger.error(f"Multi-query processing failed: {str(e)}")
-            raise QueryProcessorError(
-                f"Failed to generate query variants: {str(e)}",
-                self.processor_type,
-                query,
-            ) from e
+        return QueryProcessorResult(
+            queries=unique_queries,
+            original_query=query,
+            processor_type=self.processor_type,
+            processing_time_ms=processing_time,
+            metadata={
+                "num_requested": num_queries,
+                "num_generated": len(generated),
+                "num_unique": len(unique_queries),
+                "include_original": include_original,
+                "model": model,
+                "temperature": temperature,
+            },
+        )
 
     def validate_config(self) -> bool:
-        """Validate the processor configuration."""
-        try:
-            num_queries = self.get_config("num_queries", 3)
-            if not isinstance(num_queries, int) or num_queries < 1 or num_queries > 10:
-                logger.warning(f"Invalid num_queries: {num_queries}. Should be 1-10.")
-                return False
-
-            temperature = self.get_config("temperature", 0.3)
-            if not isinstance(temperature, (int, float)) or temperature < 0 or temperature > 1:
-                logger.warning(f"Invalid temperature: {temperature}. Should be 0-1.")
-                return False
-
-            return True
-
-        except Exception as e:  # noqa: BLE001 — config validation; return False on unexpected errors
-            logger.error(f"Config validation failed: {e}")
+        num_queries = self.get_config("num_queries", 5)
+        if not isinstance(num_queries, int) or not 1 <= num_queries <= 10:
+            logger.warning(f"Invalid num_queries: {num_queries}. Should be 1-10.")
             return False
+        temperature = self.get_config("temperature", 0.3)
+        if not isinstance(temperature, (int, float)) or not 0 <= temperature <= 1:
+            logger.warning(f"Invalid temperature: {temperature}. Should be 0-1.")
+            return False
+        return True
 
     def __repr__(self) -> str:
-        num_queries = self.get_config("num_queries", 3)
+        num_queries = self.get_config("num_queries", 5)
         include_original = self.get_config("include_original", True)
         status = "enabled" if self.config.enabled else "disabled"
         return f"MultiQueryProcessor({status}, queries={num_queries}, include_original={include_original})"
+
+
+def _parse_queries(completion: Any, query: str, processor_type: str) -> list[str]:
+    """Extract the `queries` list from a structured-output completion.
+
+    The response_format schema constrains the LLM to emit
+    `{"queries": [...]}`, but providers can still return unparseable JSON
+    on hard failures; surface that as a QueryProcessorError rather than a
+    silent empty list.
+    """
+    if not completion or not getattr(completion, "choices", None):
+        raise QueryProcessorError("LLM returned empty response", processor_type, query)
+    content = (completion.choices[0].message.content or "").strip()
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise QueryProcessorError(f"LLM returned non-JSON despite schema constraint: {e}", processor_type, query) from e
+    queries = payload.get("queries") if isinstance(payload, dict) else None
+    if not isinstance(queries, list):
+        raise QueryProcessorError("LLM response missing `queries` array", processor_type, query)
+    return [q.strip() for q in queries if isinstance(q, str) and q.strip()]

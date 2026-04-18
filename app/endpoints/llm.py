@@ -1,7 +1,6 @@
 # pyright: reportArgumentType=false
 import contextlib
 import json
-import re
 import time
 from typing import Any
 
@@ -25,6 +24,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.database.connection import get_database
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import ExecutionType
@@ -391,6 +391,20 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         {"role": "user", "content": user_content},
     ]
 
+    recommend_schema = strict_json_schema(
+        "llm_recommendation",
+        properties={
+            "index": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": max(len(request.candidates) - 1, 0),
+                "description": "Zero-based index of the chosen candidate.",
+            },
+            "reason": {"type": "string"},
+        },
+        required=["index", "reason"],
+    )
+
     try:
         result = await llm_service.create_chat_completion(
             messages=messages,
@@ -398,55 +412,29 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             temperature=temperature,
             stream=False,
             max_tokens=max_tokens,
+            response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
-    # Extract content
-    content: str | None = None
     try:
-        if hasattr(result, "choices") and result.choices:
-            choice0 = result.choices[0]
-            if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-                content = choice0.message.content
-        elif isinstance(result, dict):
-            choices = result.get("choices") or []
-            if choices:
-                msg = choices[0].get("message") or {}
-                content = msg.get("content") or choices[0].get("text")
-    except (AttributeError, KeyError, TypeError, IndexError):
-        content = None
-
+        content = result.choices[0].message.content
+    except (AttributeError, IndexError) as e:
+        raise HTTPException(status_code=500, detail="LLM returned malformed response") from e
     if not content:
         raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
 
-    # Parse JSON {"index": number, "reason": string}
-    parsed_index: int | None = None
-    parsed_reason: str | None = None
     try:
-        # Find first JSON object in content if wrapped in text
-        start = content.find("{")
-        end = content.rfind("}")
-        obj_text = content[start : end + 1] if start != -1 and end != -1 else content
-        obj = json.loads(obj_text)
-        idx = obj.get("index")
-        if isinstance(idx, int):
-            parsed_index = idx
-        elif isinstance(idx, str) and idx.isdigit():
-            parsed_index = int(idx)
-        parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
-    except (json.JSONDecodeError, KeyError):
-        # Fallback: try to extract a leading integer
-        try:
-            m = re.search(r"\b(\d+)\b", content)
-            if m:
-                parsed_index = int(m.group(1))
-        except (ValueError, TypeError):
-            pass
+        obj = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise HTTPException(status_code=500, detail="LLM returned non-JSON despite schema constraint") from e
+
+    parsed_index = obj.get("index") if isinstance(obj.get("index"), int) else None
+    parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
 
     if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
-        raise HTTPException(status_code=500, detail="Failed to parse a valid index from LLM output")
+        raise HTTPException(status_code=500, detail="LLM returned an out-of-range index")
 
     return JSONResponse(
         content={

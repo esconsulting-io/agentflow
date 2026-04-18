@@ -12,10 +12,47 @@ from config.settings import (
 )
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
+from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
 from tools.users.user_tools import fetch_users, match_users_by_name
+
+# Strict JSON schema for transcript summarization. Replaces the json_object
+# mode that required a defensive `_json.loads(str(parsed))` double-parse
+# fallback when the upstream operation stringified the payload.
+_TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
+    "transcript_summary",
+    properties={
+        "summary": {"type": "string"},
+        "action_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "owner": {"type": "string"},
+                    "description": {"type": "string"},
+                    "due": {"type": ["string", "null"]},
+                },
+                "required": ["owner", "description", "due"],
+                "additionalProperties": False,
+            },
+        },
+        "risks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+                },
+                "required": ["description", "severity"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    required=["summary", "action_items", "risks"],
+)
 
 logger = get_logger()
 
@@ -412,7 +449,7 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             system_prompt=SYSTEM_PROMPT,
             user_prompt_template=USER_PROMPT_TEMPLATE,
             template_name=None,
-            response_format={"type": "json_object"},
+            response_format=_TRANSCRIPT_SUMMARY_SCHEMA,
             model=DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
             temperature=DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE,
             max_tokens=DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,

@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database, resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
@@ -54,7 +54,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 async def search_knowledge_base(
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
-    _current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
@@ -81,28 +81,32 @@ async def search_knowledge_base(
     # Search using SearchParams
     from framework.knowledge.search_models import SearchParams
 
+    history_for_rewrite = await resolve_history_for_rewrite(
+        conversation_id=search_request.conversation_id,
+        enable_query_rewrite=bool(search_request.enable_query_rewrite),
+    )
     try:
         params = SearchParams(
             top_k=search_request.limit,
             search_type=search_request.search_type,
             similarity_threshold=search_request.similarity_threshold,
             enable_query_rewrite=search_request.enable_query_rewrite or False,
-            enable_query_expansion=search_request.enable_query_expansion or False,
-            enable_hyde=search_request.enable_hyde or False,
-            enable_surrounding_chunks=search_request.enable_surrounding_chunks or False,
-            neighboring_chunks_count=search_request.neighboring_chunks_count or 0,
-            enable_mmr=search_request.enable_mmr or False,
-            mmr_lambda=search_request.mmr_lambda or 0.5,
+            enable_query_expansion=search_request.enable_query_expansion,
+            enable_hyde=search_request.enable_hyde,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
+            neighboring_chunks_count=search_request.neighboring_chunks_count,
+            enable_mmr=search_request.enable_mmr,
+            mmr_lambda=search_request.mmr_lambda,
             metadata_filters=search_request.metadata_filters,
             filters_sql=search_request.filters_sql,
-            alpha=search_request.alpha or 0.5,
-            rrf_k=search_request.rrf_k or 60,
+            alpha=search_request.alpha if search_request.alpha is not None else 0.5,
+            rrf_k=search_request.rrf_k if search_request.rrf_k is not None else 60,
             freshness_boost=search_request.freshness_boost,
             freshness_half_life_days=search_request.freshness_half_life_days,
             title_alpha=search_request.title_alpha,
             field_alphas=search_request.field_alphas,
             rerank=search_request.rerank,
-            reranker_model=search_request.reranker_model,
+            conversation_history=history_for_rewrite,
         )
         search_results = await kb.search(query=search_request.query, params=params)
     except (TypeError, ValueError) as e:
@@ -133,7 +137,7 @@ async def search_knowledge_base(
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
@@ -161,6 +165,10 @@ async def search_multiple_knowledge_bases(
         raise HTTPException(status_code=404, detail="No valid knowledge bases found")
 
     per_kb_limit = search_request.per_kb_limit or search_request.limit
+    history_for_rewrite = await resolve_history_for_rewrite(
+        conversation_id=search_request.conversation_id,
+        enable_query_rewrite=bool(search_request.enable_query_rewrite),
+    )
 
     try:
         result = await search_multiple_kbs(
@@ -170,7 +178,7 @@ async def search_multiple_knowledge_bases(
             per_kb_limit=per_kb_limit,
             search_type=search_request.search_type,
             similarity_threshold=search_request.similarity_threshold,
-            enable_query_rewrite=search_request.enable_query_rewrite,
+            enable_query_rewrite=search_request.enable_query_rewrite or False,
             enable_query_expansion=search_request.enable_query_expansion,
             enable_hyde=search_request.enable_hyde,
             enable_surrounding_chunks=search_request.enable_surrounding_chunks,
@@ -186,7 +194,7 @@ async def search_multiple_knowledge_bases(
             title_alpha=search_request.title_alpha,
             field_alphas=search_request.field_alphas,
             rerank=search_request.rerank,
-            reranker_model=search_request.reranker_model,
+            conversation_history=history_for_rewrite,
         )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e

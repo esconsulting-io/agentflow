@@ -156,16 +156,17 @@ class SecureExecutor:
         except (TypeError, ValueError) as e:
             raise ValueError(f"Function arguments must be JSON-serializable: {e}") from e
 
-        # Escape single quotes in JSON strings
-        args_json = args_json.replace("'", "\\'")
-        kwargs_json = kwargs_json.replace("'", "\\'")
-
-        # Create execution code without triple quotes
+        # Splice args via repr() rather than naive quote-escaping. repr(str)
+        # produces a valid Python string literal for any input, including
+        # backslashes, embedded quotes, and unicode — the prior
+        # .replace("'", "\\'") path was bypassable with crafted escape
+        # sequences and could allow sandbox escape by injecting code into
+        # the generated execution string.
         execution_code = code + "\n\n"
         execution_code += "# Execute function securely\n"
         execution_code += "import json\n"
-        execution_code += f"args = json.loads('{args_json}')\n"
-        execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
+        execution_code += f"args = json.loads({args_json!r})\n"
+        execution_code += f"kwargs = json.loads({kwargs_json!r})\n"
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
         execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
 

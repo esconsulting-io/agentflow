@@ -15,15 +15,60 @@ Usage:
     ])
 """
 
-import json
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.enrichment.models import EnrichmentSchema
+from framework.knowledge.enrichment.models import (
+    CategoryMode,
+    EnrichmentField,
+    EnrichmentSchema,
+    EnrichmentType,
+)
+from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _field_json_schema(field: EnrichmentField, runtime_categories: list[str] | None) -> dict[str, Any]:
+    """Translate one EnrichmentField into a JSON Schema property definition."""
+    if field.type == EnrichmentType.BOOLEAN:
+        return {"type": "boolean"}
+    if field.type == EnrichmentType.CATEGORY:
+        categories = runtime_categories or field.categories or []
+        if field.category_mode == CategoryMode.MULTI:
+            item: dict[str, Any] = {"type": "string"}
+            if categories:
+                item["enum"] = categories
+            return {"type": "array", "items": item}
+        prop: dict[str, Any] = {"type": "string"}
+        if categories:
+            prop["enum"] = categories
+        return prop
+    if field.type == EnrichmentType.SENTIMENT:
+        return {"type": "string", "enum": ["positive", "neutral", "negative"]}
+    # SUMMARY / EXTRACTION → free-form string
+    return {"type": "string"}
+
+
+def _build_enrichment_schema(
+    schema: EnrichmentSchema,
+    runtime_categories: dict[str, list[str]] | None,
+) -> dict[str, Any]:
+    """Build a strict json_schema response_format from the enrichment fields.
+
+    Strict mode requires every declared property to appear in `required`,
+    so we include all fields; the caller's downstream handling still honors
+    each field's own `required` flag for its own validation.
+    """
+    runtime_categories = runtime_categories or {}
+    properties = {field.name: _field_json_schema(field, runtime_categories.get(field.name)) for field in schema.fields}
+    return strict_json_schema(
+        "enrichment_extraction",
+        properties=properties,
+        required=[field.name for field in schema.fields],
+    )
 
 
 class EnrichmentProcessor:
@@ -156,27 +201,29 @@ class EnrichmentProcessor:
         Returns:
             OperationConfig ready for execute_operation()
         """
-        # Build field extraction instructions
-        field_definitions = [json.dumps(field.model_dump()) for field in self.schema.fields]
-        instructions = "\n".join(field_definitions)
+        # Build a compact, human-readable list of fields for the prompt —
+        # the LLM sees each field's intent; the JSON schema enforces shape.
+        field_descriptions: list[str] = []
+        for field in self.schema.fields:
+            parts = [f"- {field.name} ({field.type.value})"]
+            if field.prompt:
+                parts.append(f": {field.prompt}")
+            if field.type == EnrichmentType.CATEGORY:
+                cats = (runtime_categories or {}).get(field.name) or field.categories or []
+                if cats:
+                    parts.append(f" [choose from: {', '.join(cats)}]")
+                if field.category_mode == CategoryMode.MULTI:
+                    parts.append(" (multi-select)")
+            field_descriptions.append("".join(parts))
+        instructions = "\n".join(field_descriptions)
 
         system_prompt = (
-            "You are a metadata extraction assistant. Extract structured metadata from the provided content. "
-            "Return only valid JSON matching the requested field schema. "
-            "Be concise and accurate."
+            "You are a metadata extraction assistant. Extract the requested fields from the "
+            "provided content. Be concise and accurate."
         )
 
-        user_template = (
-            "{content}\n\n"
-            "Extract the following fields as JSON:\n"
-            f"{instructions}\n"
-            "Return a JSON object with the field names as keys."
-        )
+        user_template = f"{{content}}\n\nFields to extract:\n{instructions}"
 
-        if runtime_categories:
-            user_template += f"\n\nAvailable categories:\n{json.dumps(runtime_categories)}"
-
-        # Build operation items
         operation_items = []
         for idx, (content, context) in enumerate(items):
             payload = {"content": content}
@@ -189,7 +236,7 @@ class EnrichmentProcessor:
             system_prompt=system_prompt,
             user_prompt_template=user_template,
             template_name=None,
-            response_format={"type": "json_object"},
+            response_format=_build_enrichment_schema(self.schema, runtime_categories),
             model=self.schema.model,
             temperature=self.schema.temperature,
             max_tokens=self.schema.max_tokens,

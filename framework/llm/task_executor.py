@@ -103,13 +103,19 @@ async def execute_operation(
 
     message_builder = _build_message_builder(config)
 
+    # Let a named template supply the default response_format (its strict
+    # JSON schema). An explicit `config.response_format` still wins so
+    # callers can override.
+    template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
+    resolved_response_format = config.response_format or (template.get("response_format") if template else None)
+
     results = await batch_service.process_batch(
         items=config.items,
         build_messages=lambda item: message_builder(item),
         model=config.model or None,
         temperature=config.temperature if config.temperature is not None else 0.7,
         max_tokens=config.max_tokens,
-        response_format=config.response_format,
+        response_format=resolved_response_format,
         max_concurrent=max_concurrent,
         tenant_id=tenant_id,
         cancellation_token=cancellation_token,
