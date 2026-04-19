@@ -38,7 +38,7 @@ class TestMissingAdvancedFeatures:
     async def get_current_kb_ids(self):
         """Get current knowledge base IDs dynamically."""
         async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.get(f"{self.BASE_URL}/api/knowledge-bases")
+            response = await client.get(f"{self.BASE_URL}/knowledge-bases")
             assert response.status_code == 200, "Server not running or KB endpoint broken"
 
             kbs = response.json()
@@ -65,7 +65,7 @@ class TestMissingAdvancedFeatures:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -81,7 +81,7 @@ class TestMissingAdvancedFeatures:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -119,7 +119,7 @@ class TestMissingAdvancedFeatures:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -137,7 +137,7 @@ class TestMissingAdvancedFeatures:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -186,7 +186,7 @@ class TestMissingAdvancedFeatures:
                 "filters_sql": "metadata->>'source_file' LIKE '%customer%'",
             }
 
-            sql_response = await client.post(f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search", json=sql_search)
+            sql_response = await client.post(f"{self.BASE_URL}/knowledge-bases/{kb_id}/search", json=sql_search)
 
             print("📊 SQL Filtering Test Results:")
             print(f"   Response status: {sql_response.status_code}")
@@ -235,7 +235,7 @@ class TestMissingAdvancedFeatures:
                 }
 
                 response = await client.post(
-                    f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                    f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                     json=mmr_search,
                 )
 
@@ -651,7 +651,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
             }
 
             response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=comprehensive_search,
             )
 

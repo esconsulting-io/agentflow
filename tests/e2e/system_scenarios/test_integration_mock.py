@@ -1157,7 +1157,6 @@ async def test_performance_benchmarks(performance_monitor, _enhanced_mock_llm_se
         description="Isolated agent for performance testing",
         enable_planning=True,
         enable_reflection=True,
-        enable_retrieval=True,
     )
 
     # Create unique tool instance for performance test

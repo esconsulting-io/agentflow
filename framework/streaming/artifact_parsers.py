@@ -4,59 +4,158 @@ Artifact parsers for converting XML content to structured data.
 Uses generic XML-to-dict parsing for all artifact types.
 
 ``ARTIFACT_TYPES`` and ``STREAMING_ARTIFACT_TYPES`` are derived from the
-``ARTIFACTS`` registry (populated by ``@artifact`` decorators in
-``artifacts/<type>/ARTIFACT.py`` at discovery time). Use the ``get_*``
-helpers to access them lazily so import ordering does not matter.
+framework artifact defaults (and any cache-ref tools that have registered
+themselves into the defaults list). Use the ``get_*`` helpers to access them
+lazily so import ordering does not matter.
 """
 
+import asyncio
+from collections import OrderedDict
 import json
 import re
 from typing import Any
 
+import sqlalchemy as sa
 import xmltodict
 
+from framework.artifacts.defaults import load_artifact_defaults
+from framework.context.tool_context import get_tenant_context
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
-# ---------------------------------------------------------------------------
-# Lazy-derived artifact type sets (populated from ARTIFACTS registry)
-# ---------------------------------------------------------------------------
+# Code-default cache (no tenant context needed — same across tenants).
+_default_artifact_types_cache: set[str] | None = None
+_default_streaming_artifact_types_cache: set[str] | None = None
 
-_artifact_types_cache: set[str] | None = None
-_streaming_artifact_types_cache: set[str] | None = None
+# Per-tenant overlay, populated asynchronously by ``refresh_tenant_artifact_types``
+# at request start. Sync callers (streaming middleware) read whichever entry
+# matches ``get_tenant_context()``; if the tenant isn't primed yet, they fall
+# back to the defaults-only set. That's safe: tenant artifact XML just won't
+# buffer until the first request warms the cache.
+#
+# Bounded LRU — caps memory growth at MAX_TENANT_CACHE_ENTRIES distinct tenants.
+# Eviction drops both the artifact-type sets AND the corresponding middleware
+# tag caches so a re-warm rebuilds them.
+MAX_TENANT_CACHE_ENTRIES = 512
+_tenant_artifact_types_cache: OrderedDict[str, set[str]] = OrderedDict()
+_tenant_streaming_artifact_types_cache: OrderedDict[str, set[str]] = OrderedDict()
+
+# Per-tenant locks so concurrent ``refresh_tenant_artifact_types`` calls for
+# the same tenant don't race each other (last-write-wins is benign but the
+# lock also lets siblings short-circuit on the first writer's result).
+_tenant_refresh_locks: dict[str, asyncio.Lock] = {}
+
+
+def _load_defaults() -> tuple[set[str], set[str]]:
+    global _default_artifact_types_cache, _default_streaming_artifact_types_cache
+    if _default_artifact_types_cache is None or _default_streaming_artifact_types_cache is None:
+        defaults = load_artifact_defaults()
+        _default_artifact_types_cache = {d.name for d in defaults}
+        _default_streaming_artifact_types_cache = {d.name for d in defaults if d.supports_streaming}
+    return _default_artifact_types_cache, _default_streaming_artifact_types_cache
 
 
 def get_artifact_types() -> set[str]:
-    """All artifact type names, derived from the ARTIFACTS registry."""
-    global _artifact_types_cache
-    if _artifact_types_cache is None:
-        from framework.artifacts.artifact import ARTIFACTS
+    """All artifact type names known to the framework + current tenant.
 
-        _artifact_types_cache = set(ARTIFACTS.keys())
-    return _artifact_types_cache
+    Uses ``.get()`` instead of ``in/[]`` so a concurrent eviction (LRU pop or
+    invalidation) between the membership check and access can't raise KeyError.
+    """
+    defaults, _ = _load_defaults()
+    tenant_id, _ = get_tenant_context()
+    if tenant_id:
+        tenant_set = _tenant_artifact_types_cache.get(tenant_id)
+        if tenant_set is not None:
+            return defaults | tenant_set
+    return defaults
 
 
 def get_streaming_artifact_types() -> set[str]:
     """Artifact types that emit partial markers during streaming."""
-    global _streaming_artifact_types_cache
-    if _streaming_artifact_types_cache is None:
-        from framework.artifacts.artifact import ARTIFACTS
+    _, streaming_defaults = _load_defaults()
+    tenant_id, _ = get_tenant_context()
+    if tenant_id:
+        tenant_set = _tenant_streaming_artifact_types_cache.get(tenant_id)
+        if tenant_set is not None:
+            return streaming_defaults | tenant_set
+    return streaming_defaults
 
-        _streaming_artifact_types_cache = {k for k, v in ARTIFACTS.items() if v.supports_streaming}
-    return _streaming_artifact_types_cache
+
+async def refresh_tenant_artifact_types(tenant_id: str) -> None:
+    """Query the DB for ``tenant_id``'s artifact rows and prime both caches.
+
+    Per-tenant lock guards against concurrent siblings double-querying the DB.
+    Bounded LRU caps memory growth at ``MAX_TENANT_CACHE_ENTRIES``. Defaults
+    stay available even if this fails — sync callers fall back to them.
+    """
+    lock = _tenant_refresh_locks.setdefault(tenant_id, asyncio.Lock())
+    async with lock:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT name, supports_streaming FROM artifacts WHERE is_active = true")
+            )
+            rows = result.all()
+
+        _set_lru(_tenant_artifact_types_cache, tenant_id, {row.name for row in rows})
+        _set_lru(
+            _tenant_streaming_artifact_types_cache,
+            tenant_id,
+            {row.name for row in rows if bool(row.supports_streaming)},
+        )
+        _invalidate_middleware_tag_caches_for(tenant_id)
+
+
+def invalidate_tenant_artifact_type_cache(tenant_id: str) -> None:
+    """Drop a tenant's cached sets. Call from /artifact-types CRUD so the
+    next request re-primes from DB."""
+    _tenant_artifact_types_cache.pop(tenant_id, None)
+    _tenant_streaming_artifact_types_cache.pop(tenant_id, None)
+    _invalidate_middleware_tag_caches_for(tenant_id)
 
 
 def invalidate_artifact_type_caches() -> None:
-    """Clear derived caches (call after dynamic registration or in tests)."""
-    global _artifact_types_cache, _streaming_artifact_types_cache
-    _artifact_types_cache = None
-    _streaming_artifact_types_cache = None
+    """Clear EVERY cache (defaults + all tenants). For dynamic registration + tests."""
+    global _default_artifact_types_cache, _default_streaming_artifact_types_cache
+    _default_artifact_types_cache = None
+    _default_streaming_artifact_types_cache = None
+    _tenant_artifact_types_cache.clear()
+    _tenant_streaming_artifact_types_cache.clear()
+    _tenant_refresh_locks.clear()
+    _invalidate_all_middleware_tag_caches()
+
+
+def _set_lru(cache: OrderedDict[str, set[str]], key: str, value: set[str]) -> None:
+    """Insert/refresh an entry in an LRU OrderedDict, evicting the oldest
+    when capacity is exceeded. Evicted tenants also lose their middleware
+    tag caches so a re-warm rebuilds cleanly."""
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = value
+    while len(cache) > MAX_TENANT_CACHE_ENTRIES:
+        evicted_key, _ = cache.popitem(last=False)
+        _invalidate_middleware_tag_caches_for(evicted_key)
+        _tenant_refresh_locks.pop(evicted_key, None)
+
+
+def _invalidate_middleware_tag_caches_for(tenant_id: str) -> None:
+    """Drop just one tenant's compiled tag pattern + buffered set."""
     from framework.streaming import artifact_middleware
 
-    artifact_middleware._buffered_tags_cache = None
-    artifact_middleware._tag_open_pattern_cache = None
+    artifact_middleware._buffered_tags_cache.pop(tenant_id, None)
+    artifact_middleware._tag_open_pattern_cache.pop(tenant_id, None)
+
+
+def _invalidate_all_middleware_tag_caches() -> None:
+    """Clear every tenant's middleware tag caches. Use sparingly — pairs only
+    with ``invalidate_artifact_type_caches`` (defaults change)."""
+    from framework.streaming import artifact_middleware
+
+    artifact_middleware._buffered_tags_cache.clear()
+    artifact_middleware._tag_open_pattern_cache.clear()
 
 
 # UI component tags that need buffering but NOT database storage

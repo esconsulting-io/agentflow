@@ -40,6 +40,8 @@ class BootstrapResult:
     orphans_deleted: int = 0
     relationships_synced: int = 0
     kbs_synced: int = 0
+    skills_synced: int = 0
+    artifacts_synced: int = 0
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     errors: list[str] = field(default_factory=list)
@@ -73,8 +75,6 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "is_active": True,
         "enable_planning": config.get("enable_planning", False),
         "enable_reflection": config.get("enable_reflection", False),
-        "enable_retrieval": config.get("enable_retrieval", False),
-        "knowledge_bases": config.get("knowledge_bases"),
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", 3),
@@ -113,8 +113,9 @@ async def _delete_orphaned_system_agents(db: Any) -> int:
 
     Reconciliation convergence: when an implementation is removed from code,
     its DB row must go with it. FKs on ``agent_subagents``, ``agent_tools``,
-    ``agent_kbs``, and ``prompt_configs`` cascade; ``conversations.agent_id``
-    is set to NULL by its own FK rule.
+    ``agent_knowledge_bases``, ``agent_skills``, ``agent_artifacts``, and
+    ``prompt_configs`` cascade; ``conversations.agent_id`` is set to NULL by
+    its own FK rule.
     """
     desired_names = list(AgentFactory.list_implementations().keys())
     if not desired_names:
@@ -163,23 +164,48 @@ async def _sync_relationships(db: Any) -> int:
         )
         name_to_id = {r.name: r.agent_id for r in rows}
 
+        # Build the desired set of (parent_id, child_id) edges from code.
+        desired_edges: set[tuple[Any, Any]] = set()
         for parent_name, child_names in parent_children.items():
             parent_id = name_to_id.get(parent_name)
             if not parent_id:
                 continue
             for child_name in child_names:
                 child_id = name_to_id.get(child_name)
-                if not child_id:
-                    continue
+                if child_id:
+                    desired_edges.add((parent_id, child_id))
+
+        # Insert missing edges (idempotent).
+        for parent_id, child_id in desired_edges:
+            await session.execute(
+                text(
+                    "INSERT INTO agent_subagents (parent_id, child_id) "
+                    "VALUES (:parent_id, :child_id) "
+                    "ON CONFLICT (parent_id, child_id) DO NOTHING"
+                ),
+                {"parent_id": parent_id, "child_id": child_id},
+            )
+            synced += 1
+
+        # Prune orphaned edges: parents that still exist as system agents but
+        # whose child was removed or reparented in code. Scoped to system-agent
+        # parents so user-created relationships (if any are added later) survive.
+        system_parent_ids = [name_to_id[name] for name in parent_children if name in name_to_id]
+        if system_parent_ids:
+            existing_rows = await session.execute(
+                text("SELECT parent_id, child_id FROM agent_subagents WHERE parent_id = ANY(:parent_ids)"),
+                {"parent_ids": system_parent_ids},
+            )
+            stale = [
+                (row.parent_id, row.child_id)
+                for row in existing_rows
+                if (row.parent_id, row.child_id) not in desired_edges
+            ]
+            for parent_id, child_id in stale:
                 await session.execute(
-                    text(
-                        "INSERT INTO agent_subagents (parent_id, child_id) "
-                        "VALUES (:parent_id, :child_id) "
-                        "ON CONFLICT (parent_id, child_id) DO NOTHING"
-                    ),
+                    text("DELETE FROM agent_subagents WHERE parent_id = :parent_id AND child_id = :child_id"),
                     {"parent_id": parent_id, "child_id": child_id},
                 )
-                synced += 1
 
         await session.commit()
     return synced
@@ -206,9 +232,10 @@ async def _sync_counts(db: Any) -> int:
 async def _sync_prompt_defaults(db: Any) -> int:
     """Seed code-defined default block lists into prompt_configs as tenant defaults.
 
-    For each system agent, inserts a tenant-default prompt_config row (user_id=NULL)
-    with the code-defined block_ids computed by get_agent_blocks() from the prompt
-    block registry. Existing tenant defaults are preserved (ON CONFLICT DO NOTHING).
+    For each system agent, upserts the tenant-default prompt_config row
+    (``user_id IS NULL``) with the current ``get_agent_blocks(agent_name)``
+    output. Re-bootstrap propagates code-side block changes; per-user
+    overrides (``user_id`` non-null) are untouched.
     """
     from framework.prompts.agent_blocks import get_agent_blocks
 
@@ -218,7 +245,6 @@ async def _sync_prompt_defaults(db: Any) -> int:
 
     seeded = 0
     async with db.async_session_factory() as session:
-        # Batch lookup: one query for all agent IDs
         rows = await session.execute(
             text(
                 "SELECT agent_id, name FROM agents "
@@ -228,7 +254,6 @@ async def _sync_prompt_defaults(db: Any) -> int:
         )
         name_to_id = {r.name: r.agent_id for r in rows}
 
-        # Batch insert with ON CONFLICT DO NOTHING
         for agent_name in agent_names:
             agent_id = name_to_id.get(agent_name)
             if not agent_id:
@@ -239,7 +264,8 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     "(id, agent_id, user_id, block_ids, created_at, updated_at) "
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
                     "CAST(:block_ids AS jsonb), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
+                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
+                    "block_ids = EXCLUDED.block_ids, updated_at = CURRENT_TIMESTAMP"
                 ),
                 {"agent_id": agent_id, "block_ids": json.dumps(get_agent_blocks(agent_name))},
             )
@@ -247,6 +273,81 @@ async def _sync_prompt_defaults(db: Any) -> int:
 
         await session.commit()
     return seeded
+
+
+async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
+    """Upsert framework-shipped skills + artifacts and connect them to default agents.
+
+    Each default has a deterministic UUID keyed on its name, so the upsert is
+    stable across processes and tenants.
+    """
+    from framework.artifacts.defaults import load_artifact_defaults
+    from framework.skills.defaults import load_skill_defaults
+
+    skill_defaults = load_skill_defaults()
+    artifact_defaults = load_artifact_defaults()
+
+    needed = {n for d in skill_defaults for n in d.default_agents}
+    needed |= {n for d in artifact_defaults for n in d.default_agents}
+    name_to_agent_id: dict[str, str] = {}
+    if needed:
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT name, agent_id FROM agents "
+                    "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+                ),
+                {"names": list(needed)},
+            )
+            name_to_agent_id = {r.name: r.agent_id for r in rows}
+
+    await asyncio.gather(
+        *(
+            db.upsert_db_skill(
+                id=default.id,
+                name=default.name,
+                description=default.description,
+                body=default.body,
+                files=default.files,
+            )
+            for default in skill_defaults
+        )
+    )
+    await asyncio.gather(
+        *(
+            db.upsert_db_artifact(
+                id=default.id,
+                name=default.name,
+                description=default.description,
+                body=default.body,
+                label=default.label,
+                icon=default.icon,
+                default_status=default.default_status,
+                streaming_status=default.streaming_status,
+                actions=default.actions,
+                supports_streaming=default.supports_streaming,
+                display_mode=default.display_mode,
+                summarizer_name=default.summarizer_name,
+            )
+            for default in artifact_defaults
+        )
+    )
+
+    grants: list = []
+    for default in skill_defaults:
+        for agent_name in default.default_agents:
+            agent_id = name_to_agent_id.get(agent_name)
+            if agent_id:
+                grants.append(db.assign_skill(agent_id, default.id))
+    for default in artifact_defaults:
+        for agent_name in default.default_agents:
+            agent_id = name_to_agent_id.get(agent_name)
+            if agent_id:
+                grants.append(db.assign_artifact(agent_id, default.id))
+    if grants:
+        await asyncio.gather(*grants)
+
+    return len(skill_defaults), len(artifact_defaults)
 
 
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
@@ -298,6 +399,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: KB sync failed: {e}")
 
     try:
+        result.skills_synced, result.artifacts_synced = await _sync_resource_catalog(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Resource catalog sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
+
+    try:
         result.counts_updated = await _sync_counts(db)
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Count sync failed: {e}")
@@ -313,6 +420,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"Tenant bootstrap: {result.agents_upserted} agents upserted, "
         f"{result.orphans_deleted} orphans deleted, "
         f"{result.relationships_synced} relationships, {result.kbs_synced} KBs, "
+        f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.prompt_defaults_seeded} prompt defaults"
     )
 

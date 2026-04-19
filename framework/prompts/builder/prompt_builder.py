@@ -20,7 +20,7 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.agent_blocks import get_agent_blocks, list_agents
-from framework.prompts.block_registry import PromptBlockRegistration, global_prompt_block_registry
+from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.models import PromptBlock, PromptResult
@@ -98,7 +98,7 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
 
 def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
     """List all available configurable blocks with metadata."""
-    return [_reg_to_prompt_block(reg) for reg in global_prompt_block_registry.get_configurable_blocks()]
+    return [_reg_to_prompt_block(reg) for reg in prompt_block_registry.get_configurable_blocks()]
 
 
 # =============================================================================
@@ -138,7 +138,7 @@ def build_prompt_preview(
     dynamic_sections = {}
     static_sections = {}
     for bid in result.blocks_used:
-        reg = global_prompt_block_registry.get_block(bid)
+        reg = prompt_block_registry.get_block(bid)
         if reg and (reg.sync_renderer or reg.builder):
             dynamic_sections[bid] = {"type": "dynamic"}
         else:
@@ -187,7 +187,7 @@ def get_block_details(block_id: str, _agent_name: str = "default") -> dict[str, 
         return None
 
     details = block_metadata.model_dump()
-    details["content"] = global_prompt_block_registry.render_block_sync(block_id, {"agent_name": _agent_name}) or ""
+    details["content"] = prompt_block_registry.render_block_sync(block_id, {"agent_name": _agent_name}) or ""
     details["is_dynamic"] = block_metadata.is_dynamic
     return details
 
@@ -216,7 +216,7 @@ class PromptBuilder:
         mysterious cache-miss cost/latency spikes with no obvious link.
         """
         for block_id in get_agent_blocks(self.agent_name):
-            reg = global_prompt_block_registry.get_block(block_id)
+            reg = prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
         self.blocks = dict(sorted(self.blocks.items(), key=self._canonical_sort_key))
@@ -276,7 +276,7 @@ class PromptBuilder:
         for block_id in normalize_prompt_block_ids(block_ids):
             if block_id in self.blocks:
                 continue
-            reg = global_prompt_block_registry.get_block(block_id)
+            reg = prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
                 added = True
@@ -286,7 +286,7 @@ class PromptBuilder:
     @staticmethod
     def _canonical_sort_key(item: tuple[str, PromptBlock]) -> tuple[int, str]:
         block_id, _block = item
-        reg = global_prompt_block_registry.get_block(block_id)
+        reg = prompt_block_registry.get_block(block_id)
         # Matches the tiebreaker in ``framework.prompts.agent_blocks``:
         # blocks without an explicit order sort after framework-provided
         # ones, then alphabetically by name.
@@ -315,7 +315,7 @@ class PromptBuilder:
                 blocks_used.append(block.id)
 
         if self.include_datetime and "datetime" not in blocks_used:
-            dt_content = global_prompt_block_registry.render_block_sync("datetime", context)
+            dt_content = prompt_block_registry.render_block_sync("datetime", context)
             if dt_content:
                 prompt.add_block("datetime", dt_content)
                 blocks_used.append("datetime")
@@ -349,7 +349,7 @@ class PromptBuilder:
         """Render a single block's content."""
         if block.block_type == "static" and block.content:
             return block.content
-        return global_prompt_block_registry.render_block_sync(block.id, context)
+        return prompt_block_registry.render_block_sync(block.id, context)
 
 
 __all__ = [

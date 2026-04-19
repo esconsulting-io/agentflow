@@ -36,7 +36,7 @@ from framework.database.base import (
 )
 from framework.database.migration_models import (
     Agent,
-    Artifact,
+    ArtifactInstance,
     Attachment,
     Conversation,
     ConversationPart,
@@ -895,19 +895,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def delete_attachment(self, attachment_id: str) -> bool:
         """Delete an attachment record."""
-        try:
-            async with self.async_session_factory() as session:
-                db_attachment = await session.get(Attachment, attachment_id)
-                if not db_attachment:
-                    return False
-
-                await session.delete(db_attachment)
-                await session.commit()
-                return True
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete attachment {attachment_id}: {e}")
-            raise
+        return await self._delete_by_id(Attachment, attachment_id, "attachment")
 
     async def get_conversation_attachments(
         self,
@@ -990,12 +978,12 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update attachment {attachment_id} part: {e}")
             raise
 
-    # Artifact operations
+    # ArtifactInstance operations
     async def create_artifact(self, artifact: ArtifactData) -> ArtifactData:
         """Create a new artifact record."""
         try:
             async with self.async_session_factory() as session:
-                db_artifact = Artifact(
+                db_artifact = ArtifactInstance(
                     artifact_id=artifact.artifact_id,
                     conversation_id=artifact.conversation_id,
                     artifact_type=artifact.artifact_type,
@@ -1016,7 +1004,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get an artifact by ID."""
         try:
             async with self.async_session_factory() as session:
-                db_artifact = await session.get(Artifact, artifact_id)
+                db_artifact = await session.get(ArtifactInstance, artifact_id)
                 return self._artifact_to_data(db_artifact) if db_artifact else None
 
         except SQLAlchemyError as e:
@@ -1027,7 +1015,11 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get all artifacts for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Artifact).where(Artifact.conversation_id == conversation_id).order_by(Artifact.created_at)
+                stmt = (
+                    select(ArtifactInstance)
+                    .where(ArtifactInstance.conversation_id == conversation_id)
+                    .order_by(ArtifactInstance.created_at)
+                )
                 result = await session.execute(stmt)
                 artifacts = result.scalars().all()
 
@@ -1045,10 +1037,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get artifacts filtered by type, optionally scoped to a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Artifact).where(Artifact.artifact_type == artifact_type)
+                stmt = select(ArtifactInstance).where(ArtifactInstance.artifact_type == artifact_type)
                 if conversation_id is not None:
-                    stmt = stmt.where(Artifact.conversation_id == conversation_id)
-                stmt = stmt.order_by(Artifact.created_at)
+                    stmt = stmt.where(ArtifactInstance.conversation_id == conversation_id)
+                stmt = stmt.order_by(ArtifactInstance.created_at)
                 result = await session.execute(stmt)
                 artifacts = result.scalars().all()
 
@@ -1096,7 +1088,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         async with self.async_session_factory() as session:
             result = await session.execute(
-                select(Artifact).where(Artifact.artifact_id == artifact_id).with_for_update()
+                select(ArtifactInstance).where(ArtifactInstance.artifact_id == artifact_id).with_for_update()
             )
             db_artifact = result.scalar_one_or_none()
             if not db_artifact:
@@ -1106,7 +1098,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
             # Lock and merge in one transaction so concurrent PATCHes serialize.
             db_artifact.state = {**previous_state, **state}
-            db_artifact.updated_at = utc_now_aware()  # Artifact.updated_at is TIMESTAMPTZ
+            db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
 
             await session.commit()
             return self._artifact_to_data(db_artifact), previous_state
@@ -1121,7 +1113,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
             async with self.async_session_factory() as session:
-                db_artifact = await session.get(Artifact, artifact_id)
+                db_artifact = await session.get(ArtifactInstance, artifact_id)
                 if not db_artifact:
                     return None
 
@@ -1136,7 +1128,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
-                db_artifact.updated_at = utc_now_aware()  # Artifact.updated_at is TIMESTAMPTZ
+                db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
@@ -1145,8 +1137,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update artifact content {artifact_id}: {e}")
             raise
 
-    def _artifact_to_data(self, db_artifact: Artifact) -> ArtifactData:
-        """Convert SQLAlchemy Artifact to ArtifactData."""
+    def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
+        """Convert SQLAlchemy ArtifactInstance to ArtifactData."""
         return ArtifactData(
             artifact_id=db_artifact.artifact_id,
             conversation_id=db_artifact.conversation_id,
@@ -1202,7 +1194,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     max_turns=agent.max_turns,
                     enable_planning=agent.enable_planning,
                     enable_reflection=agent.enable_reflection,
-                    enable_retrieval=agent.enable_retrieval,
                     max_reflection_attempts=agent.max_reflection_attempts,
                     max_conversation_messages=agent.max_conversation_messages,
                     target_conversation_messages=agent.target_conversation_messages,
@@ -1302,19 +1293,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def delete_agent(self, agent_id: str) -> bool:
         """Delete an agent."""
-        try:
-            async with self.async_session_factory() as session:
-                db_agent = await session.get(Agent, agent_id)
-                if not db_agent:
-                    return False
-
-                await session.delete(db_agent)
-                await session.commit()
-                return True
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete agent {agent_id}: {e}")
-            raise
+        return await self._delete_by_id(Agent, agent_id, "agent")
 
     async def upsert_agent(self, agent_data: dict[str, Any]) -> AgentConfig:
         """
@@ -1391,7 +1370,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                         max_turns=agent_data.get("max_turns", 10),
                         enable_planning=agent_data.get("enable_planning", False),
                         enable_reflection=agent_data.get("enable_reflection", False),
-                        enable_retrieval=agent_data.get("enable_retrieval", False),
                         max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
                         max_conversation_messages=agent_data.get("max_conversation_messages", 50),
                         target_conversation_messages=agent_data.get("target_conversation_messages", 30),
@@ -1539,21 +1517,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def delete_tool(self, tool_id: str) -> bool:
         """Delete a tool."""
-        try:
-            async with self.async_session_factory() as session:
-                db_tool = await session.get(ToolModel, tool_id)
-                if not db_tool:
-                    return False
-
-                await session.delete(db_tool)
-                await session.commit()
-
-                logger.info(f"Deleted tool '{db_tool.name}' (ID: {tool_id})")
-                return True
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete tool {tool_id}: {e}")
-            raise
+        return await self._delete_by_id(ToolModel, tool_id, "tool")
 
     async def list_tools(
         self,
@@ -1743,66 +1707,521 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # ==========================================================================
-    # Agent-KB assignment operations (agent_kbs table)
+    # Agent-resource junction operations.
+    # All three resources (knowledge_bases, skills, artifacts) follow the same
+    # shape: assign_X(agent_id, resource_id, config), unassign_X(agent_id,
+    # resource_id), get_X(agent_id) → list[uuid_str].
     # ==========================================================================
 
-    async def assign_kb_to_agent(self, agent_id: str, kb_id: str, config: dict[str, Any] | None = None) -> bool:
-        """Assign a knowledge base to an agent in the agent_kbs junction table."""
+    async def assign_knowledge_base(
+        self, agent_id: str, knowledge_base_id: str, config: dict[str, Any] | None = None
+    ) -> bool:
+        return await self._assign_resource(
+            "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, config
+        )
 
+    async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
+        return await self._unassign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
+
+    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+        return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
+
+    async def assign_skill(self, agent_id: str, skill_id: str, config: dict[str, Any] | None = None) -> bool:
+        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id, config)
+
+    async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
+        return await self._unassign_resource("agent_skills", "skill_id", agent_id, skill_id)
+
+    async def get_skills(self, agent_id: str) -> list[str]:
+        return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
+
+    async def assign_artifact(self, agent_id: str, artifact_id: str, config: dict[str, Any] | None = None) -> bool:
+        return await self._assign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id, config)
+
+    async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+        return await self._unassign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
+
+    async def get_artifacts(self, agent_id: str) -> list[str]:
+        return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
+
+    async def _assign_resource(
+        self,
+        table: str,
+        resource_col: str,
+        agent_id: str,
+        resource_id: str,
+        config: dict[str, Any] | None,
+    ) -> bool:
+        # config=None on re-assign preserves the existing config row; an empty
+        # dict explicitly resets it to {}. Bind NULL so COALESCE picks the
+        # existing column on conflict.
         try:
             async with self.async_session_factory() as session:
-                # Serialize config to JSON string for asyncpg
-                config_json = json.dumps(config or {})
+                config_json = json.dumps(config) if config is not None else None
+                insert_value = "CAST(:config AS jsonb)" if config_json is not None else "'{}'::jsonb"
                 await session.execute(
-                    text("""
-                        INSERT INTO agent_kbs (agent_id, kb_id, config, is_active)
-                        VALUES (:agent_id, CAST(:kb_id AS uuid), CAST(:config AS jsonb), true)
-                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET
-                            config = COALESCE(CAST(:config AS jsonb), agent_kbs.config),
-                            is_active = true,
-                            updated_at = CURRENT_TIMESTAMP
-                    """),
-                    {"agent_id": agent_id, "kb_id": kb_id, "config": config_json},
+                    text(
+                        f"INSERT INTO {table} (agent_id, {resource_col}, config, is_active) "
+                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), {insert_value}, true) "
+                        f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
+                        f"config = COALESCE(CAST(:config AS jsonb), {table}.config), "
+                        f"is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    ),
+                    {"agent_id": agent_id, "resource_id": resource_id, "config": config_json},
                 )
                 await session.commit()
-                logger.debug(f"Assigned KB '{kb_id}' to agent {agent_id}")
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to assign KB '{kb_id}' to agent {agent_id}: {e}")
+            logger.error(f"Failed to assign {resource_col}={resource_id!r} to agent {agent_id}: {e}")
             raise
 
-    async def unassign_kb_from_agent(self, agent_id: str, kb_id: str) -> bool:
-        """Remove a knowledge base assignment from an agent (sets is_active=false)."""
+    async def _unassign_resource(self, table: str, resource_col: str, agent_id: str, resource_id: str) -> bool:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    text("""
-                        UPDATE agent_kbs
-                        SET is_active = false, updated_at = CURRENT_TIMESTAMP
-                        WHERE agent_id = :agent_id AND kb_id = CAST(:kb_id AS uuid)
-                    """),
-                    {"agent_id": agent_id, "kb_id": kb_id},
+                    text(
+                        f"UPDATE {table} SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                        f"WHERE agent_id = :agent_id AND {resource_col} = CAST(:resource_id AS uuid)"
+                    ),
+                    {"agent_id": agent_id, "resource_id": resource_id},
                 )
                 await session.commit()
-                if result.rowcount > 0:
-                    logger.debug(f"Unassigned KB '{kb_id}' from agent {agent_id}")
-                    return True
-                return False
+                return result.rowcount > 0
         except SQLAlchemyError as e:
-            logger.error(f"Failed to unassign KB '{kb_id}' from agent {agent_id}: {e}")
+            logger.error(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}: {e}")
             raise
 
-    async def get_agent_kb_ids(self, agent_id: str) -> list[str]:
-        """Get all knowledge base IDs assigned to an agent."""
+    async def _get_resource_ids(self, table: str, resource_col: str, agent_id: str) -> list[str]:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                    text(f"SELECT {resource_col}::text FROM {table} WHERE agent_id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
                 )
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get KBs for agent {agent_id}: {e}")
+            logger.error(f"Failed to get {resource_col}s for agent {agent_id}: {e}")
+            raise
+
+    async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
+        """Delete a row by primary key. Returns True if a row was deleted."""
+        try:
+            async with self.async_session_factory() as session:
+                row = await session.get(model, row_id)
+                if not row:
+                    return False
+                await session.delete(row)
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete {label} {row_id}: {e}")
+            raise
+
+    # ==========================================================================
+    # Skill catalog CRUD (skills + skill_files tables).
+    # ==========================================================================
+
+    async def upsert_db_skill(
+        self,
+        *,
+        id: str,
+        name: str,
+        description: str,
+        body: str,
+        files: dict[str, str] | None = None,
+        created_by_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotent upsert of a skill row + its support files.
+
+        Used by both bootstrap (framework defaults) and tenant CRUD.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO skills (id, name, description, body, created_by_user_id, is_active) "
+                        "VALUES (CAST(:id AS uuid), :name, :description, :body, :created_by, true) "
+                        "ON CONFLICT (id) DO UPDATE SET "
+                        "name = EXCLUDED.name, "
+                        "description = EXCLUDED.description, "
+                        "body = EXCLUDED.body, "
+                        "is_active = true, "
+                        "updated_at = CURRENT_TIMESTAMP"
+                    ),
+                    {
+                        "id": id,
+                        "name": name,
+                        "description": description,
+                        "body": body,
+                        "created_by": created_by_user_id,
+                    },
+                )
+
+                if files is not None:
+                    await session.execute(
+                        text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid)"),
+                        {"id": id},
+                    )
+                    for path, content in files.items():
+                        await session.execute(
+                            text(
+                                "INSERT INTO skill_files (skill_id, path, content) "
+                                "VALUES (CAST(:id AS uuid), :path, :content)"
+                            ),
+                            {"id": id, "path": path, "content": content},
+                        )
+
+                await session.commit()
+            return await self.get_db_skill(id=id) or {}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert skill {id!r}: {e}")
+            raise
+
+    async def get_db_skill(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+        if not (id or name):
+            raise ValueError("get_db_skill requires id= or name=")
+        try:
+            async with self.async_session_factory() as session:
+                if id:
+                    result = await session.execute(
+                        text(
+                            "SELECT id::text, name, description, body, "
+                            "created_by_user_id, created_at, updated_at "
+                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true"
+                        ),
+                        {"id": id},
+                    )
+                else:
+                    result = await session.execute(
+                        text(
+                            "SELECT id::text, name, description, body, "
+                            "created_by_user_id, created_at, updated_at "
+                            "FROM skills WHERE name = :name AND is_active = true"
+                        ),
+                        {"name": name},
+                    )
+                row = result.fetchone()
+                return dict(row._mapping) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get skill ({id=}, {name=}): {e}")
+            raise
+
+    async def list_db_skills(self) -> list[dict[str, Any]]:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT id::text, name, description, body, "
+                        "created_by_user_id, created_at, updated_at "
+                        "FROM skills WHERE is_active = true ORDER BY name"
+                    )
+                )
+                return [dict(row._mapping) for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list skills: {e}")
+            raise
+
+    async def create_db_skill(
+        self,
+        *,
+        name: str,
+        description: str,
+        body: str,
+        files: dict[str, str] | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        return await self.upsert_db_skill(
+            id=str(uuid.uuid4()),
+            name=name,
+            description=description,
+            body=body,
+            files=files,
+            created_by_user_id=created_by_user_id,
+        )
+
+    async def update_db_skill(
+        self,
+        skill_id: str,
+        *,
+        description: str | None = None,
+        body: str | None = None,
+        files: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        sets: list[str] = []
+        params: dict[str, Any] = {"id": skill_id}
+        if description is not None:
+            sets.append("description = :description")
+            params["description"] = description
+        if body is not None:
+            sets.append("body = :body")
+            params["body"] = body
+
+        if not sets and files is None:
+            return await self.get_db_skill(id=skill_id)
+
+        try:
+            async with self.async_session_factory() as session:
+                if sets:
+                    sets.append("updated_at = CURRENT_TIMESTAMP")
+                    await session.execute(
+                        text(f"UPDATE skills SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        params,
+                    )
+                if files is not None:
+                    await session.execute(
+                        text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid)"),
+                        {"id": skill_id},
+                    )
+                    for path, content in files.items():
+                        await session.execute(
+                            text(
+                                "INSERT INTO skill_files (skill_id, path, content) "
+                                "VALUES (CAST(:id AS uuid), :path, :content)"
+                            ),
+                            {"id": skill_id, "path": path, "content": content},
+                        )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update skill {skill_id!r}: {e}")
+            raise
+        return await self.get_db_skill(id=skill_id)
+
+    async def delete_db_skill(self, skill_id: str) -> bool:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "UPDATE skills SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"id": skill_id},
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete skill {skill_id!r}: {e}")
+            raise
+
+    # ==========================================================================
+    # Artifact catalog CRUD (artifacts table — distinct from artifact_instances).
+    # ==========================================================================
+
+    async def upsert_db_artifact(
+        self,
+        *,
+        id: str,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str,
+        default_status: str = "Draft",
+        streaming_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotent upsert of an artifact catalog row."""
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO artifacts (id, name, description, body, label, icon, "
+                        "default_status, streaming_status, actions, supports_streaming, "
+                        "display_mode, summarizer_name, created_by_user_id, is_active) "
+                        "VALUES (CAST(:id AS uuid), :name, :description, :body, :label, :icon, "
+                        ":default_status, :streaming_status, CAST(:actions AS jsonb), "
+                        ":supports_streaming, :display_mode, :summarizer_name, :created_by, true) "
+                        "ON CONFLICT (id) DO UPDATE SET "
+                        "name = EXCLUDED.name, "
+                        "description = EXCLUDED.description, "
+                        "body = EXCLUDED.body, "
+                        "label = EXCLUDED.label, "
+                        "icon = EXCLUDED.icon, "
+                        "default_status = EXCLUDED.default_status, "
+                        "streaming_status = EXCLUDED.streaming_status, "
+                        "actions = EXCLUDED.actions, "
+                        "supports_streaming = EXCLUDED.supports_streaming, "
+                        "display_mode = EXCLUDED.display_mode, "
+                        "summarizer_name = EXCLUDED.summarizer_name, "
+                        "is_active = true, "
+                        "updated_at = CURRENT_TIMESTAMP"
+                    ),
+                    {
+                        "id": id,
+                        "name": name,
+                        "description": description,
+                        "body": body,
+                        "label": label,
+                        "icon": icon,
+                        "default_status": default_status,
+                        "streaming_status": streaming_status,
+                        "actions": json.dumps(actions or {}),
+                        "supports_streaming": supports_streaming,
+                        "display_mode": display_mode,
+                        "summarizer_name": summarizer_name,
+                        "created_by": created_by_user_id,
+                    },
+                )
+                await session.commit()
+            return await self.get_db_artifact(id=id) or {}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert artifact {id!r}: {e}")
+            raise
+
+    async def get_db_artifact(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+        if not (id or name):
+            raise ValueError("get_db_artifact requires id= or name=")
+        try:
+            async with self.async_session_factory() as session:
+                cols = (
+                    "id::text, name, description, body, label, icon, default_status, "
+                    "streaming_status, actions, supports_streaming, display_mode, "
+                    "summarizer_name, created_by_user_id, created_at, updated_at"
+                )
+                if id:
+                    result = await session.execute(
+                        text(f"SELECT {cols} FROM artifacts WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        {"id": id},
+                    )
+                else:
+                    result = await session.execute(
+                        text(f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true"),
+                        {"name": name},
+                    )
+                row = result.fetchone()
+                return dict(row._mapping) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
+            raise
+
+    async def list_db_artifacts(self) -> list[dict[str, Any]]:
+        try:
+            async with self.async_session_factory() as session:
+                cols = (
+                    "id::text, name, description, body, label, icon, default_status, "
+                    "streaming_status, actions, supports_streaming, display_mode, "
+                    "summarizer_name, created_by_user_id, created_at, updated_at"
+                )
+                result = await session.execute(
+                    text(f"SELECT {cols} FROM artifacts WHERE is_active = true ORDER BY name")
+                )
+                return [dict(row._mapping) for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list artifacts: {e}")
+            raise
+
+    async def create_db_artifact(
+        self,
+        *,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str = "sparkles",
+        default_status: str = "Draft",
+        streaming_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        return await self.upsert_db_artifact(
+            id=str(uuid.uuid4()),
+            name=name,
+            description=description,
+            body=body,
+            label=label,
+            icon=icon,
+            default_status=default_status,
+            streaming_status=streaming_status,
+            actions=actions,
+            supports_streaming=supports_streaming,
+            display_mode=display_mode,
+            summarizer_name=summarizer_name,
+            created_by_user_id=created_by_user_id,
+        )
+
+    async def update_db_artifact(
+        self,
+        artifact_id: str,
+        *,
+        description: str | None = None,
+        body: str | None = None,
+        label: str | None = None,
+        icon: str | None = None,
+        default_status: str | None = None,
+        streaming_status: str | None = None,
+        actions: dict[str, str | None] | None = None,
+        supports_streaming: bool | None = None,
+        display_mode: str | None = None,
+        summarizer_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        sets: list[str] = []
+        params: dict[str, Any] = {"id": artifact_id}
+        if description is not None:
+            sets.append("description = :description")
+            params["description"] = description
+        if body is not None:
+            sets.append("body = :body")
+            params["body"] = body
+        if label is not None:
+            sets.append("label = :label")
+            params["label"] = label
+        if icon is not None:
+            sets.append("icon = :icon")
+            params["icon"] = icon
+        if default_status is not None:
+            sets.append("default_status = :default_status")
+            params["default_status"] = default_status
+        if streaming_status is not None:
+            sets.append("streaming_status = :streaming_status")
+            params["streaming_status"] = streaming_status
+        if actions is not None:
+            sets.append("actions = CAST(:actions AS jsonb)")
+            params["actions"] = json.dumps(actions)
+        if supports_streaming is not None:
+            sets.append("supports_streaming = :supports_streaming")
+            params["supports_streaming"] = supports_streaming
+        if display_mode is not None:
+            sets.append("display_mode = :display_mode")
+            params["display_mode"] = display_mode
+        if summarizer_name is not None:
+            sets.append("summarizer_name = :summarizer_name")
+            params["summarizer_name"] = summarizer_name
+        if not sets:
+            return await self.get_db_artifact(id=artifact_id)
+        sets.append("updated_at = CURRENT_TIMESTAMP")
+
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(f"UPDATE artifacts SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                    params,
+                )
+                await session.commit()
+            return await self.get_db_artifact(id=artifact_id)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact {artifact_id!r}: {e}")
+            raise
+
+    async def delete_db_artifact(self, artifact_id: str) -> bool:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "UPDATE artifacts SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"id": artifact_id},
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
             raise
 
     async def search_conversations(
@@ -2110,7 +2529,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             max_turns=db_agent.max_turns,
             enable_planning=db_agent.enable_planning,
             enable_reflection=db_agent.enable_reflection,
-            enable_retrieval=db_agent.enable_retrieval,
             max_reflection_attempts=db_agent.max_reflection_attempts,
             knowledge_bases=None,
             max_conversation_messages=db_agent.max_conversation_messages,

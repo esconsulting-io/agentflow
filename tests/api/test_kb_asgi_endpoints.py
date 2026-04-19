@@ -67,7 +67,7 @@ class FakeSession:
         self.statements.append(statement_text)
 
         lower_text = statement_text.lower()
-        if "agent_kbs" in lower_text:
+        if "agent_knowledge_bases" in lower_text:
             requested_ids = {str(kb_id) for kb_id in (params or {}).get("kb_ids", [])}
             rows = [row for row in self._agent_rows if row[0] in requested_ids]
             return FakeQueryResult(rows=rows)
@@ -402,7 +402,7 @@ async def test_list_knowledge_bases_filters_by_access_and_enriches_results(
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get("/api/knowledge-bases")
+            response = await ac.get("/knowledge-bases")
 
         assert response.status_code == 200, response.text
         payload = response.json()
@@ -413,7 +413,7 @@ async def test_list_knowledge_bases_filters_by_access_and_enriches_results(
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == expected_ids
         if authenticated:
-            assert any("agent_kbs" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+            assert any("agent_knowledge_bases" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
         else:
             assert any("where" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
         assert any(expected_statement_fragment in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
@@ -446,7 +446,7 @@ async def test_get_knowledge_base_respects_public_access_and_returns_summary(
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/knowledge-bases/{kb.id}")
+            response = await ac.get(f"/knowledge-bases/{kb.id}")
 
         assert response.status_code == expected_status, response.text
         if expected_status == 401:
@@ -486,7 +486,7 @@ async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, 
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/knowledge-bases/{kb.id}/content", params={"page_size": 10})
+            response = await ac.get(f"/knowledge-bases/{kb.id}/content", params={"page_size": 10})
 
         assert response.status_code == 200, response.text
         payload = response.json()
@@ -513,7 +513,7 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/knowledge-bases/{kb.id}/content", params={"flatten": "true"})
+            response = await ac.get(f"/knowledge-bases/{kb.id}/content", params={"flatten": "true"})
 
         assert response.status_code == 200, response.text
         payload = response.json()
@@ -554,7 +554,7 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                "/api/knowledge-bases/create-from-files",
+                "/knowledge-bases",
                 files=[("files", ("empty.zip", b"", "application/zip"))],
                 data={
                     "name": "empty-payload-kb",
@@ -639,7 +639,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                "/api/knowledge-bases/create-from-files",
+                "/knowledge-bases",
                 files=[("files", ("bundle.zip", zip_payload, "application/zip"))],
                 data={"name": "zip-kb", "description": "zip upload test", "vector_db_type": "pgvector"},
             )

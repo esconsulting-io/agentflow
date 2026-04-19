@@ -53,7 +53,13 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_personalization
+from framework.context.tool_context import (
+    set_agent_id,
+    set_artifacts,
+    set_knowledge_bases,
+    set_personalization,
+    set_skills,
+)
 from framework.database.connection import get_database
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.llm.model_registry import is_supported_model
@@ -62,12 +68,13 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.prompts.block_registry import global_prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.execution_service import ExecutionService
+from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
 from framework.utils.async_tasks import fire_and_forget
 
 # Import execution utilities directly
@@ -446,7 +453,13 @@ async def warm_context(
     if personalization_data is not None:
         set_personalization(personalization_data)
 
-    await global_prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session")
+    # Bind agent_id so the available_<r>s blocks can resolve their junction
+    # grants — without it they short-circuit to "" and the warm cache is empty.
+    agent = await get_agent_by_id(MAIN_AGENT_NAME)
+    if agent._db_agent_id:
+        set_agent_id(agent._db_agent_id)
+
+    await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session")
     return {"status": "ok"}
 
 
@@ -504,10 +517,10 @@ async def chat_with_agent(
         # Apply user defaults from DB settings (only when request doesn't override).
         # Validate against the model registry so stale persisted values (from
         # removed/renamed models) don't produce opaque downstream LLM errors.
-        if not request.model_override:
+        if not request.model:
             selected_model = user_settings.get("model", {}).get("selectedModel")
             if selected_model and is_supported_model(selected_model):
-                request.model_override = selected_model
+                request.model = selected_model
         general_settings = user_settings.get("general", {})
         if request.reasoning_effort is None:
             settings_effort = general_settings.get("reasoningEffort")
@@ -523,6 +536,29 @@ async def chat_with_agent(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+
+        # Bind the agent-id contextvar so every available_<r>s prompt block
+        # can resolve its junction-grant query during the pre-LLM gather below.
+        # Without this the blocks short-circuit to "" and the LLM never sees
+        # the agent's skill/artifact/KB catalog.
+        if agent._db_agent_id:
+            set_agent_id(agent._db_agent_id)
+
+        # Per-call resource scope (allowlist) — narrows what the catalogs render.
+        if request.skills:
+            set_skills(request.skills)
+        if request.artifacts:
+            set_artifacts(request.artifacts)
+        if request.knowledge_bases:
+            set_knowledge_bases(request.knowledge_bases)
+
+        # Prime the streaming middleware's per-tenant artifact-type cache so
+        # tenant-created artifact XML tags get buffered and parsed. Defaults
+        # stay available even if this fails.
+        try:
+            await refresh_tenant_artifact_types(current_user.tenant_name)
+        except (RuntimeError, OSError) as e:
+            logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {e}")
 
         # --- Parallel pre-LLM setup ---
         # Conversation ensure, history rebuild, attachment processing, CRM
@@ -610,7 +646,7 @@ async def chat_with_agent(
                 return []
 
         async def _search_kb():
-            if not request.knowledge_base_ids:
+            if not request.knowledge_bases:
                 return None
             try:
                 # Only load history + enable rewrite when the caller opted in.
@@ -627,7 +663,7 @@ async def chat_with_agent(
                 # existed but had no qualifying parts yet.
                 search_result = await search_knowledge_bases_by_ids(
                     query=request.message,
-                    kb_ids=request.knowledge_base_ids,
+                    kb_ids=request.knowledge_bases,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -664,7 +700,7 @@ async def chat_with_agent(
             _with_timeout(_resolve_context_refs(), _GATHER_TIMEOUT_CONTEXT_REFS, [], "context_refs"),
             _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search"),
             _with_timeout(
-                global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+                prompt_block_registry.build_blocks(agent.name, tier="session"),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
                 None,
                 "context_blocks",
@@ -691,8 +727,8 @@ async def chat_with_agent(
 
         # Auto-select vision model if images present
         has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)  # type: ignore[union-attr]
-        if has_images and not request.model_override:
-            request.model_override = get_default_vision_model()
+        if has_images and not request.model:
+            request.model = get_default_vision_model()
 
         # Build enriched text: raw message + KB/entity/file context + archival
         llm_input = request.message
@@ -719,7 +755,7 @@ async def chat_with_agent(
         agent_input = build_user_content(
             enriched_text=llm_input,
             file_contents=file_contents,
-            model_override=request.model_override,
+            model=request.model,
             image_detail=request.image_detail,
             has_images=has_images,
         )
@@ -1087,6 +1123,12 @@ async def run_sub_agent_directly(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+
+        # Prime the streaming middleware's per-tenant artifact-type cache.
+        try:
+            await refresh_tenant_artifact_types(current_user.tenant_name)
+        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
+            logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {exc}")
 
         initial_seq, user_profile, prompt_configs = await asyncio.gather(
             _reserve_seq_and_persist_user_message(

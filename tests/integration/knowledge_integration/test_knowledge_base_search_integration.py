@@ -374,7 +374,7 @@ class TestKnowledgeBaseSearchIntegration:
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             # Test 1: Get knowledge bases
-            response = await client.get(f"{base_url}/api/knowledge-bases")
+            response = await client.get(f"{base_url}/knowledge-bases")
             assert response.status_code == 200
 
             kb_list = response.json()
@@ -400,7 +400,7 @@ class TestKnowledgeBaseSearchIntegration:
             }
 
             response = await client.post(
-                f"{base_url}/api/knowledge-bases/{playbook_kb['id']}/search",
+                f"{base_url}/knowledge-bases/{playbook_kb['id']}/search",
                 json=search_data,
             )
 

@@ -2,7 +2,6 @@
 Agent Capabilities Endpoints.
 
 This module contains endpoints for agent capabilities:
-- POST /capability/retrieve - Retrieval capability
 - POST /capability/plan - Planning capability
 - POST /capability/reflect - Reflection capability
 """
@@ -67,42 +66,10 @@ async def _load_capability_history(
         )
     except ValueError as e:
         logger.warning(
-            "Skipping capability conversation history for conversation '%s' due to integrity validation: %s",
-            conversation_id,
-            e,
+            f"Skipping capability conversation history for conversation '{conversation_id}' "
+            f"due to integrity validation: {e}"
         )
         return []
-
-
-@router.post("/{id}/capability/retrieve")
-async def call_retrieval_capability(
-    request: CapabilityRequest,
-    id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """Call the retrieval capability of an agent."""
-    agent = await get_agent_by_id(id)
-    conversation_history = await _load_capability_history(
-        conversation_id=request.conversation_id,
-        user_id=current_user.auth0_user_id,
-    )
-
-    _ensure_capability_enabled(
-        agent,
-        "enable_retrieval",
-        "Agent does not have retrieval capability enabled",
-    )
-    call_id = _build_capability_call_id(request.call_id, "retrieve", id)
-    result = await _collect_capability_result(
-        agent.retrieve(
-            query=request.query,
-            conversation_history=conversation_history,
-            call_id=call_id,
-            parent_call_id=None,
-            root_call_id=None,
-        )
-    )
-    return {"result": result}
 
 
 @router.post("/{id}/capability/plan")

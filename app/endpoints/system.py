@@ -9,7 +9,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import get_current_tenant, health_check_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import get_current_principal, get_current_user
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 from framework.utils.icon_resolver import IconResolver
 
 router = APIRouter(tags=["system"])
@@ -56,14 +56,14 @@ async def list_all_tools():
     try:
         all_tools = []
         # Get all tools including tenant's user-created tools
-        scoped_tools = await global_tool_registry.list_all_tools_scoped()
+        scoped_tools = await tool_registry.list_all_tools_scoped()
         # Get tenant state for target agent info
-        tenant_state = await global_tool_registry.get_tenant_state()
+        tenant_state = await tool_registry.get_tenant_state()
         for tool in scoped_tools:
             # Check tenant-specific assignments first, fall back to global
             target_agents = tenant_state.get_tool_target_agents(tool.name)
             if not target_agents:
-                target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+                target_agents = tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
                 primary_agent_name = MAIN_AGENT_NAME if MAIN_AGENT_NAME in target_agents else next(iter(target_agents))
             else:
@@ -95,7 +95,7 @@ async def list_all_tools():
                 "animation_type": getattr(tool, "animation_type", None),
                 "target_agents": list(target_agents) if target_agents else ["all"],
                 "agent_name": primary_agent_name,
-                "is_capability_tool": global_tool_registry.is_capability_tool(tool.name),
+                "is_capability_tool": tool_registry.is_capability_tool(tool.name),
             }
             all_tools.append(tool_entry)
         logger.info(f"Returning {len(all_tools)} tools from global registry")

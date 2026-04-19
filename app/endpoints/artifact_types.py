@@ -1,0 +1,234 @@
+"""
+Artifact Type API Endpoints (catalog, not instances).
+
+Distinct from ``app/endpoints/artifacts.py`` which exposes operations on
+artifact INSTANCES (state, content, actions). This module exposes the
+artifact TYPE catalog (the ``artifacts`` table), tenant CRUD, and per-agent
+attach/detach via the ``agent_artifacts`` junction.
+
+Mirrors ``app/endpoints/skills.py`` exactly.
+"""
+
+from __future__ import annotations
+
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
+
+from app.endpoints.shared import MessageResponse, get_agent_by_id
+from framework.artifacts import Artifact, get_artifact, list_artifacts
+from framework.database.connection import get_database
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
+
+router = APIRouter(tags=["artifact-types"])
+
+# Snake-case (not kebab like skills): artifact names double as XML tag
+# names the LLM emits (<my_type>...</my_type>) and as keys for the Python
+# summarizer registry (_SUMMARIZERS["my_type"]). Underscores keep both
+# uses clean; hyphens would force tag quoting and block Python identifier
+# pairing.
+_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
+
+
+class ArtifactTypeCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=1024)
+    body: str = ""  # teaching prompt
+    label: str = Field(min_length=1, max_length=255)
+    icon: str = "sparkles"
+    default_status: str = "Draft"
+    streaming_status: str = ""
+    actions: dict[str, str | None] = Field(default_factory=dict)
+    supports_streaming: bool = True
+    display_mode: str = "panel"
+    summarizer_name: str | None = None
+
+
+class ArtifactTypeUpdateRequest(BaseModel):
+    description: str | None = Field(default=None, max_length=1024)
+    body: str | None = None
+    label: str | None = Field(default=None, max_length=255)
+    icon: str | None = None
+    default_status: str | None = None
+    streaming_status: str | None = None
+    actions: dict[str, str | None] | None = None
+    supports_streaming: bool | None = None
+    display_mode: str | None = None
+    summarizer_name: str | None = None
+
+
+def _validate_name(name: str) -> None:
+    if not _NAME_PATTERN.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Artifact type name must be lowercase alphanumeric / underscores (e.g. 'my_thing').",
+        )
+
+
+def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
+    result = {
+        "id": spec.id,
+        "name": spec.name,
+        "description": spec.description,
+        "label": spec.label,
+        "icon": spec.icon,
+        "default_status": spec.default_status,
+        "streaming_status": spec.streaming_status,
+        "actions": dict(spec.actions),
+        "supports_streaming": spec.supports_streaming,
+        "display_mode": spec.display_mode,
+        "summarizer_name": spec.summarizer_name,
+    }
+    if include_body:
+        result["body"] = spec.body
+    return result
+
+
+@router.get("/artifact-types", summary="List All Artifact Types", dependencies=[Depends(get_current_user)])
+async def get_artifact_types():
+    db = await get_database()
+    return [_spec_to_dict(s) for s in await list_artifacts(db=db)]
+
+
+@router.get(
+    "/artifact-types/{id_or_name}",
+    summary="Get Artifact Type",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_artifact_type_details(
+    id_or_name: str = Path(..., description="Artifact id or name"),
+):
+    db = await get_database()
+    spec = await get_artifact(db, id_or_name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found")
+    return _spec_to_dict(spec, include_body=True)
+
+
+@router.post("/artifact-types", summary="Create Tenant Artifact Type")
+async def create_artifact_type(
+    request: ArtifactTypeCreateRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
+    _validate_name(request.name)
+    db = await get_database()
+    if await get_artifact(db, request.name) is not None:
+        raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")
+    row = await db.create_db_artifact(
+        name=request.name,
+        description=request.description,
+        body=request.body,
+        label=request.label,
+        icon=request.icon,
+        default_status=request.default_status,
+        streaming_status=request.streaming_status,
+        actions=request.actions,
+        supports_streaming=request.supports_streaming,
+        display_mode=request.display_mode,
+        summarizer_name=request.summarizer_name,
+        created_by_user_id=current_user.auth0_user_id,
+    )
+    spec = await get_artifact(db, row["id"])
+    if spec is None:
+        raise HTTPException(status_code=500, detail="Created row not found")
+    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    return _spec_to_dict(spec, include_body=True)
+
+
+@router.put("/artifact-types/{id_or_name}", summary="Update Tenant Artifact Type")
+async def update_artifact_type(
+    request: ArtifactTypeUpdateRequest,
+    id_or_name: str = Path(..., description="Artifact id or name"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    db = await get_database()
+    spec = await get_artifact(db, id_or_name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    row = await db.update_db_artifact(
+        spec.id,
+        description=request.description,
+        body=request.body,
+        label=request.label,
+        icon=request.icon,
+        default_status=request.default_status,
+        streaming_status=request.streaming_status,
+        actions=request.actions,
+        supports_streaming=request.supports_streaming,
+        display_mode=request.display_mode,
+        summarizer_name=request.summarizer_name,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    fresh = await get_artifact(db, spec.id)
+    return _spec_to_dict(fresh, include_body=True) if fresh else _spec_to_dict(spec, include_body=True)
+
+
+@router.delete(
+    "/artifact-types/{id_or_name}",
+    summary="Delete Tenant Artifact Type",
+    response_model=MessageResponse,
+)
+async def delete_artifact_type(
+    id_or_name: str = Path(..., description="Artifact id or name"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    db = await get_database()
+    spec = await get_artifact(db, id_or_name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    await db.delete_db_artifact(spec.id)
+    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
+
+
+@router.get(
+    "/agents/{id}/artifacts",
+    summary="List Agent Artifacts",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_agent_artifacts(id: str = Path(..., description="The agent ID")):
+    agent = await get_agent_by_id(id)
+    return [_spec_to_dict(s) for s in await agent.list_artifacts()]
+
+
+@router.post(
+    "/agents/{id}/artifacts/{artifact_id}",
+    summary="Attach Artifact Type to Agent",
+    response_model=MessageResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def attach_artifact_to_agent(
+    id: str = Path(..., description="The agent ID"),
+    artifact_id: str = Path(..., description="Artifact type ID"),
+):
+    await get_agent_by_id(id)
+    db = await get_database()
+    if await get_artifact(db, artifact_id) is None:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
+    await db.assign_artifact(id, artifact_id)
+    return MessageResponse(message=f"Artifact type '{artifact_id}' attached to agent '{id}'")
+
+
+@router.delete(
+    "/agents/{id}/artifacts/{artifact_id}",
+    summary="Detach Artifact Type from Agent",
+    response_model=MessageResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def detach_artifact_from_agent(
+    id: str = Path(..., description="The agent ID"),
+    artifact_id: str = Path(..., description="Artifact type ID"),
+):
+    await get_agent_by_id(id)
+    db = await get_database()
+    removed = await db.unassign_artifact(id, artifact_id)
+    if not removed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
+        )
+    return MessageResponse(message=f"Artifact type '{artifact_id}' detached from agent '{id}'")

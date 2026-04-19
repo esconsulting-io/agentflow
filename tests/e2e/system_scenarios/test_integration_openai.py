@@ -603,9 +603,9 @@ async def test_fast_integration(_ensure_tools_loaded):
         )
 
         # Manually register planning tool if needed
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
-        all_tools = global_tool_registry.list_all_tools()
+        all_tools = tool_registry.list_all_tools()
         planning_tool = next((tool for tool in all_tools if tool.name == "planning"), None)
 
         if planning_tool and not agent.tool_manager.has_tool_id(planning_tool.id):

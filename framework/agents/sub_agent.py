@@ -147,8 +147,8 @@ class SubAgent(Agent):
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
-            model_override=model,
-            temperature_override=temperature,
+            model=model,
+            temperature=temperature,
             reasoning_effort=reasoning_effort,
             blocking=blocking,
         ):

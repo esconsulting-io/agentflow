@@ -39,7 +39,7 @@ from framework.utils.file_utils import (
 )
 
 
-@router.post("/create-from-files", status_code=201)
+@router.post("", status_code=201)
 async def create_kb_from_files(
     files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),

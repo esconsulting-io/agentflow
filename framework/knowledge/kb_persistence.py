@@ -52,9 +52,5 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "reranker_model": kb.reranker_model,
         "reranker_top_n": kb.reranker_top_n,
         "query_processor_config": kb.query_processor_config,
-        "max_crawl_depth": kb.max_crawl_depth,
-        "max_crawl_pages": kb.max_crawl_pages,
-        "crawl_delay": kb.crawl_delay,
-        "exclude_patterns": kb.exclude_patterns,
-        "include_patterns": kb.include_patterns,
+        "source_config": kb.source_config,
     }

@@ -38,12 +38,12 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_personalization
+from framework.context.tool_context import set_agent_id, set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.memory.memory_service import recall_archival
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
-from framework.prompts.block_registry import global_prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
     build_prompt_preview,
     get_agent_defaults,
@@ -265,6 +265,11 @@ async def preview_system_prompt(
         if personalization_data is not None:
             set_personalization(personalization_data)
 
+        # Bind agent_id so available_<r>s blocks resolve their junction grants
+        # during the gather() below; without it the catalog comes back empty.
+        if agent._db_agent_id:
+            set_agent_id(agent._db_agent_id)
+
         async def _resolve_context_refs() -> list[dict[str, Any]]:
             if not request.context_refs:
                 return []
@@ -275,12 +280,12 @@ async def preview_system_prompt(
                 return []
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not request.knowledge_base_ids:
+            if not request.knowledge_bases:
                 return None
             try:
                 search_result = await search_knowledge_bases_by_ids(
                     query=request.message or "",
-                    kb_ids=request.knowledge_base_ids,
+                    kb_ids=request.knowledge_bases,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -314,7 +319,7 @@ async def preview_system_prompt(
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
-            global_prompt_block_registry.build_blocks(agent.name, tier="session"),
+            prompt_block_registry.build_blocks(agent.name, tier="session"),
             _recall_archival_memory(),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
@@ -324,13 +329,13 @@ async def preview_system_prompt(
             raise HTTPException(status_code=400, detail="No valid attachments found")
 
         message_text = request.message or ""
-        model_override = request.model_override
+        model = request.model
 
         has_images = bool(file_contents) and any(
             fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents
         )
-        if has_images and not model_override:
-            model_override = get_default_vision_model()
+        if has_images and not model:
+            model = get_default_vision_model()
 
         llm_input = message_text
         if kb_results or file_contents or all_entities:
@@ -349,7 +354,7 @@ async def preview_system_prompt(
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,
             file_contents=file_contents,
-            model_override=model_override,
+            model=model,
             image_detail=request.image_detail,
             has_images=has_images,
         )

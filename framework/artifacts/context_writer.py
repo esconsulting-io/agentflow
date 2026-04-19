@@ -26,13 +26,17 @@ async def write_artifact_context(
     user-initiated refresh via PATCH. Cache-ref artifacts skip this
     entirely — the agent has the summary from the tool response.
     """
-    from framework.artifacts.artifact import ARTIFACTS, derive_status
+    from framework.artifacts import derive_status, get_artifact
+    from framework.artifacts.summarizers import get_summarizer
+    from framework.database.connection import get_database
 
-    spec = ARTIFACTS.get(artifact_type)
+    db = await get_database()
+    spec = await get_artifact(db, artifact_type)
     if not spec:
         return
 
-    summary_dict = spec.summarizer(content, artifact_type)
+    summarizer = get_summarizer(spec.summarizer_name)
+    summary_dict = summarizer(content, artifact_type)
     if not summary_dict:
         return
 

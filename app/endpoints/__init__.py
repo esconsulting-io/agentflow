@@ -1,6 +1,7 @@
 # Endpoints module
 
 from app.endpoints.activity import router as activity_router
+from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
 from app.endpoints.cancellation import router as cancellation_router
@@ -12,7 +13,7 @@ from app.endpoints.emails import router as emails_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.journey_webhook import router as journey_webhook_router
-from app.endpoints.kb import router as kb_router
+from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.manifests import router as manifests_router
@@ -34,7 +35,7 @@ __all__ = [
     "execution_router",
     "internal_execution_router",
     "capabilities_router",
-    "kb_router",
+    "knowledge_bases_catalog_router",
     "cancellation_router",
     "attachments_router",
     "activity_router",
@@ -55,5 +56,6 @@ __all__ = [
     "journey_webhook_router",
     "vapi_webhook_router",
     "skills_router",
+    "artifact_types_router",
     "context_blocks_router",
 ]

@@ -109,26 +109,26 @@ class TestRegisteredToolContracts:
 
     def test_all_tools_have_positive_timeout(self):
         self._import_all_tools()
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
-        for t in global_tool_registry.list_all_tools():
+        for t in tool_registry.list_all_tools():
             assert t.timeout > 0, f"Tool '{t.name}' has non-positive timeout"
 
     def test_all_tools_have_name_and_description(self):
         self._import_all_tools()
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
-        for t in global_tool_registry.list_all_tools():
+        for t in tool_registry.list_all_tools():
             assert t.name, f"Tool ID={t.id} has empty name"
             assert t.description, f"Tool '{t.name}' has empty description"
 
     def test_no_tool_has_default_timeout_accidentally(self):
         """Flag tools whose timeout differs from default — ensures custom timeouts actually apply."""
         self._import_all_tools()
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
         custom_timeout_tools = {
-            t.name: t.timeout for t in global_tool_registry.list_all_tools() if t.timeout != DEFAULT_EXECUTABLE_TIMEOUT
+            t.name: t.timeout for t in tool_registry.list_all_tools() if t.timeout != DEFAULT_EXECUTABLE_TIMEOUT
         }
         for name, timeout in custom_timeout_tools.items():
             assert timeout > 0, f"Tool '{name}' has invalid custom timeout: {timeout}"

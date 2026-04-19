@@ -75,7 +75,8 @@ class TestCapabilityOverridesPositive:
         print(f"✅ All capability tools are available: {capability_tools & tool_names}")
 
     def test_retrieval_override_enables_preconversation(self):
-        """Test that enable_retrieval=True triggers automatic pre-conversation retrieval."""
+        """Retrieval is now an always-available @tool — this test exercises the
+        normal chat path and asserts the agent can still use the retrieval tool."""
         # Get MasterAgent
         agents_response = requests.get(f"{BASE_URL}/agents")
         assert agents_response.status_code == 200
@@ -91,7 +92,6 @@ class TestCapabilityOverridesPositive:
             "verbose": True,
             "conversation_id": "test_conversation_retrieval",
             "message_id": "test_message_retrieval",
-            "enable_retrieval": True,  # Explicitly enable retrieval
         }
 
         # Execute chat request
@@ -121,7 +121,7 @@ class TestCapabilityOverridesPositive:
 
         # Verify that retrieval was triggered
         assert len(retrieval_events) > 0, (
-            "Expected retrieval events when enable_retrieval=True, but got 0. "
+            "Expected retrieval events when but got 0. "
             f"All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
         )
 

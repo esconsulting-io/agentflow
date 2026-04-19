@@ -50,11 +50,3 @@ async def require_conversation_access(conversation_id: str, user_id: str | None 
     has_access = await verify_conversation_access(conversation_id, user_id)
     if not has_access:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-
-
-# Backward-compatible class interface
-class AccessControlService:
-    """Service for verifying user access to resources within a tenant's database."""
-
-    verify_conversation_access = staticmethod(verify_conversation_access)
-    require_conversation_access = staticmethod(require_conversation_access)

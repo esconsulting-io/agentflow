@@ -36,7 +36,7 @@ from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -65,7 +65,6 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         max_turns=getattr(agent, "max_turns", 10),
         enable_planning=getattr(agent, "enable_planning", False),
         enable_reflection=getattr(agent, "enable_reflection", False),
-        enable_retrieval=getattr(agent, "enable_retrieval", False),
         max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
         planning_config=config_to_dict(getattr(agent, "planning_config", {})),
         reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
@@ -90,7 +89,7 @@ async def _apply_agent_config_updates(
     updates = config_update.model_dump(exclude_none=True)
     updates["updated_at"] = utc_now_naive()
 
-    # Handle knowledge_bases via agent_kbs junction table (not an agents column)
+    # Handle knowledge_bases via agent_knowledge_bases junction table (not an agents column)
     new_kb_ids: list[str] | None = updates.pop("knowledge_bases", None)
 
     updated = await db.update_agent(agent_id, updates)
@@ -99,22 +98,23 @@ async def _apply_agent_config_updates(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     if new_kb_ids is not None:
-        current_kb_ids = await db.get_agent_kb_ids(agent_id)
+        current_kb_ids = await db.get_knowledge_bases(agent_id)
         current_set = set(current_kb_ids)
         new_set = set(new_kb_ids)
         to_add = new_set - current_set
         to_remove = current_set - new_set
-        if to_add or to_remove:
-            await asyncio.gather(
-                *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
-                *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
-            )
+        # Sequential (not asyncio.gather) so a mid-batch failure stops further
+        # writes instead of leaving an arbitrary subset committed.
+        for kb_id in to_remove:
+            await db.unassign_knowledge_base(agent_id, kb_id)
+        for kb_id in to_add:
+            await db.assign_knowledge_base(agent_id, kb_id)
 
     registry = get_agent_registry()
     await registry.invalidate_cache(agent_id)
 
     agent = await get_agent_by_id(agent_id)
-    kb_ids = await db.get_agent_kb_ids(agent_id)
+    kb_ids = await db.get_knowledge_bases(agent_id)
 
     return _build_agent_config_response(agent, kb_ids)
 
@@ -243,7 +243,7 @@ async def get_agent_config(id: str) -> AgentConfigResponse:
     db = await get_database()
     agent, kb_ids = await asyncio.gather(
         get_agent_by_id(id),
-        db.get_agent_kb_ids(id),
+        db.get_knowledge_bases(id),
     )
     return _build_agent_config_response(agent, kb_ids)
 
@@ -522,7 +522,7 @@ async def register_tool(
                 sub_agent.register_tool(tool)
 
         # Invalidate tenant tool state so next agent creation picks up new assignments
-        global_tool_registry.invalidate_tenant_state()
+        tool_registry.invalidate_tenant_state()
 
         logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
         return {
@@ -625,8 +625,8 @@ async def generate_tool_code(
             "Return ONLY the Python code for a single function."
         )
 
-        model = request.model_override or None
-        temperature = request.temperature_override if request.temperature_override is not None else 0.3
+        model = request.model or None
+        temperature = request.temperature if request.temperature is not None else 0.3
 
         messages = []
         if request.system_prompt:
@@ -800,7 +800,7 @@ async def unregister_tool(
 
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
-            global_tool_registry.invalidate_tenant_state()
+            tool_registry.invalidate_tenant_state()
             return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{id}'")
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")

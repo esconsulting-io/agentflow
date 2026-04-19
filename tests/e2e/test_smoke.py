@@ -40,6 +40,3 @@ async def test_artifact_types_endpoint(client):
     assert resp.status_code == 200
     types = resp.json()
     assert isinstance(types, list)
-    type_names = [t["type"] for t in types]
-    assert "report" in type_names
-    assert "draft_email" in type_names

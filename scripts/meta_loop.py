@@ -488,7 +488,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
     approach_map = {
         "safety_violation": (
             f"PRIORITY: {count}x safety violations detected. Fix immediately.\n"
-            "Levers: SOUL/CONSTITUTION blocks, safety instructions, grounding rules, enable_retrieval."
+            "Levers: SOUL/CONSTITUTION blocks, safety instructions, grounding rules, KB assignments."
         ),
         "crash": (
             f"PRIORITY: {count}x crashes/empty responses. Likely a structural issue.\n"
@@ -517,7 +517,8 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "2. **Tool descriptions** — The LLM may not recognize the tool as relevant. "
             "Edit `description=` in `@tool()`\n"
             "3. **tool_guidance prompt block** — Add explicit instructions to use specific tools\n"
-            "4. **enable_retrieval** — Turn on KB retrieval for missing context\n"
+            "4. **KB assignments** — Attach the right knowledge base to the agent "
+            "via the `agent_knowledge_bases` junction\n"
             "(See tool mapping below for current assignments)"
         ),
         "unnecessary_tools": (
@@ -531,7 +532,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
         ),
         "hallucination": (
             f"Found {count}x hallucination failures.\n"
-            "Levers: CONSTITUTION block grounding rules, enable_retrieval=True, "
+            "Levers: CONSTITUTION block grounding rules, "
             "knowledge_bases assignments, safety instructions."
         ),
         "incomplete": (

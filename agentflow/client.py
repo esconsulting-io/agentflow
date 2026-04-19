@@ -139,6 +139,23 @@ class Client:
         response.raise_for_status()
         return response.json()
 
+    async def post_multipart(
+        self,
+        path: str,
+        files: list[tuple[str, tuple[str, bytes, str]]],
+        data: dict[str, Any] | None = None,
+    ) -> Any:
+        """POST multipart/form-data — for file uploads.
+
+        ``files`` is a list of (field_name, (filename, content_bytes, content_type))
+        tuples. ``data`` is the regular form fields. httpx encodes both into one
+        multipart body.
+        """
+        client = await self._get_client()
+        response = await client.post(path, files=files, data=data)
+        response.raise_for_status()
+        return response.json()
+
     async def put(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """Make a PUT request."""
         client = await self._get_client()

@@ -1,0 +1,1 @@
+../../.cursor/rules/07-enhanced-logger-usage.mdc

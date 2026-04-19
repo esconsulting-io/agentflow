@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from framework.attachments import search_attachment_files
+from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import (
@@ -49,24 +50,39 @@ _EXPIRED_CACHE_MSG = (
 SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>")
 
 # TAG_OPEN_PATTERN and BUFFERED_TAGS depend on ARTIFACT_TYPES which is
-# lazily derived from the ARTIFACTS registry.  Compile once on first use.
-_tag_open_pattern_cache: re.Pattern | None = None
-_buffered_tags_cache: set[str] | None = None
+# per-tenant (defaults + tenant-created rows). Cache both keyed by tenant.
+# Keys use a sentinel "_default" when no tenant is bound so tests that run
+# outside a request context don't break.
+_tag_open_pattern_cache: dict[str, re.Pattern] = {}
+_buffered_tags_cache: dict[str, set[str]] = {}
+
+# Compatibility shim: external code (tests, artifact_parsers' invalidation)
+# sets these to ``None`` to clear. Override __setattr__ of the module? Simpler:
+# make the invalidation helper clear the dicts directly.
+
+
+def _tenant_cache_key() -> str:
+    tenant_id, _ = get_tenant_context()
+    return tenant_id or "_default"
 
 
 def _get_buffered_tags() -> set[str]:
-    global _buffered_tags_cache
-    if _buffered_tags_cache is None:
-        _buffered_tags_cache = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
-    return _buffered_tags_cache
+    key = _tenant_cache_key()
+    cached = _buffered_tags_cache.get(key)
+    if cached is None:
+        cached = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
+        _buffered_tags_cache[key] = cached
+    return cached
 
 
 def _get_tag_open_pattern() -> re.Pattern:
-    global _tag_open_pattern_cache
-    if _tag_open_pattern_cache is None:
+    key = _tenant_cache_key()
+    cached = _tag_open_pattern_cache.get(key)
+    if cached is None:
         buffered = _get_buffered_tags()
-        _tag_open_pattern_cache = re.compile(r"<(" + "|".join(sorted(buffered)) + r")(?:\s+[^>]*)?>")
-    return _tag_open_pattern_cache
+        cached = re.compile(r"<(" + "|".join(sorted(buffered)) + r")(?:\s+[^>]*)?>")
+        _tag_open_pattern_cache[key] = cached
+    return cached
 
 
 # Pattern to detect potential partial opening tags at end of buffer.

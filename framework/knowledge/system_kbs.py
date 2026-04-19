@@ -3,7 +3,7 @@ System knowledge base registry.
 
 ``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
 ``sync_system_kbs(db)`` upserts those specs into ``knowledge_bases`` and
-``agent_kbs`` — called by ``bootstrap_tenant`` on startup and first tenant access.
+``agent_knowledge_bases`` — called by ``bootstrap_tenant`` on startup and first tenant access.
 
 Usage:
     from framework.knowledge.system_kbs import system_kb
@@ -50,11 +50,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "default_title_alpha": None,
     "default_field_alphas": None,
     "query_processor_config": None,
-    "max_crawl_depth": 3,
-    "max_crawl_pages": 20,
-    "crawl_delay": 1.0,
-    "exclude_patterns": None,
-    "include_patterns": None,
+    # Source-specific knobs (e.g. {"website": {"max_crawl_depth": 3, ...}}).
+    # Empty by default — file-source system KBs don't need anything here.
+    "source_config": {},
 }
 
 
@@ -93,7 +91,7 @@ def system_kb(
         id: Stable UUID for this KB.
         name: Human-readable KB name (unique).
         description: What this KB contains.
-        agents: Agent names to assign this KB to via ``agent_kbs``.
+        agents: Agent names to assign this KB to via ``agent_knowledge_bases``.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
             auto-ingestion on first boot. If set and the KB has zero
@@ -137,7 +135,7 @@ def system_kb(
 
 
 async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
-    """Sync system KB specs into ``knowledge_bases`` and ``agent_kbs``.
+    """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
     Idempotent upsert — always converges DB to match code specs.
 
@@ -200,9 +198,11 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
 
                 result = await session.execute(
                     text("""
-                        INSERT INTO agent_kbs (agent_id, kb_id, is_active, created_at, updated_at)
+                        INSERT INTO agent_knowledge_bases
+                            (agent_id, knowledge_base_id, is_active, created_at, updated_at)
                         VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
-                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET is_active = true, updated_at = NOW()
+                        ON CONFLICT (agent_id, knowledge_base_id)
+                            DO UPDATE SET is_active = true, updated_at = NOW()
                     """),
                     {"agent_id": agent_id, "kb_id": spec.id},
                 )

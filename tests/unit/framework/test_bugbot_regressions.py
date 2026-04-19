@@ -83,9 +83,9 @@ def test_approval_escalated_event_type_is_backward_compatible():
 
 
 def test_available_skills_is_session_tier_prompt_block():
-    from framework.prompts.block_registry import global_prompt_block_registry
+    from framework.prompts.block_registry import prompt_block_registry
 
-    reg = global_prompt_block_registry.get_block("available_skills")
+    reg = prompt_block_registry.get_block("available_skills")
     assert reg is not None
     assert reg.tier == "session"
     assert reg.builder is not None
@@ -218,7 +218,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(
         management_endpoints,
-        "global_tool_registry",
+        "tool_registry",
         SimpleNamespace(invalidate_tenant_state=lambda: invalidations.append(True)),
     )
 

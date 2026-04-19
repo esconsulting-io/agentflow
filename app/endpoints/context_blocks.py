@@ -13,7 +13,7 @@ from app.endpoints.shared import get_agent_by_id, logger
 from app.execution.request_preparation import _extract_personalization, _load_user_settings
 from framework.context.tool_context import set_personalization
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.prompts.block_registry import global_prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
 
 router = APIRouter(
     prefix="/agent",
@@ -30,7 +30,7 @@ security = HTTPBearer(auto_error=False)
 async def list_context_blocks(id: str = Path(..., description="The agent ID")):
     """List registered context blocks for an agent."""
     agent = await get_agent_by_id(id)
-    registrations = global_prompt_block_registry.get_blocks_for_agent(agent.name)
+    registrations = prompt_block_registry.list(agent.name)
     return [{"name": reg.name, "agents": reg.agents} for reg in registrations]
 
 
@@ -53,7 +53,7 @@ async def build_context_blocks(
         set_personalization(personalization_data)
 
     try:
-        blocks = await global_prompt_block_registry.build_blocks(agent.name)
+        blocks = await prompt_block_registry.build_blocks(agent.name)
     except Exception as e:
         logger.error(f"Error building context blocks for agent {id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to build context blocks") from e

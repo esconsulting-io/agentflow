@@ -159,6 +159,11 @@ class BaseVectorDB(ABC):
         """Delete all chunks for a document. Returns count deleted."""
         pass
 
+    @abstractmethod
+    async def delete_by_metadata(self, metadata_filter: dict[str, Any]) -> int:
+        """Delete chunks whose metadata matches the filter. Returns count deleted."""
+        pass
+
     async def get_document_info(self, _document_id: str) -> dict[str, Any] | None:
         """Get document metadata (file_hash, chunk_count, etc.). Optional."""
         return None

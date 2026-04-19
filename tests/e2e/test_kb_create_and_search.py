@@ -83,7 +83,7 @@ class TestKBCreateAndSearch:
                     }
 
                     response = await client.post(
-                        f"{BASE_URL}/api/knowledge-bases/create-from-files", files=files_data, data=form_data
+                        f"{BASE_URL}/knowledge-bases/create-from-files", files=files_data, data=form_data
                     )
 
                 # Contract verification: HTTP 201
@@ -196,7 +196,7 @@ class TestKBCreateAndSearch:
         """
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "What is AgentFlow?",
                     "search_type": "hybrid",
@@ -259,7 +259,7 @@ class TestKBCreateAndSearch:
         """
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "AI framework for building agents",
                     "search_type": "semantic",
@@ -293,7 +293,7 @@ class TestKBCreateAndSearch:
         """
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "PostgreSQL",  # Exact term in test files
                     "search_type": "keyword",
@@ -330,7 +330,7 @@ class TestKBCreateAndSearch:
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
                 response = await client.get(
-                    f"{BASE_URL}/api/knowledge-bases",
+                    f"{BASE_URL}/knowledge-bases",
                     headers={"Authorization": "Bearer test-token"},  # Would need real token
                 )
 
@@ -369,7 +369,7 @@ class TestKBCreateAndSearch:
                 "LLM integration",
             ]:
                 response = await client.post(
-                    f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                    f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                     json={
                         "query": query,
                         "search_type": "hybrid",
@@ -449,7 +449,7 @@ async def test_kb_end_to_end_workflow():
 
                 print("📤 Creating KB from files...")
                 response = await client.post(
-                    f"{BASE_URL}/api/knowledge-bases/create-from-files", files=files_data, data=form_data
+                    f"{BASE_URL}/knowledge-bases/create-from-files", files=files_data, data=form_data
                 )
 
             # ✓ Contract: HTTP 201
@@ -511,7 +511,7 @@ async def test_kb_end_to_end_workflow():
         async with httpx.AsyncClient(timeout=30.0) as client:
             print("🔍 Searching KB (hybrid)...")
             response = await client.post(
-                f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "What is AgentFlow?",
                     "search_type": "hybrid",
@@ -569,7 +569,7 @@ async def test_kb_end_to_end_workflow():
         async with httpx.AsyncClient(timeout=30.0) as client:
             print("🔍 Searching KB (semantic)...")
             response = await client.post(
-                f"{BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{BASE_URL}/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "AI framework orchestration",
                     "search_type": "semantic",
@@ -593,7 +593,7 @@ async def test_kb_end_to_end_workflow():
         async with httpx.AsyncClient(timeout=30.0) as client:
             print("🔍 Searching KB (keyword)...")
             response = await client.post(
-                f"http://localhost:8000/api/knowledge-bases/{kb_id}/search",
+                f"http://localhost:8000/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "PostgreSQL",  # Exact term in fixtures
                     "search_type": "keyword",

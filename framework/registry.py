@@ -143,11 +143,11 @@ class TenantToolState:
         User-created tools (is_system_tool=false) are never touched.
         Runs once per tenant on first access.
         """
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
-        with global_tool_registry._lock:
-            all_targets = dict(global_tool_registry._tool_target_agents)
-            all_tools = dict(global_tool_registry._tools_by_name)
+        with tool_registry._lock:
+            all_targets = dict(tool_registry._tool_target_agents)
+            all_tools = dict(tool_registry._tools_by_name)
 
         if not all_tools:
             return
@@ -366,9 +366,7 @@ class GlobalToolRegistry:
         # These are populated at import time and are the same for all tenants.
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
         self._capability_tools: set[str] = {
-            "retrieval",
             "planning",
-            "reasoning",
             "reflection",
         }
         self._lock = threading.RLock()
@@ -586,20 +584,20 @@ class GlobalToolRegistry:
 
 
 # Global instance
-global_tool_registry = GlobalToolRegistry()
+tool_registry = GlobalToolRegistry()
 
 
 # Convenience functions for global access
 def register_tool_globally(tool: Tool, target_agents: list[str] | None = None) -> Tool:
     """Register a tool in the global registry."""
-    return global_tool_registry.register_tool(tool, target_agents)
+    return tool_registry.register_tool(tool, target_agents)
 
 
 def get_global_tool(name_or_id: str) -> Tool | None:
     """Get a tool from the global registry."""
-    return global_tool_registry.get_tool(name_or_id)
+    return tool_registry.get_tool(name_or_id)
 
 
 def get_tools_for_agent_globally(agent_name: str) -> list[Tool]:
     """Get all tools available to a specific agent from global registry."""
-    return global_tool_registry.get_tools_for_agent(agent_name)
+    return tool_registry.get_tools_for_agent(agent_name)

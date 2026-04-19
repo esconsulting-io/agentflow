@@ -12,7 +12,6 @@ Startup is split into two phases:
 """
 
 import os
-from pathlib import Path
 
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
@@ -138,9 +137,9 @@ class Application:
 
             # Pre-warm tenant tool state
             try:
-                from framework.registry import global_tool_registry
+                from framework.registry import tool_registry
 
-                tenant_state = await global_tool_registry.get_tenant_state()
+                tenant_state = await tool_registry.get_tenant_state()
                 assignment_count = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
                 user_tool_count = len(tenant_state.list_user_tools())
                 logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
@@ -217,15 +216,18 @@ class Application:
             logger.warning(f"Error loading code-based tools: {e}")
 
     async def _discover_skills(self) -> None:
-        """Discover filesystem skills and populate the global skill registry."""
-        try:
-            from framework.content_paths import customer_skill_roots
-            from framework.skills import global_skill_registry
+        """Re-run skill discovery in strict mode for non-production environments.
 
-            skill_dirs = [Path(__file__).resolve().parent.parent / "skills", *customer_skill_roots()]
-            global_skill_registry.discover(skill_dirs)
-        except (ImportError, RuntimeError, ValueError) as e:
-            logger.warning(f"Error discovering skills: {e}")
+        ``framework.skills`` discovers skills lazily at first import. We rerun
+        with ``strict=True`` so a malformed skill raises at startup instead of
+        silently disappearing from the catalog.
+        """
+        from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
+        from framework.content_paths import customer_skill_roots
+        from framework.skills import default_skill_root, discover_skills
+
+        if settings.ENVIRONMENT in NON_PRODUCTION_ENVIRONMENTS:
+            discover_skills([default_skill_root(), *customer_skill_roots()], strict=True)
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""

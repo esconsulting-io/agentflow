@@ -38,7 +38,7 @@ async def _get_available_kbs(
         agent_id: Optional agent ID to filter by agent's assigned KBs
     """
     from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
-    from framework.context.tool_context import get_scoped_kb_ids
+    from framework.context.tool_context import get_knowledge_bases
 
     all_kbs = await list_kbs_from_database(limit=100)
     if not all_kbs:
@@ -48,7 +48,7 @@ async def _get_available_kbs(
         from framework.database.connection import get_database
 
         db = await get_database()
-        assigned_kb_ids = await db.get_agent_kb_ids(agent_id)
+        assigned_kb_ids = await db.get_knowledge_bases(agent_id)
 
         if assigned_kb_ids:
             all_kbs = [kb for kb in all_kbs if kb.id in assigned_kb_ids]
@@ -57,7 +57,7 @@ async def _get_available_kbs(
             if not all_kbs:
                 return []
 
-    scoped_ids = get_scoped_kb_ids()
+    scoped_ids = get_knowledge_bases()
     if scoped_ids:
         all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]
 

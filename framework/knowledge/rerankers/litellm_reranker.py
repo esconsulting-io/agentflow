@@ -15,14 +15,14 @@ Replaces the no-op reranker with actual learned reranking.
 import litellm
 
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import Document
+from framework.knowledge.base import BaseReranker, Document
 from framework.llm.litellm_service import check_tenant_budget
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
-class LiteLLMReranker:
+class LiteLLMReranker(BaseReranker):
     """
     Reranker using LiteLLM's multi-provider rerank API.
 

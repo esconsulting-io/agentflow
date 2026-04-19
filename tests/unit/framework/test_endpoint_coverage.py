@@ -66,16 +66,16 @@ class TestModelOverrideValidation:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="openai/gpt-5.4-mini",
+            model="openai/gpt-5.4-mini",
         )
-        assert valid_request.model_override == "openai/gpt-5.4-mini"
+        assert valid_request.model == "openai/gpt-5.4-mini"
 
         with pytest.raises(ValueError, match="Unsupported model"):
             BaseAgentRequest(
                 message="Test",
                 conversation_id="conv-123",
                 message_id="msg-456",
-                model_override="claude-3",
+                model="claude-3",
             )
 
     def test_image_detail_validation(self):

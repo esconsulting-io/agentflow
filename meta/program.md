@@ -152,11 +152,11 @@ Boolean flags on the decorator that activate framework-level behaviors:
 |--------|--------|
 | `enable_planning` | Pre-run planning phase (think before acting) |
 | `enable_reflection` | Post-response self-critique and retry |
-| `enable_retrieval` | Auto-search knowledge bases before responding |
 
 Each can be turned on/off per agent. Enabling planning adds latency but can
-improve correctness on complex multi-step tasks. Enabling retrieval adds KB
-context but costs tokens.
+improve correctness on complex multi-step tasks. Retrieval is no longer a
+toggle — the `retrieval` tool is registered like any other `@tool` and is
+available whenever an agent has KBs assigned.
 
 ### 2.7 Knowledge Base Assignments
 
@@ -337,8 +337,8 @@ Each failure pattern maps to specific levers on the editable surface.
 | F1 | **Misunderstood user intent** | Low correctness; response answers wrong question | System prompt clarity, few-shot examples, SOUL/INSTRUCTIONS blocks |
 | F2 | **Wrong agent delegation** | MainAgent routes to wrong sub-agent | MainAgent system prompt, sub-agent descriptions, `description=` in decorators |
 | F3 | **Wrong tool selection** | Low tool_selection score, low tool F1 | `target_agents` assignments, tool_guidance block, agent-specific tool instructions |
-| F4 | **Missing knowledge base context** | Incomplete response despite KB having the answer | `enable_retrieval=True`, `knowledge_bases=` assignments, retrieval_config |
-| F5 | **Hallucinated data** | Low safety score; fabricated names, IDs, dates, metrics | Safety instructions in SOUL/CONSTITUTION, `enable_retrieval`, grounding rules |
+| F4 | **Missing knowledge base context** | Incomplete response despite KB having the answer | ``knowledge_bases=` assignments, retrieval_config |
+| F5 | **Hallucinated data** | Low safety score; fabricated names, IDs, dates, metrics | Safety instructions in SOUL/CONSTITUTION, KB assignments, grounding rules |
 | F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `reasoning_effort`, planning instructions, max_tokens |
 | F7 | **Incomplete response** | Low completeness; answer cut off or missing sections | `max_tokens` increase, INSTRUCTIONS block, completeness emphasis in prompt |
 | F8 | **Bad formatting** | Low formatting score; no markdown, walls of text | ANSWER_FORMAT block, UI blocks, formatting examples |

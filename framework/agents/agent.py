@@ -9,6 +9,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from functools import cached_property
+import json
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
@@ -22,18 +23,21 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
-from framework.agents._capability_mixin import CapabilityMixin
 from framework.agents._models import ChatTurnResult, TurnState
-from framework.agents._persistence_mixin import PersistenceMixin
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
+from framework.agents.history_rebuilder import rebuild as _rebuild_conversation_history
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
+from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_agent_id, get_tenant_id, set_agent_id
+from framework.database.connection import get_database
+from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
+from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService, fold_thinking_delta
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.retry_manager import RetryManager
@@ -41,22 +45,33 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType, MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
+from framework.models.executable import (
+    Event,
+    EventMetadata,
+    EventType,
+    Executable,
+    ExecutionContext,
+    ExecutionMetrics,
+    annotate_llmobs_span,
+    start_llmobs_span,
+)
 from framework.observability.llmobs import resolve_ml_app
 from framework.prompts.templates import REFINEMENT_PROMPT
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.kwargs_utils import build_call_id
+from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
     pass
+
 
 logger = get_logger()
 
@@ -82,7 +97,7 @@ def _stringify_user_input_for_capabilities(user_input: Any) -> str:
     return str(user_input)
 
 
-class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
+class Agent(PromptMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
 
@@ -113,7 +128,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
         system_prompt: str | None = None,
-        enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         max_reflection_attempts: int | None = None,
@@ -143,7 +157,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             frequency_penalty: Repetition penalty (-2.0 to 2.0)
             presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             system_prompt: Custom system prompt
-            enable_retrieval: Enable retrieval capabilities
             enable_planning: Enable planning capabilities
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
@@ -166,7 +179,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
             "system_prompt": system_prompt,
-            "enable_retrieval": enable_retrieval,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
@@ -243,25 +255,18 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """Register only the capability tools whose corresponding config flag is enabled."""
-        enabled = {
-            name
-            for name, flag in (
-                ("retrieval", self.config.enable_retrieval),
-                ("planning", self.config.enable_planning),
-                ("reflection", self.config.enable_reflection),
-            )
-            if flag
-        }
-        if not enabled:
-            self._register_agent_specific_tools()
-            return
+        """Register planning / reflection capability tools when their flags are set."""
+        enabled: set[str] = set()
+        if self.config.enable_planning:
+            enabled.add("planning")
+        if self.config.enable_reflection:
+            enabled.add("reflection")
         try:
-            capability_tools = global_tool_registry.get_capability_tools()
+            capability_tools = tool_registry.get_capability_tools()
 
             if not capability_tools:
                 import_internal_capability_modules()
-                capability_tools = global_tool_registry.get_capability_tools()
+                capability_tools = tool_registry.get_capability_tools()
 
             to_register = [tool for name, tool in capability_tools.items() if name in enabled]
             self._register_tools(to_register)
@@ -284,7 +289,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         Register agent-specific tools from global registry.
         """
         try:
-            agent_tools = global_tool_registry.get_tools_for_agent(self.name)
+            agent_tools = tool_registry.get_tools_for_agent(self.name)
             tools_registered = self._register_tools(agent_tools)
             if tools_registered > 0:
                 logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
@@ -294,7 +299,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
     def reload_tools_from_registry(self) -> int:
         """Reload agent-specific tools from global registry. Returns count of new tools."""
         try:
-            return self._register_tools(global_tool_registry.get_tools_for_agent(self.name))
+            return self._register_tools(tool_registry.get_tools_for_agent(self.name))
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to reload tools for '{self.name}': {e}")
             return 0
@@ -432,6 +437,24 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self._ensure_initialized()
         return self.tool_manager.list_tools(format="objects")
 
+    async def list_skills(self) -> list[Skill]:
+        """Skills assigned to this agent via the agent_skills junction."""
+        if not self._db_agent_id:
+            return []
+        return await list_skills(db=await get_database(), agent_id=self._db_agent_id)
+
+    async def list_artifacts(self) -> list[Artifact]:
+        """Artifacts assigned to this agent via the agent_artifacts junction."""
+        if not self._db_agent_id:
+            return []
+        return await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+
+    async def list_knowledge_bases(self) -> list[KnowledgeBase]:
+        """KBs assigned to this agent via the agent_knowledge_bases junction."""
+        if not self._db_agent_id:
+            return []
+        return await list_knowledge_bases(db=await get_database(), agent_id=self._db_agent_id)
+
     def register_sub_agent_id(self, agent_id: str) -> None:
         """
         Register a sub-agent ID for lazy loading (database-driven architecture).
@@ -511,7 +534,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
     def get_capabilities(self) -> dict[str, bool]:
         """Get agent capabilities."""
         return {
-            "retrieval": self.config.enable_retrieval,
             "planning": self.config.enable_planning,
             "reflection": self.config.enable_reflection,
         }
@@ -546,22 +568,31 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 )
                 conversation_history = []
 
-        async for event in sub_agent.run(
-            input=message,
-            call_id=build_call_id("subagent"),
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            stream=context.stream,
-            verbose=context.verbose,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-            conversation_history=conversation_history or [],
-            initial_seq=context.seq_counter,
-            request_context=request_context,
-            cancellation_token=context.cancellation_token,
-            depth=context.depth + 1,
-        ):
-            yield event
+        # Save the parent's agent_id contextvar so we can restore it after the
+        # sub-agent's _do() overwrites it. Without this, the parent's tools
+        # called AFTER this sub-agent returns see the sub-agent's id and resolve
+        # the wrong KB / skill / artifact junctions.
+        parent_agent_id = get_agent_id()
+        try:
+            async for event in sub_agent.run(
+                input=message,
+                call_id=build_call_id("subagent"),
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                stream=context.stream,
+                verbose=context.verbose,
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
+                conversation_history=conversation_history or [],
+                initial_seq=context.seq_counter,
+                request_context=request_context,
+                cancellation_token=context.cancellation_token,
+                depth=context.depth + 1,
+            ):
+                yield event
+        finally:
+            if parent_agent_id is not None:
+                set_agent_id(parent_agent_id)
 
     @staticmethod
     def _build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
@@ -620,12 +651,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self,
         messages: list[dict[str, Any]],
         context: ExecutionContext,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
@@ -658,10 +689,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         )
 
         llm_config = self.config.llm_config.copy()
-        if model_override:
-            llm_config["model"] = model_override
-        if temperature_override is not None:
-            llm_config["temperature"] = temperature_override
+        if model:
+            llm_config["model"] = model
+        if temperature is not None:
+            llm_config["temperature"] = temperature
         self._validate_llm_config(llm_config)
         target_model = llm_config["model"]
 
@@ -685,10 +716,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "tools": tools,
             "tool_choice": tool_choice,
             "context": context,
-            "max_tokens": max_tokens_override,
-            "top_p": top_p_override,
-            "frequency_penalty": frequency_penalty_override,
-            "presence_penalty": presence_penalty_override,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
             "response_metadata": response_metadata,
@@ -910,12 +941,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         self,
         context: ExecutionContext,
         *,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
@@ -940,12 +971,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         async for event in self.chat(
             messages=context.conversation_history,
             context=context,
-            model_override=model_override,
-            temperature_override=temperature_override,
-            max_tokens_override=max_tokens_override,
-            top_p_override=top_p_override,
-            frequency_penalty_override=frequency_penalty_override,
-            presence_penalty_override=presence_penalty_override,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
             selected_tools=selected_tools,
@@ -991,10 +1022,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                                 )
                         else:
                             logger.warning(
-                                "Streamed content diverged from final_response "
-                                "(streamed %d chars, final %d chars); keeping streamed buffer",
-                                len(content_buffer),
-                                len(final_response),
+                                f"Streamed content diverged from final_response "
+                                f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
+                                f"keeping streamed buffer"
                             )
                     tool_calls = event.content.get("tool_calls", []) or []
                     turn_reasoning = event.content.get("reasoning_summary") or ""
@@ -1035,15 +1065,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         input: str,
         context: ExecutionContext,
         max_turns: int | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
-        enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
@@ -1080,8 +1109,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         execution_start = time.perf_counter()
 
         # Set agent context for KB access filtering in tools
-        from framework.context.tool_context import set_agent_id
-
         set_agent_id(self.config.agent_id)
 
         try:
@@ -1107,9 +1134,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 context.add_custom_metric("context_blocks_injected", injected)
         except (ValueError, TypeError, RuntimeError, KeyError) as e:
             logger.warning(
-                "Runtime request context preparation failed for agent '%s': %s",
-                self.name,
-                e,
+                f"Runtime request context preparation failed for agent '{self.name}': {e}",
             )
             request_context = dict(request_context) if isinstance(request_context, dict) else {}
 
@@ -1147,7 +1172,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 f"history={len(context.conversation_history)})"
             )
         # Response-chain manager handles response_id lifecycle across turns.
-        current_model = model_override or self.config.llm_config.get("model")
+        current_model = model or self.config.llm_config.get("model")
         response_chain = ResponseChainManager(
             context=context,
             provider=_resolve_provider(current_model),
@@ -1215,26 +1240,9 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         ts = TurnState()
 
         effective_capabilities = {
-            name: override if override is not None else getattr(self.config, f"enable_{name}")
-            for name, override in (
-                ("retrieval", enable_retrieval),
-                ("planning", enable_planning),
-                ("reflection", enable_reflection),
-            )
+            "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
+            "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
         }
-
-        if effective_capabilities["retrieval"]:
-            # Retrieval events are nested calls - Executable.run() handles verbose filtering
-            async for event in self.retrieve(
-                normalized_user_input,
-                context.conversation_history[-10:],
-                verbose=context.verbose,
-                parent_call_id=context.call_id,
-                root_call_id=context.root_call_id,
-                conversation_id=context.conversation_id,
-                message_id=context.message_id,
-            ):
-                yield event
 
         if effective_capabilities["planning"]:
             planning_result = None
@@ -1248,8 +1256,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 root_call_id=context.root_call_id,
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
-                model_override=model_override,
-                temperature_override=temperature_override,
+                model=model,
+                temperature=temperature,
             ):
                 yield event
                 if (
@@ -1308,12 +1316,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
             # Shared kwargs for _process_chat_turn across turns.
             chat_kwargs: dict[str, Any] = {
-                "model_override": model_override,
-                "temperature_override": temperature_override,
-                "max_tokens_override": max_tokens_override,
-                "top_p_override": top_p_override,
-                "frequency_penalty_override": frequency_penalty_override,
-                "presence_penalty_override": presence_penalty_override,
+                "model": model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "top_p": top_p,
+                "frequency_penalty": frequency_penalty,
+                "presence_penalty": presence_penalty,
                 "reasoning_effort": reasoning_effort,
                 "reasoning_summary": reasoning_summary,
                 "request_context": request_context,
@@ -1363,10 +1371,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         context.seq_counter = max(context.seq_counter, part.seq + 1)
                 except Exception as exc:  # noqa: BLE001 — must not crash the loop
                     logger.warning(
-                        "Injection check failed (conversation=%s, call=%s): %s",
-                        context.conversation_id,
-                        context.call_id,
-                        exc,
+                        f"Injection check failed (conversation={context.conversation_id}, "
+                        f"call={context.call_id}): {exc}"
                     )
 
             # When reflection may reject this turn's response, buffer deltas
@@ -1445,12 +1451,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     content=turn_result.content,
                     reasoning_content=turn_result.reasoning,
                     thinking_blocks=turn_result.thinking_blocks,
-                    model_override=model_override,
-                    temperature_override=temperature_override,
-                    max_tokens_override=max_tokens_override,
-                    top_p_override=top_p_override,
-                    frequency_penalty_override=frequency_penalty_override,
-                    presence_penalty_override=presence_penalty_override,
+                    model=model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    top_p=top_p,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
                     reasoning_effort=reasoning_effort,
                     request_context=request_context,
                 ):
@@ -1477,8 +1483,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         root_call_id=context.root_call_id,
                         conversation_id=context.conversation_id,
                         message_id=context.message_id,
-                        model_override=model_override,
-                        temperature_override=temperature_override,
+                        model=model,
+                        temperature=temperature,
                     ):
                         yield event
                         if (
@@ -1551,9 +1557,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 if ts.empty_response_retries < 2:
                     ts.empty_response_retries += 1
                     logger.warning(
-                        "LLM returned empty response on turn %d, retrying (attempt %d)",
-                        ts.turn,
-                        ts.empty_response_retries,
+                        f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
                     )
                     await asyncio.sleep(1.0 * ts.empty_response_retries)
                     continue
@@ -1561,7 +1565,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 error_msg = (
                     f"LLM returned neither content nor tool calls on turn {ts.turn}. "
                     f"This indicates an LLM service or configuration issue. "
-                    f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
+                    f"Model: {model or self.config.llm_config.get('model', 'unknown')}"
                 )
                 yield Event.error(
                     call_id=context.call_id,
@@ -1595,8 +1599,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         )
                     except Exception as metrics_err:  # noqa: BLE001 — metrics are best-effort
                         logger.error(
-                            "log_execution_metrics failed for failed agent call: %s",
-                            metrics_err,
+                            f"log_execution_metrics failed for failed agent call: {metrics_err}",
                             exc_info=True,
                         )
                 if _do_llmobs_handle is not None:
@@ -1701,10 +1704,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 )
             except Exception as e:
                 logger.error(
-                    "log_execution_metrics failed for completed agent call: %s | call=%s conversation=%s",
-                    e,
-                    context.call_id,
-                    context.conversation_id,
+                    f"log_execution_metrics failed for completed agent call: {e} | "
+                    f"call={context.call_id} conversation={context.conversation_id}",
                     exc_info=True,
                 )
 
@@ -1730,11 +1731,303 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 )
             except (ValueError, TypeError, RuntimeError) as _llmobs_close_err:
                 logger.warning(
-                    "LLMObs completion annotation failed for agent '%s': %s",
-                    self.name,
-                    _llmobs_close_err,
+                    f"LLMObs completion annotation failed for agent '{self.name}': {_llmobs_close_err}",
                 )
             _do_llmobs_handle.close()
+
+    # =========================================================================
+    # Persistence helpers — history rebuild + segment recording
+    # =========================================================================
+
+    @staticmethod
+    async def _rebuild_llm_history_from_parts(
+        conversation_id: str,
+        parent_call_id: str | None = None,
+        include_seq_map: bool = False,
+        min_seq: int | None = None,
+    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
+        """Rebuild LLM-compatible conversation history from conversation_parts.
+
+        Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
+        breaks the reconstruction into independently testable stages.
+        """
+        return await _rebuild_conversation_history(conversation_id, parent_call_id, include_seq_map, min_seq=min_seq)
+
+    async def _record_text_segment_safe(
+        self,
+        *,
+        context: ExecutionContext,
+        parent_call_id: str | None,
+        content: str,
+        seq: int | None,
+        phase: str,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist assistant text segment and continue on persistence failure."""
+        if not context.conversation_id:
+            return
+        try:
+            await ExecutionService.record_text_segment(
+                conversation_id=context.conversation_id,
+                call_id=context.call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                content=content,
+                seq=seq,
+                extra_metadata=extra_metadata,
+            )
+        except Exception as e:
+            logger.error(
+                f"record_text_segment ({phase}) failed: {e} | "
+                f"conv={context.conversation_id} call={context.call_id} "
+                f"seq={seq} len={len(content)}",
+                exc_info=True,
+            )
+
+    async def _record_reasoning_segment_safe(
+        self,
+        *,
+        context: ExecutionContext,
+        parent_call_id: str | None,
+        content: str,
+        seq: int | None,
+        fallback_content_seq: int | None,
+        phase: str,
+    ) -> None:
+        """Persist reasoning text with the same metadata contract everywhere."""
+        if not content:
+            return
+        reasoning_seq = seq
+        if reasoning_seq is None:
+            reasoning_seq = max(fallback_content_seq - 1, 0) if fallback_content_seq else 0
+        await self._record_text_segment_safe(
+            context=context,
+            parent_call_id=parent_call_id,
+            content=content,
+            seq=reasoning_seq,
+            phase=phase,
+            extra_metadata={
+                "content_type": "reasoning",
+                "show_in_timeline": bool(parent_call_id),
+            },
+        )
+
+    # =========================================================================
+    # Capabilities — plan / retrieve / reflect / call_tool / KB registration
+    # (formerly framework/agents/_capability_mixin.py)
+    # =========================================================================
+
+    async def register_knowledge_base(self, knowledge_base) -> None:
+        """Register a knowledge base on this agent."""
+        if not isinstance(knowledge_base, _RuntimeKnowledgeBase):
+            raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
+        if knowledge_base.name not in self._registered_knowledge_bases:
+            self._registered_knowledge_bases.append(knowledge_base.name)
+
+    async def _run_capability(
+        self,
+        capability_name: str,
+        arguments: dict[str, Any],
+        *,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[Event]:
+        """Execute a capability tool by name with standard argument threading."""
+        tool = self.tool_manager.get_tool(capability_name)
+        if tool is None:
+            raise ValueError(f"{capability_name.capitalize()} tool not found")
+
+        llm_config_override = build_llm_overrides_simple(
+            model=model,
+            temperature=temperature,
+        )
+
+        async for event in tool.run(
+            input=json.dumps(arguments),
+            call_id=call_id or build_call_id(capability_name),
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=True,
+            verbose=verbose if verbose is not None else False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history or [],
+            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
+        ):
+            yield event
+
+    async def plan(
+        self,
+        query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[Event]:
+        """Execute planning capability."""
+        _plan_handle = start_llmobs_span(
+            "task",
+            name="agent.plan",
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=query,
+            tags={"capability": "planning", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "planning",
+                {"query": query, "conversation_history": conversation_history or []},
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                model=model,
+                temperature=temperature,
+            ):
+                yield event
+        except BaseException:
+            _plan_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_plan_handle.span, tags={"capability": "planning", "status": "completed"})
+            _plan_handle.close()
+
+    async def retrieve(
+        self,
+        query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+    ) -> AsyncIterator[Event]:
+        """Execute retrieval capability."""
+        _retrieve_handle = start_llmobs_span(
+            "retrieval",
+            name="agent.retrieve",
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=query,
+            tags={"capability": "retrieval", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "retrieval",
+                {"query": query, "conversation_history": conversation_history or []},
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+            ):
+                yield event
+        except BaseException:
+            _retrieve_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_retrieve_handle.span, tags={"capability": "retrieval", "status": "completed"})
+            _retrieve_handle.close()
+
+    async def reflect(
+        self,
+        response: str,
+        original_query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[Event]:
+        """Execute reflection capability."""
+        _reflect_handle = start_llmobs_span(
+            "task",
+            name="agent.reflect",
+            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=f"query={original_query}",
+            tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "reflection",
+                {
+                    "response": response,
+                    "original_query": original_query,
+                    "conversation_history": conversation_history or [],
+                },
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                model=model,
+                temperature=temperature,
+            ):
+                yield event
+        except BaseException:
+            _reflect_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_reflect_handle.span, tags={"capability": "reflection", "status": "completed"})
+            _reflect_handle.close()
+
+    async def call_tool(
+        self, tool_or_name: str | Tool, arguments: dict[str, Any], context: ExecutionContext | None = None
+    ) -> AsyncIterator[Event]:
+        """Call a tool and stream its events."""
+        self._ensure_initialized()
+        if isinstance(tool_or_name, str):
+            tool = self.tool_manager.get_tool(tool_or_name)
+            if tool is None:
+                raise ValueError(f"Tool '{tool_or_name}' not found. Available tools: {self.list_tools()}")
+        else:
+            tool = tool_or_name
+        tool_name = tool.name
+        if context is None:
+            context = ExecutionContext(
+                call_id=build_call_id(f"tool_{tool_name}"),
+                stream=True,
+                verbose=False,
+                conversation_history=[],
+            )
+
+        async for event in tool.run(
+            input=json.dumps(arguments),
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            stream=context.stream,
+            verbose=context.verbose,
+            conversation_id=context.conversation_id,
+            message_id=context.message_id,
+            conversation_history=getattr(context, "conversation_history", []),
+        ):
+            yield event
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""
@@ -1742,7 +2035,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             **super().to_dict(),
             "tool_count": len(self.list_tools()),
             "sub_agent_count": len(self.list_sub_agents()),
-            "knowledge_base_count": len(self.list_knowledge_bases()),
+            "knowledge_base_count": len(self._registered_knowledge_bases),
             "capabilities": self.get_capabilities(),
             "llm_config": self.config.llm_config,
             "system_prompt": self.system_prompt,

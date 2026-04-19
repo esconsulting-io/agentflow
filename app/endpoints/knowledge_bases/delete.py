@@ -24,7 +24,10 @@ async def delete_knowledge_base(
 
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb.id})
-        await session.execute(sa.text("DELETE FROM agent_kbs WHERE kb_id = CAST(:kb_id AS uuid)"), {"kb_id": kb.id})
+        await session.execute(
+            sa.text("DELETE FROM agent_knowledge_bases WHERE knowledge_base_id = CAST(:kb_id AS uuid)"),
+            {"kb_id": kb.id},
+        )
         await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
         await session.commit()
 

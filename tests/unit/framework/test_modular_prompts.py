@@ -55,10 +55,10 @@ class TestBuildPrompt:
         the only importer, and nothing imported that package). The block silently
         dropped from the rendered prompt.
         """
-        from framework.prompts.block_registry import global_prompt_block_registry
+        from framework.prompts.block_registry import prompt_block_registry
 
         # Registered in the registry
-        reg = global_prompt_block_registry.get_block("action_guidance")
+        reg = prompt_block_registry.get_block("action_guidance")
         assert reg is not None, "action_guidance block must be registered at import time"
         assert reg.content, "action_guidance content must be non-empty"
 

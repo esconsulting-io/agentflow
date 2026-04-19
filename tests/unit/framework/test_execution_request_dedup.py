@@ -19,6 +19,7 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.config_as_json = None
+        self._db_agent_id: str | None = None
 
     async def run(
         self,
@@ -110,7 +111,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(exec_mod.global_prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)

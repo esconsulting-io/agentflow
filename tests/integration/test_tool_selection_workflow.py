@@ -420,9 +420,8 @@ class TestRealToolSelectionScenarios:
             ],
             "stream": True,
             "verbose": True,
-            "enable_retrieval": False,
             "enable_planning": True,
-            "model_override": "openai/gpt-5.4-mini",
+            "model": "openai/gpt-5.4-mini",
         }
 
         # Test request creation and kwargs extraction
@@ -440,4 +439,4 @@ class TestRealToolSelectionScenarios:
         assert kwargs["stream"] is True
         assert kwargs["verbose"] is True
         assert kwargs["enable_planning"] is True
-        assert kwargs["model_override"] == "openai/gpt-5.4-mini"
+        assert kwargs["model"] == "openai/gpt-5.4-mini"

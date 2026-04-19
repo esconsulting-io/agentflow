@@ -144,7 +144,6 @@ def component_agent():
     return Agent(
         name="TestComponentAgent",
         description="Agent for component testing",
-        enable_retrieval=False,
         enable_planning=False,
     )
 

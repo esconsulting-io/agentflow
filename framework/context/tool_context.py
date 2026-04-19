@@ -137,7 +137,7 @@ def get_agent_id() -> str | None:
         agent_id = get_agent_id()
         if agent_id:
             # Use for agent-scoped KB filtering
-            available_kbs = await get_agent_kb_ids(agent_id)
+            available_kbs = await get_knowledge_bases(agent_id)
     """
     return current_agent_id.get()
 
@@ -156,21 +156,63 @@ def ensure_request_cache() -> dict[str, Any]:
     return cache
 
 
-_REQUEST_CACHE_KB_IDS_KEY = "scoped_knowledge_base_ids"
+_REQUEST_CACHE_KNOWLEDGE_BASES_KEY = "scoped_knowledge_bases"
+_REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
+_REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
 
 
-def set_scoped_kb_ids(kb_ids: list[str]) -> None:
-    """Set run-scoped KB allowlist. The retrieval tool will intersect these with agent/public KB access rules."""
+def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
+    """Set run-scoped knowledge_base allowlist (resource ids).
+
+    The ``available_knowledge_bases`` prompt block + the retrieval tool both
+    intersect these with the agent's assignments. Allowlist semantics — the
+    override can never grant a KB the agent isn't entitled to.
+    """
     cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_KB_IDS_KEY] = list(kb_ids)
+    cache[_REQUEST_CACHE_KNOWLEDGE_BASES_KEY] = list(knowledge_base_ids)
 
 
-def get_scoped_kb_ids() -> list[str] | None:
-    """Get the run-scoped KB allowlist, or None if not set."""
+def get_knowledge_bases() -> list[str] | None:
     cache = current_request_cache.get()
     if cache is None:
         return None
-    ids = cache.get(_REQUEST_CACHE_KB_IDS_KEY)
+    ids = cache.get(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
+    return list(ids) if isinstance(ids, list) else None
+
+
+def set_skills(skill_ids: list[str]) -> None:
+    """Set run-scoped skill allowlist (resource ids).
+
+    The ``available_skills`` prompt block intersects these with the agent's
+    assigned skills. Allowlist semantics — never grants beyond entitlement.
+    """
+    cache = ensure_request_cache()
+    cache[_REQUEST_CACHE_SKILLS_KEY] = list(skill_ids)
+
+
+def get_skills() -> list[str] | None:
+    cache = current_request_cache.get()
+    if cache is None:
+        return None
+    ids = cache.get(_REQUEST_CACHE_SKILLS_KEY)
+    return list(ids) if isinstance(ids, list) else None
+
+
+def set_artifacts(artifact_ids: list[str]) -> None:
+    """Set run-scoped artifact allowlist (resource ids).
+
+    The ``available_artifacts`` prompt block intersects these with the agent's
+    assigned artifacts. Allowlist semantics — never grants beyond entitlement.
+    """
+    cache = ensure_request_cache()
+    cache[_REQUEST_CACHE_ARTIFACTS_KEY] = list(artifact_ids)
+
+
+def get_artifacts() -> list[str] | None:
+    cache = current_request_cache.get()
+    if cache is None:
+        return None
+    ids = cache.get(_REQUEST_CACHE_ARTIFACTS_KEY)
     return list(ids) if isinstance(ids, list) else None
 
 

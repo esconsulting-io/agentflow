@@ -13,7 +13,7 @@ from sqlalchemy import text
 
 from framework.agents.agent import Agent
 from framework.database.connection import get_database
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +123,9 @@ class AgentFactory:
             # Load tool assignments from metadata
             tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
             if tool_assignments:
-                tenant_state = await global_tool_registry.get_tenant_state()
+                tenant_state = await tool_registry.get_tenant_state()
                 for tool_name in tool_assignments:
-                    tool = global_tool_registry.get_tool(tool_name)
+                    tool = tool_registry.get_tool(tool_name)
                     if not tool:
                         tool = tenant_state.get_user_tool(tool_name)
                     if tool:
@@ -170,18 +170,18 @@ class AgentFactory:
         # 1. Remove code-registered tools the tenant has deactivated (is_active=false)
         #    but never remove capability tools — those are config-driven.
         # 2. Add tenant-specific tools (DB assignments, user-created tools).
-        scoped_tools = await global_tool_registry.get_tools_for_agent_scoped(agent.name)
-        scoped_names = {t.name for t in scoped_tools}
+        scoped_tools = await tool_registry.get_tools_for_agent_scoped(agent.name)
+        scope = {t.name for t in scoped_tools}
 
         for name in list(agent.tool_manager.tools.keys()):
-            if name not in scoped_names and name not in agent._capability_tool_names:
+            if name not in scope and name not in agent._capability_tool_names:
                 agent.tool_manager.remove_tool(name)
 
         agent._register_tools(scoped_tools)
 
         await cls._load_approval_overrides(db, agent, agent_id)
 
-        await cls._load_agent_kbs(db, agent, agent_id)
+        await cls._load_agent_knowledge_bases(db, agent, agent_id)
         await cls._load_sub_agents(db, agent, agent_id)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
@@ -207,12 +207,15 @@ class AgentFactory:
             logger.warning(f"Failed to load tool configs for agent {agent_id}: {e}")
 
     @classmethod
-    async def _load_agent_kbs(cls, db: Any, agent: Agent, agent_id: str) -> None:
-        """Load knowledge base associations from the agent_kbs junction table."""
+    async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
+        """Load knowledge base associations from the agent_knowledge_bases junction table."""
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
-                    text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                    text(
+                        "SELECT knowledge_base_id::text FROM agent_knowledge_bases "
+                        "WHERE agent_id = :agent_id AND is_active = true"
+                    ),
                     {"agent_id": agent_id},
                 )
                 kb_ids = [row[0] for row in result.fetchall()]

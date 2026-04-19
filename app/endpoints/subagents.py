@@ -17,7 +17,7 @@ from app.endpoints.shared import config_to_dict, get_agent_by_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
 from framework.utils.icon_resolver import IconResolver
 
@@ -42,7 +42,6 @@ class SubAgentCreateRequest(BaseModel):
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_planning: bool = Field(default=False, description="Enable planning capability")
-    enable_retrieval: bool = Field(default=False, description="Enable retrieval capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
@@ -61,7 +60,6 @@ class SubAgentUpdateRequest(BaseModel):
     icon_color: str | None = None
     animation_type: str | None = None
     enable_planning: bool | None = None
-    enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
@@ -84,7 +82,6 @@ class SubAgentResponse(BaseModel):
     created_by_user_id: str | None  # Auth0 user ID
     tool_count: int
     enable_planning: bool
-    enable_retrieval: bool
     enable_reflection: bool
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
@@ -113,7 +110,7 @@ async def list_sub_agents(
 
         # Fetch all KB ID lists concurrently
         kb_id_lists_raw = await asyncio.gather(
-            *(db.get_agent_kb_ids(a.agent_id) for a in sub_agents),
+            *(db.get_knowledge_bases(a.agent_id) for a in sub_agents),
             return_exceptions=True,
         )
 
@@ -145,7 +142,6 @@ async def list_sub_agents(
                     created_by_user_id=getattr(agent, "created_by_user_id", None),
                     tool_count=agent.tool_count,
                     enable_planning=agent.enable_planning,
-                    enable_retrieval=agent.enable_retrieval,
                     enable_reflection=agent.enable_reflection,
                     tool_assignments=agent.metadata.get("tool_assignments", []) if agent.metadata else [],
                     knowledge_bases=kb_ids,
@@ -188,7 +184,6 @@ async def create_sub_agent(
             icon_color=request.icon_color,
             animation_type=request.animation_type,
             enable_planning=request.enable_planning,
-            enable_retrieval=request.enable_retrieval,
             enable_reflection=request.enable_reflection,
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
@@ -201,11 +196,11 @@ async def create_sub_agent(
         registry = get_agent_registry()
         await registry.invalidate_cache(id)
         # Invalidate tenant tool state in case tool_assignments were included
-        global_tool_registry.invalidate_tenant_state()
+        tool_registry.invalidate_tenant_state()
 
         # Get KB IDs from junction table
         db = await get_database()
-        kb_ids = await db.get_agent_kb_ids(created.agent_id)
+        kb_ids = await db.get_knowledge_bases(created.agent_id)
 
         impl_type = getattr(created, "implementation_type", "user")
         return SubAgentResponse(
@@ -220,7 +215,6 @@ async def create_sub_agent(
             created_by_user_id=getattr(created, "created_by_user_id", None),
             tool_count=created.tool_count,
             enable_planning=created.enable_planning,
-            enable_retrieval=created.enable_retrieval,
             enable_reflection=created.enable_reflection,
             tool_assignments=created.metadata.get("tool_assignments", []) if created.metadata else [],
             knowledge_bases=kb_ids,
@@ -261,7 +255,7 @@ async def get_sub_agent(
         )
 
         # Get KB IDs from junction table
-        kb_ids = await db.get_agent_kb_ids(agent.agent_id)
+        kb_ids = await db.get_knowledge_bases(agent.agent_id)
 
         impl_type = getattr(agent, "implementation_type", "system")
         return SubAgentResponse(
@@ -278,7 +272,6 @@ async def get_sub_agent(
             created_by_user_id=getattr(agent, "created_by_user_id", None),
             tool_count=agent.tool_count,
             enable_planning=agent.enable_planning,
-            enable_retrieval=agent.enable_retrieval,
             enable_reflection=agent.enable_reflection,
             tool_assignments=agent.metadata.get("tool_assignments", []) if agent.metadata else [],
             knowledge_bases=kb_ids,
@@ -316,7 +309,7 @@ async def get_sub_agent_config(
 
         # Get KB IDs from junction table
         db = await get_database()
-        kb_ids = await db.get_agent_kb_ids(subagent_id)
+        kb_ids = await db.get_knowledge_bases(subagent_id)
 
         # Build config response matching AgentConfigResponse structure
         config = {
@@ -330,7 +323,6 @@ async def get_sub_agent_config(
             "max_turns": getattr(sub_agent, "max_turns", 10),
             "enable_planning": getattr(sub_agent, "enable_planning", False),
             "enable_reflection": getattr(sub_agent, "enable_reflection", False),
-            "enable_retrieval": getattr(sub_agent, "enable_retrieval", False),
             "max_reflection_attempts": getattr(sub_agent, "max_reflection_attempts", 3),
             "planning_config": config_to_dict(getattr(sub_agent, "planning_config", {})),
             "reflection_config": config_to_dict(getattr(sub_agent, "reflection_config", {})),
@@ -378,11 +370,11 @@ async def update_sub_agent(
         await registry.invalidate_cache(id)
         await registry.invalidate_cache(subagent_id)
         # Invalidate tenant tool state in case tool_assignments changed
-        global_tool_registry.invalidate_tenant_state()
+        tool_registry.invalidate_tenant_state()
 
         # Get KB IDs from junction table
         db = await get_database()
-        kb_ids = await db.get_agent_kb_ids(updated.agent_id)
+        kb_ids = await db.get_knowledge_bases(updated.agent_id)
 
         impl_type = getattr(updated, "implementation_type", "user")
         return SubAgentResponse(
@@ -395,7 +387,6 @@ async def update_sub_agent(
             created_by_user_id=getattr(updated, "created_by_user_id", None),
             tool_count=updated.tool_count,
             enable_planning=updated.enable_planning,
-            enable_retrieval=updated.enable_retrieval,
             enable_reflection=updated.enable_reflection,
             tool_assignments=updated.metadata.get("tool_assignments", []) if updated.metadata else [],
             knowledge_bases=kb_ids,
@@ -548,7 +539,7 @@ async def assign_tool_to_subagent(
                 await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(tool_assignments)})
 
         # Invalidate tenant tool state so next agent creation picks up new assignments
-        global_tool_registry.invalidate_tenant_state()
+        tool_registry.invalidate_tenant_state()
 
         logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
         return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
@@ -615,7 +606,7 @@ async def remove_tool_from_subagent(
                 await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(tool_assignments)})
 
         # Invalidate tenant tool state so next agent creation picks up the removal
-        global_tool_registry.invalidate_tenant_state()
+        tool_registry.invalidate_tenant_state()
 
         logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
         return None

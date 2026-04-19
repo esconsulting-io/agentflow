@@ -10,7 +10,7 @@ block's explicit ``order=`` value (or registration order when unspecified).
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import global_prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
 
 # Tiebreaker for blocks without an explicit ``order``. Large enough that
 # explicit orders (framework blocks at 10–99, artifacts at 500) all sort
@@ -33,7 +33,7 @@ def get_agent_blocks(agent_name: str) -> list[str]:
     block shares the same ``order`` value (so only the tiebreaker distinguishes
     them), and LLM prompt caches depend on byte-identical ordering.
     """
-    regs = global_prompt_block_registry.get_blocks_for_agent(
+    regs = prompt_block_registry.list(
         agent_name,
         tier="agent",
         renderable_only=True,
@@ -45,7 +45,7 @@ def get_agent_blocks(agent_name: str) -> list[str]:
 def list_agents() -> list[str]:
     """List every agent name explicitly targeted by at least one block."""
     names: set[str] = set()
-    for reg in global_prompt_block_registry.get_all_blocks():
+    for reg in prompt_block_registry.get_all_blocks():
         names.update(reg.agents)
     return sorted(names)
 

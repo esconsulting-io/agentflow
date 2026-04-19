@@ -479,11 +479,18 @@ jobs:
             --query 'SecurityGroups[0].GroupId' \
             --output text)
 
+          # Subnet IDs come from repo vars so we don't bake VPC topology into
+          # the workflow. Set MIGRATION_SUBNET_IDS in repo settings as a
+          # comma-separated list (e.g. "subnet-aaa,subnet-bbb").
+          IFS=',' read -r -a MIGRATION_SUBNETS <<< "${{ vars.MIGRATION_SUBNET_IDS }}"
+          SUBNETS_JSON=$(printf '%s\n' "${MIGRATION_SUBNETS[@]}" | jq -R . | jq -sc .)
+
           NETWORK_CONFIG=$(jq -cn \
             --arg sg "$SECURITY_GROUP" \
+            --argjson subnets "$SUBNETS_JSON" \
             '{
               awsvpcConfiguration: {
-                subnets: ["subnet-0ff5b72aaae5bab64", "subnet-0a1b9904"],
+                subnets: $subnets,
                 securityGroups: [$sg],
                 assignPublicIp: "ENABLED"
               }

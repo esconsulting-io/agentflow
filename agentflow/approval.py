@@ -1,7 +1,5 @@
 """
-AgentFlow SDK Approval
-
-Tool execution approval management.
+AgentFlow SDK Approval — tool execution approval requests.
 """
 
 from __future__ import annotations
@@ -10,14 +8,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agentflow.client import Client
-from framework.logging.enhanced_logger import get_logger
-
-logger = get_logger()
 
 
 @dataclass
-class ApprovalInfo:
-    """Approval request metadata."""
+class Approval:
+    """SDK handle for a tool execution approval request.
+
+    Approvals gate tool executions that require human review before proceeding.
+
+    Example:
+        import agentflow as af
+
+        af.Client(endpoint="http://localhost:8000")
+
+        pending = await af.Approval.list_pending()
+        await pending[0].approve(reason="Looks good")
+        await pending[1].deny(reason="Too risky")
+    """
 
     id: str
     tool_name: str
@@ -28,9 +35,10 @@ class ApprovalInfo:
     created_at: str | None = None
     expires_at: str | None = None
     conversation_id: str | None = None
+    _client: Client | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_api_response(cls, data: dict[str, Any]) -> ApprovalInfo:
+    def _from_api(cls, data: dict[str, Any], client: Client) -> Approval:
         return cls(
             id=data.get("id") or data.get("approval_id", ""),
             tool_name=data.get("tool_name", ""),
@@ -41,201 +49,66 @@ class ApprovalInfo:
             created_at=data.get("created_at"),
             expires_at=data.get("expires_at"),
             conversation_id=data.get("conversation_id"),
+            _client=client,
         )
 
-
-class Approval:
-    """
-    SDK interface for tool execution approvals.
-
-    Approvals gate tool executions that require human review before proceeding.
-
-    Example:
-        import agentflow as af
-
-        af.Client(endpoint="http://localhost:8000")
-
-        # List pending approvals
-        pending = await af.Approval.list_pending()
-
-        # Approve or deny
-        await pending[0].approve(reason="Looks good")
-        await pending[1].deny(reason="Too risky")
-
-        # Get dashboard summary
-        summary = await af.Approval.get_summary()
-    """
-
-    def __init__(self, info: ApprovalInfo, client: Client | None = None):
-        self.info = info
-        self._client = client or Client.get_instance()
-
     @property
-    def id(self) -> str:
-        return self.info.id
-
-    @property
-    def tool_name(self) -> str:
-        return self.info.tool_name
-
-    @property
-    def tool_id(self) -> str:
-        return self.info.tool_id
-
-    @property
-    def agent_id(self) -> str:
-        return self.info.agent_id
-
-    @property
-    def status(self) -> str:
-        return self.info.status
-
-    @property
-    def arguments(self) -> dict[str, Any]:
-        return self.info.arguments
-
-    # === Class Methods ===
+    def client(self) -> Client:
+        return self._client or Client.get_instance()
 
     @classmethod
     async def list_pending(cls, client: Client | None = None) -> list[Approval]:
-        """
-        List all pending approval requests.
-
-        Args:
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            List of pending Approval instances
-        """
+        """List all pending approval requests."""
         client = client or Client.get_instance()
         response = await client.get("/api/approvals/pending")
-        approvals = response if isinstance(response, list) else response.get("approvals", [])
-        return [cls(ApprovalInfo.from_api_response(a), client) for a in approvals]
+        rows = response if isinstance(response, list) else response.get("approvals", [])
+        return [cls._from_api(a, client) for a in rows]
 
     @classmethod
-    async def get(
-        cls,
-        approval_id: str,
-        client: Client | None = None,
-    ) -> Approval:
-        """
-        Get an approval request by ID.
-
-        Args:
-            approval_id: Approval ID
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            Approval instance
-        """
+    async def get(cls, approval_id: str, client: Client | None = None) -> Approval:
+        """Get an approval request by ID."""
         client = client or Client.get_instance()
         response = await client.get(f"/api/approvals/{approval_id}")
-        return cls(ApprovalInfo.from_api_response(response), client)
+        return cls._from_api(response, client)
 
     @classmethod
-    async def get_stats(
-        cls,
-        tool_id: str,
-        client: Client | None = None,
-    ) -> dict[str, Any]:
-        """
-        Get approval statistics for a specific tool.
-
-        Args:
-            tool_id: Tool ID
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            Stats dict
-        """
+    async def get_stats(cls, tool_id: str, client: Client | None = None) -> dict[str, Any]:
+        """Get approval statistics for a specific tool."""
         client = client or Client.get_instance()
         return await client.get(f"/api/approvals/tools/{tool_id}/stats")
 
     @classmethod
     async def get_summary(cls, client: Client | None = None) -> dict[str, Any]:
-        """
-        Get the approvals dashboard summary.
-
-        Args:
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            Dashboard summary dict
-        """
+        """Get the approvals dashboard summary."""
         client = client or Client.get_instance()
         return await client.get("/api/approvals/dashboard/summary")
 
     @classmethod
-    async def bulk_respond(
-        cls,
-        responses: list[dict[str, Any]],
-        client: Client | None = None,
-    ) -> dict[str, Any]:
-        """
-        Respond to multiple approval requests at once.
-
-        Args:
-            responses: List of response dicts, each with id, status, and optional reason
-            client: HTTP client (uses global client if not provided)
-
-        Returns:
-            API response
-        """
+    async def bulk_respond(cls, responses: list[dict[str, Any]], client: Client | None = None) -> dict[str, Any]:
+        """Respond to multiple approval requests at once."""
         client = client or Client.get_instance()
         return await client.post("/api/approvals/bulk-respond", {"responses": responses})
 
-    # === Instance Methods ===
-
     async def approve(self, reason: str | None = None) -> Approval:
-        """
-        Approve this request.
-
-        Args:
-            reason: Optional reason for approval
-
-        Returns:
-            Updated Approval (self)
-        """
+        """Approve this request. Returns self with refreshed status."""
         payload: dict[str, Any] = {"status": "approved"}
         if reason:
             payload["reason"] = reason
-        await self._client.post(f"/api/approvals/{self.id}/respond", payload)
-        self.info.status = "approved"
-        logger.info(f"Approved approval '{self.id}'")
+        await self.client.post(f"/api/approvals/{self.id}/respond", payload)
+        self.status = "approved"
         return self
 
     async def deny(self, reason: str | None = None) -> Approval:
-        """
-        Deny this request.
-
-        Args:
-            reason: Optional reason for denial
-
-        Returns:
-            Updated Approval (self)
-        """
+        """Deny this request. Returns self with refreshed status."""
         payload: dict[str, Any] = {"status": "denied"}
         if reason:
             payload["reason"] = reason
-        await self._client.post(f"/api/approvals/{self.id}/respond", payload)
-        self.info.status = "denied"
-        logger.info(f"Denied approval '{self.id}'")
+        await self.client.post(f"/api/approvals/{self.id}/respond", payload)
+        self.status = "denied"
         return self
 
     async def cancel(self) -> bool:
-        """
-        Cancel this approval request.
-
-        Returns:
-            True if cancelled
-        """
-        await self._client.delete(f"/api/approvals/{self.id}")
-        self.info.status = "cancelled"
-        logger.info(f"Cancelled approval '{self.id}'")
+        """Cancel this approval request."""
+        await self.client.delete(f"/api/approvals/{self.id}")
+        self.status = "cancelled"
         return True
-
-    def __repr__(self) -> str:
-        return f"Approval(id='{self.id}', tool='{self.tool_name}', status='{self.status}')"
-
-    def __str__(self) -> str:
-        return f"Approval: {self.tool_name} ({self.status})"

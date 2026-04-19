@@ -65,7 +65,7 @@ def build_overrides(request: BaseModel, allowed_keys: list[str], override_suffix
     overrides = {}
 
     for key in allowed_keys:
-        # Look for the override field (e.g., "model_override")
+        # Look for the override field (e.g., "model")
         override_field = f"{key}{override_suffix}"
         value = getattr(request, override_field, None)
 
@@ -88,7 +88,6 @@ def build_capability_overrides(request: BaseModel, capabilities: list[str] | Non
     """
     if capabilities is None:
         capabilities = [
-            "enable_retrieval",
             "enable_planning",
             "enable_reflection",
         ]
@@ -116,23 +115,23 @@ def build_llm_overrides(request: BaseModel) -> dict[str, Any]:
     # Build overrides with full parameter names (keeping _override suffix)
     overrides = {}
 
-    # Handle model_override
-    if hasattr(request, "model_override") and request.model_override is not None:
-        overrides["model_override"] = request.model_override
+    # Handle model
+    if hasattr(request, "model") and request.model is not None:
+        overrides["model"] = request.model
 
-    # Handle temperature_override
-    if hasattr(request, "temperature_override") and request.temperature_override is not None:
-        overrides["temperature_override"] = request.temperature_override
+    # Handle temperature
+    if hasattr(request, "temperature") and request.temperature is not None:
+        overrides["temperature"] = request.temperature
 
     # Optional generation controls
-    if hasattr(request, "max_tokens_override") and request.max_tokens_override is not None:
-        overrides["max_tokens_override"] = request.max_tokens_override
-    if hasattr(request, "top_p_override") and request.top_p_override is not None:
-        overrides["top_p_override"] = request.top_p_override
-    if hasattr(request, "frequency_penalty_override") and request.frequency_penalty_override is not None:
-        overrides["frequency_penalty_override"] = request.frequency_penalty_override
-    if hasattr(request, "presence_penalty_override") and request.presence_penalty_override is not None:
-        overrides["presence_penalty_override"] = request.presence_penalty_override
+    if hasattr(request, "max_tokens") and request.max_tokens is not None:
+        overrides["max_tokens"] = request.max_tokens
+    if hasattr(request, "top_p") and request.top_p is not None:
+        overrides["top_p"] = request.top_p
+    if hasattr(request, "frequency_penalty") and request.frequency_penalty is not None:
+        overrides["frequency_penalty"] = request.frequency_penalty
+    if hasattr(request, "presence_penalty") and request.presence_penalty is not None:
+        overrides["presence_penalty"] = request.presence_penalty
 
     return overrides
 

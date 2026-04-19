@@ -267,20 +267,20 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                max_tokens_override=321,
-                top_p_override=0.55,
-                frequency_penalty_override=-0.25,
-                presence_penalty_override=0.75,
+                max_tokens=321,
+                top_p=0.55,
+                frequency_penalty=-0.25,
+                presence_penalty=0.75,
                 reasoning_effort="high",
             ):
                 pass
 
         expected_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
         assert SeqCapturingSub.captured_initial_seq == expected_initial_seq
-        assert SeqCapturingSub.captured_kwargs.get("max_tokens_override") == 321
-        assert SeqCapturingSub.captured_kwargs.get("top_p_override") == 0.55
-        assert SeqCapturingSub.captured_kwargs.get("frequency_penalty_override") == -0.25
-        assert SeqCapturingSub.captured_kwargs.get("presence_penalty_override") == 0.75
+        assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
+        assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
+        assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
+        assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
         assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") == "high"
 
     @pytest.mark.asyncio
@@ -366,10 +366,10 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                max_tokens_override=222,
-                top_p_override=0.42,
-                frequency_penalty_override=0.1,
-                presence_penalty_override=-0.4,
+                max_tokens=222,
+                top_p=0.42,
+                frequency_penalty=0.1,
+                presence_penalty=-0.4,
                 reasoning_effort="medium",
             ):
                 pass
@@ -379,10 +379,10 @@ class TestInitialSeqPropagation:
         payload = metadata.config
         assert payload["initial_seq"] is not None
         assert payload["initial_seq"] >= expected_min_initial_seq
-        assert payload["max_tokens_override"] == 222
-        assert payload["top_p_override"] == 0.42
-        assert payload["frequency_penalty_override"] == 0.1
-        assert payload["presence_penalty_override"] == -0.4
+        assert payload["max_tokens"] == 222
+        assert payload["top_p"] == 0.42
+        assert payload["frequency_penalty"] == 0.1
+        assert payload["presence_penalty"] == -0.4
         assert payload["reasoning_effort"] == "medium"
 
     @pytest.mark.asyncio
@@ -430,16 +430,16 @@ class TestInitialSeqPropagation:
                 root_call_id="root_call",
                 scoped_history=[],
                 initial_seq=777,
-                max_tokens_override=444,
-                top_p_override=0.9,
-                frequency_penalty_override=0.2,
-                presence_penalty_override=-0.2,
+                max_tokens=444,
+                top_p=0.9,
+                frequency_penalty=0.2,
+                presence_penalty=-0.2,
                 reasoning_effort="low",
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
-        assert SeqCapturingBatchSub.captured_kwargs.get("max_tokens_override") == 444
-        assert SeqCapturingBatchSub.captured_kwargs.get("top_p_override") == 0.9
-        assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty_override") == 0.2
-        assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty_override") == -0.2
+        assert SeqCapturingBatchSub.captured_kwargs.get("max_tokens") == 444
+        assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
+        assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2
+        assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"

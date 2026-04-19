@@ -322,7 +322,7 @@ class TestKnowledgeBaseEndpoints:
         agent_id = agents[0]["id"]
 
         # Try to access KB through agent endpoint
-        resp = get(f"/agent/{agent_id}/kb")
+        resp = get(f"/agents/{agent_id}/knowledge-bases")
         # This may or may not exist depending on setup
         if resp.status_code == 404:
             pytest.skip("Agent KB endpoint not available")

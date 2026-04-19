@@ -24,14 +24,9 @@ class KBConfig:
     - Clear separation of config vs runtime state
     - Simpler KnowledgeBase.__init__
 
-    Example:
-        config = KBConfig(
-            name="My KB",
-            description="A knowledge base for my documents",
-            source_type="file",
-            chunk_size=1000,
-        )
-        kb = KnowledgeBase(config)
+    Example: KBConfig is built internally by ``KnowledgeBase.__init__``;
+    callers normally construct a ``KnowledgeBase`` with the same keyword
+    arguments and don't touch this dataclass directly.
     """
 
     # Required fields
@@ -87,12 +82,10 @@ class KBConfig:
     # MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
     query_processor_config: dict[str, Any] = field(default_factory=dict)
 
-    # Website crawling
-    max_crawl_depth: int = 3
-    max_crawl_pages: int = 20
-    crawl_delay: float = 1.0
-    exclude_patterns: list[str] | None = None
-    include_patterns: list[str] | None = None
+    # Source-specific config bag — keyed by source_type. Only ever populated
+    # for sources that have their own knobs (e.g. ``"website": {max_depth, ...}``).
+    # File / pdf / docx / etc. ignore this entirely.
+    source_config: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         """Validate and normalize config after initialization."""
@@ -107,6 +100,8 @@ class KBConfig:
             self.kb_metadata = {}
         if self.query_processor_config is None:
             self.query_processor_config = {}
+        if self.source_config is None:
+            self.source_config = {}
 
         # Set collection_name default
         if self.collection_name is None:

@@ -119,7 +119,6 @@ async def main():
         f"/agent/{agent_id}/config",
         {
             "system_prompt": "You are a senior research assistant with expertise in AI.",
-            "enable_retrieval": True,
             "enable_reflection": True,
             "llm_config": {
                 "model": "openai/gpt-4o",
@@ -129,10 +128,7 @@ async def main():
         },
     )
     updated = await api_get(f"/agent/{agent_id}/config")
-    print(
-        "Updated via PATCH /agent/{id}/config: "
-        f"retrieval={updated.get('enable_retrieval')}, reflection={updated.get('enable_reflection')}"
-    )
+    print(f"Updated via PATCH /agent/{{id}}/config: reflection={updated.get('enable_reflection')}")
 
     # =========================================================================
     # RUN / CHAT

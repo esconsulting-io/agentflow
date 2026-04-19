@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
 from app.asgi import app
-from app.endpoints import capabilities as capabilities_endpoints, execution as execution_endpoints
+from app.endpoints import execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
 from app.execution import request_preparation as request_preparation_module
 from framework.agents.agent import Agent
@@ -492,10 +492,10 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
             "message_id": "m_override_forward",
             "stream": False,
             "verbose": False,
-            "max_tokens_override": 321,
-            "top_p_override": 0.55,
-            "frequency_penalty_override": 0.1,
-            "presence_penalty_override": -0.2,
+            "max_tokens": 321,
+            "top_p": 0.55,
+            "frequency_penalty": 0.1,
+            "presence_penalty": -0.2,
             "reasoning_effort": "medium",
         }
         resp = await ac.post(
@@ -505,10 +505,10 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
         )
 
     assert resp.status_code == 200
-    assert OverrideCapturingSubAgent.captured_kwargs.get("max_tokens_override") == 321
-    assert OverrideCapturingSubAgent.captured_kwargs.get("top_p_override") == 0.55
-    assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty_override") == 0.1
-    assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty_override") == -0.2
+    assert OverrideCapturingSubAgent.captured_kwargs.get("max_tokens") == 321
+    assert OverrideCapturingSubAgent.captured_kwargs.get("top_p") == 0.55
+    assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty") == 0.1
+    assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty") == -0.2
     assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
 
 
@@ -1075,86 +1075,6 @@ async def test_chat_rejects_removed_conversation_history_field(test_registry):
     assert resp.status_code == 422
     detail = resp.json().get("detail", [])
     assert any("conversation_history" in str(item) for item in detail)
-
-
-@pytest.mark.asyncio
-async def test_capability_retrieve_rejects_removed_conversation_history_field(test_registry):
-    master = Agent(name="MasterAgent", description="capability removed field rejection test")
-    agent_id = test_registry.register(master)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        payload = {
-            "query": "find relevant docs",
-            "conversation_history": [{"role": "user", "content": "removed-field"}],
-        }
-        resp = await ac.post(
-            f"/agent/{agent_id}/capability/retrieve",
-            json=payload,
-            headers={"Authorization": "Bearer test-token"},
-        )
-
-    assert resp.status_code == 422
-    detail = resp.json().get("detail", [])
-    assert any("conversation_history" in str(item) for item in detail)
-
-
-@pytest.mark.asyncio
-async def test_capability_retrieve_uses_canonical_conversation_history(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="capability history test")
-    master.config.enable_retrieval = True
-    agent_id = test_registry.register(master)
-
-    canonical_history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "prior"},
-    ]
-    captured_history: list[dict[str, object]] | None = None
-    require_access_calls: list[tuple[str, str]] = []
-
-    async def _mock_rebuild(conversation_id: str, parent_call_id=None):
-        assert parent_call_id is None
-        assert conversation_id == "cap_conv_1"
-        return canonical_history
-
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
-        require_access_calls.append((conversation_id, user_id))
-        return None
-
-    async def _mock_retrieve(*, query: str, conversation_history=None, **kwargs):
-        nonlocal captured_history
-        captured_history = conversation_history
-        yield Event.delta(
-            call_id=kwargs.get("call_id") or "retrieve_test",
-            content={"result": {"ok": True, "query": query}},
-            parent_call_id=kwargs.get("parent_call_id"),
-            root_call_id=kwargs.get("root_call_id"),
-        )
-
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_mock_rebuild))
-    monkeypatch.setattr(
-        capabilities_endpoints,
-        "require_conversation_access",
-        _mock_require_conversation_access,
-    )
-    monkeypatch.setattr(master, "retrieve", _mock_retrieve)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        payload = {
-            "query": "find relevant docs",
-            "conversation_id": "cap_conv_1",
-        }
-        resp = await ac.post(
-            f"/agent/{agent_id}/capability/retrieve",
-            json=payload,
-            headers={"Authorization": "Bearer test-token"},
-        )
-
-    assert resp.status_code == 200
-    assert resp.json()["result"]["ok"] is True
-    assert captured_history == canonical_history
-    assert require_access_calls == [("cap_conv_1", "auth0|test-user")]
 
 
 @pytest.mark.asyncio

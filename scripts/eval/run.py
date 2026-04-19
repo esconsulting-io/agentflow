@@ -796,8 +796,8 @@ async def _replay_turn(
     eval_id: str,
     turn_index: int,
     tag: str,
-    model_override: str | None,
-    temperature_override: float | None,
+    model: str | None,
+    temperature: float | None,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -810,10 +810,10 @@ async def _replay_turn(
         "stream": True,
         "verbose": True,
     }
-    if model_override:
-        body["model_override"] = model_override
-    if temperature_override is not None:
-        body["temperature_override"] = temperature_override
+    if model:
+        body["model"] = model
+    if temperature is not None:
+        body["temperature"] = temperature
 
     headers: dict[str, str] = {"Content-Type": "application/json", **auth_context.headers}
 
@@ -827,7 +827,7 @@ async def _replay_turn(
     tokens_in = 0
     tokens_out = 0
     total_cost = 0.0
-    model_used = model_override or ""
+    model_used = model or ""
     error_msg: str | None = None
 
     try:
@@ -1277,8 +1277,8 @@ async def main():
                         eval_id=eval_run_id,
                         turn_index=turn_index,
                         tag=args.tag,
-                        model_override=args.model,
-                        temperature_override=args.temperature,
+                        model=args.model,
+                        temperature=args.temperature,
                     )
 
                     description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"

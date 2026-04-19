@@ -17,11 +17,18 @@ from pydantic import BaseModel
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import clear_context, set_full_context, set_scoped_kb_ids
+from framework.context.tool_context import (
+    clear_context,
+    set_artifacts,
+    set_full_context,
+    set_knowledge_bases,
+    set_skills,
+)
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.services.conversation_service import ConversationService
+from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
 
 logger = get_logger()
 router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
@@ -432,18 +439,25 @@ async def execute_journey_agentflow_chat(
 
         request_context = _build_journey_request_context(payload)
 
-        kb_ids = config.get("knowledge_base_ids")
+        kb_ids = config.get("knowledge_bases")
         if isinstance(kb_ids, list) and kb_ids:
-            set_scoped_kb_ids(kb_ids)
+            set_knowledge_bases(kb_ids)
+
+        skill_names = config.get("skills")
+        if isinstance(skill_names, list) and skill_names:
+            set_skills(skill_names)
+
+        artifact_names = config.get("artifacts")
+        if isinstance(artifact_names, list) and artifact_names:
+            set_artifacts(artifact_names)
 
         run_kwargs: dict[str, Any] = {}
         for key in (
-            "model_override",
-            "temperature_override",
-            "max_tokens_override",
+            "model",
+            "temperature",
+            "max_tokens",
             "max_turns",
             "selected_tools",
-            "enable_retrieval",
             "enable_planning",
             "enable_reflection",
             "reasoning_effort",
@@ -451,6 +465,14 @@ async def execute_journey_agentflow_chat(
             val = config.get(key)
             if val is not None:
                 run_kwargs[key] = val
+
+        # Prime the streaming middleware's per-tenant artifact-type cache so
+        # tenant-created artifact XML tags get buffered. Defaults stay
+        # available even if this fails.
+        try:
+            await refresh_tenant_artifact_types(tenant_name)
+        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
+            logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_name!r}: {exc}")
 
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(
@@ -650,6 +672,12 @@ async def execute_scheduled_task(
             conversation_id,
             parent_call_id=None,
         )
+
+        # Prime the streaming middleware's per-tenant artifact-type cache.
+        try:
+            await refresh_tenant_artifact_types(tenant_name)
+        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
+            logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_name!r}: {exc}")
 
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(

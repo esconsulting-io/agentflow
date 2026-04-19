@@ -42,13 +42,13 @@ def _print_section(title: str, rows: list[tuple[str, ...]], headers: tuple[str, 
 
 def _gather(agent_name: str) -> dict:
     """Mirror of the ``/agents/<name>/manifest`` handler — keeps output identical."""
-    from app.endpoints.manifests import artifacts_for, prompts_for, skills_for
+    from app.endpoints.manifests import artifacts, prompts, skills
 
     return {
         "agent": agent_name,
-        "prompts": prompts_for(agent_name),
-        "artifacts": artifacts_for(agent_name),
-        "skills": skills_for(agent_name),
+        "prompts": prompts(agent_name),
+        "artifacts": artifacts(agent_name),
+        "skills": skills(agent_name),
     }
 
 
@@ -58,19 +58,10 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of a human-readable table")
     args = parser.parse_args()
 
-    # Trigger all three content discoveries: prompts + artifacts (via import
-    # side effect) and skills (explicit scan, same as core/startup.py).
+    # Trigger all three content discoveries: prompts + artifacts + skills
+    # (each module discovers on import).
     import framework.prompts  # noqa: F401
-    from framework.skills import global_skill_registry
-
-    skill_dirs = [Path(__file__).resolve().parent.parent / "skills"]
-    try:
-        from framework.content_paths import customer_skill_roots
-
-        skill_dirs.extend(customer_skill_roots())
-    except ImportError:
-        pass
-    global_skill_registry.discover(skill_dirs)
+    import framework.skills  # noqa: F401
 
     data = _gather(args.agent)
 

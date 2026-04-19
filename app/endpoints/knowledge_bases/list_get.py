@@ -15,7 +15,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 
 
 async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
-    """Return {kb_id: [agent_name, ...]} from agent_kbs + agents tables."""
+    """Return {kb_id: [agent_name, ...]} from agent_knowledge_bases + agents tables."""
     if not kb_ids:
         return {}
 
@@ -23,10 +23,10 @@ async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT ak.kb_id::text, a.name "
-                "FROM agent_kbs ak JOIN agents a ON ak.agent_id = a.agent_id "
+                "SELECT ak.knowledge_base_id::text, a.name "
+                "FROM agent_knowledge_bases ak JOIN agents a ON ak.agent_id = a.agent_id "
                 "WHERE ak.is_active = true AND a.is_active = true "
-                "AND ak.kb_id = ANY(:kb_ids)"
+                "AND ak.knowledge_base_id = ANY(:kb_ids)"
             ),
             {"kb_ids": [_uuid.UUID(kid) for kid in kb_ids]},
         )

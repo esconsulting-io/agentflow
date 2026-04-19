@@ -139,7 +139,7 @@ async def search_all(
     return results
 
 
-def list_kbs(search_params: dict[str, str] | None = None) -> list[KnowledgeBase]:
+def list_knowledge_bases(search_params: dict[str, str] | None = None) -> list[KnowledgeBase]:
     """List all knowledge bases with optional filtering."""
     all_kbs = get_all()
 

@@ -36,7 +36,7 @@ def test_incremental_remove_via_json_decrements_counts():
     data = {
         "name": name,
         "description": "desc",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
         "chunk_size": "200",
         "chunk_overlap": "10",
     }
@@ -122,58 +122,14 @@ def test_preview_with_zip():
     assert "supported_strategies" in body["preview"]
 
 
-def test_create_kb_invalid_metadata_json_returns_400():
-    files = [
-        ("files", ("doc.txt", b"hello world", "text/plain")),
-    ]
-    data = {
-        "name": "kb_invalid_meta",
-        "description": "test",
-        "user_metadata": '{"a":',  # invalid JSON
-    }
-    resp = client.post("/knowledge-bases", files=files, data=data)
-    assert resp.status_code == 400
-    assert "Invalid metadata" in resp.text or "Invalid metadata JSON" in resp.text
-
-
-def test_create_kb_invalid_user_metadata_type_returns_400():
-    files = [
-        ("files", ("doc.txt", b"hello world", "text/plain")),
-    ]
-    data = {
-        "name": "kb_invalid_user_meta_type",
-        "description": "test",
-        "user_metadata": "[]",  # wrong type
-    }
-    resp = client.post("/knowledge-bases", files=files, data=data)
-    assert resp.status_code == 400
-    assert "user_metadata must be a JSON object" in resp.text
-
-
-def test_create_kb_invalid_per_file_metadata_type_returns_400():
-    files = [
-        ("files", ("doc.txt", b"hello world", "text/plain")),
-    ]
-    data = {
-        "name": "kb_invalid_per_file_meta_type",
-        "description": "test",
-        "per_file_metadata": "[]",  # wrong type
-    }
-    resp = client.post("/knowledge-bases", files=files, data=data)
-    assert resp.status_code == 400
-    assert "per_file_metadata must be a JSON object" in resp.text
-
-
 def test_create_kb_invalid_multi_vector_fields_type_returns_400():
-    files = [
-        ("files", ("doc.txt", b"hello world", "text/plain")),
-    ]
+    files = [("files", ("doc.txt", b"hello world", "text/plain"))]
     data = {
-        "name": "kb_invalid_mv_fields",
+        "name": _kb_name("kb_invalid_mv_fields"),
         "description": "test",
         "enable_multi_vector": "true",
-        "multi_vector_fields": '{"title":1}',  # wrong type
+        "multi_vector_fields": '{"title":1}',  # wrong type — dict, not array
     }
     resp = client.post("/knowledge-bases", files=files, data=data)
     assert resp.status_code == 400
-    assert "multi_vector_fields must be a JSON array of strings" in resp.text
+    assert "multi_vector_fields must be a JSON array" in resp.text

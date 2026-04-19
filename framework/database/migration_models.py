@@ -73,7 +73,6 @@ class Agent(Base):
     max_turns = Column(Integer, default=10, nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
-    enable_retrieval = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     target_conversation_messages = Column(Integer, default=30, nullable=False)
@@ -94,7 +93,6 @@ class Agent(Base):
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
-        Index("idx_agents_enable_retrieval", "enable_retrieval"),
         Index("idx_agents_implementation_type", "implementation_type"),
         Index("idx_agents_created_by", "created_by_user_id"),
     )
@@ -300,6 +298,84 @@ class Attachment(Base):
         Index("idx_attachments_part_id", "part_id"),
         Index("idx_attachments_file_type", "file_type"),
         Index("idx_attachments_uploaded_at", "uploaded_at"),
+    )
+
+
+class SkillModel(Base):
+    """Skill catalog row. FOR MIGRATIONS ONLY.
+
+    Single source of truth for skills. Bootstrap upserts framework defaults
+    into every tenant DB; tenants can add their own rows via the API.
+    """
+
+    __tablename__ = "skills"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name = Column(String(64), unique=True, nullable=False)
+    description = Column(String(1024), nullable=False)
+    body = Column(Text, nullable=False, server_default="")
+    created_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        Index("idx_skills_name", "name", unique=True),
+        Index("idx_skills_is_active", "is_active"),
+        Index("idx_skills_created_at", "created_at"),
+        Index("idx_skills_created_by", "created_by_user_id"),
+    )
+
+
+class SkillFile(Base):
+    """Support file inside a skill bundle. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "skill_files"
+
+    skill_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("skills.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    path = Column(String(500), primary_key=True)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (Index("idx_skill_files_skill", "skill_id"),)
+
+
+class ArtifactModel(Base):
+    """Artifact catalog row (LLM-emitted artifact types). FOR MIGRATIONS ONLY.
+
+    Distinct from ``ArtifactInstance`` (table ``artifact_instances``) which
+    stores the runtime per-conversation artifact instances.
+    """
+
+    __tablename__ = "artifacts"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name = Column(String(64), unique=True, nullable=False)
+    description = Column(String(1024), nullable=False)
+    body = Column(Text, nullable=False, server_default="")  # the teaching prompt
+    label = Column(String(255), nullable=False)
+    icon = Column(String(100), nullable=False, server_default="sparkles")
+    default_status = Column(String(64), nullable=False, server_default="Draft")
+    streaming_status = Column(String(64), nullable=False, server_default="")
+    actions = Column(postgresql.JSONB, nullable=False, server_default="{}")
+    supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    display_mode = Column(String(32), nullable=False, server_default="panel")
+    summarizer_name = Column(String(64), nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        Index("idx_artifacts_name", "name", unique=True),
+        Index("idx_artifacts_is_active", "is_active"),
+        Index("idx_artifacts_created_at", "created_at"),
+        Index("idx_artifacts_created_by", "created_by_user_id"),
     )
 
 
@@ -549,16 +625,13 @@ class AgentTools(Base):
     )
 
 
-class AgentKBs(Base):
-    """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY.
+class AgentKnowledgeBases(Base):
+    """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY."""
 
-    Maps which knowledge bases are available to which agents.
-    """
-
-    __tablename__ = "agent_kbs"
+    __tablename__ = "agent_knowledge_bases"
 
     agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
-    kb_id = Column(
+    knowledge_base_id = Column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
     config = Column(JSONB, server_default="{}")
@@ -567,21 +640,62 @@ class AgentKBs(Base):
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
-        Index("idx_agent_kbs_agent", "agent_id"),
-        Index("idx_agent_kbs_kb", "kb_id"),
-        Index("idx_agent_kbs_active", "is_active"),
+        Index("idx_agent_knowledge_bases_agent", "agent_id"),
+        Index("idx_agent_knowledge_bases_kb", "knowledge_base_id"),
+        Index("idx_agent_knowledge_bases_active", "is_active"),
     )
 
 
-class Artifact(Base):
-    """Artifact table storing interactive UI component data. FOR MIGRATIONS ONLY.
+class AgentSkills(Base):
+    """Agent skill assignments (many-to-many). FOR MIGRATIONS ONLY."""
 
-    Artifacts are first-class, backend-managed entities that represent interactive
-    UI components (email drafts, meeting schedulers, etc.) with structured content
-    and user interaction state.
+    __tablename__ = "agent_skills"
+
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    skill_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
+    config = Column(JSONB, server_default="{}")
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("idx_agent_skills_agent", "agent_id"),
+        Index("idx_agent_skills_skill", "skill_id"),
+        Index("idx_agent_skills_active", "is_active"),
+    )
+
+
+class AgentArtifacts(Base):
+    """Agent artifact assignments (many-to-many). FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "agent_artifacts"
+
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    artifact_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    config = Column(JSONB, server_default="{}")
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("idx_agent_artifacts_agent", "agent_id"),
+        Index("idx_agent_artifacts_artifact", "artifact_id"),
+        Index("idx_agent_artifacts_active", "is_active"),
+    )
+
+
+class ArtifactInstance(Base):
+    """Per-conversation artifact instance. FOR MIGRATIONS ONLY.
+
+    Stores the structured content and user-interaction state of an artifact
+    that an agent has emitted into a conversation (an email draft, meeting
+    scheduler, etc.). Distinct from ``ArtifactModel`` (table ``artifacts``)
+    which holds the catalog of artifact types.
     """
 
-    __tablename__ = "artifacts"
+    __tablename__ = "artifact_instances"
     __mapper_args__ = {"eager_defaults": True}
 
     artifact_id = Column(String(36), primary_key=True)
@@ -590,9 +704,9 @@ class Artifact(Base):
         ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
         nullable=False,
     )
-    artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
-    content = Column(JSONB, nullable=False)  # Structured artifact data
-    state = Column(JSONB, nullable=False, server_default="{}")  # User interaction state
+    artifact_type = Column(String(50), nullable=False)  # references ArtifactModel.name
+    content = Column(JSONB, nullable=False)
+    state = Column(JSONB, nullable=False, server_default="{}")
     created_by_part_id = Column(
         String(255)
     )  # Soft reference (no FK — artifact is created mid-stream before part row exists)
@@ -600,14 +714,12 @@ class Artifact(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    # Relationships
     conversation = relationship("Conversation")
 
-    # Indexes
     __table_args__ = (
-        Index("idx_artifacts_conversation", "conversation_id"),
-        Index("idx_artifacts_type", "artifact_type"),
-        Index("idx_artifacts_created_at", "created_at"),
+        Index("idx_artifact_instances_conversation", "conversation_id"),
+        Index("idx_artifact_instances_type", "artifact_type"),
+        Index("idx_artifact_instances_created_at", "created_at"),
     )
 
 

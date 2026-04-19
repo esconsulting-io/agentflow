@@ -444,7 +444,7 @@ async def generate_kb_description_if_missing(
 
 
 async def assign_kb_to_main_agent(kb_id: str) -> None:
-    """Assign a newly created KB to the MainAgent via agent_kbs junction table."""
+    """Assign a newly created KB to the MainAgent via agent_knowledge_bases junction table."""
     from sqlalchemy import text
 
     from framework.database.connection import get_database
@@ -462,7 +462,7 @@ async def assign_kb_to_main_agent(kb_id: str) -> None:
             logger.warning("MainAgent not found in database, skipping KB assignment")
             return
 
-    await db.assign_kb_to_agent(main_agent_id, kb_id)
+    await db.assign_knowledge_base(main_agent_id, kb_id)
     logger.info(f"Assigned KB {kb_id} to MainAgent ({main_agent_id})")
 
 

@@ -1,7 +1,7 @@
 """
 Test for temperature parameter cascading through agent execution.
 
-This test verifies that temperature_override properly cascades from
+This test verifies that temperature properly cascades from
 the frontend request through to sub-agents and tool calls.
 """
 
@@ -67,30 +67,28 @@ class TestTemperatureCascade:
         self.master_agent.register_sub_agent(self.test_sub_agent)
 
     def test_base_agent_request_temperature_default(self):
-        """Test that BaseAgentRequest has correct temperature_override default."""
-        print("\n🧪 Testing BaseAgentRequest temperature_override default...")
+        """Test that BaseAgentRequest has correct temperature default."""
+        print("\n🧪 Testing BaseAgentRequest temperature default...")
 
         # Create request with defaults
         request = BaseAgentRequest(message="Test message", conversation_id="test-conv", message_id="test-msg")
 
         # Should default to None
-        assert request.temperature_override is None, (
-            f"Expected temperature_override=None by default, got {request.temperature_override}"
-        )
+        assert request.temperature is None, f"Expected temperature=None by default, got {request.temperature}"
 
         # Test explicit setting
         request_with_temp = BaseAgentRequest(
             message="Test message",
             conversation_id="test-conv",
             message_id="test-msg",
-            temperature_override=0.9,
+            temperature=0.9,
         )
 
-        assert request_with_temp.temperature_override == 0.9, (
-            f"Expected temperature_override=0.9 when set, got {request_with_temp.temperature_override}"
+        assert request_with_temp.temperature == 0.9, (
+            f"Expected temperature=0.9 when set, got {request_with_temp.temperature}"
         )
 
-        print("✅ BaseAgentRequest temperature_override handling works correctly")
+        print("✅ BaseAgentRequest temperature handling works correctly")
 
     @pytest.mark.asyncio
     async def test_temperature_passed_to_sub_agent_execute_as_tool(self):
@@ -100,12 +98,12 @@ class TestTemperatureCascade:
         # Test calling execute_as_tool directly with temperature
         temperature_received = None
 
-        # Patch the sub-agent's run method to capture temperature_override
+        # Patch the sub-agent's run method to capture temperature
         original_run = self.test_sub_agent.run
 
         async def capture_temperature_run(*_args, **kwargs):
             nonlocal temperature_received
-            temperature_received = kwargs.get("temperature_override")
+            temperature_received = kwargs.get("temperature")
             # Return a simple event
             yield Event.end(call_id=build_call_id("test"), result="Test result")
 

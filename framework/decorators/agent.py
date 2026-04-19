@@ -40,7 +40,6 @@ def agent(
     reflection_llm_config: dict[str, Any] | None = None,
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
-    enable_retrieval: bool = False,
     retrieval_config: dict[str, Any] | None = None,
     knowledge_bases: list[dict[str, Any]] | None = None,
 ) -> Callable:
@@ -73,7 +72,6 @@ def agent(
         reflection_llm_config: LLM config for reflection phase
         reflection_prompt_template: Custom prompt for reflection
         max_reflection_attempts: Max reflection attempts
-        enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
 
@@ -139,7 +137,6 @@ def agent(
             "icon_type": icon_type or "heroicon",
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
-            "enable_retrieval": enable_retrieval,
             "custom_instructions": custom_instructions,
             "additional_context": additional_context_for_prompt,
         }

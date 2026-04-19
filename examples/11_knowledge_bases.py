@@ -121,13 +121,12 @@ async def main():
             "name": "KBDemoAgent",
             "description": "Demo agent for KB-backed chat",
             "system_prompt": "You are a helpful assistant with access to company knowledge bases.",
-            "enable_retrieval": True,
         },
     )
     agent_id = created["id"]
     print(f"Created agent: KBDemoAgent (ID: {agent_id})")
 
-    # The real chat route supports knowledge_base_ids directly on the request.
+    # The real chat route supports knowledge_bases directly on the request.
     if kb and kb.get("id"):
         r = await api_post(
             f"/agent/{agent_id}/chat",
@@ -135,7 +134,7 @@ async def main():
                 "message": "Using the knowledge base, summarize the main features.",
                 "conversation_id": str(uuid.uuid4()),
                 "message_id": str(uuid.uuid4()),
-                "knowledge_base_ids": [kb["id"]],
+                "knowledge_bases": [kb["id"]],
                 "stream": False,
             },
         )

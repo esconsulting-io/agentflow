@@ -390,7 +390,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):
@@ -440,7 +439,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):
@@ -495,7 +493,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):
@@ -571,7 +568,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "continue chatting",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):
@@ -707,7 +703,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):
@@ -851,7 +846,6 @@ class TestReasoningPersistence:
             async for _ in agent._do(
                 "Solve this.",
                 context,
-                enable_retrieval=False,
                 enable_planning=False,
                 enable_reflection=False,
             ):

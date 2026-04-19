@@ -342,7 +342,7 @@ def prompt_api_harness(monkeypatch):
     def _build_user_content(
         enriched_text: str,
         file_contents: list[dict[str, Any]],
-        model_override: str | None,
+        model: str | None,
         image_detail: str | None,
         has_images: bool,
     ) -> str | list[dict[str, Any]]:
@@ -350,7 +350,7 @@ def prompt_api_harness(monkeypatch):
             {
                 "text": enriched_text,
                 "file_contents": file_contents,
-                "has_vision_model": bool(model_override),
+                "has_vision_model": bool(model),
                 "image_detail": image_detail,
                 "has_images": has_images,
             }
@@ -473,7 +473,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
-    monkeypatch.setattr(prompts_endpoints.global_prompt_block_registry, "build_blocks", _build_context_blocks)
+    monkeypatch.setattr(prompts_endpoints.prompt_block_registry, "build_blocks", _build_context_blocks)
     monkeypatch.setattr(prompts_endpoints, "recall_archival", AsyncMock(return_value=None))
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
@@ -743,7 +743,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
         json={
             "message": "Hello there",
             "attachment_ids": ["file-1"],
-            "knowledge_base_ids": ["kb-1"],
+            "knowledge_bases": ["kb-1"],
         },
     )
     assert resp.status_code == 200

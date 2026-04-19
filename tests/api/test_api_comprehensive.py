@@ -686,7 +686,6 @@ class ComprehensiveAPITests:
             "description": "User sub-agent for comprehensive API testing",
             "system_prompt": "You are a concise API test sub-agent.",
             "enable_planning": True,
-            "enable_retrieval": True,
             "enable_reflection": True,
         }
 
@@ -792,8 +791,8 @@ class ComprehensiveAPITests:
         print_test("Model override - openai/gpt-5-mini")
         model_override_data = {
             "message": "Just say hello briefly",
-            "model_override": "openai/gpt-5-mini",
-            "temperature_override": 0.9,
+            "model": "openai/gpt-5-mini",
+            "temperature": 0.9,
             "stream": False,
             "verbose": False,
             "conversation_id": str(uuid.uuid4()),
@@ -820,7 +819,7 @@ class ComprehensiveAPITests:
         print_test("Temperature override - 0.0")
         temp_override_data = {
             "message": "Just say OK",
-            "temperature_override": 0.0,  # Test edge case of 0.0
+            "temperature": 0.0,  # Test edge case of 0.0
             "stream": False,
             "verbose": False,
             "conversation_id": str(uuid.uuid4()),
@@ -838,8 +837,8 @@ class ComprehensiveAPITests:
         print_test("Both model and temperature overrides")
         both_override_data = {
             "message": "Say hello",
-            "model_override": "openai/gpt-5-mini",
-            "temperature_override": 0.5,
+            "model": "openai/gpt-5-mini",
+            "temperature": 0.5,
             "stream": False,
             "verbose": False,
             "conversation_id": str(uuid.uuid4()),
@@ -887,7 +886,7 @@ class ComprehensiveAPITests:
 
     @measure_time
     def test_capability_endpoints(self) -> bool:
-        """Test supported capability endpoints (retrieve, plan, reflect)."""
+        """Test supported capability endpoints (plan, reflect)."""
         print_section("CAPABILITY ENDPOINTS")
         start_failed_tests = self.failed_tests
 
@@ -895,17 +894,7 @@ class ComprehensiveAPITests:
         if not capability_agent_id:
             print("❌ No capability-enabled test agent available - skipping capability tests")
             raise AssertionError()  # Test failed
-        print_test("Retrieve capability")
-        retrieve_data = {
-            "query": "artificial intelligence machine learning",
-            "call_id": str(uuid.uuid4()),
-        }
 
-        result = self.client.post(f"/agent/{capability_agent_id}/capability/retrieve", json=retrieve_data)
-        print_result(result)
-        self.record_result(result)
-
-        # Test 2: Plan capability
         print_test("Plan capability")
         plan_data = {
             "query": "Create a plan for learning Python programming",
@@ -951,7 +940,7 @@ class ComprehensiveAPITests:
 
         # Test 1: List global knowledge bases
         print_test("List global knowledge bases")
-        result = self.client.get("/api/knowledge-bases")
+        result = self.client.get("/knowledge-bases")
         print_result(result)
         self.record_result(result)
 
@@ -965,7 +954,7 @@ class ComprehensiveAPITests:
         # Test 2: Get specific knowledge base details (if available)
         if self.test_kb_id:
             print_test("Get knowledge base details")
-            result = self.client.get(f"/api/knowledge-bases/{self.test_kb_id}")
+            result = self.client.get(f"/knowledge-bases/{self.test_kb_id}")
             print_result(result)
             self.record_result(result)
 
@@ -973,14 +962,14 @@ class ComprehensiveAPITests:
         if self.test_kb_id:
             print_test("Search knowledge base")
             search_payload = {"query": "test search query", "limit": 5}
-            result = self.client.post(f"/api/knowledge-bases/{self.test_kb_id}/search", json=search_payload)
+            result = self.client.post(f"/knowledge-bases/{self.test_kb_id}/search", json=search_payload)
             print_result(result)
             self.record_result(result)
 
         # Test 4: List agent-specific knowledge bases (requires test agent)
         if self.test_agent_id:
             print_test("List agent knowledge bases")
-            result = self.client.get(f"/agent/{self.test_agent_id}/kb")
+            result = self.client.get(f"/agents/{self.test_agent_id}/knowledge-bases")
             print_result(result)
             self.record_result(result)
 
@@ -1279,7 +1268,6 @@ class ComprehensiveAPITests:
             "description": "Sub-agent for schema validation testing",
             "enable_planning": True,
             "enable_reflection": False,
-            "enable_retrieval": True,
             "llm_config": {
                 "model": "openai/gpt-5-mini",
                 "temperature": 0.5,
@@ -1369,10 +1357,9 @@ class ComprehensiveAPITests:
                 "message": "Test message with model override",
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
-                "model_override": model,
+                "model": model,
                 "enable_planning": False,
                 "enable_reflection": False,
-                "enable_retrieval": False,
             }
 
             if self.test_agent_id:
@@ -1401,7 +1388,7 @@ class ComprehensiveAPITests:
                 "message": "Test message with invalid model",
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
-                "model_override": model,
+                "model": model,
                 "enable_planning": False,
             }
 
@@ -1431,7 +1418,7 @@ class ComprehensiveAPITests:
                 "message": "Test message with invalid model",
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
-                "model_override": model,
+                "model": model,
             }
 
             if self.test_agent_id:

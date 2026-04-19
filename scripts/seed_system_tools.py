@@ -110,13 +110,13 @@ def get_registered_tools() -> list[dict[str, Any]]:
     """
     Get all tools from the global tool registry with their configurations.
     """
-    from framework.registry import global_tool_registry
+    from framework.registry import tool_registry
 
-    tools = global_tool_registry.list_all_tools()
+    tools = tool_registry.list_all_tools()
     tool_data = []
 
     # Get the tool-to-agent mapping from the registry
-    tool_target_agents = global_tool_registry._tool_target_agents
+    tool_target_agents = tool_registry._tool_target_agents
 
     for tool in tools:
         # Get target agent from registry's _tool_target_agents mapping

@@ -31,7 +31,7 @@ class TestAdvancedFeaturesEffectiveness:
     async def get_current_kb_ids(self):
         """Get current knowledge base IDs dynamically."""
         async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.get(f"{self.BASE_URL}/api/knowledge-bases")
+            response = await client.get(f"{self.BASE_URL}/knowledge-bases")
             assert response.status_code == 200, "Server not running or KB endpoint broken"
 
             kbs = response.json()
@@ -136,7 +136,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -153,7 +153,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -197,7 +197,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -214,7 +214,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -258,7 +258,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -274,7 +274,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -328,7 +328,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {"query": "customer", "search_type": "hybrid", "limit": 5}
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -343,7 +343,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -382,7 +382,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -397,7 +397,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -435,7 +435,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -450,7 +450,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -498,7 +498,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -514,7 +514,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -550,7 +550,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             baseline_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
@@ -565,7 +565,7 @@ class TestAdvancedFeaturesEffectiveness:
             }
 
             enhanced_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
@@ -732,7 +732,7 @@ for relevance scoring.
                 print(f"\\n   Testing KB {i + 1} ({kb_id[:8]}...):")
 
                 response = await client.post(
-                    f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
+                    f"{self.BASE_URL}/knowledge-bases/{kb_id}/search",
                     json=comprehensive_search,
                 )
 

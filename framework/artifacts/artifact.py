@@ -1,203 +1,114 @@
 """
-Artifact lifecycle registry.
+Artifact catalog — DB-backed.
 
-Each artifact type is declared in its own folder under ``artifacts/`` and
-registered via the ``@artifact`` decorator:
-
-    @artifact(type="draft_email", label="Email", icon="email",
-              agent=["MainAgent"], actions={"sent": "sent_at"})
-    def summarize(content, _type):
-        \"\"\"**Email Draft:** `<draft_email>...</draft_email>` ...\"\"\"
-        return {"to": content.get("to", "?"), ...}
-
-The decorator treats the decorated function's docstring as the teaching
-prompt (auto-registered as an ``artifact_<type>`` static prompt block so
-the LLM sees it in the system prompt) and the function body as the
-summarizer (``(content, type) -> dict`` interface consumed by the context
-writer, streaming middleware, and cache-ref expansion).
-
-The registry is consumed by the context writer, streaming middleware, and
-the ``/artifact-types`` API endpoint. Discovery at startup imports every
-``artifacts/<type>/ARTIFACT.py`` file, triggering each decorator.
+Artifact metadata lives in the ``artifacts`` table; the per-conversation
+runtime instances live in ``artifact_instances``. Each artifact carries a
+``summarizer_name`` referencing a function in
+``framework.artifacts.summarizers``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
-import inspect
 from typing import Any
 
-from framework.prompts.block_registry import normalize_agents
-
-Summarizer = Callable[[dict[str, Any], str], dict[str, Any]]
+from sqlalchemy import text as sa_text
 
 
-def _artifact_agents(agent: str | list[str] | None) -> tuple[str, ...]:
-    """Artifact specs store agents as a tuple (frozen dataclass)."""
-    return tuple(normalize_agents(agent))
-
-
-@dataclass(frozen=True)
+@dataclass(slots=True, frozen=True)
 class Artifact:
-    """Lifecycle spec for a single artifact type."""
+    """Artifact catalog entry (LLM-emitted artifact type)."""
 
-    type_name: str
+    id: str
+    name: str
+    description: str
     label: str
     icon: str
-    summarizer: Summarizer
+    body: str
     default_status: str
     streaming_status: str
     actions: dict[str, str | None] = field(default_factory=dict)
     supports_streaming: bool = True
     display_mode: str = "panel"
-    prompt: str | None = None
-    agents: tuple[str, ...] = ()
+    summarizer_name: str | None = None
 
     @property
     def inline_title(self) -> str:
-        """Derive inline card title from label (sentence-case)."""
         label = self.label
         if len(label) > 1:
             return label[0] + label[1:].lower()
         return label
 
 
-ARTIFACTS: dict[str, Artifact] = {}
-
-# Artifact teaching blocks render in the capabilities band after framework-shipped
-# capabilities blocks (whose orders go up to 99) but before any unordered customer
-# additions. Shared across every artifact to preserve their relative ordering.
-_ARTIFACT_BLOCK_ORDER: int = 500
-
-
-def artifact(
-    *,
-    type: str,
-    label: str,
-    icon: str,
-    agent: str | list[str] | None = None,
-    actions: dict[str, str | None] | None = None,
-    default_status: str = "Draft",
-    streaming_status: str = "",
-    supports_streaming: bool = True,
-    display_mode: str = "panel",
-) -> Callable[[Summarizer], Summarizer]:
-    """Decorator that registers an artifact type from a summarizer function.
-
-    The decorated function is the summarizer (``(content, type) -> dict``).
-    Its docstring — if present — becomes the teaching prompt block the LLM
-    sees in the system prompt (via auto-registration as a static
-    ``artifact_<type>`` block). Without a docstring the artifact still
-    registers, but no per-agent teaching block is created.
-
-    ``agent`` scopes which agents receive the teaching prompt. Accepts a
-    string, a list, or ``None``. Artifacts without an ``agent`` list (e.g.
-    purely tool-result-driven types like ``records_table``, ``calendar``)
-    still appear in the global artifact catalog but add nothing to any
-    agent's base prompt.
-
-    ``actions`` maps *action_name* → *timestamp_key* for user-initiated
-    state transitions (e.g. ``{"sent": "sent_at"}``).
-
-    ``display_mode`` controls frontend rendering: ``"panel"`` (compact
-    card + right-side panel) or ``"inline"`` (full component in chat).
-
-    Example:
-
-        @artifact(type="draft_email", label="Email", icon="email",
-                  agent=["MainAgent"], actions={"sent": "sent_at"},
-                  default_status="Draft", streaming_status="Composing")
-        def summarize(content, _type):
-            \"\"\"**Email Draft:** ...\"\"\"
-            return {...}
-    """
-
-    def decorator(fn: Summarizer) -> Summarizer:
-        doc = inspect.getdoc(fn) or None  # getdoc strips leading whitespace consistently
-        _register_artifact(
-            type=type,
-            label=label,
-            icon=icon,
-            summarizer=fn,
-            agent=agent,
-            actions=actions,
-            default_status=default_status,
-            streaming_status=streaming_status,
-            supports_streaming=supports_streaming,
-            display_mode=display_mode,
-            prompt=doc,
-        )
-        return fn
-
-    return decorator
-
-
-def _register_artifact(
-    *,
-    type: str,
-    label: str,
-    icon: str,
-    summarizer: Summarizer,
-    agent: str | list[str] | None = None,
-    actions: dict[str, str | None] | None = None,
-    default_status: str = "Draft",
-    streaming_status: str = "",
-    supports_streaming: bool = True,
-    display_mode: str = "panel",
-    prompt: str | None = None,
-) -> None:
-    """Internal artifact registration — use the ``@artifact`` decorator instead.
-
-    Kept as a private helper because the decorator is the only public surface,
-    and because some internal code (cache-ref auto-derivation in ``@tool``) still
-    registers artifacts programmatically.
-    """
-    agents = _artifact_agents(agent)
-    ARTIFACTS[type] = Artifact(
-        type_name=type,
-        label=label,
-        icon=icon,
-        summarizer=summarizer,
-        default_status=default_status,
-        streaming_status=streaming_status,
-        actions=actions or {},
-        supports_streaming=supports_streaming,
-        display_mode=display_mode,
-        prompt=prompt,
-        agents=agents,
+def _row_to_artifact(row) -> Artifact:
+    return Artifact(
+        id=str(row[0]),
+        name=row[1],
+        description=row[2] or "",
+        label=row[3],
+        icon=row[4],
+        body=row[5] or "",
+        default_status=row[6],
+        streaming_status=row[7] or "",
+        actions=dict(row[8] or {}),
+        supports_streaming=bool(row[9]),
+        display_mode=row[10],
+        summarizer_name=row[11],
     )
 
-    # Register the artifact's teaching prompt as a real static prompt block so
-    # the normal registry path handles rendering — no artifact_* special cases.
-    if prompt and agents:
-        from framework.prompts.block_registry import static_block
 
-        static_block(
-            f"artifact_{type}",
-            prompt,
-            agent=list(agents),
-            category="capabilities",
-            order=_ARTIFACT_BLOCK_ORDER,
-            description=f"{label} artifact XML schema and revision syntax",
-        )
-    elif prompt and not agents:
-        # A docstring was written (so the author meant it as a teaching prompt)
-        # but no ``agent=`` targeting was declared. Elsewhere in the framework
-        # an empty agent list means "all agents"; for artifact teaching blocks
-        # we intentionally keep the asymmetry — tool-result-driven types like
-        # ``calendar`` and ``records_table`` must not leak teaching into every
-        # agent's base prompt. Warn so the mismatch is visible instead of
-        # silently dropping the docstring.
-        from framework.logging.enhanced_logger import get_logger
+_SELECT = (
+    "SELECT id, name, description, label, icon, body, default_status, "
+    "streaming_status, actions, supports_streaming, display_mode, summarizer_name "
+    "FROM artifacts"
+)
 
-        get_logger().warning(
-            "artifact %r has a docstring but no agent= targeting, so no teaching "
-            "prompt block was registered. Either add agent=[...] to publish the "
-            "teaching to specific agents, or remove the docstring if this is a "
-            "tool-result-only artifact (e.g. calendar, records_table).",
-            type,
+
+async def list_artifacts(
+    *,
+    db,
+    agent_id: str | None = None,
+    scope: list[str] | None = None,
+) -> list[Artifact]:
+    """Artifacts visible to an agent, sorted by name.
+
+    - ``agent_id=None`` returns every active artifact in the tenant.
+    - ``scope`` is an allowlist intersect (artifact ids) for per-call
+      narrowing; it can't grant artifacts the agent isn't already entitled
+      to via the ``agent_artifacts`` junction.
+    """
+    async with db.async_session_factory() as session:
+        if agent_id:
+            sql = (
+                "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
+                "a.default_status, a.streaming_status, a.actions, a.supports_streaming, "
+                "a.display_mode, a.summarizer_name "
+                "FROM artifacts a "
+                "JOIN agent_artifacts j ON a.id = j.artifact_id "
+                "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
+                "ORDER BY a.name"
+            )
+            result = await session.execute(sa_text(sql), {"agent_id": agent_id})
+        else:
+            result = await session.execute(sa_text(f"{_SELECT} WHERE is_active = true ORDER BY name"))
+        rows = result.all()
+
+    catalog = [_row_to_artifact(r) for r in rows]
+    if scope is not None:
+        allowed = set(scope)
+        catalog = [a for a in catalog if a.id in allowed]
+    return catalog
+
+
+async def get_artifact(db, id_or_name: str) -> Artifact | None:
+    """Look up an artifact by id (UUID) or name."""
+    async with db.async_session_factory() as session:
+        row = await session.execute(
+            sa_text(f"{_SELECT} WHERE (name = :v OR id::text = :v) AND is_active = true LIMIT 1"),
+            {"v": id_or_name},
         )
+        result = row.first()
+    return _row_to_artifact(result) if result else None
 
 
 def derive_status(spec: Artifact, state: dict[str, Any]) -> str:

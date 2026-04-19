@@ -30,7 +30,6 @@ class SubAgentService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         enable_planning: bool = False,
-        enable_retrieval: bool = False,
         enable_reflection: bool = False,
         custom_instructions: str | None = None,
         tool_assignments: list[str] | None = None,
@@ -69,7 +68,6 @@ class SubAgentService:
             max_turns=10,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
-            enable_retrieval=enable_retrieval,
             max_reflection_attempts=3,
             planning_config=None,
             reflection_config=None,
@@ -86,9 +84,12 @@ class SubAgentService:
         created = await db.create_agent(agent_config)
         await SubAgentService._create_agent_relationship(parent_agent_id, agent_id)
 
-        # Assign KBs using junction table
+        # Assign KBs using the junction table. Sequential (not asyncio.gather)
+        # so a mid-batch failure stops further writes instead of leaving an
+        # arbitrary subset committed with no clear retry boundary.
         if knowledge_bases:
-            await asyncio.gather(*(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in knowledge_bases))
+            for kb_id in knowledge_bases:
+                await db.assign_knowledge_base(agent_id, kb_id)
             logger.debug(f"Assigned {len(knowledge_bases)} KBs to sub-agent '{name}'")
 
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
@@ -115,17 +116,19 @@ class SubAgentService:
         if "knowledge_bases" in updates:
             new_kb_ids = updates.pop("knowledge_bases") or []
             new_kb_set = set(new_kb_ids)
-            current_kb_ids = await db.get_agent_kb_ids(agent_id)
+            current_kb_ids = await db.get_knowledge_bases(agent_id)
             current_kb_set = set(current_kb_ids)
 
             to_remove = current_kb_set - new_kb_set
             to_add = new_kb_set - current_kb_set
 
-            if to_remove or to_add:
-                await asyncio.gather(
-                    *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
-                    *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
-                )
+            # Sequential (not asyncio.gather) so a mid-batch failure stops
+            # further writes. Removals first so we never double-assign on
+            # partial failure.
+            for kb_id in to_remove:
+                await db.unassign_knowledge_base(agent_id, kb_id)
+            for kb_id in to_add:
+                await db.assign_knowledge_base(agent_id, kb_id)
 
             logger.debug(f"Updated KB assignments for sub-agent '{agent_id}': {new_kb_ids}")
 
@@ -196,9 +199,9 @@ class SubAgentService:
     @staticmethod
     async def get_available_tools() -> list[dict[str, Any]]:
         """Get catalog of all available tools (code-based + tenant's user-created)."""
-        from framework.registry import global_tool_registry
+        from framework.registry import tool_registry
 
-        all_tools = await global_tool_registry.list_all_tools_scoped()
+        all_tools = await tool_registry.list_all_tools_scoped()
         return [
             {
                 "name": tool.name,

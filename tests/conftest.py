@@ -284,7 +284,7 @@ def agent_with_tools():
     Use this for tests that need an agent with tools already registered.
     """
     from framework.agents.agent import Agent
-    from framework.registry import global_tool_registry
+    from framework.registry import tool_registry
 
     agent = Agent(
         name="AgentWithTools",
@@ -293,7 +293,7 @@ def agent_with_tools():
     )
 
     # Register common tools
-    all_tools = global_tool_registry.list_all_tools()
+    all_tools = tool_registry.list_all_tools()
     for tool in all_tools[:5]:  # Register first 5 tools for testing
         if not agent.tool_manager.has_tool_id(tool.id):
             agent.tool_manager.register_tool(tool)
@@ -311,16 +311,16 @@ def ensure_tools_loaded():
     """
     # Tools are loaded automatically via @tool decorators when modules are imported
     # This fixture simply ensures the tools package is imported
-    from framework.registry import global_tool_registry
+    from framework.registry import tool_registry
     import tools  # noqa: F401
 
     # Verify tools are available
-    tools_list = global_tool_registry.list_all_tools()
+    tools_list = tool_registry.list_all_tools()
     if not tools_list:
         # Load basic test tools if none available
         from tools.basic.calculator import calculator
 
-        global_tool_registry.register_tool(calculator._tool)
+        tool_registry.register_tool(calculator._tool)
 
     yield True
     # Cleanup handled by autouse fixture

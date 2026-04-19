@@ -47,7 +47,6 @@ def sub_agent(
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
     sub_agent_tool_context_description: str | None = None,
-    enable_retrieval: bool = False,
     retrieval_config: dict[str, Any] | None = None,
     knowledge_bases: list[dict[str, Any]] | None = None,
     require_approval: bool = False,
@@ -118,7 +117,6 @@ def sub_agent(
             "icon_type": icon_type or "heroicon",
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
-            "enable_retrieval": enable_retrieval,
             "custom_instructions": custom_instructions,
             "additional_context": additional_context_for_prompt,
         }

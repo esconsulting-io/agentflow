@@ -131,7 +131,6 @@ DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
-DEFAULT_ENABLE_RETRIEVAL = False
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
@@ -278,9 +277,10 @@ except (ValueError, TypeError, OSError) as e:
     logger.critical(f"Failed to load settings: {e}")
     settings = Settings.model_construct()  # type: ignore
 
+NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
+
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
-_NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
-if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in _NON_PRODUCTION_ENVIRONMENTS:
+if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in NON_PRODUCTION_ENVIRONMENTS:
     raise RuntimeError(
         f"DEV_AUTH_BYPASS=true is not allowed in ENVIRONMENT={settings.ENVIRONMENT!r}. "
         "This setting bypasses authentication and must only be used in dev/test environments."
@@ -307,7 +307,6 @@ __all__ = [
     "DEFAULT_PLANNING_LLM_MODEL",
     "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
-    "DEFAULT_ENABLE_RETRIEVAL",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "DEFAULT_MAX_TURNS",
     # Title generation

@@ -11,7 +11,7 @@ import pytest
 
 from framework import tool
 from framework.agents.agent import Agent
-from framework.registry import global_tool_registry  # Fix: Import instance, not class
+from framework.registry import tool_registry  # Fix: Import instance, not class
 from tests.conftest import create_unique_tool_copy
 
 # Mark all tests in this module as unit tests
@@ -115,7 +115,7 @@ class TestGlobalToolRegistry:
     def test_tool_auto_registration(self, isolated_service_registry):  # noqa: ARG002
         """Test that tools are automatically registered."""
         # Fix: Use instance method instead of class method
-        initial_count = len(global_tool_registry.list_all_tools())
+        initial_count = len(tool_registry.list_all_tools())
 
         @tool(name="auto_registered_tool")
         async def auto_function():
@@ -123,7 +123,7 @@ class TestGlobalToolRegistry:
             return "success"
 
         # Tool should be automatically registered
-        all_tools = global_tool_registry.list_all_tools()
+        all_tools = tool_registry.list_all_tools()
         tool_names = [t.name for t in all_tools]
 
         assert "auto_registered_tool" in tool_names
@@ -138,7 +138,7 @@ class TestGlobalToolRegistry:
             return "retrieved"
 
         # Fix: Use instance method instead of class method
-        retrieved_tool = global_tool_registry.get_tool("retrievable_tool")
+        retrieved_tool = tool_registry.get_tool("retrievable_tool")
 
         assert retrieved_tool is not None
         assert retrieved_tool.name == "retrievable_tool"
@@ -155,7 +155,7 @@ class TestGlobalToolRegistry:
                 return "listed"
 
         # Fix: Use instance method instead of class method
-        all_tools = global_tool_registry.list_all_tools()
+        all_tools = tool_registry.list_all_tools()
         existing_names = [t.name for t in all_tools]
 
         for name in tool_names:
@@ -170,13 +170,13 @@ class TestGlobalToolRegistry:
             return "clearable"
 
         # Verify tool is registered
-        assert global_tool_registry.get_tool("clearable_tool") is not None
+        assert tool_registry.get_tool("clearable_tool") is not None
 
         # Clear registry
-        global_tool_registry.clear()
+        tool_registry.clear()
 
         # Verify tool is gone
-        assert global_tool_registry.get_tool("clearable_tool") is None
+        assert tool_registry.get_tool("clearable_tool") is None
 
 
 class TestAgentToolRegistration:
@@ -275,7 +275,7 @@ class TestToolCapabilityRegistration:
         # Ensure capability tools are imported and registered
         pytest.importorskip("tools.internal.retrieval")
 
-        agent = Agent(name="RetrievalCapabilityAgent", enable_retrieval=True)
+        agent = Agent(name="RetrievalCapabilityAgent")
 
         # Check if retrieval tools are available
         tools = agent.list_tools()

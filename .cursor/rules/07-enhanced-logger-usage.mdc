@@ -1,6 +1,6 @@
 ---
 description: EnhancedLogger does not support %-style positional args — use f-strings
-globs: Agents/agentflow/**/*.py
+globs: "**/*.py"
 alwaysApply: true
 ---
 # EnhancedLogger: No %-style Format Args

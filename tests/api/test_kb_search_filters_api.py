@@ -119,7 +119,7 @@ def _create_simple_kb(name: str):
         "name": name,
         "description": "desc",
         "user_metadata": '{"department":"general"}',
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
     }
     resp = client.post("/knowledge-bases", files=files, data=data)
     assert resp.status_code == 201, resp.text
@@ -133,7 +133,7 @@ def test_search_with_metadata_filters():
     body = {
         "query": "hello",
         "metadata_filters": {"department": "general"},
-        "top_k": 5,
+        "limit": 5,
     }
     resp = client.post(f"/knowledge-bases/{name}/search", json=body)
     assert resp.status_code == 200, resp.text
@@ -183,7 +183,7 @@ def test_search_with_filters_sql():
     body = {
         "query": "hello",
         "filters_sql": "metadata->>'department'='general'",
-        "top_k": 5,
+        "limit": 5,
     }
     resp = client.post(f"/knowledge-bases/{name}/search", json=body)
     assert resp.status_code == 200, resp.text

@@ -72,7 +72,6 @@ from framework.decorators import sub_agent
     system_prompt="You are a research agent...",
     enable_planning=False,
     enable_reflection=False,
-    enable_retrieval=False,
 )
 class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
     pass
@@ -92,7 +91,7 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 
 Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
 
-Key parameters: `name`, `label`, `description`, `agent` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `enable_retrieval`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`.
+Key parameters: `name`, `label`, `description`, `agent` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`. (Retrieval is no longer a capability flag — it's a regular `@tool(agent=…)` registered to whichever agents should have it.)
 
 ## @tool Decorator
 

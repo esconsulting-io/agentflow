@@ -8,6 +8,7 @@ Caches are tenant-scoped: each tenant gets its own cache partition
 to prevent cross-tenant data leakage.
 """
 
+import asyncio
 from collections import OrderedDict
 import logging
 import time
@@ -54,6 +55,9 @@ class DatabaseBackedRegistry:
         self._db = None
         self._llm_service = llm_service
         self._bootstrapped_tenants: set[str] = set()
+        # Per-tenant locks so concurrent first-requests don't race the
+        # bootstrap_tenant() upserts. Lazy-created on first access.
+        self._tenant_init_locks: dict[str, asyncio.Lock] = {}
 
     def _tenant_key(self) -> str:
         """Get the current tenant key for cache scoping."""
@@ -65,36 +69,44 @@ class DatabaseBackedRegistry:
 
         On first access for a tenant, runs the tenant bootstrap (idempotent
         system data sync) then queries the DB to populate the name->id cache.
+
+        Concurrent first-requests for the same tenant are serialized by a
+        per-tenant lock so bootstrap_tenant() runs exactly once.
         """
         tenant_key = self._tenant_key()
         if tenant_key in self._name_to_id_cache:
-            return  # Already initialized for this tenant
+            return
 
-        db = await get_database()
-        if not db:
-            raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+        lock = self._tenant_init_locks.setdefault(tenant_key, asyncio.Lock())
+        async with lock:
+            # Re-check after acquiring — a sibling task may have completed init.
+            if tenant_key in self._name_to_id_cache:
+                return
 
-        if tenant_key not in self._bootstrapped_tenants:
+            db = await get_database()
+            if not db:
+                raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+
+            if tenant_key not in self._bootstrapped_tenants:
+                try:
+                    from core.tenant_bootstrap import bootstrap_tenant
+
+                    await bootstrap_tenant(db)
+                    self._bootstrapped_tenants.add(tenant_key)
+                except (ImportError, RuntimeError, ValueError, OSError) as e:
+                    logger.warning(f"Tenant bootstrap failed for '{tenant_key}': {e}")
+
             try:
-                from core.tenant_bootstrap import bootstrap_tenant
+                agents = await db.list_agents()
+                self._name_to_id_cache[tenant_key] = {}
+                for agent in agents:
+                    self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
 
-                await bootstrap_tenant(db)
-                self._bootstrapped_tenants.add(tenant_key)
-            except (ImportError, RuntimeError, ValueError, OSError) as e:
-                logger.warning(f"Tenant bootstrap failed for '{tenant_key}': {e}")
-
-        try:
-            agents = await db.list_agents()
-            self._name_to_id_cache[tenant_key] = {}
-            for agent in agents:
-                self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
-
-            logger.info(
-                f"Registry initialized for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
-            )
-        except Exception as e:
-            logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {e}")
-            raise
+                agent_count = len(self._name_to_id_cache[tenant_key])
+                logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
+            except Exception as e:
+                logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {e}")
+                raise
 
     async def initialize(self) -> None:
         """
@@ -286,6 +298,7 @@ class DatabaseBackedRegistry:
             self._cache.clear()
             self._name_to_id_cache.clear()
             self._bootstrapped_tenants.clear()
+            self._tenant_init_locks.clear()
             logger.info("Invalidated entire agent cache (all tenants)")
             return
 

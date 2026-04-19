@@ -153,12 +153,16 @@ async def create_kb_from_url(
             is_public=True,
             created_by_user_id=current_user.auth0_user_id,
             tenant=current_user.tenant_name,
-            # Website-specific parameters
-            max_crawl_depth=max_crawl_depth,
-            max_crawl_pages=max_crawl_pages,
-            crawl_delay=crawl_delay,
-            exclude_patterns=exclude_list,
-            include_patterns=include_list,
+            # Source-specific knobs live under source_config[<source_type>].
+            source_config={
+                "website": {
+                    "max_crawl_depth": max_crawl_depth,
+                    "max_crawl_pages": max_crawl_pages,
+                    "crawl_delay": crawl_delay,
+                    "exclude_patterns": exclude_list,
+                    "include_patterns": include_list,
+                }
+            },
         )
 
         # For websites, we process synchronously since crawling is typically fast

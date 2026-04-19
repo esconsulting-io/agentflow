@@ -157,7 +157,7 @@ class PromptMixin:
 
         cache_hit = False
         try:
-            from framework.prompts.block_registry import global_prompt_block_registry
+            from framework.prompts.block_registry import prompt_block_registry
 
             all_snapshots = ctx.get("_context_snapshots")
             if not isinstance(all_snapshots, dict):
@@ -179,7 +179,7 @@ class PromptMixin:
                         f"Context block snapshot cache miss for root agent '{self.name}' "
                         f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
                     )
-                registry_blocks = await global_prompt_block_registry.build_blocks(self.name, tier="session")
+                registry_blocks = await prompt_block_registry.build_blocks(self.name, tier="session")
                 all_snapshots[self.name] = registry_blocks
 
             for key, value in registry_blocks.items():

@@ -246,12 +246,12 @@ class ToolExecutor:
         content: str = "",
         reasoning_content: str = "",
         thinking_blocks: list[dict[str, Any]] | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
         request_context: dict[str, Any] | None = None,
         cancel_on_first_failure: bool = False,
@@ -263,12 +263,12 @@ class ToolExecutor:
         ensure_request_cache()
 
         # Store per-execute LLM overrides on self (ToolExecutor is single-use per _do()).
-        self._model_override = model_override
-        self._temperature_override = temperature_override
-        self._max_tokens_override = max_tokens_override
-        self._top_p_override = top_p_override
-        self._frequency_penalty_override = frequency_penalty_override
-        self._presence_penalty_override = presence_penalty_override
+        self._model_override = model
+        self._temperature_override = temperature
+        self._max_tokens_override = max_tokens
+        self._top_p_override = top_p
+        self._frequency_penalty_override = frequency_penalty
+        self._presence_penalty_override = presence_penalty
         self._reasoning_effort = reasoning_effort
         self._request_context = request_context
 
@@ -533,12 +533,12 @@ class ToolExecutor:
             "parent_call_id": context.call_id,
             "root_call_id": context.root_call_id,
             "raw_args": raw_args,
-            "model_override": self._model_override,
-            "temperature_override": self._temperature_override,
-            "max_tokens_override": self._max_tokens_override,
-            "top_p_override": self._top_p_override,
-            "frequency_penalty_override": self._frequency_penalty_override,
-            "presence_penalty_override": self._presence_penalty_override,
+            "model": self._model_override,
+            "temperature": self._temperature_override,
+            "max_tokens": self._max_tokens_override,
+            "top_p": self._top_p_override,
+            "frequency_penalty": self._frequency_penalty_override,
+            "presence_penalty": self._presence_penalty_override,
             "reasoning_effort": self._reasoning_effort,
             "request_context": self._request_context,
         }
@@ -807,8 +807,8 @@ class ToolExecutor:
                         extra_config={
                             "scoped_history": scoped_history,
                             "initial_seq": context.seq_counter,
-                            "model_override": sa_model_override,
-                            "temperature_override": sa_temperature_override,
+                            "model": sa_model_override,
+                            "temperature": sa_temperature_override,
                             "reasoning_effort": sa_reasoning_effort,
                         },
                     )
@@ -825,12 +825,12 @@ class ToolExecutor:
                         message_id=context.message_id,
                         conversation_history=scoped_history,
                         initial_seq=context.seq_counter,
-                        model_override=sa_model_override,
-                        temperature_override=sa_temperature_override,
-                        max_tokens_override=self._max_tokens_override,
-                        top_p_override=self._top_p_override,
-                        frequency_penalty_override=self._frequency_penalty_override,
-                        presence_penalty_override=self._presence_penalty_override,
+                        model=sa_model_override,
+                        temperature=sa_temperature_override,
+                        max_tokens=self._max_tokens_override,
+                        top_p=self._top_p_override,
+                        frequency_penalty=self._frequency_penalty_override,
+                        presence_penalty=self._presence_penalty_override,
                         reasoning_effort=sa_reasoning_effort,
                         request_context=self._request_context,
                         cancellation_token=context.cancellation_token,
@@ -865,8 +865,8 @@ class ToolExecutor:
                         "verbose": context.verbose,
                         "conversation_id": context.conversation_id,
                         "message_id": context.message_id,
-                        "model_override": self._model_override,
-                        "temperature_override": self._temperature_override,
+                        "model": self._model_override,
+                        "temperature": self._temperature_override,
                         "request_context": self._request_context,
                         "cancellation_token": context.cancellation_token,
                     }

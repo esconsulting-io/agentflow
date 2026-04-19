@@ -208,7 +208,7 @@ async def preview_knowledge_base(
             chunking_config = get_document_type_config(source_type)
             # Override size and overlap
             chunking_config.chunk_size = chunk_size
-            chunking_config.chunk_overlap = chunk_overlap
+            chunking_config.overlap = chunk_overlap if chunk_overlap >= 1 else overlap_percentage
             # Optional strategy override
             cs = _strategy_from_str(chunking_strategy)
             if cs:
@@ -222,7 +222,6 @@ async def preview_knowledge_base(
                 src = PdfKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
-                    enable_llm_enrichment=enable_llm_enrichment,
                     kb_metadata=default_metadata,
                 )
             elif source_type == "docx":
@@ -231,7 +230,6 @@ async def preview_knowledge_base(
                 src = DocxKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
-                    enable_llm_enrichment=enable_llm_enrichment,
                     kb_metadata=default_metadata,
                 )
             elif source_type == "powerpoint":
@@ -240,7 +238,6 @@ async def preview_knowledge_base(
                 src = PowerPointKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
-                    enable_llm_enrichment=enable_llm_enrichment,
                     kb_metadata=default_metadata,
                 )
             elif source_type == "excel":
@@ -249,7 +246,6 @@ async def preview_knowledge_base(
                 src = ExcelKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
-                    enable_llm_enrichment=enable_llm_enrichment,
                     kb_metadata=default_metadata,
                 )
             else:
@@ -258,7 +254,6 @@ async def preview_knowledge_base(
                 src = FileKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
-                    enable_llm_enrichment=enable_llm_enrichment,
                     kb_metadata=default_metadata,
                 )
 

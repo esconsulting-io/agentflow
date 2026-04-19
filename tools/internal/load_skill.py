@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from framework import tool
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.skills import global_skill_registry
+from framework.skills import get_skill
 
 
 @tool(
@@ -26,26 +27,37 @@ async def load_skill(
     query: str | None = None,
 ) -> str:
     """
-    Load skill content by name with filesystem-like access.
+    Load skill content by name or id with filesystem-like access.
 
     Args:
-        skill_name: Skill identifier from the available skills catalog.
+        skill_name: Skill id (UUID) or name from the available skills catalog.
         file_path: File path relative to the skill root. If omitted with
-            action="read", loads the main SKILL.md body.
+            action="read", loads the main body.
         action: One of "read" (default), "list", or "search".
-            - read: Load a file's content (SKILL.md body if file_path omitted).
-            - list: List all files in the skill directory (or a subdirectory if file_path given).
-            - search: Search file contents for a query string. Returns matching filenames + snippets.
+            - read: Load a file's content (body if file_path omitted).
+            - list: List all files in the skill (or a subdirectory if file_path given).
+            - search: Search file contents for a query string.
         query: Search term for action="search". Required when action is "search".
     """
+    db = await get_database()
+    skill = await get_skill(db, skill_name)
+    if skill is None:
+        raise ToolError(
+            message=f"Skill '{skill_name}' not found.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs={"skill_name": skill_name, "file_path": file_path, "action": action},
+        )
+
     try:
         if action == "list":
-            return global_skill_registry.list_files(skill_name, directory=file_path)
+            return await skill.list_files(db, directory=file_path)
         if action == "search":
             if not query:
                 raise ValueError("query is required when action='search'")
-            return global_skill_registry.search_files(skill_name, query=query)
-        content = global_skill_registry.load_content(skill_name, file_path=file_path)
+            return await skill.search_files(db, query=query)
+        return await skill.load_content(db, file_path=file_path)
     except ValueError as e:
         raise ToolError(
             message=str(e),
@@ -54,5 +66,3 @@ async def load_skill(
             is_retryable=False,
             inputs={"skill_name": skill_name, "file_path": file_path, "action": action},
         ) from e
-
-    return content

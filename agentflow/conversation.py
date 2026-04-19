@@ -1,7 +1,5 @@
 """
-AgentFlow SDK Conversation
-
-Conversation management for multi-turn interactions.
+AgentFlow SDK Conversation — multi-turn conversation management.
 """
 
 from __future__ import annotations
@@ -11,9 +9,6 @@ from datetime import datetime
 from typing import Any
 
 from agentflow.client import Client
-from framework.logging.enhanced_logger import get_logger
-
-logger = get_logger()
 
 
 @dataclass
@@ -34,7 +29,6 @@ class Message:
                 created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
             except ValueError:
                 created_at = None
-
         return cls(
             id=data.get("id") or data.get("message_id", ""),
             role=data.get("role", ""),
@@ -45,78 +39,56 @@ class Message:
 
 
 @dataclass
-class ConversationInfo:
-    """Conversation metadata."""
-
-    id: str
-    agent_id: str
-    title: str | None = None
-    message_count: int = 0
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    @classmethod
-    def from_api_response(cls, data: dict[str, Any]) -> ConversationInfo:
-        return cls(
-            id=data.get("id") or data.get("conversation_id", ""),
-            agent_id=data.get("agent_id", ""),
-            title=data.get("title"),
-            message_count=data.get("message_count", 0),
-            created_at=data.get("created_at"),
-            updated_at=data.get("updated_at"),
-            metadata=data.get("metadata") or {},
-        )
-
-
 class Conversation:
-    """
-    SDK interface for conversation management.
-
-    Provides methods for listing, retrieving, and managing conversations.
+    """SDK handle for a multi-turn conversation.
 
     Example:
         from agentflow import Conversation
 
-        # List all conversations
         conversations = await Conversation.list()
-
-        # Get a specific conversation with messages
         conv = await Conversation.get("conv-123")
         for msg in conv.messages:
             print(f"{msg.role}: {msg.content}")
-
-        # Delete a conversation
         await Conversation.delete("conv-123")
     """
 
-    def __init__(
-        self,
-        info: ConversationInfo,
+    id: str
+    agent_id: str
+    title: str | None = None
+    messages: list[Message] = field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    _server_message_count: int = 0
+    _client: Client | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def _from_api(
+        cls,
+        conv_data: dict[str, Any],
+        client: Client,
         messages: list[Message] | None = None,
-        client: Client | None = None,
-    ):
-        self.info = info
-        self.messages = messages or []
-        self._client = client or Client.get_instance()
+    ) -> Conversation:
+        return cls(
+            id=conv_data.get("id") or conv_data.get("conversation_id", ""),
+            agent_id=conv_data.get("agent_id", ""),
+            title=conv_data.get("title"),
+            messages=messages or [],
+            created_at=conv_data.get("created_at"),
+            updated_at=conv_data.get("updated_at"),
+            metadata=conv_data.get("metadata") or {},
+            _server_message_count=conv_data.get("message_count", 0),
+            _client=client,
+        )
 
     @property
-    def id(self) -> str:
-        return self.info.id
-
-    @property
-    def agent_id(self) -> str:
-        return self.info.agent_id
-
-    @property
-    def title(self) -> str | None:
-        return self.info.title
+    def client(self) -> Client:
+        return self._client or Client.get_instance()
 
     @property
     def message_count(self) -> int:
-        return len(self.messages) if self.messages else self.info.message_count
-
-    # === Class Methods ===
+        """Number of messages — uses the loaded list if present, server count otherwise."""
+        return len(self.messages) if self.messages else self._server_message_count
 
     @classmethod
     async def list(
@@ -126,130 +98,51 @@ class Conversation:
         offset: int = 0,
         client: Client | None = None,
     ) -> list[Conversation]:
-        """
-        List conversations.
-
-        Args:
-            agent_id: Filter by agent ID (optional)
-            limit: Maximum number of conversations
-            offset: Offset for pagination
-            client: HTTP client
-
-        Returns:
-            List of Conversation instances (without messages)
-        """
+        """List conversations (without messages). Optionally filter by agent_id."""
         client = client or Client.get_instance()
-
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if agent_id:
             params["agent_id"] = agent_id
-
         response = await client.get("/api/conversations", params=params)
-        conversations = response.get("conversations", [])
-
-        return [
-            cls(
-                info=ConversationInfo.from_api_response(c),
-                client=client,
-            )
-            for c in conversations
-        ]
+        return [cls._from_api(c, client) for c in response.get("conversations", [])]
 
     @classmethod
-    async def get(
-        cls,
-        conversation_id: str,
-        client: Client | None = None,
-    ) -> Conversation:
-        """
-        Get a conversation with full message history.
-
-        Args:
-            conversation_id: Conversation ID
-            client: HTTP client
-
-        Returns:
-            Conversation with messages
-        """
+    async def get(cls, conversation_id: str, client: Client | None = None) -> Conversation:
+        """Get a conversation with full message history."""
         client = client or Client.get_instance()
-
         response = await client.get(f"/agent/conversations/{conversation_id}")
-
         conv_data = response.get("conversation", response)
-        info = ConversationInfo.from_api_response(conv_data)
         messages = [Message.from_api_response(m) for m in response.get("messages", [])]
-
-        return cls(info=info, messages=messages, client=client)
+        return cls._from_api(conv_data, client, messages=messages)
 
     @classmethod
-    async def delete(
-        cls,
-        conversation_id: str,
-        client: Client | None = None,
-    ) -> bool:
-        """
-        Delete a conversation.
-
-        Args:
-            conversation_id: Conversation ID
-            client: HTTP client
-
-        Returns:
-            True if deleted
-        """
+    async def delete(cls, conversation_id: str, client: Client | None = None) -> bool:
+        """Delete a conversation."""
         client = client or Client.get_instance()
         await client.delete(f"/api/conversations/{conversation_id}")
         return True
 
-    # === Instance Methods ===
-
     async def refresh(self) -> Conversation:
-        """
-        Refresh conversation data from the server.
-
-        Returns:
-            Updated Conversation (self)
-        """
-        response = await self._client.get(f"/agent/conversations/{self.id}")
-
+        """Refresh conversation data from the server."""
+        response = await self.client.get(f"/agent/conversations/{self.id}")
         conv_data = response.get("conversation", response)
-        self.info = ConversationInfo.from_api_response(conv_data)
+        self.title = conv_data.get("title")
+        self.created_at = conv_data.get("created_at")
+        self.updated_at = conv_data.get("updated_at")
+        self.metadata = conv_data.get("metadata") or {}
+        self._server_message_count = conv_data.get("message_count", 0)
         self.messages = [Message.from_api_response(m) for m in response.get("messages", [])]
-
         return self
 
     async def set_title(self, title: str) -> Conversation:
-        """
-        Set the conversation title.
-
-        Args:
-            title: New title
-
-        Returns:
-            Updated Conversation (self)
-        """
-        await self._client.put(f"/agent/conversations/{self.id}/title", {"title": title})
-        self.info.title = title
+        """Set the conversation title."""
+        await self.client.put(f"/agent/conversations/{self.id}/title", {"title": title})
+        self.title = title
         return self
 
     async def generate_title(self) -> str:
-        """
-        Auto-generate a title based on conversation content.
-
-        Returns:
-            Generated title
-        """
-        # Server route is POST /agent/conversations/{id}/title/generate
-        # (execution router with /agent prefix). The previous SDK call used
-        # an extra {agent_id} segment that the server does not expose.
-        response = await self._client.post(f"/agent/conversations/{self.id}/title/generate")
+        """Auto-generate a title based on conversation content."""
+        response = await self.client.post(f"/agent/conversations/{self.id}/title/generate")
         title = response.get("title", "")
-        self.info.title = title
+        self.title = title
         return title
-
-    def __repr__(self) -> str:
-        return f"Conversation(id='{self.id}', messages={self.message_count})"
-
-    def __str__(self) -> str:
-        title = self.title or "Untitled"
-        return f"Conversation: {title} ({self.message_count} messages)"

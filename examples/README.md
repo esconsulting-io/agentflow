@@ -47,7 +47,7 @@ Important: the current server does **not** expose a top-level agent creation end
 - **[10_advanced_features.py](10_advanced_features.py)** - Quick chat, tool registration, typed responses (parsing events)
 
 ### Knowledge Bases
-- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB list/search (`/api/knowledge-bases`) + chat with `knowledge_base_ids`
+- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB list/search (`/api/knowledge-bases`) + chat with `knowledge_bases`
 - **[18_knowledge_base_mutations.py](18_knowledge_base_mutations.py)** - KB metadata mutations + files/documents inspection
 
 ### Design Documentation

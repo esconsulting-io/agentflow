@@ -20,8 +20,8 @@ class MockRequest(BaseModel):
     message: str = "test message"
     conversation_id: str = "test-conv-1"
     message_id: str = "test-msg-1"
-    model_override: str | None = None
-    temperature_override: float | None = None
+    model: str | None = None
+    temperature: float | None = None
     stream: bool = True
     verbose: bool = False
 
@@ -38,46 +38,42 @@ class TestBuildLLMOverrides:
 
     def test_model_override_only(self):
         """Test with only model override."""
-        request = MockRequest(model_override="gpt-4o-mini")
+        request = MockRequest(model="gpt-4o-mini")
         result = build_llm_overrides(request)
 
-        expected = {"model_override": "gpt-4o-mini"}
+        expected = {"model": "gpt-4o-mini"}
         assert result == expected
 
     def test_temperature_override_only(self):
         """Test with only temperature override."""
-        request = MockRequest(temperature_override=0.8)
+        request = MockRequest(temperature=0.8)
         result = build_llm_overrides(request)
 
-        expected = {"temperature_override": 0.8}
+        expected = {"temperature": 0.8}
         assert result == expected
 
     def test_both_overrides(self):
         """Test with both model and temperature overrides."""
-        request = MockRequest(model_override="gpt-4o-mini", temperature_override=0.5)
+        request = MockRequest(model="gpt-4o-mini", temperature=0.5)
         result = build_llm_overrides(request)
 
-        expected = {"model_override": "gpt-4o-mini", "temperature_override": 0.5}
+        expected = {"model": "gpt-4o-mini", "temperature": 0.5}
         assert result == expected
 
     def test_temperature_zero_override(self):
         """Test that temperature=0.0 is included (not treated as None)."""
-        request = MockRequest(temperature_override=0.0)
+        request = MockRequest(temperature=0.0)
         result = build_llm_overrides(request)
 
-        expected = {"temperature_override": 0.0}
+        expected = {"temperature": 0.0}
         assert result == expected
 
-    def test_parameter_names_preserved(self):
-        """Test that _override suffix is preserved in parameter names."""
-        request = MockRequest(model_override="gpt-4o", temperature_override=1.0)
+    def test_parameter_names_are_bare(self):
+        """Override kwargs use bare LLM-config names (no _override suffix)."""
+        request = MockRequest(model="gpt-4o", temperature=1.0)
         result = build_llm_overrides(request)
 
-        # Ensure the keys have the _override suffix (this was the bug)
-        assert "model_override" in result
-        assert "temperature_override" in result
-        assert "model" not in result  # Should NOT have stripped suffix
-        assert "temperature" not in result  # Should NOT have stripped suffix
+        assert result == {"model": "gpt-4o", "temperature": 1.0}
 
     def test_missing_attributes(self):
         """Test with a request that doesn't have override attributes."""
@@ -96,37 +92,37 @@ class TestBuildExecutionKwargs:
 
     def test_llm_overrides_included_by_default(self):
         """Test that LLM overrides are included by default."""
-        request = MockRequest(model_override="gpt-4o-mini", temperature_override=0.7)
+        request = MockRequest(model="gpt-4o-mini", temperature=0.7)
         result = build_execution_kwargs(request)
 
         # Should include the model and temperature overrides
-        assert "model_override" in result
-        assert "temperature_override" in result
-        assert result["model_override"] == "gpt-4o-mini"
-        assert result["temperature_override"] == 0.7
+        assert "model" in result
+        assert "temperature" in result
+        assert result["model"] == "gpt-4o-mini"
+        assert result["temperature"] == 0.7
 
     def test_llm_overrides_excluded_when_disabled(self):
         """Test that LLM overrides can be excluded."""
-        request = MockRequest(model_override="gpt-4o-mini", temperature_override=0.7)
+        request = MockRequest(model="gpt-4o-mini", temperature=0.7)
         result = build_execution_kwargs(request, include_llm_overrides=False)
 
         # Should NOT include the model and temperature overrides
-        assert "model_override" not in result
-        assert "temperature_override" not in result
+        assert "model" not in result
+        assert "temperature" not in result
 
     def test_integration_with_other_fields(self):
         """Test that LLM overrides work alongside other execution kwargs."""
         request = MockRequest(
-            model_override="gpt-4o",
-            temperature_override=0.3,
+            model="gpt-4o",
+            temperature=0.3,
             stream=False,
             verbose=True,
         )
         result = build_execution_kwargs(request)
 
         # Should have both LLM overrides and other fields
-        assert result["model_override"] == "gpt-4o"
-        assert result["temperature_override"] == 0.3
+        assert result["model"] == "gpt-4o"
+        assert result["temperature"] == 0.3
         assert result["stream"] is False
         assert result["verbose"] is True
         assert result["conversation_id"] == "test-conv-1"
@@ -196,10 +192,10 @@ def run_tests():
         print(f"❌ test_temperature_zero_override failed: {e}")
 
     try:
-        test_class.test_parameter_names_preserved()
-        print("✅ test_parameter_names_preserved passed")
+        test_class.test_parameter_names_are_bare()
+        print("✅ test_parameter_names_are_bare passed")
     except (RuntimeError, OSError, ValueError) as e:
-        print(f"❌ test_parameter_names_preserved failed: {e}")
+        print(f"❌ test_parameter_names_are_bare failed: {e}")
 
     try:
         test_class.test_missing_attributes()

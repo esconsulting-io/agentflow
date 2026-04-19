@@ -19,6 +19,7 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.config_as_json = None
+        self._db_agent_id: str | None = None
         self.last_allow_background_cold_start_summary: bool | None = None
 
     async def run(
@@ -98,7 +99,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(exec_mod.global_prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
@@ -129,6 +130,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     class _FakeStreamingAgent:
         name = "TestAgent"
         config_as_json = None
+        _db_agent_id: str | None = None
 
         async def run(
             self,
@@ -200,7 +202,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(exec_mod.global_prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)

@@ -15,9 +15,11 @@ from pydantic import BaseModel
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
-from framework.artifacts import ARTIFACTS
+from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.access_control_service import require_conversation_access
@@ -37,14 +39,16 @@ async def _write_action_context_if_transitioned(
     Compares old_state vs new_state; only writes when a spec-defined action
     field transitions from falsy to truthy (first occurrence).
     """
-    spec = ARTIFACTS.get(artifact.artifact_type)
+    db = await get_database()
+    spec = await _lookup_artifact(db, artifact.artifact_type)
     if not spec or not spec.actions:
         return
+    summarizer = get_summarizer(spec.summarizer_name)
     for action_name, timestamp_key in spec.actions.items():
         if new_state.get(action_name) and not old_state.get(action_name):
             try:
                 content_dict = artifact.content if isinstance(artifact.content, dict) else {}
-                summary_dict = spec.summarizer(content_dict, artifact.artifact_type)
+                summary_dict = summarizer(content_dict, artifact.artifact_type)
                 timestamp = new_state.get(timestamp_key) if timestamp_key else None
                 if summary_dict and isinstance(summary_dict, dict):
                     summary_dict["action"] = action_name
@@ -429,17 +433,19 @@ def _build_scheduled_task_input(
 @router.get("/types")
 async def list_artifact_types() -> list[dict]:
     """Return artifact type specs for frontend rendering config."""
+    db = await get_database()
     return [
         {
-            "type": spec.type_name,
+            "id": spec.id,
+            "name": spec.name,
             "label": spec.label,
-            "inlineTitle": spec.inline_title,  # derived property
+            "inlineTitle": spec.inline_title,
             "icon": spec.icon,
             "streamingStatus": spec.streaming_status,
             "defaultStatus": spec.default_status,
             "displayMode": spec.display_mode,
         }
-        for spec in ARTIFACTS.values()
+        for spec in await _list_artifacts(db=db)
     ]
 
 
@@ -1072,7 +1078,8 @@ async def record_artifact_interaction(
         current_user.auth0_user_id,
     )
 
-    spec = ARTIFACTS.get(artifact.artifact_type)
+    db = await get_database()
+    spec = await _lookup_artifact(db, artifact.artifact_type)
     await write_artifact_action_part(
         conversation_id=artifact.conversation_id,
         artifact_id=artifact_id,

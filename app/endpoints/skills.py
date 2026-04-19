@@ -1,69 +1,191 @@
 """
 Skills API Endpoints.
 
-Exposes the skill registry for listing and retrieving agent playbooks.
+Exposes the skills catalog (``skills`` + ``skill_files`` tables), tenant CRUD,
+and per-agent attach/detach via the ``agent_skills`` junction.
+
+Mirrors ``app/endpoints/artifact_types.py`` exactly.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from __future__ import annotations
 
-from app.endpoints.shared import get_agent_by_id
-from framework.middleware.auth0_middleware import get_current_user
-from framework.skills import global_skill_registry
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel, Field
+
+from app.endpoints.shared import MessageResponse, get_agent_by_id
+from framework.database.connection import get_database
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.skills import Skill, get_skill, list_skills
 
 router = APIRouter(tags=["skills"])
 
+# Kebab-case, matching the Anthropic Claude Skills convention. Skill names
+# are used as filenames (skills/<name>/SKILL.md) and in URL paths, never as
+# XML tags or Python identifiers — so hyphens are fine.
+_NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
-def _skill_to_dict(skill, *, include_body: bool = False) -> dict:
-    result = {
-        "name": skill.name,
-        "description": skill.description,
-        "agents": skill.agents,
-    }
+
+class SkillCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=1024)
+    body: str = ""
+    files: dict[str, str] = Field(default_factory=dict)
+
+
+class SkillUpdateRequest(BaseModel):
+    description: str | None = Field(default=None, max_length=1024)
+    body: str | None = None
+    files: dict[str, str] | None = None
+
+
+def _validate_skill_name(name: str) -> None:
+    if not _NAME_PATTERN.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Skill name must be lowercase alphanumeric with single hyphens (e.g. 'my-skill').",
+        )
+
+
+def _skill_to_dict(skill: Skill, *, include_body: bool = False) -> dict:
+    result = {"id": skill.id, "name": skill.name, "description": skill.description}
     if include_body:
         result["body"] = skill.body
     return result
 
 
 @router.get("/skills", summary="List All Skills", dependencies=[Depends(get_current_user)])
-async def list_skills():
-    """List all discovered skills with name, description, and agent assignments."""
-    catalog = global_skill_registry.get_catalog()
-    return [_skill_to_dict(s) for s in catalog]
+async def get_skills():
+    db = await get_database()
+    return [_skill_to_dict(s) for s in await list_skills(db=db)]
 
 
-@router.get("/skills/{skill_name}", summary="Get Skill Details", dependencies=[Depends(get_current_user)])
-async def get_skill(skill_name: str = Path(..., description="Skill name")):
-    """Get a skill by name, including its full playbook body."""
-    skill = global_skill_registry.get_skill(skill_name)
-    if not skill:
-        raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
+@router.get("/skills/{id_or_name}", summary="Get Skill Details", dependencies=[Depends(get_current_user)])
+async def get_skill_details(id_or_name: str = Path(..., description="Skill id or name")):
+    db = await get_database()
+    skill = await get_skill(db, id_or_name)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
     return _skill_to_dict(skill, include_body=True)
 
 
 @router.get(
-    "/skills/{skill_name}/content",
+    "/skills/{id_or_name}/content",
     summary="Get Skill Content",
     dependencies=[Depends(get_current_user)],
 )
 async def get_skill_content(
-    skill_name: str = Path(..., description="Skill name"),
+    id_or_name: str = Path(..., description="Skill id or name"),
     file_path: str | None = Query(None, description="Relative path to a support file within the skill"),
 ):
-    """Get the playbook markdown content for a skill, or a support file within it."""
+    db = await get_database()
+    skill = await get_skill(db, id_or_name)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
     try:
-        content = global_skill_registry.load_content(skill_name, file_path=file_path)
+        content = await skill.load_content(db, file_path=file_path)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from None
-    return {"name": skill_name, "file_path": file_path, "content": content}
+    return {"id": skill.id, "name": skill.name, "file_path": file_path, "content": content}
+
+
+@router.post("/skills", summary="Create Skill")
+async def create_skill(request: SkillCreateRequest, current_user: Auth0User = Depends(get_current_user)):
+    _validate_skill_name(request.name)
+    db = await get_database()
+    if await get_skill(db, request.name) is not None:
+        raise HTTPException(status_code=409, detail=f"Skill '{request.name}' already exists.")
+    row = await db.create_db_skill(
+        name=request.name,
+        description=request.description,
+        body=request.body,
+        files=request.files,
+        created_by_user_id=current_user.auth0_user_id,
+    )
+    skill = await get_skill(db, row["id"])
+    if skill is None:
+        raise HTTPException(status_code=500, detail="Created row not found")
+    return _skill_to_dict(skill, include_body=True)
+
+
+@router.put("/skills/{id_or_name}", summary="Update Skill")
+async def update_skill(
+    request: SkillUpdateRequest,
+    id_or_name: str = Path(..., description="Skill id or name"),
+    _user: Auth0User = Depends(get_current_user),
+):
+    db = await get_database()
+    skill = await get_skill(db, id_or_name)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+    await db.update_db_skill(
+        skill.id,
+        description=request.description,
+        body=request.body,
+        files=request.files,
+    )
+    fresh = await get_skill(db, skill.id)
+    return _skill_to_dict(fresh, include_body=True) if fresh else _skill_to_dict(skill, include_body=True)
+
+
+@router.delete("/skills/{id_or_name}", summary="Delete Skill", response_model=MessageResponse)
+async def delete_skill(
+    id_or_name: str = Path(..., description="Skill id or name"),
+    _user: Auth0User = Depends(get_current_user),
+):
+    db = await get_database()
+    skill = await get_skill(db, id_or_name)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+    await db.delete_db_skill(skill.id)
+    return MessageResponse(message=f"Skill '{skill.name}' deleted.")
 
 
 @router.get(
-    "/agent/{id}/skills",
+    "/agents/{id}/skills",
     summary="List Agent Skills",
     dependencies=[Depends(get_current_user)],
 )
-async def list_agent_skills(id: str = Path(..., description="The agent ID")):
-    """List skills assigned to a specific agent."""
+async def get_agent_skills(id: str = Path(..., description="The agent ID")):
     agent = await get_agent_by_id(id)
-    catalog = global_skill_registry.get_catalog(agent_name=agent.name)
-    return [_skill_to_dict(s) for s in catalog]
+    return [_skill_to_dict(s) for s in await agent.list_skills()]
+
+
+@router.post(
+    "/agents/{id}/skills/{skill_id}",
+    summary="Attach Skill to Agent",
+    response_model=MessageResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def attach_skill_to_agent(
+    id: str = Path(..., description="The agent ID"),
+    skill_id: str = Path(..., description="Skill ID"),
+):
+    await get_agent_by_id(id)
+    db = await get_database()
+    if await get_skill(db, skill_id) is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
+    await db.assign_skill(id, skill_id)
+    return MessageResponse(message=f"Skill '{skill_id}' attached to agent '{id}'")
+
+
+@router.delete(
+    "/agents/{id}/skills/{skill_id}",
+    summary="Detach Skill from Agent",
+    response_model=MessageResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def detach_skill_from_agent(
+    id: str = Path(..., description="The agent ID"),
+    skill_id: str = Path(..., description="Skill ID"),
+):
+    await get_agent_by_id(id)
+    db = await get_database()
+    removed = await db.unassign_skill(id, skill_id)
+    if not removed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
+        )
+    return MessageResponse(message=f"Skill '{skill_id}' detached from agent '{id}'")

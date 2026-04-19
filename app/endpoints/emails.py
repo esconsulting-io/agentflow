@@ -1126,9 +1126,12 @@ async def _build_draft_request_context(
     sender_name: str | None = None,
     sender_email: str | None = None,
 ) -> dict[str, Any]:
-    """Build the request_context dict shared by all draft endpoints."""
-    from framework.prompts.blocks import get_knowledge_bases_context
+    """Build the request_context dict shared by all draft endpoints.
 
+    KB / skill / artifact catalog blocks are NOT injected here — the agent
+    builds them itself via the registered ``available_<r>s`` prompt blocks
+    once ``agent.run()`` binds its agent_id contextvar.
+    """
     request_context: dict[str, Any] = {
         "system_prompt_override": system_prompt,
         "user_name": sender_name or user.name,
@@ -1150,13 +1153,6 @@ async def _build_draft_request_context(
             "customInstructions": personalization.get("customInstructions", ""),
             "aboutUser": personalization.get("aboutUser", ""),
         }
-
-    runtime_blocks: dict[str, str] = {}
-    kb_context = await get_knowledge_bases_context()
-    if kb_context:
-        runtime_blocks["knowledge_bases"] = kb_context
-    if runtime_blocks:
-        request_context["runtime_prompt_blocks"] = runtime_blocks
 
     return request_context
 

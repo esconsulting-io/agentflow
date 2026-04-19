@@ -282,7 +282,6 @@ class ServerIntegrationTest:
                 "conversation_id": "integration-test",
                 "message_id": "test-msg-1",
                 "stream": False,
-                "enable_retrieval": False,  # Force LLM to call tool explicitly
             }
 
             print("🔧 Testing non-streaming retrieval...")
@@ -403,7 +402,6 @@ class ServerIntegrationTest:
                 "conversation_id": "integration-test-stream",
                 "message_id": "test-msg-2",
                 "stream": True,
-                "enable_retrieval": False,
             }
 
             print("🌊 Testing streaming retrieval...")
@@ -524,7 +522,6 @@ class TestServerRetrievalIntegration:
             "conversation_id": "citation-test",
             "message_id": "citation-msg-1",
             "stream": False,
-            "enable_retrieval": False,
         }
 
         response = requests.post(

@@ -127,7 +127,6 @@ class TestServiceFactory:
         name: str = "TestAgent",
         enable_planning: bool = False,
         enable_reflection: bool = False,
-        enable_retrieval: bool = False,
         llm_service: MockLLMService | None = None,
         tools: list | None = None,
         **config_overrides,
@@ -139,7 +138,6 @@ class TestServiceFactory:
             name: Agent name
             enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
-            enable_retrieval: Enable retrieval capability
             llm_service: Mock LLM service (creates default if None)
             tools: List of tools to register
             **config_overrides: Additional configuration overrides
@@ -161,7 +159,6 @@ class TestServiceFactory:
             "name": name,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
-            "enable_retrieval": enable_retrieval,
             **config_overrides,
         }
 

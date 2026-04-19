@@ -154,7 +154,7 @@ def test_live_sse_grok4_streaming():
         "verbose": False,
         "conversation_id": str(uuid.uuid4()),
         "message_id": str(uuid.uuid4()),
-        "model_override": "xai/grok-4",
+        "model": "xai/grok-4",
     }
 
     r = requests.post(f"{base_url}/agent/{master['id']}/chat", json=payload, timeout=60)
@@ -187,7 +187,7 @@ def test_live_sse_grok4_streaming():
 
     # COMPREHENSIVE ACCURACY VALIDATION
     expected_prompt = payload["message"]  # "Say hello in one sentence."
-    model_name = payload["model_override"]  # "xai/grok-4"
+    model_name = payload["model"]  # "xai/grok-4"
 
     accuracy_metrics = validate_llm_response_accuracy(
         response_text=response_content,

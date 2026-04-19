@@ -47,7 +47,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
         "description": "KB created via API test",
         "tags": "test,api",
         "group": "Knowledge Bases",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
         "chunk_size": "300",
         "chunk_overlap": "25",
         "enable_llm_enrichment": "false",
@@ -94,7 +94,7 @@ def test_create_kb_invalid_json_returns_400():
     data = {
         "name": kb_name,
         "description": "desc",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
         "user_metadata": "{invalid-json}",
     }
     response = client.post(
@@ -113,7 +113,7 @@ def test_create_kb_with_zip_archive():
     data = {
         "name": kb_name,
         "description": "zip test",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
     }
     response = client.post(
         "/knowledge-bases",
@@ -135,7 +135,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
     data = {
         "name": kb_name,
         "description": "filters test",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
         "user_metadata": default_metadata,
     }
     create_resp = client.post(
@@ -180,7 +180,7 @@ def test_manifest_persistence_after_remove(_monkeypatch):
     data = {
         "name": kb_name,
         "description": "persist test",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
     }
     create = client.post(
         "/knowledge-bases",
@@ -226,7 +226,7 @@ def test_json_append_and_replace_flow(_tmp_path):
     data = {
         "name": kb_name,
         "description": "json flow",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
     }
     create = client.post(
         "/knowledge-bases",

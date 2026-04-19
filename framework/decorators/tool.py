@@ -51,7 +51,7 @@ import docstring_parser
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
-from framework.registry import global_tool_registry
+from framework.registry import tool_registry
 from framework.tools.tool import Tool
 
 logger = get_logger()
@@ -65,15 +65,10 @@ R = TypeVar("R")  # Captures return type
 
 
 def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
-    """Normalize decorator agent targeting to a stable list."""
-    if agent is None:
-        return None
-    if isinstance(agent, str):
-        return [agent.strip()] if agent.strip() else None
-    if isinstance(agent, list):
-        result = list(dict.fromkeys(v.strip() for v in agent if isinstance(v, str) and v.strip()))
-        return result or None
-    raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
+    """Normalize ``@tool(agent=...)`` targeting; ``None`` means "register globally"."""
+    from framework.prompts.block_registry import normalize_agents
+
+    return normalize_agents(agent) or None
 
 
 def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
@@ -458,7 +453,7 @@ def tool(
         target_agents = _normalize_target_agents(agent)
 
         # Check if tool already exists in global registry
-        existing_tool = global_tool_registry.get_tool(func_name)
+        existing_tool = tool_registry.get_tool(func_name)
 
         if existing_tool:
             # Use existing shared tool instance
@@ -486,7 +481,7 @@ def tool(
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
             # Keep global target-agent mapping in sync for re-decorated tools.
-            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -509,14 +504,19 @@ def tool(
             )
 
             # Register with global registry
-            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
 
             logger.debug(
                 f"Created and registered new tool '{func_name}' "
                 f"(ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
             )
 
-        if cache_ref and summarizer is not None:
+        if cache_ref:
+            if summarizer is None:
+                raise ValueError(
+                    f"@tool(name={func_name!r}, cache_ref=True) requires a summarizer= "
+                    "callable; without one the cache-ref artifact has no way to render."
+                )
             _register_cache_ref_artifact(func_name, label or func_name, icon, summarizer)
 
         # Create the enhanced decorated function with method binding support
@@ -571,19 +571,19 @@ def _register_cache_ref_artifact(
     tool_icon: str | None,
     summarizer_fn: Callable,
 ) -> None:
-    """Auto-register a cache-ref artifact in both _REGISTRY and ARTIFACTS.
+    """Auto-register a cache-ref artifact: summarizer + default for bootstrap.
 
-    Derives the artifact type from the tool name (strip ``get_`` prefix)
-    and the artifact label from the tool label (strip ``Get `` prefix).
-    Uses panel display mode, non-streaming, and standard ``Done``/``Analyzing``
-    status labels. If you need an inline display, agent-scoped prompt block,
-    custom status labels, or state-transition actions, register the artifact
-    in ``framework/artifacts/specs.py`` instead and omit ``cache_ref`` here.
+    Derives the artifact name from the tool name (strip ``get_`` prefix) and
+    the label from the tool label (strip ``Get `` prefix). Uses panel display
+    mode, non-streaming, and standard ``Done``/``Analyzing`` status labels.
+    For custom display/actions/agents, add the artifact to
+    ``framework/artifacts/defaults.py`` directly and omit ``cache_ref`` here.
     """
-    from framework.artifacts.artifact import ARTIFACTS, Artifact
+    from framework.artifacts.defaults import ArtifactDefault, register_default
+    from framework.artifacts.summarizers import _SUMMARIZERS
     from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig
 
-    artifact_type = tool_name.removeprefix("get_")
+    artifact_name = tool_name.removeprefix("get_")
     artifact_label = tool_label.removeprefix("Get ").strip()
 
     if tool_name not in _REGISTRY:
@@ -594,20 +594,32 @@ def _register_cache_ref_artifact(
             cache_threshold=ALWAYS_CACHE,
         )
 
-    if artifact_type not in ARTIFACTS:
-        ARTIFACTS[artifact_type] = Artifact(
-            type_name=artifact_type,
+    if artifact_name in _SUMMARIZERS and _SUMMARIZERS[artifact_name] is not summarizer_fn:
+        logger.warning(
+            f"Cache-ref artifact {artifact_name!r} from tool {tool_name!r} collides with "
+            "an existing summarizer; keeping the original. Rename the tool to avoid this."
+        )
+    else:
+        _SUMMARIZERS[artifact_name] = summarizer_fn
+
+    register_default(
+        ArtifactDefault(
+            name=artifact_name,
+            description=f"Cache-ref artifact derived from the {tool_name!r} tool.",
+            body="",
             label=artifact_label,
             icon=tool_icon or "article",
-            summarizer=summarizer_fn,
             default_status="Done",
             streaming_status="Analyzing",
             supports_streaming=False,
             display_mode="panel",
+            summarizer_name=artifact_name,
         )
-        from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+    )
 
-        invalidate_artifact_type_caches()
+    from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+
+    invalidate_artifact_type_caches()
 
 
 # === Convenience Functions ===

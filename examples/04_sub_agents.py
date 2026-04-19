@@ -75,7 +75,6 @@ async def main():
             "name": "Researcher",
             "description": "Specializes in research",
             "system_prompt": "You are a research specialist.",
-            "enable_retrieval": True,
         },
     )
     researcher_id = researcher["id"]

@@ -14,8 +14,8 @@ from framework.context.entity_resolvers import (
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,
-    global_prompt_block_registry,
     prompt_block,
+    prompt_block_registry,
 )
 
 
@@ -37,7 +37,7 @@ class TestPromptBlockRegistry:
         )
         fresh_registry._register(reg)
 
-        blocks = fresh_registry.get_blocks_for_agent("MainAgent")
+        blocks = fresh_registry.list("MainAgent")
         assert len(blocks) == 1
         assert blocks[0].name == "test_block"
 
@@ -64,8 +64,8 @@ class TestPromptBlockRegistry:
             )
         )
 
-        main_blocks = fresh_registry.get_blocks_for_agent("MainAgent")
-        sfdc_blocks = fresh_registry.get_blocks_for_agent("RecordsAgent")
+        main_blocks = fresh_registry.list("MainAgent")
+        sfdc_blocks = fresh_registry.list("RecordsAgent")
 
         assert {b.name for b in main_blocks} == {"main_only", "shared"}
         assert {b.name for b in sfdc_blocks} == {"sfdc_only", "shared"}
@@ -180,7 +180,7 @@ class TestPromptBlockRegistry:
         async def my_block() -> str:
             return "<test>decorator</test>"
 
-        blocks = global_prompt_block_registry.get_blocks_for_agent("TestDecoratorAgent")
+        blocks = prompt_block_registry.list("TestDecoratorAgent")
         found = [b for b in blocks if b.name == "decorator_test"]
         assert len(found) == 1
 

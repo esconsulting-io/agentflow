@@ -1,42 +1,48 @@
 """
 Agent manifest endpoint — what content is registered for this agent?
 
-Returns the complete view of prompt blocks, artifact types, skills, tools,
-sub-agents, and knowledge bases targeted at a given agent. Single-query
-introspection for the content system.
+Returns the prompt blocks, artifact types, skills, tools, sub-agents, and
+knowledge bases assigned to a given agent. Single-query introspection.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, HTTPException, Path
 
-from framework.artifacts.artifact import ARTIFACTS
+from app.endpoints.shared import get_agent_by_id
+from framework.artifacts import list_artifacts
+from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import get_current_principal
-from framework.prompts.block_registry import global_prompt_block_registry
-from framework.skills import global_skill_registry
+from framework.prompts.block_registry import prompt_block_registry
+from framework.skills import list_skills
 
 router = APIRouter(tags=["manifests"])
 
 
 @router.get("/agents/{name}/manifest", dependencies=[Depends(get_current_principal)])
 async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
-    """Return the content catalog targeted at ``name``.
-
-    Targeting follows the ``agent=[...]`` declarations on each block/artifact
-    and the ``agents: […]`` frontmatter on each skill. Empty targeting means
-    "all agents" — those entries are included for every caller.
-    """
+    """Return the content catalog assigned to ``name`` via the junction tables."""
+    db = await get_database()
+    agent_id = await _resolve_agent_id(db, name)
     return {
         "agent": name,
-        "prompts": prompts_for(name),
-        "artifacts": artifacts_for(name),
-        "skills": skills_for(name),
+        "prompts": prompts(name),
+        "artifacts": await artifacts(db, agent_id),
+        "skills": await skills(db, agent_id),
     }
 
 
-def prompts_for(agent_name: str) -> dict[str, list[dict]]:
+async def _resolve_agent_id(db, name: str) -> str:
+    agent = await get_agent_by_id(name)  # accepts name or id
+    agent_id = getattr(agent, "_db_agent_id", None)
+    if not agent_id:
+        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
+    return agent_id
+
+
+def prompts(agent_name: str) -> dict[str, list[dict]]:
     """Split prompt blocks into static + dynamic buckets, preserving render order."""
-    regs = global_prompt_block_registry.get_blocks_for_agent(
+    regs = prompt_block_registry.list(
         agent_name,
         tier="agent",
         renderable_only=True,
@@ -53,8 +59,7 @@ def prompts_for(agent_name: str) -> dict[str, list[dict]]:
         if r.content is not None
     ]
 
-    # Session-tier blocks (dynamic, async-fetched) — also filtered by agent.
-    session_regs = global_prompt_block_registry.get_blocks_for_agent(
+    session_regs = prompt_block_registry.list(
         agent_name,
         tier="session",
         renderable_only=True,
@@ -72,27 +77,22 @@ def prompts_for(agent_name: str) -> dict[str, list[dict]]:
     return {"static": static, "dynamic": dynamic}
 
 
-def artifacts_for(agent_name: str) -> list[dict]:
-    """Return artifact types whose teaching prompt targets this agent."""
+async def artifacts(db, agent_id: str) -> list[dict]:
     return [
         {
-            "type": spec.type_name,
+            "id": spec.id,
+            "name": spec.name,
             "label": spec.label,
             "icon": spec.icon,
             "actions": list(spec.actions.keys()),
             "display_mode": spec.display_mode,
         }
-        for spec in ARTIFACTS.values()
-        if not spec.agents or agent_name in spec.agents
+        for spec in await list_artifacts(db=db, agent_id=agent_id)
     ]
 
 
-def skills_for(agent_name: str) -> list[dict]:
-    """Return discoverable skills available to this agent."""
+async def skills(db, agent_id: str) -> list[dict]:
     return [
-        {
-            "name": skill.name,
-            "description": skill.description,
-        }
-        for skill in global_skill_registry.get_catalog(agent_name=agent_name)
+        {"id": skill.id, "name": skill.name, "description": skill.description}
+        for skill in await list_skills(db=db, agent_id=agent_id)
     ]

@@ -86,7 +86,13 @@ class BaseAgentRequest(BaseModel):
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 
     # Knowledge base integration
-    knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
+    knowledge_bases: list[str] | None = None  # List of knowledge base IDs to search
+
+    # Skills override (allowlist; narrows agent's effective skill catalog for this run)
+    skills: list[str] | None = None
+
+    # Artifacts override (allowlist; narrows agent's effective artifact catalog for this run)
+    artifacts: list[str] | None = None
 
     # Unified context references (CRM records, Slack channels/users, future sources)
     # Example: [{"system": "crm", "type": "account", "id": "001xxx"},
@@ -98,21 +104,20 @@ class BaseAgentRequest(BaseModel):
     verbose: bool = False
 
     # LLM overrides
-    model_override: str | None = None
-    temperature_override: float | None = None
+    model: str | None = None
+    temperature: float | None = None
 
     # Fine-grained generation overrides
-    max_tokens_override: int | None = None
-    top_p_override: float | None = Field(default=None, ge=0.0, le=1.0)
-    frequency_penalty_override: float | None = None
-    presence_penalty_override: float | None = None
+    max_tokens: int | None = None
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
     max_turns: int | None = None
 
     # Vision options
     image_detail: str | None = "auto"  # "low", "high", or "auto" for OpenAI vision API
 
     # Capability overrides
-    enable_retrieval: bool | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
@@ -144,7 +149,7 @@ class BaseAgentRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
-    @field_validator("attachment_ids", "knowledge_base_ids", "selected_tools")
+    @field_validator("attachment_ids", "knowledge_bases", "selected_tools", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
@@ -160,10 +165,10 @@ class BaseAgentRequest(BaseModel):
             normalized.append(item)
         return normalized
 
-    @field_validator("model_override")
+    @field_validator("model")
     @classmethod
-    def validate_model_override(cls, v):
-        """Validate that model_override is a supported model."""
+    def validate_model(cls, v):
+        """Validate that model is a supported model."""
         if v is not None and not is_supported_model(v):
             supported_models = get_supported_model_ids()
             raise ValueError(f"Unsupported model '{v}'. Supported models are: {', '.join(supported_models)}")
@@ -273,8 +278,8 @@ class ToolGenerationRequest(BaseModel):
     inputs: list[dict[str, Any]] | None = None  # [{name, type, required, description}]
     output_structure: dict[str, Any] | None = None
     system_prompt: str | None = None
-    model_override: str | None = None
-    temperature_override: float | None = None
+    model: str | None = None
+    temperature: float | None = None
     # Visual/behavior cues
     name: str | None = None
     description: str | None = None
@@ -284,7 +289,7 @@ class ToolGenerationRequest(BaseModel):
     group: str | None = None
     # Authoring context
     attachment_ids: list[str] | None = None
-    knowledge_base_ids: list[str] | None = None
+    knowledge_bases: list[str] | None = None
 
 
 class ToolDryRunRequest(BaseModel):
@@ -297,7 +302,7 @@ class ToolDryRunRequest(BaseModel):
     execution_timeout: float | None = None
     # Context
     attachment_ids: list[str] | None = None
-    knowledge_base_ids: list[str] | None = None
+    knowledge_bases: list[str] | None = None
     # Optional LLM usage in sandbox (Phase 2 for proxying; accepted now for forward-compat)
     llm_usage: dict[str, Any] | None = None
 
@@ -357,7 +362,6 @@ class AgentConfigResponse(BaseModel):
     max_turns: int
     enable_planning: bool
     enable_reflection: bool
-    enable_retrieval: bool
     max_reflection_attempts: int
     planning_config: dict[str, Any] | None
     reflection_config: dict[str, Any] | None
@@ -377,7 +381,6 @@ class AgentConfigUpdate(BaseModel):
     max_turns: int | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
-    enable_retrieval: bool | None = None
     max_reflection_attempts: int | None = None
     planning_config: dict[str, Any] | None = None
     reflection_config: dict[str, Any] | None = None
@@ -421,9 +424,9 @@ class SystemPromptPreviewRequest(BaseModel):
 
     message: str | None = ""
     attachment_ids: list[str] | None = None
-    knowledge_base_ids: list[str] | None = None
+    knowledge_bases: list[str] | None = None
     context_refs: list[dict[str, str]] | None = None
-    model_override: str | None = None
+    model: str | None = None
     image_detail: str | None = "auto"
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None

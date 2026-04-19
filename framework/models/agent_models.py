@@ -15,7 +15,6 @@ from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
-    DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     DEFAULT_PLANNING_LLM_CONFIG,
@@ -194,7 +193,6 @@ class AgentConfig(BaseAgentInfo):
     # Capability toggles
     enable_planning: bool = DEFAULT_ENABLE_PLANNING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
-    enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL
     max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
 
     # Capability configurations - now properly included

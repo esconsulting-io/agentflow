@@ -252,21 +252,21 @@ class TenantDatabase:
 
     @classmethod
     async def close_tenant(cls, tenant: str) -> None:
-        """
-        Close the database connection for a specific tenant.
+        """Close the database connection for a specific tenant.
 
-        Args:
-            tenant: Tenant name whose connection should be closed.
+        Drop the cache entry even if ``dispose()`` raises — a broken engine
+        must not linger in the cache where the next request would reuse it.
         """
-        if tenant in cls._engine_cache:
-            try:
-                await cls._engine_cache[tenant].dispose()
-                del cls._engine_cache[tenant]
-                del cls._session_factories[tenant]
-                cls._initialized_tenants.discard(tenant)
-                logger.info(f"Closed database connection for tenant '{tenant}'")
-            except (ConnectionError, RuntimeError, OSError) as e:
-                logger.error(f"Error closing database for tenant '{tenant}': {e}")
+        if tenant not in cls._engine_cache:
+            return
+        engine = cls._engine_cache.pop(tenant)
+        cls._session_factories.pop(tenant, None)
+        cls._initialized_tenants.discard(tenant)
+        try:
+            await engine.dispose()
+            logger.info(f"Closed database connection for tenant '{tenant}'")
+        except (ConnectionError, RuntimeError, OSError) as e:
+            logger.error(f"Error disposing database engine for tenant '{tenant}' (cache entry removed): {e}")
 
     @classmethod
     def get_active_tenants(cls) -> list[str]:

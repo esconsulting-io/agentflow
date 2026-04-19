@@ -75,7 +75,6 @@ class FakeAgent:
             def __init__(self, overrides):
                 self.llm_config = overrides["llm_config"]
                 self.max_turns = overrides["max_turns"]
-                self.enable_retrieval = False
                 self.enable_planning = False
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
@@ -361,7 +360,7 @@ and more widgets.
             conversation_id="conv2",
             message_id="m2",
             stream=False,
-            knowledge_base_ids=[kb.id],
+            knowledge_bases=[kb.id],
         )
         resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
@@ -458,7 +457,7 @@ This ensures combined context formatting includes a knowledge_base_context block
             message_id="m3",
             stream=False,
             attachment_ids=["fileA"],
-            knowledge_base_ids=[kb.id],
+            knowledge_bases=[kb.id],
         )
         resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
@@ -646,7 +645,7 @@ results.
         message_id="m-ctx",
         stream=False,
         attachment_ids=["file-ctx"],
-        knowledge_base_ids=[kb.id],
+        knowledge_bases=[kb.id],
     )
 
     await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)

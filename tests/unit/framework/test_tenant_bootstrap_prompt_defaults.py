@@ -109,10 +109,14 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
     async def _boom(*_args, **_kwargs):
         raise RuntimeError("prompt default write failed")
 
+    async def _ok_pair(*_args, **_kwargs):
+        return 1, 1
+
     with (
         patch("core.tenant_bootstrap._upsert_system_agents", _ok_int),
         patch("core.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
         patch("core.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("core.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("core.tenant_bootstrap._sync_counts", _ok_int),
         patch("core.tenant_bootstrap._sync_prompt_defaults", _boom),
         patch(

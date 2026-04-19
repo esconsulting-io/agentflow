@@ -56,7 +56,7 @@ async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[d
 def build_user_content(
     enriched_text: str,
     file_contents: list[dict[str, Any]],
-    model_override: str | None,
+    model: str | None,
     image_detail: str | None,
     has_images: bool,
 ) -> str | list[dict[str, Any]]:
@@ -70,7 +70,7 @@ def build_user_content(
     - Images + vision model → wrap the enriched text as a text
       content-part and append image-URL content-parts.
     """
-    if not has_images or not model_override or not supports_vision_model(model_override):
+    if not has_images or not model or not supports_vision_model(model):
         return enriched_text
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]

@@ -137,7 +137,7 @@ class TestKBDocumentFilterEndpoint:
                 description="Test KB for filter endpoint",
                 source_paths=[zip_path],
                 source_type="file",
-                vector_db_type="faiss",
+                vector_db_type="pgvector",
                 enrichment_schema=enrichment_schema,
             )
 
@@ -147,11 +147,11 @@ class TestKBDocumentFilterEndpoint:
             asyncio.run(kb_registry.register(kb, auto_initialize=True))
 
             # Test the endpoint
-            print(f"\n🌐 Testing HTTP POST /api/knowledge-bases/{kb.id}/documents/filter")
+            print(f"\n🌐 Testing HTTP POST /knowledge-bases/{kb.id}/documents/filter")
 
             # Test 1: Filter by category
             response = client.post(
-                f"/api/knowledge-bases/{kb.id}/documents/filter",
+                f"/knowledge-bases/{kb.id}/documents/filter",
                 json={"metadata_filters": {"category": "Support"}, "limit": 10},
             )
 
@@ -186,7 +186,7 @@ class TestKBDocumentFilterEndpoint:
 
             # Test 2: Filter with IN operator
             response2 = client.post(
-                f"/api/knowledge-bases/{kb.id}/documents/filter",
+                f"/knowledge-bases/{kb.id}/documents/filter",
                 json={"metadata_filters": {"category": ["Sales", "Billing"]}, "limit": 10},
             )
 
@@ -197,7 +197,7 @@ class TestKBDocumentFilterEndpoint:
 
             # Test 3: Combined filter with $and
             response3 = client.post(
-                f"/api/knowledge-bases/{kb.id}/documents/filter",
+                f"/knowledge-bases/{kb.id}/documents/filter",
                 json={"metadata_filters": {"$and": [{"category": "Support"}, {"sentiment": "negative"}]}},
             )
 
@@ -206,7 +206,7 @@ class TestKBDocumentFilterEndpoint:
             print(f"   ✓ Combined filter worked: Found {data3['total_returned']} documents")
 
             # Test 4: Pagination
-            response4 = client.post(f"/api/knowledge-bases/{kb.id}/documents/filter", json={"limit": 2, "offset": 0})
+            response4 = client.post(f"/knowledge-bases/{kb.id}/documents/filter", json={"limit": 2, "offset": 0})
 
             assert response4.status_code == 200
             data4 = response4.json()
@@ -227,7 +227,7 @@ class TestKBDocumentFilterEndpoint:
     def test_filter_endpoint_error_handling(self, client):
         """Test error handling for invalid KB ID."""
         response = client.post(
-            "/api/knowledge-bases/nonexistent-kb-id/documents/filter", json={"metadata_filters": {"category": "Test"}}
+            "/knowledge-bases/nonexistent-kb-id/documents/filter", json={"metadata_filters": {"category": "Test"}}
         )
 
         assert response.status_code == 404

@@ -1,21 +1,17 @@
-"""Tests for artifact type specs: summarizers and ARTIFACTS registry."""
+"""Tests for artifact type specs: summarizers."""
 
 import pytest
 
-import framework.artifacts  # noqa: F401 — trigger filesystem discovery of artifacts/<type>/ARTIFACT.py
-from framework.artifacts.artifact import ARTIFACTS, Artifact
+from framework.artifacts.summarizers import get_summarizer
 
-# Summarizers used to live in framework/artifacts/specs.py; they now live inside
-# each artifact's folder (artifacts/<type>/ARTIFACT.py as the decorated function).
-# Pull them through the registry to keep these tests lossless across the move.
-_summarize_draft_email = ARTIFACTS["draft_email"].summarizer
-_summarize_draft_meeting_invite = ARTIFACTS["draft_meeting_invite"].summarizer
-_summarize_draft_slack_message = ARTIFACTS["draft_slack_message"].summarizer
-_summarize_draft_task = ARTIFACTS["draft_task"].summarizer
-_summarize_draft_scheduled_task = ARTIFACTS["draft_scheduled_task"].summarizer
-_summarize_draft_plan = ARTIFACTS["draft_plan"].summarizer
-_summarize_report = ARTIFACTS["report"].summarizer
-_summarize_calendar = ARTIFACTS["calendar"].summarizer
+_summarize_draft_email = get_summarizer("draft_email")
+_summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")
+_summarize_draft_slack_message = get_summarizer("draft_slack_message")
+_summarize_draft_task = get_summarizer("draft_task")
+_summarize_draft_scheduled_task = get_summarizer("draft_scheduled_task")
+_summarize_draft_plan = get_summarizer("draft_plan")
+_summarize_report = get_summarizer("report")
+_summarize_calendar = get_summarizer("calendar")
 
 # ---------------------------------------------------------------------------
 # _summarize_draft_email
@@ -339,7 +335,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Composing",
         "actions": {"sent": "sent_at"},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
         "display_mode": "panel",
     },
     "draft_meeting_invite": {
@@ -348,7 +344,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Composing",
         "actions": {"scheduled": "scheduled_at"},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "draft_slack_message": {
         "label": "Slack Message",
@@ -356,7 +352,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Composing",
         "actions": {"sent": "sent_at", "scheduled": "scheduled_at"},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "draft_task": {
         "label": "Task",
@@ -364,7 +360,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Composing",
         "actions": {"created": "created_at"},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "draft_scheduled_task": {
         "label": "Scheduled Task",
@@ -372,7 +368,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Composing",
         "actions": {"scheduled": None, "deleted": None},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "draft_plan": {
         "label": "Plan",
@@ -380,7 +376,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "streaming_status": "Planning",
         "actions": {},
-        "agents": (),
+        "default_agents": [],
     },
     "report": {
         "label": "Report",
@@ -388,21 +384,21 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "streaming_status": "Writing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "slack_channel_history": {
         "label": "Slack Channel History",
         "icon": "chat",
         "default_status": "Loaded",
         "streaming_status": "Loading",
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "slack_thread_history": {
         "label": "Slack Thread History",
         "icon": "chat",
         "default_status": "Loaded",
         "streaming_status": "Loading",
-        "agents": ("MainAgent",),
+        "default_agents": ["MainAgent"],
     },
     "records_table": {
         "label": "Records",
@@ -410,7 +406,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Loaded",
         "streaming_status": "Loading",
         "supports_streaming": False,
-        "agents": (),
+        "default_agents": [],
     },
     "calendar": {
         "label": "Calendar",
@@ -419,34 +415,40 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Loaded",
         "streaming_status": "Loading",
         "supports_streaming": False,
-        "agents": (),
+        "default_agents": [],
     },
 }
 
 
-class TestArtifactsRegistry:
+def _by_name() -> dict:
+    from framework.artifacts.defaults import load_artifact_defaults
+
+    return {d.name: d for d in load_artifact_defaults()}
+
+
+class TestArtifactDefaults:
     def test_all_expected_types_registered(self):
-        for type_name in EXPECTED_ARTIFACTS:
-            assert type_name in ARTIFACTS, f"Missing artifact type: {type_name}"
+        defaults = _by_name()
+        for name in EXPECTED_ARTIFACTS:
+            assert name in defaults, f"Missing artifact default: {name}"
 
-    @pytest.mark.parametrize("type_name,expected", list(EXPECTED_ARTIFACTS.items()))
-    def test_artifact_fields(self, type_name: str, expected: dict):
-        spec = ARTIFACTS[type_name]
-        assert isinstance(spec, Artifact)
-        assert spec.type_name == type_name
+    @pytest.mark.parametrize("name,expected", list(EXPECTED_ARTIFACTS.items()))
+    def test_artifact_fields(self, name: str, expected: dict):
+        spec = _by_name()[name]
+        assert spec.name == name
         for field, value in expected.items():
-            assert getattr(spec, field) == value, (
-                f"{type_name}.{field}: expected {value!r}, got {getattr(spec, field)!r}"
-            )
+            assert getattr(spec, field) == value, f"{name}.{field}: expected {value!r}, got {getattr(spec, field)!r}"
 
-    def test_all_summarizers_callable(self):
-        for type_name, spec in ARTIFACTS.items():
-            assert callable(spec.summarizer), f"{type_name} summarizer is not callable"
+    def test_all_summarizers_resolve(self):
+        from framework.artifacts.summarizers import _SUMMARIZERS
 
-    def test_draft_artifacts_have_prompts(self):
-        for type_name, spec in ARTIFACTS.items():
-            if type_name.startswith("draft_") and spec.agents:
-                assert spec.prompt is not None, f"{type_name} has agents but no prompt"
+        for name in EXPECTED_ARTIFACTS:
+            assert name in _SUMMARIZERS, f"{name} summarizer not registered"
 
-    def test_report_has_prompt(self):
-        assert ARTIFACTS["report"].prompt is not None
+    def test_draft_artifacts_have_teaching_body(self):
+        for name, spec in _by_name().items():
+            if name.startswith("draft_") and spec.default_agents:
+                assert spec.body, f"{name} targets agents but has empty teaching body"
+
+    def test_report_has_teaching_body(self):
+        assert _by_name()["report"].body

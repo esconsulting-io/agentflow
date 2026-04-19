@@ -134,8 +134,8 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         eval_id="eval-1",
         turn_index=0,
         tag="scheduled",
-        model_override=None,
-        temperature_override=None,
+        model=None,
+        temperature=None,
     )
 
     assert client.last_stream is not None
@@ -186,8 +186,8 @@ async def test_replay_turn_records_truncated_sse_stream_as_eval_error():
         eval_id="eval-1",
         turn_index=0,
         tag="scheduled",
-        model_override=None,
-        temperature_override=None,
+        model=None,
+        temperature=None,
     )
 
     assert result.response == "partial reply"

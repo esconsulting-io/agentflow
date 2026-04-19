@@ -35,9 +35,9 @@ class TestModelValidation:
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
-                model_override=model,
+                model=model,
             )
-            assert request.model_override == model
+            assert request.model == model
 
     def test_invalid_models_rejected_with_helpful_error(self):
         """Invalid models are rejected and error message lists supported models."""
@@ -56,7 +56,7 @@ class TestModelValidation:
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
-                model_override="claude-3-5-sonnet-20241022",
+                model="claude-3-5-sonnet-20241022",
             )
 
         error_message = str(exc_info.value)
@@ -82,5 +82,5 @@ class TestModelValidation:
                     message="test",
                     message_id="test_msg_id",
                     conversation_id="test_conv_id",
-                    model_override=model,
+                    model=model,
                 )

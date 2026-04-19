@@ -41,7 +41,6 @@ class TestAgentInitialization:
             description="A fully configured test agent",
             enable_planning=True,
             enable_reflection=True,
-            enable_retrieval=True,
         )
 
         assert agent.name == "FullTestAgent"
@@ -49,7 +48,6 @@ class TestAgentInitialization:
         # Fix: Access capabilities through config
         assert agent.config.enable_planning is True
         assert agent.config.enable_reflection is True
-        assert agent.config.enable_retrieval is True
 
     def test_agent_initialization_with_llm_service(self, isolated_service_registry):  # noqa: ARG002
         """Test agent initialization with specific LLM service."""
@@ -175,14 +173,12 @@ class TestAgentCapabilities:
             name="TestAgent",
             enable_planning=True,
             enable_reflection=True,
-            enable_retrieval=True,
         )
 
         # Verify all capabilities are enabled
         capabilities = agent.get_capabilities()
         assert capabilities["planning"] is True
         assert capabilities["reflection"] is True
-        assert capabilities["retrieval"] is True
 
 
 class TestAgentErrorHandling:

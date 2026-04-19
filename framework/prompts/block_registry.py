@@ -47,6 +47,12 @@ class PromptBlockRegistration:
     category: Category = "context"
     configurable: bool = False
     order: int | None = None
+    no_cache: bool = False
+    """When True, ``build_blocks`` skips the per-block TTL cache for both reads
+    and writes. Use for blocks whose content depends on per-call request state
+    (e.g. scoped allowlists in contextvars) where the standard
+    ``tenant:user:agent:block`` cache key would return stale narrowed content
+    to a subsequent call with different scope."""
 
     def __post_init__(self) -> None:
         if self.category not in _VALID_CATEGORIES:
@@ -125,9 +131,9 @@ class PromptBlockRegistry:
             )
         )
 
-    def get_blocks_for_agent(
+    def list(
         self,
-        agent_name: str,
+        agent_name: str | None = None,
         *,
         tier: Tier | None = None,
         renderable_only: bool = False,
@@ -135,14 +141,18 @@ class PromptBlockRegistry:
         """Return blocks targeting ``agent_name``, optionally filtered by tier.
 
         A block targets an agent when its ``agents`` list is empty (global) or
-        contains the requested name. If ``renderable_only`` is set, blocks with
-        only a ``sync_renderer`` (no ``content`` or ``builder``) are excluded —
-        those are called on-demand by PromptBuilder (e.g. ``datetime``) rather
-        than auto-injected into the base prompt.
+        contains the requested name. When ``agent_name`` is ``None``, agent
+        filtering is skipped entirely — every block is returned (subject to
+        the other filters).
+
+        If ``renderable_only`` is set, blocks with only a ``sync_renderer``
+        (no ``content`` or ``builder``) are excluded — those are called
+        on-demand by PromptBuilder (e.g. ``datetime``) rather than
+        auto-injected into the base prompt.
         """
         results = []
         for reg in self._blocks.values():
-            if reg.agents and agent_name not in reg.agents:
+            if agent_name is not None and reg.agents and agent_name not in reg.agents:
                 continue
             if tier is not None and reg.tier != tier:
                 continue
@@ -238,7 +248,7 @@ class PromptBlockRegistry:
         Static and sync_renderer blocks return content directly.
         Async blocks are cached with per-block TTL.
         """
-        candidates = self.get_blocks_for_agent(agent_name, tier=tier)
+        candidates = self.list(agent_name, tier=tier)
         if names:
             name_set = set(names)
             candidates = [c for c in candidates if c.name in name_set]
@@ -256,6 +266,10 @@ class PromptBlockRegistry:
                 continue
 
             if reg.builder is None:
+                continue
+
+            if reg.no_cache:
+                to_build.append(reg)
                 continue
 
             cache_key = self._cache_key(agent_name, reg.name)
@@ -284,6 +298,10 @@ class PromptBlockRegistry:
                 logger.warning(f"Prompt block '{reg.name}' failed: {result}")
                 continue
             content, _ = result
+            if reg.no_cache:
+                if isinstance(content, str) and content.strip():
+                    results[reg.name] = content.strip()
+                continue
             cache_key = self._cache_key(agent_name, reg.name)
             if isinstance(content, str) and content.strip():
                 stripped = content.strip()
@@ -314,7 +332,7 @@ class PromptBlockRegistry:
         return content, elapsed_ms
 
 
-global_prompt_block_registry = PromptBlockRegistry()
+prompt_block_registry = PromptBlockRegistry()
 
 
 def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
@@ -331,7 +349,7 @@ def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
 
 
 def invalidate_user_prompt_block_cache() -> None:
-    global_prompt_block_registry.invalidate_user_cache()
+    prompt_block_registry.invalidate_user_cache()
 
 
 def static_block(
@@ -362,7 +380,7 @@ def static_block(
         )
     """
     agents = _normalize_agents(agent)
-    global_prompt_block_registry._register_static_block(
+    prompt_block_registry._register_static_block(
         name,
         content,
         agents=agents,
@@ -381,6 +399,8 @@ def prompt_block(
     ttl: int | None = None,
     category: Category = "context",
     order: int | None = None,
+    no_cache: bool = False,
+    configurable: bool = False,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -392,6 +412,12 @@ def prompt_block(
 
     If the decorated function has an ``agent_name`` parameter, the current
     agent's name is passed at build time (detected via ``inspect.signature``).
+
+    ``no_cache=True`` skips the per-block TTL cache so per-call request state
+    (e.g. scope contextvars) is always reflected in the rendered output.
+
+    ``configurable=True`` surfaces the block in the prompt configuration UI
+    so admins can toggle it per-agent.
 
     Usage::
 
@@ -417,8 +443,10 @@ def prompt_block(
             ttl=ttl,
             category=category,
             order=order,
+            no_cache=no_cache,
+            configurable=configurable,
         )
-        global_prompt_block_registry._register(registration)
+        prompt_block_registry._register(registration)
         return fn
 
     return decorator
@@ -438,11 +466,13 @@ def normalize_agents(agent: str | list[str] | None) -> list[str]:
 
     Accepts ``None``, an empty string, a single agent name, or a list of
     names. Whitespace is stripped; empty strings are dropped; duplicates
-    are preserved. Anything else raises ``TypeError``.
+    are deduplicated (first occurrence wins). Anything else raises
+    ``TypeError``.
 
-    This is the single normalization used by ``@prompt_block``, ``@artifact``,
-    ``static_block``, and YAML-frontmatter discovery. Keeping one function
-    prevents subtle divergence in what each kind of registration accepts.
+    Single normalization used by ``@prompt_block``, ``@artifact``,
+    ``static_block``, ``@tool``, and YAML-frontmatter discovery. Keeping one
+    function prevents subtle divergence in what each kind of registration
+    accepts.
     """
     if agent is None or agent == "":
         return []
@@ -450,7 +480,7 @@ def normalize_agents(agent: str | list[str] | None) -> list[str]:
         name = agent.strip()
         return [name] if name else []
     if isinstance(agent, list):
-        return [a.strip() for a in agent if isinstance(a, str) and a.strip()]
+        return list(dict.fromkeys(a.strip() for a in agent if isinstance(a, str) and a.strip()))
     raise TypeError(f"agent must be str | list[str] | None, got {type(agent).__name__}")
 
 

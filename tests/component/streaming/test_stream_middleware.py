@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.artifacts.artifact import ARTIFACTS, Artifact
+from framework.artifacts.defaults import _DEFAULTS_LIST, ArtifactDefault, register_default
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -43,28 +43,27 @@ pytestmark = [
 ]
 
 
-def _noop_summarizer(content: dict, _type: str) -> dict:
-    return content
-
-
 def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) -> None:
     """Register a transient artifact type for test purposes."""
-    if type_name not in ARTIFACTS:
-        ARTIFACTS[type_name] = Artifact(
-            type_name=type_name,
-            label=type_name,
-            icon="article",
-            summarizer=_noop_summarizer,
-            default_status="Done",
-            streaming_status="Analyzing",
-            supports_streaming=supports_streaming,
+    if not any(d.name == type_name for d in _DEFAULTS_LIST):
+        register_default(
+            ArtifactDefault(
+                name=type_name,
+                description="test",
+                body="",
+                label=type_name,
+                icon="article",
+                default_status="Done",
+                streaming_status="Analyzing",
+                supports_streaming=supports_streaming,
+            )
         )
         invalidate_artifact_type_caches()
 
 
 def _unregister_test_artifact(type_name: str) -> None:
     """Remove a transient artifact type after tests."""
-    ARTIFACTS.pop(type_name, None)
+    _DEFAULTS_LIST[:] = [d for d in _DEFAULTS_LIST if d.name != type_name]
     invalidate_artifact_type_caches()
 
 

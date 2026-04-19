@@ -39,7 +39,6 @@ class AgentConfig:
     implementation_type: str = "user"  # 'system' or 'user'
     enable_planning: bool = False
     enable_reflection: bool = False
-    enable_retrieval: bool = False
     llm_config: dict[str, Any] = field(default_factory=dict)
     knowledge_bases: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -59,7 +58,6 @@ class AgentConfig:
             implementation_type=impl_type,
             enable_planning=data.get("enable_planning", False),
             enable_reflection=data.get("enable_reflection", False),
-            enable_retrieval=data.get("enable_retrieval", False),
             llm_config=data.get("llm_config") or {},
             knowledge_bases=data.get("knowledge_bases") or [],
             metadata=data.get("metadata") or {},
@@ -214,7 +212,6 @@ class Agent:
         icon: str | None = None,
         enable_planning: bool = False,
         enable_reflection: bool = False,
-        enable_retrieval: bool = False,
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
         client: Client | None = None,
@@ -236,7 +233,6 @@ class Agent:
             icon: Icon identifier
             enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
-            enable_retrieval: Enable retrieval capability
             llm_config: LLM configuration
             knowledge_bases: Knowledge base configurations
             client: HTTP client (uses global client if not provided)
@@ -253,7 +249,6 @@ class Agent:
             "icon": icon,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
-            "enable_retrieval": enable_retrieval,
         }
         if llm_config:
             payload["llm_config"] = llm_config
@@ -339,7 +334,6 @@ class Agent:
         icon: str | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
-        enable_retrieval: bool | None = None,
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
     ) -> Agent:
@@ -353,7 +347,6 @@ class Agent:
             icon: New icon
             enable_planning: Enable/disable planning
             enable_reflection: Enable/disable reflection
-            enable_retrieval: Enable/disable retrieval
             llm_config: New LLM configuration
             knowledge_bases: New knowledge base configurations
 
@@ -375,8 +368,6 @@ class Agent:
             payload["enable_planning"] = enable_planning
         if enable_reflection is not None:
             payload["enable_reflection"] = enable_reflection
-        if enable_retrieval is not None:
-            payload["enable_retrieval"] = enable_retrieval
         if llm_config is not None:
             payload["llm_config"] = llm_config
         if knowledge_bases is not None:
@@ -410,7 +401,6 @@ class Agent:
             icon=self.config.icon,
             enable_planning=self.config.enable_planning,
             enable_reflection=self.config.enable_reflection,
-            enable_retrieval=self.config.enable_retrieval,
             llm_config=self.config.llm_config,
             knowledge_bases=self.config.knowledge_bases,
         )
@@ -561,7 +551,6 @@ class Agent:
         icon: str | None = None,
         enable_planning: bool = False,
         enable_reflection: bool = False,
-        enable_retrieval: bool = False,
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
     ) -> Agent:
@@ -575,7 +564,6 @@ class Agent:
             icon: Icon identifier
             enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
-            enable_retrieval: Enable retrieval capability
             llm_config: LLM configuration
             knowledge_bases: Knowledge base configurations
 
@@ -590,7 +578,6 @@ class Agent:
             icon=icon,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
-            enable_retrieval=enable_retrieval,
             llm_config=llm_config,
             knowledge_bases=knowledge_bases,
             client=self._client,
@@ -651,7 +638,7 @@ class Agent:
         current_kbs.append({"name": kb_name})
 
         # Update the agent
-        await self.update(knowledge_bases=current_kbs, enable_retrieval=True)
+        await self.update(knowledge_bases=current_kbs)
 
         logger.info(f"Registered knowledge base '{kb_name}' with agent '{self.name}'")
         return self
@@ -683,10 +670,6 @@ class Agent:
         # Update the agent
         await self.update(knowledge_bases=updated_kbs)
 
-        # Disable retrieval if no KBs left
-        if not updated_kbs:
-            await self.update(enable_retrieval=False)
-
         logger.info(f"Unregistered knowledge base '{kb_name}' from agent '{self.name}'")
         return self
 
@@ -697,12 +680,10 @@ class Agent:
         Returns:
             List of KnowledgeBase instances
         """
-        from agentflow.knowledge_base import KBConfig, KnowledgeBase
+        from agentflow.knowledge_base import KnowledgeBase
 
-        response = await self._client.get(f"/agent/{self.id}/kb")
-
-        kbs = response.get("knowledge_bases", [])
-        return [KnowledgeBase(KBConfig.from_api_response(kb), self._client) for kb in kbs]
+        response = await self._client.get(f"/agents/{self.id}/knowledge-bases")
+        return [KnowledgeBase._from_api(kb, self._client) for kb in response]
 
     async def search_knowledge_base(
         self,
@@ -724,11 +705,11 @@ class Agent:
             List of search results
         """
         response = await self._client.post(
-            f"/agent/{self.id}/kb/{kb_name}/search",
+            f"/agents/{self.id}/knowledge-bases/{kb_name}/search",
             {
                 "query": query,
                 "limit": limit,
-                "threshold": threshold,
+                "similarity_threshold": threshold,
             },
         )
         return response.get("documents", [])
@@ -1049,7 +1030,7 @@ class Agent:
         Returns:
             List of skill metadata (name, description, agents)
         """
-        return await self._client.get(f"/agent/{self.id}/skills")
+        return await self._client.get(f"/agents/{self.id}/skills")
 
     def __repr__(self) -> str:
         return f"Agent(id='{self.id}', name='{self.name}')"

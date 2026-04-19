@@ -85,19 +85,17 @@ async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
 
 
 async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
-    """
-    Load a knowledge base from the database.
+    """Load a knowledge base by id or name. Raises 404 if missing."""
+    import uuid as _uuid
 
-    Args:
-        kb_id: Knowledge base ID
-
-    Returns:
-        KnowledgeBase instance
-
-    Raises:
-        HTTPException: If KB not found (404)
-    """
-    kb = await KnowledgeBase.load_from_database(kb_id)
+    kb = None
+    try:
+        _uuid.UUID(kb_id)
+    except ValueError:
+        # Not a UUID — try resolving as a name.
+        kb = await get_kb_by_name_from_database(kb_id)
+    else:
+        kb = await KnowledgeBase.load_from_database(kb_id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb

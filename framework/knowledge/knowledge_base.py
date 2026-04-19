@@ -23,13 +23,10 @@ import contextlib
 from datetime import datetime, timezone
 import json
 import os
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 import uuid
 
 import sqlalchemy as sa
-
-if TYPE_CHECKING:
-    from framework.knowledge.kb_config import KBConfig
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -49,6 +46,7 @@ from framework.knowledge.constants import (
 
 # Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.knowledge.kb_config import KBConfig
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 from framework.knowledge.search_models import SearchParams
@@ -74,15 +72,10 @@ Document = BaseDocument
 
 
 class KnowledgeBase:
-    """
-    Universal knowledge base implementation with full functionality.
+    """Universal knowledge base — document storage + retrieval + search.
 
-    Simple, powerful interface for document storage and retrieval with advanced features.
-    All search types are universally supported by the framework.
-
-    Can be initialized with either:
-    1. KBConfig object: KnowledgeBase(config=KBConfig(...))
-    2. Keyword arguments: KnowledgeBase(name="...", description="...", ...)
+    Construct with keyword arguments matching ``KBConfig`` fields. The config
+    object is built internally; callers don't construct it themselves.
     """
 
     # Registry state has moved to framework.knowledge.kb_registry.
@@ -97,8 +90,8 @@ class KnowledgeBase:
 
     def __init__(
         self,
-        name: str | None = None,
-        description: str | None = None,
+        name: str,
+        description: str,
         source_paths: list[str] | None = None,
         source_type: str = "file",
         # Ownership / Tenant
@@ -136,80 +129,53 @@ class KnowledgeBase:
         reranker_top_n: int = 10,
         # Query processing
         query_processor_config: dict[str, Any] | None = None,
-        # Website crawling
-        max_crawl_depth: int = 3,
-        max_crawl_pages: int = 20,
-        crawl_delay: float = 1.0,
-        exclude_patterns: list[str] | None = None,
-        include_patterns: list[str] | None = None,
-        # Config object (alternative to individual params)
-        config: "KBConfig | None" = None,
+        # Source-specific config (e.g. {"website": {max_depth, max_pages, ...}}).
+        # Only populate the entry matching ``source_type``.
+        source_config: dict[str, Any] | None = None,
     ):
+        """Initialize the knowledge base.
+
+        See KBConfig for parameter documentation. ``KBConfig`` is built
+        internally from the kwargs you pass; you don't construct it yourself.
         """
-        Initialize the knowledge base.
+        cfg = KBConfig(
+            name=name,
+            description=description,
+            source_paths=source_paths or [],
+            source_type=source_type,
+            is_public=is_public,
+            created_by_user_id=created_by_user_id,
+            tenant=tenant,
+            tags=tags or [],
+            group=group,
+            icon=icon,
+            icon_variant=icon_variant,
+            icon_color=icon_color,
+            animation_type=animation_type,
+            chunk_size=chunk_size,
+            overlap_percentage=overlap_percentage,
+            chunking_strategy=chunking_strategy,
+            vector_db_type=vector_db_type,
+            collection_name=collection_name,
+            kb_metadata=kb_metadata or {},
+            chunk_context_model=chunk_context_model,
+            enrichment_schema=enrichment_schema,
+            reranker_model=reranker_model,
+            multi_vector_fields=multi_vector_fields or [],
+            contextual_mode=contextual_mode,
+            contextual_batch_size=contextual_batch_size,
+            context_max_chars=context_max_chars,
+            default_title_alpha=default_title_alpha,
+            default_field_alphas=default_field_alphas,
+            reranker_top_n=reranker_top_n,
+            query_processor_config=query_processor_config or {},
+            source_config=source_config or {},
+        )
 
-        Can be initialized with either a KBConfig object or individual parameters.
-        If config is provided, individual parameters are ignored.
-
-        Args:
-            name: Knowledge base name (required if config not provided)
-            description: Knowledge base description (required if config not provided)
-            config: KBConfig object with all configuration (alternative to params)
-            ... (see KBConfig for full parameter documentation)
-        """
-        from framework.knowledge.kb_config import KBConfig
-
-        # If config provided, use it; otherwise build from kwargs
-        if config is not None:
-            cfg = config
-        else:
-            if name is None or description is None:
-                raise ValueError("name and description are required when config is not provided")
-            cfg = KBConfig(
-                name=name,
-                description=description,
-                source_paths=source_paths or [],
-                source_type=source_type,
-                is_public=is_public,
-                created_by_user_id=created_by_user_id,
-                tenant=tenant,
-                tags=tags or [],
-                group=group,
-                icon=icon,
-                icon_variant=icon_variant,
-                icon_color=icon_color,
-                animation_type=animation_type,
-                chunk_size=chunk_size,
-                overlap_percentage=overlap_percentage,
-                chunking_strategy=chunking_strategy,
-                vector_db_type=vector_db_type,
-                collection_name=collection_name,
-                kb_metadata=kb_metadata or {},
-                chunk_context_model=chunk_context_model,
-                enrichment_schema=enrichment_schema,
-                reranker_model=reranker_model,
-                multi_vector_fields=multi_vector_fields or [],
-                contextual_mode=contextual_mode,
-                contextual_batch_size=contextual_batch_size,
-                context_max_chars=context_max_chars,
-                default_title_alpha=default_title_alpha,
-                default_field_alphas=default_field_alphas,
-                reranker_top_n=reranker_top_n,
-                query_processor_config=query_processor_config or {},
-                max_crawl_depth=max_crawl_depth,
-                max_crawl_pages=max_crawl_pages,
-                crawl_delay=crawl_delay,
-                exclude_patterns=exclude_patterns,
-                include_patterns=include_patterns,
-            )
-
-        # Store config for reference
         self._config = cfg
-
-        # Initialize from config
         self._init_from_config(cfg)
 
-    def _init_from_config(self, cfg: "KBConfig") -> None:
+    def _init_from_config(self, cfg: KBConfig) -> None:
         """Initialize KB properties from a KBConfig object."""
 
         # Basic properties
@@ -258,16 +224,18 @@ class KnowledgeBase:
         self.multi_vector_fields: list[str] = list(cfg.multi_vector_fields) if cfg.multi_vector_fields else []
         self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
         self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
+
+        # If contextual mode is "field", ensure context is in multi-vector fields.
+        # Do this BEFORE filtering alphas so a user-supplied `context` alpha survives.
+        if self.contextual_model and self.contextual_mode == "field" and "context" not in self.multi_vector_fields:
+            self.multi_vector_fields.append("context")
+
         if self.default_field_alphas:
             self.default_field_alphas = {
                 field: float(alpha)
                 for field, alpha in self.default_field_alphas.items()
                 if field in self.multi_vector_fields and isinstance(alpha, int | float)
             }
-
-        # If contextual mode is "field", ensure context is in multi-vector fields
-        if self.contextual_model and self.contextual_mode == "field" and "context" not in self.multi_vector_fields:
-            self.multi_vector_fields.append("context")
 
         # Reranking configuration
         self.reranker_model = cfg.reranker_model
@@ -277,12 +245,8 @@ class KnowledgeBase:
         # for MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
         self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
 
-        # Website crawling configuration
-        self.max_crawl_depth = cfg.max_crawl_depth
-        self.max_crawl_pages = cfg.max_crawl_pages
-        self.crawl_delay = cfg.crawl_delay
-        self.exclude_patterns = list(cfg.exclude_patterns) if cfg.exclude_patterns else None
-        self.include_patterns = list(cfg.include_patterns) if cfg.include_patterns else None
+        # Source-specific config (e.g. website crawling knobs under ["website"]).
+        self.source_config = dict(cfg.source_config) if cfg.source_config else {}
 
         # Runtime state
         self._source = None
@@ -302,19 +266,6 @@ class KnowledgeBase:
 
         self.created_at = datetime.now(timezone.utc)
         self.updated_at = datetime.now(timezone.utc)
-
-    @classmethod
-    def from_config(cls, config: "KBConfig") -> "KnowledgeBase":
-        """
-        Create a KnowledgeBase from a KBConfig object.
-
-        Args:
-            config: KBConfig with all configuration parameters
-
-        Returns:
-            Configured KnowledgeBase instance
-        """
-        return cls(config=config)
 
     @property
     def chunk_overlap(self) -> int:
@@ -447,14 +398,15 @@ class KnowledgeBase:
             if not self.source_paths or len(self.source_paths) != 1:
                 raise ValueError("Website source type requires exactly one starting URL")
 
+            website_cfg = self.source_config.get("website") or {}
             return WebsiteKnowledgeSource(
                 url=self.source_paths[0],
-                max_depth=self.max_crawl_depth,
-                max_pages=self.max_crawl_pages,
+                max_depth=website_cfg.get("max_crawl_depth", 3),
+                max_pages=website_cfg.get("max_crawl_pages", 20),
                 chunking_config=chunking_config,
-                delay_between_requests=self.crawl_delay,
-                exclude_patterns=self.exclude_patterns,
-                include_patterns=self.include_patterns,
+                delay_between_requests=website_cfg.get("crawl_delay", 1.0),
+                exclude_patterns=website_cfg.get("exclude_patterns"),
+                include_patterns=website_cfg.get("include_patterns"),
                 enrichment_schema=self.enrichment_schema,
                 kb_metadata=self.kb_metadata,
             )
@@ -515,7 +467,7 @@ class KnowledgeBase:
                 top_n=self.reranker_top_n,
             )
 
-        return self._reranker  # type: ignore[return-value]
+        return self._reranker
 
     @property
     def query_rewriter(self) -> LLMQueryRewriter | None:
@@ -1181,13 +1133,14 @@ class KnowledgeBase:
             for doc in doc_list:
                 doc.chunk_index = global_chunk_index
 
-                if hasattr(doc.metadata, "custom"):
-                    doc.metadata.custom["chunk_index"] = global_chunk_index
-                    doc.metadata.custom["kb_chunk_index"] = global_chunk_index
-                    doc.metadata.custom["total_kb_chunks"] = total_chunks
+                custom = getattr(doc.metadata, "custom", None)
+                if isinstance(custom, dict):
+                    custom["chunk_index"] = global_chunk_index
+                    custom["kb_chunk_index"] = global_chunk_index
+                    custom["total_kb_chunks"] = total_chunks
 
-                    if "source" in doc.metadata.custom:
-                        doc.metadata.source = doc.metadata.custom["source"]
+                    if "source" in custom:
+                        doc.metadata.source = custom["source"]
 
                 elif isinstance(doc.metadata, dict):
                     doc.metadata["chunk_index"] = global_chunk_index
@@ -1338,13 +1291,24 @@ class KnowledgeBase:
         return final_documents
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize KB metadata for LLM discovery and UI display."""
+        """Serialize KB metadata for LLM discovery and UI display.
+
+        Mirrors the full set persisted by ``build_kb_config_dict`` (minus
+        ``tenant``, which is infrastructure scoped) so admins editing a KB
+        through the SDK / UI see every setting that was configured. The
+        derived ``capabilities`` block is for LLM discovery convenience.
+        """
         multi_backend_supported = False
         if hasattr(self, "_vector_db") and self._vector_db:
             vector_db = self.vector_db
             multi_backend_supported = isinstance(vector_db, PGVectorDB)
 
         multi_vector_effective = bool(self.multi_vector_fields and multi_backend_supported)
+        enrichment_schema = (
+            self.enrichment_schema.model_dump()
+            if self.enrichment_schema and hasattr(self.enrichment_schema, "model_dump")
+            else self.enrichment_schema
+        )
         return {
             "name": self.name,
             "description": self.description,
@@ -1354,10 +1318,23 @@ class KnowledgeBase:
             "icon_variant": self.icon_variant,
             "icon_color": self.icon_color,
             "animation_type": self.animation_type,
-            "vector_db_type": self.vector_db_type,
             "source_type": self.source_type,
+            "vector_db_type": self.vector_db_type,
             "chunk_size": self.chunk_size,
             "overlap_percentage": self.overlap_percentage,
+            "chunking_strategy": self.chunking_strategy,
+            "enrichment_schema": enrichment_schema,
+            "contextual_model": self.contextual_model,
+            "contextual_mode": self.contextual_mode,
+            "contextual_batch_size": self.contextual_batch_size,
+            "context_max_chars": self.context_max_chars,
+            "multi_vector_fields": self.multi_vector_fields,
+            "default_title_alpha": self.default_title_alpha,
+            "default_field_alphas": self.default_field_alphas,
+            "reranker_model": self.reranker_model,
+            "reranker_top_n": self.reranker_top_n,
+            "query_processor_config": self.query_processor_config,
+            "source_config": self.source_config,
             "capabilities": {
                 "search_types": ["semantic", "keyword", "hybrid"],
                 "features": {
@@ -1369,12 +1346,6 @@ class KnowledgeBase:
                     "contextual_retrieval": bool(self.contextual_model),
                     "multi_vector": multi_vector_effective,
                 },
-            },
-            "multi_vector": {
-                "enabled": multi_vector_effective,
-                "fields": self.multi_vector_fields,
-                "default_title_alpha": self.default_title_alpha,
-                "default_field_alphas": self.default_field_alphas,
             },
         }
 
@@ -1507,11 +1478,7 @@ class KnowledgeBase:
                 default_field_alphas=config.get("default_field_alphas"),
                 reranker_top_n=config["reranker_top_n"],
                 query_processor_config=config.get("query_processor_config"),
-                max_crawl_depth=config["max_crawl_depth"],
-                max_crawl_pages=config["max_crawl_pages"],
-                crawl_delay=config["crawl_delay"],
-                exclude_patterns=config.get("exclude_patterns"),
-                include_patterns=config.get("include_patterns"),
+                source_config=config.get("source_config") or {},
             )
 
             kb._id = str(record.id)
@@ -1660,7 +1627,7 @@ class KnowledgeBase:
     def list(cls, search_params: dict[str, str] | None = None) -> list["KnowledgeBase"]:  # noqa: D102
         from framework.knowledge import kb_registry
 
-        return kb_registry.list_kbs(search_params)
+        return kb_registry.list_knowledge_bases(search_params)
 
     @classmethod
     def get(cls, id: str) -> Optional["KnowledgeBase"]:  # noqa: D102

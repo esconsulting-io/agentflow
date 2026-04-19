@@ -89,26 +89,22 @@ async def main():
         {
             "enable_planning": True,
             "enable_reflection": False,
-            "enable_retrieval": False,
         },
     )
     cfg = await api_get(f"/agent/{agent_id}/config")
-    print(
-        f"planning={cfg.get('enable_planning')}, "
-        f"reflection={cfg.get('enable_reflection')}, retrieval={cfg.get('enable_retrieval')}"
-    )
+    print(f"planning={cfg.get('enable_planning')}, reflection={cfg.get('enable_reflection')}")
 
     print("\n" + "=" * 60)
     print("KNOWLEDGE BASES (agent config accepts knowledge_bases: list[str])")
     print("=" * 60)
 
-    kbs = await api_get("/api/knowledge-bases")
+    kbs = await api_get("/knowledge-bases")
     if kbs:
         kb_id = kbs[0].get("id")
         if kb_id:
             await api_patch(
                 f"/agent/{agent_id}/config",
-                {"enable_retrieval": True, "knowledge_bases": [kb_id]},
+                {"knowledge_bases": [kb_id]},
             )
             print(f"Attached knowledge base to agent config: {kb_id}")
     else:

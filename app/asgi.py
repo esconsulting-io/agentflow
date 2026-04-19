@@ -10,6 +10,7 @@ import psutil
 
 from app.endpoints import (
     activity_router,
+    artifact_types_router,
     attachments_router,
     batches_router,
     cancellation_router,
@@ -21,7 +22,7 @@ from app.endpoints import (
     files_router,
     internal_execution_router,
     journey_webhook_router,
-    kb_router as agent_kb_router,
+    knowledge_bases_catalog_router,
     llm_internal_router,
     llm_router,
     management_router,
@@ -40,7 +41,7 @@ from app.endpoints import (
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
-from app.endpoints.knowledge_bases import doc_router, router as kb_router
+from app.endpoints.knowledge_bases import doc_router, router as knowledge_bases_router
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
@@ -132,14 +133,14 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 # Include API routers
-app.include_router(kb_router)
+app.include_router(knowledge_bases_router)
 app.include_router(doc_router)
 app.include_router(management_router)
 app.include_router(manifests_router)
 app.include_router(execution_router)
 app.include_router(internal_execution_router)
 app.include_router(capabilities_router)
-app.include_router(agent_kb_router)
+app.include_router(knowledge_bases_catalog_router)
 app.include_router(cancellation_router)
 app.include_router(attachments_router)
 app.include_router(universal_attachments_router)
@@ -165,6 +166,7 @@ app.include_router(tasks_router)
 app.include_router(meetings_router)
 app.include_router(vapi_webhook_router)
 app.include_router(skills_router)
+app.include_router(artifact_types_router)
 app.include_router(context_blocks_router)
 
 

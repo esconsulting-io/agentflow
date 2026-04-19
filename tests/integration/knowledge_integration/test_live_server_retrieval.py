@@ -177,7 +177,6 @@ class TestLiveServerRetrieval:
             "conversation_id": "live-test",
             "message_id": "live-msg-1",
             "stream": False,
-            "enable_retrieval": False,
         }
 
         response = requests.post(f"{self.SERVER_URL}/agent/{agent_id}/chat", json=payload, timeout=60)
@@ -292,7 +291,6 @@ class TestLiveServerRetrieval:
             "conversation_id": "live-test-stream",
             "message_id": "live-msg-2",
             "stream": True,
-            "enable_retrieval": False,
         }
 
         events_received = []

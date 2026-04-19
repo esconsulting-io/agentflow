@@ -49,7 +49,7 @@ async def test_sse_chat_with_grok4_streaming(monkeypatch):
             "conversation_id": str(uuid.uuid4()),
             "message_id": str(uuid.uuid4()),
             # Force provider/model we want to validate
-            "model_override": "xai/grok-4",
+            "model": "xai/grok-4",
         }
 
         data_lines = []
