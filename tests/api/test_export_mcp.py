@@ -19,7 +19,6 @@ pytestmark = [
 def test_export_mcp_bundle_smoke():
     client = TestClient(app)
 
-    # Locate MasterAgent id
     agents_resp = client.get("/agents")
     if agents_resp.status_code in {401, 403}:
         pytest.skip("Auth enforced; skipping MCP export smoke test without DEV_AUTH_BYPASS")
@@ -27,12 +26,11 @@ def test_export_mcp_bundle_smoke():
     agents = agents_resp.json()
     if not agents:
         pytest.skip("No agents registered; skipping MCP export smoke test")
-    master = next((a for a in agents if a.get("name") == "MasterAgent"), None)
-    if not master:
-        pytest.skip("MasterAgent not found; skipping MCP export smoke test")
+    main = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    if not main:
+        pytest.skip("MainAgent not found; skipping MCP export smoke test")
 
-    # List sub-agents
-    subs_resp = client.get(f"/agent/{master['id']}/subagents")
+    subs_resp = client.get(f"/agent/{main['id']}/subagents")
     assert subs_resp.status_code == 200
     subagents = subs_resp.json()
 
@@ -45,7 +43,7 @@ def test_export_mcp_bundle_smoke():
 
     # Export bundle
     export_resp = client.post(
-        f"/agent/{master['id']}/subagents/{sub_id}/export/mcp",
+        f"/agent/{main['id']}/subagents/{sub_id}/export/mcp",
         json={
             "include_tools": True,
             "include_kbs": False,

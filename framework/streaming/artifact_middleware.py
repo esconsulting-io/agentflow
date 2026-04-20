@@ -540,8 +540,8 @@ class ArtifactMiddleware:
                 f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
                 f"Flushing incomplete tag as raw content."
             )
-            await self._mark_incomplete_streaming_artifact_as_error("buffer_overflow")
-            output = self.buffer
+            error_marker = await self._mark_incomplete_streaming_artifact_as_error("buffer_overflow")
+            output = error_marker + self.buffer
             self.buffer = ""
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
@@ -945,9 +945,16 @@ class ArtifactMiddleware:
     def _is_streaming_artifact(self) -> bool:
         return bool(self.tag_type and self.tag_type in get_streaming_artifact_types())
 
-    async def _mark_incomplete_streaming_artifact_as_error(self, reason: str) -> None:
+    async def _mark_incomplete_streaming_artifact_as_error(self, reason: str) -> str:
+        """Mark the active streaming artifact as error and return its terminal marker.
+
+        Callers must prepend the returned marker to their flushed output so the SPA
+        transitions cleanly out of loading. Returns an empty string when there is
+        no active streaming artifact or the transition is rejected (e.g. already
+        complete/error).
+        """
         if not self._is_streaming_artifact() or not self.active_artifact_id:
-            return
+            return ""
 
         artifact_id = self.active_artifact_id
         artifact_type = self.tag_type or "unknown"
@@ -958,7 +965,7 @@ class ArtifactMiddleware:
                 "Skipping incomplete streaming artifact error transition for "
                 f"{artifact_type}:{artifact_id} ({reason}): {transition_error}"
             )
-            return
+            return ""
 
         try:
             await ArtifactService.update_artifact_state(
@@ -970,6 +977,15 @@ class ArtifactMiddleware:
                 "Failed to mark incomplete streaming artifact as error for "
                 f"{artifact_type}:{artifact_id} ({reason}): {e}"
             )
+
+        return self._build_artifact_marker(
+            artifact_type=artifact_type,
+            artifact_id=artifact_id,
+            stream_status="error",
+            has_renderable_payload=False,
+            renderable_unit_count=0,
+            renderable_unit_type="field",
+        )
 
     def _extract_artifact_id(self, xml_fragment: str) -> str | None:
         id_match = ID_ATTR_PATTERN.search(xml_fragment)
@@ -1240,16 +1256,13 @@ class ArtifactMiddleware:
             Any remaining buffer content
         """
         if self.in_tag:
-            # Stream ended with incomplete tag — strip the opening tag to avoid
-            # sending malformed XML to the frontend.
+            # Stream ended mid-tag: the buffer holds an incomplete opening tag plus
+            # any partial nested tags. Strip every tag and keep only plain text so
+            # the client never sees malformed XML; the error marker drives the UI.
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
-            await self._mark_incomplete_streaming_artifact_as_error("stream_end_with_incomplete_tag")
-            # Remove the leading <tag_type ...> so the client gets plain text, not broken XML
-            output = re.sub(
-                rf"^<{re.escape(self.tag_type)}[^>]*>",
-                "",
-                self.buffer,
-            )
+            error_marker = await self._mark_incomplete_streaming_artifact_as_error("stream_end_with_incomplete_tag")
+            stripped = re.sub(r"<[^>]*>?", "", self.buffer)
+            output = error_marker + stripped
             self.buffer = ""
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()

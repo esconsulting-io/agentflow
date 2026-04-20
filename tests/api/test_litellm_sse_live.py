@@ -140,9 +140,9 @@ def test_live_sse_grok4_streaming():
         pytest.skip(f"Server returned {resp.status_code} for /agents")
 
     agents = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else []
-    master = next((a for a in agents if a.get("name") == "MasterAgent"), None)
-    if not master or not master.get("id"):
-        pytest.skip("MasterAgent not registered on server")
+    main = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    if not main or not main.get("id"):
+        pytest.skip("MainAgent not registered on server")
 
     # Require XAI key to be set in environment (likely needed on server side)
     if not os.getenv("XAI_API_KEY"):
@@ -157,7 +157,7 @@ def test_live_sse_grok4_streaming():
         "model": "xai/grok-4",
     }
 
-    r = requests.post(f"{base_url}/agent/{master['id']}/chat", json=payload, timeout=60)
+    r = requests.post(f"{base_url}/agent/{main['id']}/chat", json=payload, timeout=60)
 
     assert r.status_code == 200, f"Unexpected status: {r.status_code} {r.text[:200]}"
 

@@ -225,7 +225,6 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     tags=["voice", "call", "phone", "outbound"],
     group="Voice",
     icon="phone",
-    icon_type="heroicon",
     require_approval=True,
     show_in_panel=True,
 )

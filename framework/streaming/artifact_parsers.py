@@ -158,7 +158,14 @@ def _invalidate_all_middleware_tag_caches() -> None:
     artifact_middleware._tag_open_pattern_cache.clear()
 
 
-# UI component tags that need buffering but NOT database storage
+# UI component tags that need buffering but NOT database storage.
+# Adding a tag here means the middleware:
+#   1. Holds back partial fragments (`<carouse`) so they never leak as raw text.
+#   2. For open/close tags, buffers content until the closing tag arrives.
+#   3. For self-closing tags (also listed in SELF_CLOSING_TAGS), emits the
+#      complete `<tag .../>` atomically — SELF_CLOSING_PATTERN runs first.
+# Keep this aligned with prompts/99-ui_core/PROMPT.md so every tag the LLM
+# is instructed to emit gets partial-leak protection.
 UI_COMPONENT_TAGS: set[str] = {
     "timeline",
     "kpi",
@@ -172,6 +179,12 @@ UI_COMPONENT_TAGS: set[str] = {
     "word_cloud",
     "cite",
     "magazine",
+    "tasks",
+    "mention",
+    "youtube_video",
+    "carousel",
+    "split",
+    "gallery",
 }
 
 # UI component tags that should stream through raw text immediately.
@@ -187,6 +200,8 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
 SELF_CLOSING_TAGS: set[str] = {
     "badge",
     "cite",
+    "mention",
+    "youtube_video",
 }
 
 

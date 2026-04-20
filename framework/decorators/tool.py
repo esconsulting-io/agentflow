@@ -517,7 +517,7 @@ def tool(
                     f"@tool(name={func_name!r}, cache_ref=True) requires a summarizer= "
                     "callable; without one the cache-ref artifact has no way to render."
                 )
-            _register_cache_ref_artifact(func_name, label or func_name, icon, summarizer)
+            _register_cache_ref_artifact(func_name, label or func_name, icon, summarizer, target_agents)
 
         # Create the enhanced decorated function with method binding support
         decorated_func = DecoratedToolFunction(
@@ -570,13 +570,21 @@ def _register_cache_ref_artifact(
     tool_label: str,
     tool_icon: str | None,
     summarizer_fn: Callable,
+    target_agents: list[str] | None,
 ) -> None:
     """Auto-register a cache-ref artifact: summarizer + default for bootstrap.
 
     Derives the artifact name from the tool name (strip ``get_`` prefix) and
     the label from the tool label (strip ``Get `` prefix). Uses panel display
     mode, non-streaming, and standard ``Done``/``Analyzing`` status labels.
-    For custom display/actions/agents, add the artifact to
+
+    ``target_agents`` mirrors the producing tool's ``agent=`` targeting onto
+    the artifact's ``default_agents`` so bootstrap grants the artifact in
+    ``agent_artifacts`` for the same agents that can call the tool. Without
+    this, the agent's ``available_artifacts`` catalog never lists the
+    cache-ref tag and the LLM never emits it.
+
+    For custom display/actions, add the artifact to
     ``framework/artifacts/defaults.py`` directly and omit ``cache_ref`` here.
     """
     from framework.artifacts.defaults import ArtifactDefault, register_default
@@ -614,6 +622,7 @@ def _register_cache_ref_artifact(
             supports_streaming=False,
             display_mode="panel",
             summarizer_name=artifact_name,
+            default_agents=list(target_agents or []),
         )
     )
 

@@ -634,8 +634,7 @@ async def search_meetings(
     ),
     tags=["meetings", "calendar", "availability", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def check_availability(
     startDateTime: str,
@@ -742,8 +741,7 @@ async def check_availability(
     ),
     tags=["meetings", "calendar", "create", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def create_meeting(
     name: str,
@@ -827,8 +825,7 @@ async def create_meeting(
     ),
     tags=["meetings", "calendar", "update", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def update_meeting(
     meetingUuid: str,
@@ -921,8 +918,7 @@ async def update_meeting(
     ),
     tags=["meetings", "calendar", "delete", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def delete_meeting(
     meetingUuid: str,
@@ -969,8 +965,7 @@ async def delete_meeting(
     ),
     tags=["meetings", "recall", "transcript", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def get_transcript(meetingId: str) -> dict[str, Any]:
     """
@@ -1042,8 +1037,7 @@ async def get_transcript(meetingId: str) -> dict[str, Any]:
     ),
     tags=["meetings", "recall", "bot", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def manage_recording_bot(
     meetingUuid: str,
@@ -1084,8 +1078,7 @@ async def manage_recording_bot(
     ),
     tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def meeting_purposes() -> dict[str, Any]:
     """List available meeting purposes for the current tenant."""
@@ -1110,8 +1103,7 @@ async def meeting_purposes() -> dict[str, Any]:
     description=("Change a meeting's purpose/category. Accepts purposeName (e.g. 'Demo') or purposeUuid directly."),
     tags=["meetings", "purpose", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def edit_meeting_purpose(
     uuid: str,
@@ -1206,8 +1198,7 @@ query GetMeetingNote($uuid: ID!) {
     ),
     tags=["meetings", "notes", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
 )
 async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     """
@@ -1278,8 +1269,7 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     ),
     tags=["meetings", "transcript", "summary", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
     source_type="meetings",
 )
 async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[str, Any]:
@@ -1364,8 +1354,7 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
     ),
     tags=["meetings", "transcripts", "search", "graphql"],
     group="Meetings",
-    icon="meetings",
-    icon_type="custom",
+    icon="calendar_days",
     source_type="meetings",
 )
 async def search_transcripts(

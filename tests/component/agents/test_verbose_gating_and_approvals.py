@@ -49,9 +49,9 @@ class ApprovalSubAgent(SubAgent):
 
 @pytest.mark.asyncio
 async def test_approval_events_visible_when_verbose_false():
-    master = Agent(name="Master", description="Master for tests")
+    main = Agent(name="Main", description="Main for tests")
     sub = ApprovalSubAgent()
-    master.register_sub_agent(sub)
+    main.register_sub_agent(sub)
 
     tool_calls = [
         {
@@ -77,10 +77,10 @@ async def test_approval_events_visible_when_verbose_false():
 
     events = []
     executor = ToolExecutor(
-        tool_manager=master.tool_manager,
-        sub_agents=master._sub_agents,  # scoped to this test master agent
-        memory_manager=master.memory_manager,
-        agent_name=master.name,
+        tool_manager=main.tool_manager,
+        sub_agents=main._sub_agents,
+        memory_manager=main.memory_manager,
+        agent_name=main.name,
     )
     async for ev in executor.execute(
         tool_calls=tool_calls,

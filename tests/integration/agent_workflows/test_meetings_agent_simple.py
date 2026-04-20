@@ -8,7 +8,7 @@ Test Coverage:
 1. ✅ MeetingsAgent creation and initialization
 2. ✅ Modular prompt system integration
 3. ✅ Tool registration and discovery
-4. ✅ Master agent integration
+4. ✅ Main agent integration
 5. ✅ Context injection testing
 6. ✅ Error handling
 7. ✅ Performance characteristics
@@ -50,11 +50,11 @@ class TestMeetingsAgentSimple:
         return agent
 
     @pytest.fixture(scope="function")
-    async def master_agent(self, meetings_agent):
-        """Create a master Agent with MeetingsAgent registered."""
-        master = Agent(name="MasterAgent", description="Master agent for testing")
-        master.register_sub_agent(meetings_agent)
-        return master
+    async def main_agent(self, meetings_agent):
+        """Create a main Agent with MeetingsAgent registered."""
+        main = Agent(name="MainAgent", description="Main agent for testing")
+        main.register_sub_agent(meetings_agent)
+        return main
 
     @pytest.fixture
     async def execution_context(self):
@@ -156,28 +156,24 @@ class TestMeetingsAgentSimple:
 
         print("✅ Tool manager functionality verified even without loaded tools")
 
-    # Test 4: Master Agent Integration
     @pytest.mark.asyncio
-    async def test_master_agent_integration(self, master_agent, _meetings_agent):
-        """Test MeetingsAgent integration with master agent."""
+    async def test_main_agent_integration(self, main_agent, _meetings_agent):
+        """Test MeetingsAgent integration with main agent."""
 
-        # Verify sub-agent registration
-        sub_agents = master_agent.list_sub_agents()
+        sub_agents = main_agent.list_sub_agents()
         assert "MeetingsAgent" in sub_agents
 
-        # Verify MeetingsAgent is available as a tool
-        master_tools = master_agent.list_tools()
-        assert "MeetingsAgent" in master_tools
+        main_tools = main_agent.list_tools()
+        assert "MeetingsAgent" in main_tools
 
-        # Get tool definition
-        mtg_tool = master_agent.tool_manager.get_tool("MeetingsAgent")
+        mtg_tool = main_agent.tool_manager.get_tool("MeetingsAgent")
         assert mtg_tool is not None
 
         tool_def = mtg_tool.get_tool_definition()
         assert tool_def["type"] == "function"
         assert tool_def["function"]["name"] == "MeetingsAgent"
 
-        print("✅ Master agent integration verified")
+        print("✅ Main agent integration verified")
 
     # Test 5: additional_context is forbidden (hard-breaking)
     @pytest.mark.asyncio

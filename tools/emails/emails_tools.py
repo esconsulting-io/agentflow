@@ -294,8 +294,7 @@ async def _fetch_email_detail(
     ),
     tags=["emails", "read", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
     source_type="emails",
 )
 async def get_email(email_id: str) -> dict[str, Any]:
@@ -321,8 +320,7 @@ async def get_email(email_id: str) -> dict[str, Any]:
     ),
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
     source_type="emails",
 )
 async def emails(
@@ -404,8 +402,7 @@ async def emails(
     ),
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
     source_type="emails",
 )
 async def email_threads(
@@ -489,8 +486,7 @@ async def email_threads(
     ),
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
     source_type="emails",
 )
 async def manage_email(
@@ -584,8 +580,7 @@ async def manage_email(
     ),
     tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
 )
 async def send_email(
     to: str,
@@ -792,8 +787,7 @@ async def _resolve_thread_participants(
     ),
     tags=["emails", "contacts", "thread", "graphql"],
     group="Emails",
-    icon="emails",
-    icon_type="custom",
+    icon="gmail",
     source_type="emails",
 )
 async def get_thread_participants(

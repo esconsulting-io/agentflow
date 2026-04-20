@@ -38,12 +38,12 @@ class TestRecordsAgentSimple:
         assert "healthFlag" in system_prompt
 
     @pytest.mark.asyncio
-    async def test_records_agent_master_agent_integration(self, records_agent):
-        master = Agent(name="MasterAgent", description="Master agent for testing")
-        master.register_sub_agent(records_agent)
+    async def test_records_agent_main_agent_integration(self, records_agent):
+        main = Agent(name="MainAgent", description="Main agent for testing")
+        main.register_sub_agent(records_agent)
 
-        sub_agents = master.list_sub_agents()
+        sub_agents = main.list_sub_agents()
         assert "RecordsAgent" in sub_agents
 
-        master_tools = master.list_tools()
-        assert "RecordsAgent" in master_tools
+        main_tools = main.list_tools()
+        assert "RecordsAgent" in main_tools

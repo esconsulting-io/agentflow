@@ -50,16 +50,14 @@ class TestCapabilityOverridesPositive:
 
     def test_capability_tools_always_available_for_llm(self):
         """Test that capability tools are always available for LLM function calling, regardless of flags."""
-        # Get MasterAgent
         agents_response = requests.get(f"{BASE_URL}/agents")
         assert agents_response.status_code == 200
         agents = agents_response.json()
 
-        master_agent = next((agent for agent in agents if agent["name"] == "MasterAgent"), None)
-        assert master_agent is not None, "MasterAgent not found"
+        main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
+        assert main_agent is not None, "MainAgent not found"
 
-        # Get the agent's tools - should include all capability tools
-        tools_response = requests.get(f"{BASE_URL}/agent/{master_agent['id']}/tools")
+        tools_response = requests.get(f"{BASE_URL}/agent/{main_agent['id']}/tools")
         assert tools_response.status_code == 200
         tools = tools_response.json()
 
@@ -77,15 +75,13 @@ class TestCapabilityOverridesPositive:
     def test_retrieval_override_enables_preconversation(self):
         """Retrieval is now an always-available @tool — this test exercises the
         normal chat path and asserts the agent can still use the retrieval tool."""
-        # Get MasterAgent
         agents_response = requests.get(f"{BASE_URL}/agents")
         assert agents_response.status_code == 200
         agents = agents_response.json()
 
-        master_agent = next((agent for agent in agents if agent["name"] == "MasterAgent"), None)
-        assert master_agent is not None, "MasterAgent not found"
+        main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
+        assert main_agent is not None, "MainAgent not found"
 
-        # Prepare test request with explicit retrieval enabled
         chat_data_with_retrieval = {
             "message": "What is AgentFlow?",
             "stream": False,
@@ -94,9 +90,8 @@ class TestCapabilityOverridesPositive:
             "message_id": "test_message_retrieval",
         }
 
-        # Execute chat request
         response = requests.post(
-            f"{BASE_URL}/agent/{master_agent['id']}/chat",
+            f"{BASE_URL}/agent/{main_agent['id']}/chat",
             json=chat_data_with_retrieval,
             timeout=60,
         )

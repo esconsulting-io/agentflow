@@ -198,7 +198,7 @@ make dev-db  # Development with database
 │                           AgentFlow Backend (FastAPI)                          │
 ├─────────────────────────────────────────────────────────────────────────────────┤
 │  Agent Framework          │  Tool System              │  Knowledge Base API     │
-│  ├── Master Agent         │  ├── Tool Registry        │  ├── Document Processing │
+│  ├── Main Agent           │  ├── Tool Registry        │  ├── Document Processing │
 │  ├── Sub-Agents           │  ├── Tool Sharing         │  ├── Vector Storage     │
 │  └── Agent Registry       │  └── Tool Discovery       │  └── Semantic Search   │
 │                           │                           │                         │

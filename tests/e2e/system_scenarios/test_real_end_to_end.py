@@ -456,19 +456,17 @@ class RealEndToEndTester:
 
                 print(f"   ✅ Agent list: {len(agents)} agents")
 
-                # Test 2: Find MasterAgent
-                master_agent = None
+                main_agent = None
                 for agent in agents:
-                    if agent.get("name") == "MasterAgent":
-                        master_agent = agent
+                    if agent.get("name") == "MainAgent":
+                        main_agent = agent
                         break
 
-                if not master_agent:
-                    raise RuntimeError("MasterAgent not found in agent list")
+                if not main_agent:
+                    raise RuntimeError("MainAgent not found in agent list")
 
-                print(f"   ✅ MasterAgent found: {master_agent['name']}")
+                print(f"   ✅ MainAgent found: {main_agent['name']}")
 
-                # Test 3: Agent conversation via HTTP
                 chat_data = {
                     "message": "Please respond with a brief greeting",
                     "stream": False,
@@ -477,7 +475,7 @@ class RealEndToEndTester:
                     "message_id": "real-http-msg",
                 }
 
-                response = await client.post(f"{self.base_url}/agent/{master_agent['id']}/chat", json=chat_data)
+                response = await client.post(f"{self.base_url}/agent/{main_agent['id']}/chat", json=chat_data)
 
                 if response.status_code != 200:
                     raise RuntimeError(f"Agent chat failed: {response.status_code} - {response.text}")
@@ -549,20 +547,18 @@ class RealEndToEndTester:
             initial_api_calls = self.total_api_calls
 
             async with httpx.AsyncClient(timeout=60.0) as client:
-                # Get MasterAgent ID
                 agents_response = await client.get(f"{self.base_url}/agents")
                 agents = agents_response.json()
 
-                master_agent = None
+                main_agent = None
                 for agent in agents:
-                    if agent.get("name") == "MasterAgent":
-                        master_agent = agent
+                    if agent.get("name") == "MainAgent":
+                        main_agent = agent
                         break
 
-                if not master_agent:
-                    raise RuntimeError("MasterAgent not found in agent list")
+                if not main_agent:
+                    raise RuntimeError("MainAgent not found in agent list")
 
-                # Test complete workflow through HTTP API
                 workflow_data = {
                     "message": "List all available tools and then help me with a simple calculation",
                     "stream": False,
@@ -572,7 +568,7 @@ class RealEndToEndTester:
                 }
 
                 response = await client.post(
-                    f"{self.base_url}/agent/{master_agent['id']}/chat",
+                    f"{self.base_url}/agent/{main_agent['id']}/chat",
                     json=workflow_data,
                 )
 

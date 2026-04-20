@@ -150,8 +150,7 @@ class NameOnlySalesforceSubAgent(SubAgent):
 
 @pytest.mark.asyncio
 async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
-    # Setup registry with a master agent and sub-agent
-    master = Agent(name="MasterAgent", description="test")
+    master = Agent(name="MainAgent", description="test")
     sub = MinimalSubAgent()
     master.register_sub_agent(sub)
 
@@ -218,7 +217,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="direct sub-agent create conversation path")
+    master = Agent(name="MainAgent", description="direct sub-agent create conversation path")
     sub = SeqCapturingSubAgent()
     master.register_sub_agent(sub)
 
@@ -299,7 +298,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
 async def test_subagent_run_direct_existing_conversation_checks_access_and_offsets_initial_seq(
     test_registry, monkeypatch
 ):
-    master = Agent(name="MasterAgent", description="direct sub-agent existing conversation path")
+    master = Agent(name="MainAgent", description="direct sub-agent existing conversation path")
     sub = SeqCapturingSubAgent()
     master.register_sub_agent(sub)
 
@@ -373,7 +372,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
 
 @pytest.mark.asyncio
 async def test_subagent_run_direct_handles_conversation_create_race(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="direct sub-agent race-safe conversation create")
+    master = Agent(name="MainAgent", description="direct sub-agent race-safe conversation create")
     sub = SeqCapturingSubAgent()
     master.register_sub_agent(sub)
 
@@ -454,7 +453,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
 
 @pytest.mark.asyncio
 async def test_subagent_run_direct_forwards_reasoning_effort_override(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="direct sub-agent forwards llm overrides")
+    master = Agent(name="MainAgent", description="direct sub-agent forwards llm overrides")
     sub = OverrideCapturingSubAgent()
     master.register_sub_agent(sub)
 
@@ -514,7 +513,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
 
 @pytest.mark.asyncio
 async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="direct sub-agent should not special-case by name")
+    master = Agent(name="MainAgent", description="direct sub-agent should not special-case by name")
     sub = NameOnlySalesforceSubAgent()
     master.register_sub_agent(sub)
 
@@ -572,7 +571,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
     def simple_tool(x: int = 1) -> dict:
         return {"x": x}
 
-    master = Agent(name="MasterAgent", description="test2")
+    master = Agent(name="MainAgent", description="test2")
     t = Tool(name="simple_tool", description="d", func=simple_tool)
     master.register_tool(t)
     agent_id = test_registry.register(master)
@@ -602,7 +601,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
 
 @pytest.mark.asyncio
 async def test_chat_handles_conversation_create_race(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="chat race-safe conversation create")
+    master = Agent(name="MainAgent", description="chat race-safe conversation create")
     agent_id = test_registry.register(master)
 
     get_calls = {"count": 0}
@@ -714,7 +713,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="chat history integrity fallback test")
+    master = Agent(name="MainAgent", description="chat history integrity fallback test")
     agent_id = test_registry.register(master)
 
     captured_history: list[dict[str, object]] = []
@@ -815,7 +814,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
 
 @pytest.mark.asyncio
 async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="chat canonical history source test")
+    master = Agent(name="MainAgent", description="chat canonical history source test")
     agent_id = test_registry.register(master)
 
     captured_history: list[dict[str, object]] = []
@@ -932,7 +931,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
 
 @pytest.mark.asyncio
 async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="chat canonical structured history test")
+    master = Agent(name="MainAgent", description="chat canonical structured history test")
     agent_id = test_registry.register(master)
 
     captured_history: list[dict[str, object]] = []
@@ -1053,7 +1052,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
 
 @pytest.mark.asyncio
 async def test_chat_rejects_removed_conversation_history_field(test_registry):
-    master = Agent(name="MasterAgent", description="chat removed field rejection test")
+    master = Agent(name="MainAgent", description="chat removed field rejection test")
     agent_id = test_registry.register(master)
 
     transport = ASGITransport(app=app)
@@ -1079,7 +1078,7 @@ async def test_chat_rejects_removed_conversation_history_field(test_registry):
 
 @pytest.mark.asyncio
 async def test_subagent_run_rejects_removed_reset_conversation_history_field(test_registry):
-    master = Agent(name="MasterAgent", description="sub-agent removed field rejection test")
+    master = Agent(name="MainAgent", description="sub-agent removed field rejection test")
     agent_id = test_registry.register(master)
 
     transport = ASGITransport(app=app)
@@ -1105,7 +1104,7 @@ async def test_subagent_run_rejects_removed_reset_conversation_history_field(tes
 
 @pytest.mark.asyncio
 async def test_chat_non_stream_includes_background_task_handles(test_registry, monkeypatch):
-    master = Agent(name="MasterAgent", description="chat background task handle test")
+    master = Agent(name="MainAgent", description="chat background task handle test")
     sub = MinimalSubAgent()
     master.register_sub_agent(sub)
     agent_id = test_registry.register(master)

@@ -58,13 +58,12 @@ class TestTemperatureCascade:
 
         self.test_sub_agent = TestSubAgent()
 
-        # Create master agent
-        self.master_agent = Agent(
-            name="TestMasterAgent",
-            description="Master agent for testing temperature cascade",
+        self.main_agent = Agent(
+            name="TestMainAgent",
+            description="Main agent for testing temperature cascade",
         )
-        self.master_agent.register_tool(self.test_tool)
-        self.master_agent.register_sub_agent(self.test_sub_agent)
+        self.main_agent.register_tool(self.test_tool)
+        self.main_agent.register_sub_agent(self.test_sub_agent)
 
     def test_base_agent_request_temperature_default(self):
         """Test that BaseAgentRequest has correct temperature default."""

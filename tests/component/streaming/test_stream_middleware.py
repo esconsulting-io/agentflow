@@ -911,7 +911,17 @@ class TestStreamingArtifacts:
         assert partial == ""
 
         flushed = await middleware.flush()
-        assert flushed == "<subject>Half written"
+        assert flushed == (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_incomplete_flush_123",
+                stream_status="error",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+            + "Half written"
+        )
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 
     @pytest.mark.asyncio
@@ -964,7 +974,18 @@ class TestStreamingArtifacts:
         )
 
         overflow = await middleware.process_chunk("x" * 80)
-        assert overflow == "<draft_email>" + ("x" * 80)
+        assert overflow == (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_overflow_123",
+                stream_status="error",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+            + "<draft_email>"
+            + ("x" * 80)
+        )
         assert middleware.in_tag is False
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 

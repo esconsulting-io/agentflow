@@ -412,8 +412,8 @@ def error_prone_tool(operation: str) -> str:
 
 
 @agent
-class MockMasterAgent(Agent):
-    """A master agent for testing tool and sub-agent coordination."""
+class MockMainAgent(Agent):
+    """A main agent for testing tool and sub-agent coordination."""
 
     pass
 
@@ -647,8 +647,8 @@ async def test_basic_agent_functionality(
             assert len(content.strip()) >= 5, f"Response too short: {len(content)} characters"
 
     # Test 3: Decorated agent validation
-    master_agent = MockMasterAgent()
-    assert master_agent.name == "MockMasterAgent"
+    main_agent = MockMainAgent()
+    assert main_agent.name == "MockMainAgent"
 
 
 @pytest.mark.unit
@@ -733,13 +733,11 @@ async def test_sub_agent_integration(
 ):
     """Test sub-agent and agent integration."""
 
-    # Create master agent with sub-agents
-    master_agent = MockMasterAgent()
-    master_agent.register_sub_agent(MathHelperSubAgent())
-    master_agent.register_sub_agent(DataAnalyzerSubAgent())
+    main_agent = MockMainAgent()
+    main_agent.register_sub_agent(MathHelperSubAgent())
+    main_agent.register_sub_agent(DataAnalyzerSubAgent())
 
-    # Verify sub-agents are registered
-    sub_agent_names = master_agent.list_sub_agents()
+    sub_agent_names = main_agent.list_sub_agents()
     assert "MathHelper" in sub_agent_names
     assert "DataAnalyzer" in sub_agent_names
 
@@ -770,11 +768,11 @@ async def test_hierarchical_agent_tool_delegation_regression(
     _event_collector,
 ):
     """
-    REGRESSION TEST: Master Agent → Sub-Agent → Tool execution
+    REGRESSION TEST: Main Agent → Sub-Agent → Tool execution
 
     This test specifically validates the fixes for:
     1. Nested tool events not reaching frontend (Issue #1)
-    2. Sub-agent results not reaching master agent (Issue #2)
+    2. Sub-agent results not reaching main agent (Issue #2)
 
     This was the exact scenario that was broken before our fix.
     """
@@ -804,18 +802,14 @@ async def test_hierarchical_agent_tool_delegation_regression(
 
             self.register_tool(create_unique_tool_copy(regression_calculator))
 
-    # Create master agent
-    master_agent = Agent(name="RegressionMasterAgent", description="Master agent for regression testing")
+    main_agent = Agent(name="RegressionMainAgent", description="Main agent for regression testing")
 
-    # Create and register sub-agent
     regression_sub_agent = RegressionTestSubAgent()
-    master_agent.register_sub_agent(regression_sub_agent)
+    main_agent.register_sub_agent(regression_sub_agent)
 
-    # Test the exact delegation pattern that was broken
     events = []
 
-    # Execute sub-agent as tool (this is how LLM calls it)
-    sub_agent_tool = master_agent.tool_manager.get_tool("RegressionTestSubAgent")
+    sub_agent_tool = main_agent.tool_manager.get_tool("RegressionTestSubAgent")
     assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
 
     async for event in sub_agent_tool.run(
@@ -896,7 +890,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     # Log what this test protects against
     print("\n   🛡️  This test protects against:")
     print("      • Nested tool events missing from frontend (Issue #1)")
-    print("      • Sub-agent results not reaching master agent (Issue #2)")
+    print("      • Sub-agent results not reaching main agent (Issue #2)")
     print("      • Broken hierarchical agent→sub-agent→tool execution")
 
 
@@ -1306,11 +1300,11 @@ async def main():
         class TestSubAgent(SubAgent):
             pass
 
-        master_agent = Agent(name="MasterAgent", description="Master agent for testing")
-        master_agent.register_sub_agent(TestSubAgent())
+        main_agent = Agent(name="MainAgent", description="Main agent for testing")
+        main_agent.register_sub_agent(TestSubAgent())
 
         events = await collect_events(
-            master_agent.run(
+            main_agent.run(
                 input="Please delegate a simple task to the sub-agent",
                 stream=False,
                 verbose=False,

@@ -94,7 +94,7 @@ class TestPostgreSQLIntegration:
         conversation = await ConversationService.create_conversation(
             conversation_id=conversation_id,
             title="Test Conversation",
-            agent_id="master-agent-001",
+            agent_id="main-agent-001",
         )
 
         assert conversation is not None

@@ -1611,7 +1611,6 @@ def _build_view_list_records_input(
     tags=["records", "search", "graphql"],
     group="Records",
     icon="table_cells",
-    icon_type="heroicon",
     source_type="records",
 )
 async def search_records(
@@ -1655,7 +1654,6 @@ async def search_records(
     tags=["records", "list", "graphql"],
     group="Records",
     icon="table_cells",
-    icon_type="heroicon",
     source_type="records",
 )
 async def list_records(
@@ -1772,7 +1770,6 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     tags=["records", "detail", "graphql"],
     group="Records",
     icon="circle_stack",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_record(
@@ -1805,7 +1802,6 @@ async def get_record(
     tags=["records", "views", "graphql"],
     group="Records",
     icon="queue_list",
-    icon_type="heroicon",
     source_type="records",
 )
 async def list_views(
@@ -1866,7 +1862,6 @@ async def list_views(
     tags=["records", "views", "graphql"],
     group="Records",
     icon="eye",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_view(view_uuid: str) -> dict[str, Any]:
@@ -1939,7 +1934,6 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     tags=["records", "metrics", "graphql"],
     group="Records",
     icon="magnifying_glass",
-    icon_type="heroicon",
     source_type="records",
 )
 async def record_metric_drilldown(
@@ -2050,7 +2044,6 @@ async def record_metric_drilldown(
     tags=["records", "write", "graphql"],
     group="Records",
     icon="pencil_square",
-    icon_type="heroicon",
     source_type="records",
 )
 async def update_record_field(
@@ -2141,7 +2134,6 @@ async def update_record_field(
     tags=["records", "accounts", "write", "graphql"],
     group="Records",
     icon="user_circle",
-    icon_type="heroicon",
     source_type="records",
 )
 async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str, Any]:
@@ -2192,7 +2184,6 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
     tags=["records", "contacts", "write", "graphql"],
     group="Records",
     icon="link",
-    icon_type="heroicon",
     source_type="records",
 )
 async def update_contact_account(
@@ -2250,7 +2241,6 @@ async def update_contact_account(
     tags=["records", "contacts", "create", "graphql"],
     group="Records",
     icon="user_plus",
-    icon_type="heroicon",
     source_type="records",
 )
 async def create_contact(
@@ -2322,7 +2312,6 @@ async def create_contact(
     tags=["records", "fields", "picklist", "graphql"],
     group="Records",
     icon="list_bullet",
-    icon_type="heroicon",
     source_type="records",
 )
 async def describe_picklist(
@@ -2383,7 +2372,6 @@ async def describe_picklist(
     tags=["records", "entities", "custom", "graphql"],
     group="Records",
     icon="table_cells",
-    icon_type="heroicon",
     source_type="records",
 )
 async def search_custom_objects(

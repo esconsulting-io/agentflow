@@ -233,7 +233,6 @@ query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: 
     tags=["slack", "channels", "list", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def list_slack_channels(
@@ -367,7 +366,6 @@ async def list_slack_channels(
     tags=["slack", "users", "lookup", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def find_slack_users(
@@ -444,7 +442,6 @@ async def find_slack_users(
     tags=["slack", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def get_slack_channel_history(
@@ -536,7 +533,6 @@ async def get_slack_channel_history(
     tags=["slack", "thread", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def get_slack_thread_replies(
@@ -636,7 +632,6 @@ async def get_slack_thread_replies(
     tags=["slack", "notes", "meeting", "post", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def post_meeting_notes_to_slack(
@@ -784,7 +779,6 @@ async def _send_slack_message_via_graphql(
     tags=["slack", "message", "send", "dm", "reaction", "file", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def send_slack_message(
@@ -1000,7 +994,6 @@ async def _upload_slack_files(
     tags=["slack", "search", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    icon_type="custom",
     source_type="slack",
 )
 async def search_slack_messages(

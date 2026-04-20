@@ -102,7 +102,7 @@ def match_users_by_name(
     ),
     tags=["users", "lookup", "graphql"],
     group="Users",
-    icon="person",
+    icon="user",
 )
 async def resolve_users(names: list[str]) -> dict[str, Any]:
     """

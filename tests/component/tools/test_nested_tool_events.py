@@ -1,7 +1,7 @@
 """
 Test for nested tool event streaming from sub-agents.
 
-This test verifies that when a master agent calls a sub-agent,
+This test verifies that when a main agent calls a sub-agent,
 and that sub-agent calls its own tools, all the nested tool events
 are properly streamed to the client for full observability.
 """
@@ -61,17 +61,14 @@ class TestNestedToolEventStreaming:
                 )
                 self.register_tool(simple_math_instance)
 
-        # Create master agent
-        class MockMasterAgent(Agent):
+        class MockMainAgent(Agent):
             def __init__(self):
-                super().__init__(name="MockMasterAgent", description="Test master agent", llm_service=mock_llm)
+                super().__init__(name="MockMainAgent", description="Test main agent", llm_service=mock_llm)
 
-        # Set up the agents
-        master_agent = MockMasterAgent()
+        main_agent = MockMainAgent()
         math_sub_agent = MathSubAgent()
 
-        # Register sub-agent with master agent
-        master_agent.register_sub_agent(math_sub_agent)
+        main_agent.register_sub_agent(math_sub_agent)
 
         # Test: Call the sub-agent and collect all events
         events: list[Event] = []
@@ -88,18 +85,15 @@ class TestNestedToolEventStreaming:
             conversation_history=[],
         )
 
-        # Execute sub-agent through master agent's tool system
-        # This simulates what happens when LLM calls the sub-agent as a tool
-
         # Sub-agent dispatch goes through Agent.call_sub_agent; the registered
         # sub_agent_tool wrapper only exists so the LLM sees a tool schema and
         # blows up if invoked directly.
-        assert master_agent.tool_manager.get_tool("MathSubAgent") is not None, (
+        assert main_agent.tool_manager.get_tool("MathSubAgent") is not None, (
             "Sub-agent should be registered as a tool schema"
         )
 
         main_call_id = build_call_id("sub_agent_call")
-        async for event in master_agent.call_sub_agent(
+        async for event in main_agent.call_sub_agent(
             agent_name="MathSubAgent",
             message="Please add 5 and 3 using the simple_math tool.",
             context=context,
@@ -149,7 +143,7 @@ class TestNestedToolEventStreaming:
         )
 
         # Test 4: RESULT PASSTHROUGH - This tests the second bug we fixed
-        # Before our fix: Sub-agent results wouldn't reach the master agent
+        # Before our fix: Sub-agent results wouldn't reach the main agent
         # After our fix: Results should be properly passed through
 
         # Check that we have actual meaningful content in DELTA events
@@ -218,6 +212,6 @@ class TestNestedToolEventStreaming:
         # Summary of what this test validates:
         print("\n🎯 This test validates:")
         print("   1. Nested tool events are visible (Issue #1 - Event Streaming)")
-        print("   2. Sub-agent results reach master agent (Issue #2 - Result Passthrough)")
+        print("   2. Sub-agent results reach main agent (Issue #2 - Result Passthrough)")
         print("   3. Event ordering follows proper hierarchy")
         print("   4. Final results contain expected computation results")

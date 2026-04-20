@@ -127,7 +127,6 @@ def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         icon_variant=tool.icon_variant,
         icon_color=tool.icon_color,
         animation_type=tool.animation_type,
-        examples=tool.get_examples(),
         requires_approval=bool(effective and effective.enabled),
         agent_id=agent_id,
         agent_name=agent.name,

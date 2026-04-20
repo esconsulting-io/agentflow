@@ -54,11 +54,11 @@ def mock_salesforce_response():
 
 
 @pytest.fixture
-def master_agent():
-    """Create a master agent for testing sub-agent integration."""
+def main_agent():
+    """Create a main agent for testing sub-agent integration."""
     agent = Agent(
-        name="TestMasterAgent",
-        description="Test master agent for sub-agent JSON streaming",
+        name="TestMainAgent",
+        description="Test main agent for sub-agent JSON streaming",
     )
     return agent
 
@@ -111,13 +111,13 @@ class TestSubAgentJSONStreaming:
 
     @pytest.mark.asyncio
     async def test_json_preservation_in_delta_events(
-        self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response
+        self, main_agent, mock_salesforce_sub_agent, mock_salesforce_response
     ):
         """Test that structured JSON is preserved in sub-agent delta events."""
         logger.info("Testing JSON preservation in sub-agent delta events")
 
         # Register the sub-agent
-        master_agent.register_sub_agent(mock_salesforce_sub_agent)
+        main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         # Create execution context
         context = ExecutionContext(
@@ -132,7 +132,7 @@ class TestSubAgentJSONStreaming:
 
         # Call the sub-agent
         events = []
-        async for event in master_agent.call_sub_agent(
+        async for event in main_agent.call_sub_agent(
             agent_name="MockRecordsAgent",
             message="Get the first account",
             context=context,
@@ -172,12 +172,12 @@ class TestSubAgentJSONStreaming:
 
     @pytest.mark.asyncio
     async def test_soql_result_structure_validation(
-        self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response
+        self, main_agent, mock_salesforce_sub_agent, mock_salesforce_response
     ):
         """Test that SOQL result structure is properly maintained."""
         logger.info("Testing SOQL result structure validation")
 
-        master_agent.register_sub_agent(mock_salesforce_sub_agent)
+        main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         context = ExecutionContext(
             call_id=build_call_id("soql_test"),
@@ -191,7 +191,7 @@ class TestSubAgentJSONStreaming:
 
         # Collect all events
         events = []
-        async for event in master_agent.call_sub_agent(
+        async for event in main_agent.call_sub_agent(
             agent_name="MockRecordsAgent",
             message="SELECT Id, Name FROM Account LIMIT 1",
             context=context,
@@ -220,11 +220,11 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ SOQL structure validation passed")
 
     @pytest.mark.asyncio
-    async def test_mixed_content_streaming(self, master_agent, mock_salesforce_sub_agent):
+    async def test_mixed_content_streaming(self, main_agent, mock_salesforce_sub_agent):
         """Test that both JSON and text content stream properly."""
         logger.info("Testing mixed content streaming")
 
-        master_agent.register_sub_agent(mock_salesforce_sub_agent)
+        main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         context = ExecutionContext(
             call_id=build_call_id("mixed_test"),
@@ -237,7 +237,7 @@ class TestSubAgentJSONStreaming:
         )
 
         events = []
-        async for event in master_agent.call_sub_agent(
+        async for event in main_agent.call_sub_agent(
             agent_name="MockRecordsAgent",
             message="Get account data",
             context=context,
@@ -261,7 +261,7 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Mixed content streaming test passed")
 
     @pytest.mark.asyncio
-    async def test_backwards_compatibility(self, master_agent, mock_salesforce_response):
+    async def test_backwards_compatibility(self, main_agent, mock_salesforce_response):
         """Test that text-only sub-agents still work correctly."""
         logger.info("Testing backwards compatibility")
 
@@ -279,7 +279,7 @@ class TestSubAgentJSONStreaming:
                 )
 
         text_agent = TextOnlySubAgent()
-        master_agent.register_sub_agent(text_agent)
+        main_agent.register_sub_agent(text_agent)
 
         context = ExecutionContext(
             call_id=build_call_id("compat_test"),
@@ -292,7 +292,7 @@ class TestSubAgentJSONStreaming:
         )
 
         events = []
-        async for event in master_agent.call_sub_agent(
+        async for event in main_agent.call_sub_agent(
             agent_name="TextOnlyAgent", message="Get text response", context=context
         ):
             events.append(event)
@@ -307,15 +307,15 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Backwards compatibility test passed")
 
     @pytest.mark.asyncio
-    async def test_tool_call_integration(self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response):
+    async def test_tool_call_integration(self, main_agent, mock_salesforce_sub_agent, mock_salesforce_response):
         """Test sub-agent called as tool preserves JSON structure."""
         logger.info("Testing sub-agent tool call integration")
 
         # Register sub-agent (this also registers it as a tool)
-        master_agent.register_sub_agent(mock_salesforce_sub_agent)
+        main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         # Verify sub-agent is available as tool
-        assert "MockRecordsAgent" in master_agent._sub_agents, "Sub-agent not registered"
+        assert "MockRecordsAgent" in main_agent._sub_agents, "Sub-agent not registered"
 
         # Create mock tool call data
         tool_calls = [
@@ -343,10 +343,10 @@ class TestSubAgentJSONStreaming:
         # Execute tool calls and collect events
         events = []
         executor = ToolExecutor(
-            tool_manager=master_agent.tool_manager,
-            sub_agents=master_agent._sub_agents,
-            memory_manager=master_agent.memory_manager,
-            agent_name=master_agent.name,
+            tool_manager=main_agent.tool_manager,
+            sub_agents=main_agent._sub_agents,
+            memory_manager=main_agent.memory_manager,
+            agent_name=main_agent.name,
         )
         async for event in executor.execute(
             tool_calls=tool_calls,

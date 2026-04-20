@@ -22,7 +22,7 @@ from framework.memory.sleep_time import suppress_memory_creation
     ),
     tags=["memory", "internal"],
     group="Memory",
-    icon="brain",
+    icon="sparkles",
 )
 async def update_memory(content: str, block_type: str = "core", **kwargs) -> str:
     """
@@ -55,7 +55,7 @@ async def update_memory(content: str, block_type: str = "core", **kwargs) -> str
     ),
     tags=["memory", "internal"],
     group="Memory",
-    icon="brain",
+    icon="sparkles",
 )
 async def recall_memory(query: str = "") -> str:
     """

@@ -59,9 +59,9 @@ class TestVerboseFlagBehavior:
 
         self.test_sub_agent = TestSubAgent()
 
-        self.master_agent = Agent(name="TestMasterAgent", description="Master agent for testing verbose fixes")
-        self.master_agent.register_tool(self.test_tool)
-        self.master_agent.register_sub_agent(self.test_sub_agent)
+        self.main_agent = Agent(name="TestMainAgent", description="Main agent for testing verbose fixes")
+        self.main_agent.register_tool(self.test_tool)
+        self.main_agent.register_sub_agent(self.test_sub_agent)
 
     async def _collect_events(self, event_generator) -> dict[str, list[Event]]:
         """Collect events organized by type."""
@@ -82,7 +82,7 @@ class TestVerboseFlagBehavior:
     async def test_verbose_true_shows_start_events(self):
         """verbose=True should emit START events including nested ones."""
         events = await self._collect_events(
-            self.master_agent.run(
+            self.main_agent.run(
                 input="Please use the test_calculator tool to add 5 and 3",
                 stream=True,
                 verbose=True,
@@ -98,7 +98,7 @@ class TestVerboseFlagBehavior:
     async def test_verbose_false_hides_nested_start_events(self):
         """verbose=False should suppress nested START events but still emit root START and END."""
         events = await self._collect_events(
-            self.master_agent.run(
+            self.main_agent.run(
                 input="Please use the test_calculator tool to add 10 and 7",
                 stream=True,
                 verbose=False,
@@ -115,7 +115,7 @@ class TestVerboseFlagBehavior:
     async def test_sub_agent_verbose_inheritance(self):
         """Sub-agents should inherit verbose setting: True shows nested STARTs, False hides them."""
         events_true = await self._collect_events(
-            self.master_agent.run(
+            self.main_agent.run(
                 input="Please use TestSubAgent to format the number 1000",
                 stream=True,
                 verbose=True,
@@ -125,7 +125,7 @@ class TestVerboseFlagBehavior:
         )
 
         events_false = await self._collect_events(
-            self.master_agent.run(
+            self.main_agent.run(
                 input="Please use TestSubAgent to format the number 2000",
                 stream=True,
                 verbose=False,
