@@ -207,7 +207,12 @@ class DatadogHandler(logging.Handler):
             from framework.database.connection import get_current_tenant
 
             return get_current_tenant()
-        except (ValueError, TypeError, RuntimeError):
+        # ImportError: config.settings emits a log at module-init time; if that
+        # happens while framework.database.connection is mid-import (cold-load
+        # cycle via postgresql.py → agent_models.py → settings.py → logger),
+        # get_current_tenant isn't bound yet. Fail safe instead of crashing
+        # the caller's import.
+        except (ValueError, TypeError, RuntimeError, ImportError):
             return None
 
     def _format_record(self, record: logging.LogRecord) -> dict:
