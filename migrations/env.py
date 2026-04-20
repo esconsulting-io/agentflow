@@ -28,7 +28,11 @@ Base = _load_migration_models_base()
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: fileConfig defaults to True, which
+    # silences every logger not listed in alembic.ini — including the
+    # __main__ logger in scripts/db_migrate.py. That hid the real error
+    # when the post-migration code-sync / verify steps failed.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
