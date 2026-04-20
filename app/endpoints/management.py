@@ -23,7 +23,6 @@ from app.endpoints.shared import (
     ToolDryRunRequest,
     ToolGenerationRequest,
     ToolInfo,
-    ToolInfoResponse,
     ToolPersistenceRequest,
     ToolRegistrationRequest,
     config_to_dict,
@@ -33,6 +32,7 @@ from app.endpoints.shared import (
     logger,
 )
 from framework.database.connection import get_database
+from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
@@ -47,6 +47,19 @@ router = APIRouter(
 )
 
 
+def _tool_error_http_detail(error: ToolError) -> dict:
+    """Canonical machine-parseable tool error envelope for API responses."""
+    return {
+        "error_type": error.error_type or error.__class__.__name__,
+        "message": error.message,
+        "tool_name": error.tool_name,
+        "retryable": error.is_retryable,
+        "details": error.details or {},
+        "inputs": error.inputs or {},
+        "execution_id": error.execution_id,
+    }
+
+
 def _get_tool_by_identifier(agent, tool_identifier: str):
     """Look up a tool by ID first, then by name."""
     return agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
@@ -54,24 +67,70 @@ def _get_tool_by_identifier(agent, tool_identifier: str):
 
 def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigResponse:
     """Build an AgentConfigResponse from an agent instance and knowledge base IDs."""
+    config = agent.config
     return AgentConfigResponse(
         name=agent.name,
-        description=getattr(agent, "description", None),
-        icon=getattr(agent, "icon", None),
-        llm_config=config_to_dict(getattr(agent, "llm_config", {})),
-        system_prompt=getattr(agent, "system_prompt", ""),
-        custom_instructions=getattr(agent, "custom_instructions", None),
-        additional_context=getattr(agent, "additional_context", None),
-        max_turns=getattr(agent, "max_turns", 10),
-        enable_planning=getattr(agent, "enable_planning", False),
-        enable_reflection=getattr(agent, "enable_reflection", False),
-        max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-        planning_config=config_to_dict(getattr(agent, "planning_config", {})),
-        reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
-        retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+        description=agent.description,
+        icon=agent.icon,
+        llm_config=config_to_dict(config.llm_config),
+        system_prompt=agent.system_prompt,
+        custom_instructions=config.custom_instructions,
+        additional_context=config.additional_context,
+        max_turns=config.max_turns,
+        enable_planning=config.enable_planning,
+        enable_reflection=config.enable_reflection,
+        max_reflection_attempts=config.max_reflection_attempts,
         knowledge_bases=kb_ids,
-        tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0),
+        tool_count=len(agent.list_tools()),
+        sub_agent_count=len(agent.list_sub_agents()),
+    )
+
+
+def _build_agent_info(agent, agent_id: str) -> AgentInfo:
+    """Build an AgentInfo response from an agent instance."""
+    from framework.utils.icon_resolver import IconResolver
+
+    icon_metadata = IconResolver.get_icon_metadata(
+        icon=agent.icon,
+        icon_type=agent.icon_type,
+    )
+    return AgentInfo(
+        id=agent_id,
+        name=agent.name,
+        label=agent.label,
+        description=agent.description,
+        icon=icon_metadata.get("icon"),
+        icon_type=icon_metadata.get("type"),
+        icon_url=icon_metadata.get("url"),
+        icon_display=icon_metadata.get("display"),
+        tool_count=len(agent.list_tools()),
+        sub_agent_count=len(agent.list_sub_agents()),
+        capabilities={
+            "planning": agent.config.enable_planning,
+            "reflection": agent.config.enable_reflection,
+        },
+    )
+
+
+def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
+    """Build a ToolInfo response, honoring per-agent approval overrides."""
+    effective = agent.tool_manager.get_effective_approval_config(tool.name)
+    return ToolInfo(
+        id=tool.id,
+        name=tool.name,
+        label=tool.label,
+        description=tool.description or "",
+        parameters=tool.input_schema_openai,
+        group=tool.group,
+        tags=tool.tags,
+        icon=tool.icon,
+        icon_variant=tool.icon_variant,
+        icon_color=tool.icon_color,
+        animation_type=tool.animation_type,
+        examples=tool.get_examples(),
+        requires_approval=bool(effective and effective.enabled),
+        agent_id=agent_id,
+        agent_name=agent.name,
     )
 
 
@@ -130,32 +189,8 @@ async def get_agent_info(
 ):
     """Get basic information about an agent."""
     try:
-        from framework.utils.icon_resolver import IconResolver
-
         agent = await get_agent_by_id(id)
-
-        # Get counts
-        tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
-        sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
-
-        # Resolve icon metadata
-        icon_metadata = IconResolver.get_icon_metadata(
-            icon=getattr(agent, "icon", None), icon_type=getattr(agent, "icon_type", None)
-        )
-
-        return AgentInfo(
-            id=id,
-            name=agent.name,
-            label=getattr(agent, "label", None),
-            description=getattr(agent, "description", None),
-            icon=icon_metadata.get("icon"),
-            icon_type=icon_metadata.get("type"),
-            icon_url=icon_metadata.get("url"),
-            icon_display=icon_metadata.get("display"),
-            tool_count=tool_count,
-            sub_agent_count=sub_agent_count,
-            capabilities=agent.get_capabilities(),
-        )
+        return _build_agent_info(agent, id)
     except HTTPException:
         raise
     except Exception as e:
@@ -168,29 +203,16 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
     """List all registered agents."""
     try:
         registry = get_agent_registry()
-        agents_info = []
         agent_configs = await registry.list_active_agents(include_system_agents=True)
         loaded_agents = await asyncio.gather(
             *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
         )
-        for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-            if isinstance(agent, Exception) or agent is None:
-                continue
-            tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
-            sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
-            agents_info.append(
-                AgentInfo(
-                    id=cfg.agent_id,
-                    name=agent.name,
-                    label=getattr(agent, "label", None),
-                    description=getattr(agent, "description", None),
-                    icon=getattr(agent, "icon", None),
-                    tool_count=tool_count,
-                    sub_agent_count=sub_agent_count,
-                    capabilities=agent.get_capabilities(),
-                )
-            )
+        agents_info = [
+            _build_agent_info(agent, cfg.agent_id)
+            for cfg, agent in zip(agent_configs, loaded_agents, strict=False)
+            if not isinstance(agent, Exception) and agent is not None
+        ]
         logger.info(f"Returning {len(agents_info)} agents via /agents endpoint")
         return agents_info
     except Exception as e:
@@ -218,13 +240,11 @@ async def remove_agent(id: str = Path(..., description="The agent ID")):
                 status_code=403, detail=f"Cannot delete system agent '{id}'. System agents are protected."
             )
 
-        # Delete from database
         success = await db.delete_agent(id)
 
         if not success:
             raise HTTPException(status_code=500, detail=f"Failed to delete agent '{id}'")
 
-        # Invalidate cache in registry
         registry = get_agent_registry()
         await registry.invalidate_cache(id)
 
@@ -282,32 +302,10 @@ async def list_tools(
 
     For MainAgent: Returns all centrally registered tools from the global tool registry.
     For other agents: Returns tools specifically registered to that agent.
-
-    This reflects the centralized tool architecture where most tools are registered
-    to MainAgent during application startup.
     """
     try:
         agent = await get_agent_by_id(id)
-        logger.debug(f"Listing tools for agent: {agent.name}")
-
-        # Use the API format to get data matching ToolInfo model
-        tools_api = agent.tool_manager.list_tools(format="api")
-        # Enrich with approval flag if available
-        enriched = []
-        for td in tools_api:
-            try:
-                tool_name = td.get("name")
-                effective = agent.tool_manager.get_effective_approval_config(tool_name)
-                td["requires_approval"] = bool(effective and effective.enabled)
-            except (RuntimeError, OSError) as e:
-                logger.debug(f"Could not determine requires_approval for tool '{td.get('name')}': {e}")
-            # Ensure agent context is present for frontend grouping
-            td["agent_id"] = td.get("agent_id") or id
-            td["agent_name"] = td.get("agent_name") or getattr(agent, "name", None)
-            enriched.append(ToolInfo(**td))
-
-        logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")
-        return enriched
+        return [_build_tool_info(tool, agent, id) for tool in agent.tool_manager.list_tools(format="objects")]
     except HTTPException:
         raise
     except Exception as e:
@@ -315,7 +313,7 @@ async def list_tools(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.get("/{id}/tools/{tool_identifier}")
+@router.get("/{id}/tools/{tool_identifier}", response_model=ToolInfo)
 async def get_tool_info(
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
@@ -323,28 +321,12 @@ async def get_tool_info(
     """Get detailed information about a specific tool."""
     try:
         agent = await get_agent_by_id(id)
-
         tool = _get_tool_by_identifier(agent, tool_identifier)
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
-        # Get the tool definition which contains the parameters
-        tool_definition = tool.get_tool_definition()
-        parameters = tool_definition.get("function", {}).get("parameters", {})
-
-        return ToolInfoResponse(
-            id=getattr(tool, "id", tool.name),  # Use ID if available, fallback to name
-            name=tool.name,
-            label=getattr(tool, "label", None),
-            description=tool.description or "",
-            parameters=parameters,
-            group=getattr(tool, "group", None),
-            tags=getattr(tool, "tags", []),
-            requires_approval=bool(
-                (effective_cfg := agent.tool_manager.get_effective_approval_config(tool.name)) and effective_cfg.enabled
-            ),
-        )
+        return _build_tool_info(tool, agent, id)
     except HTTPException:
         raise
     except Exception as e:
@@ -608,6 +590,14 @@ async def generate_tool_code(
 
         # Build prompt using specification and optional inputs/output
         spec = request.specification.strip()
+        if not spec:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_type": "VALIDATION_ERROR",
+                    "message": "Tool specification cannot be empty.",
+                },
+            )
         name_hint = f"\nDesired name: {request.name}" if request.name else ""
         desc_hint = f"\nDesired description: {request.description}" if request.description else ""
         approval_hint = "\nThis tool requires user approval before execution." if request.require_approval else ""
@@ -659,16 +649,13 @@ async def generate_tool_code(
         if content is None and isinstance(response, str):
             content = response
         if not content:
-            # Last-resort fallback: return a scaffold so UI doesn't break
-            scaffold = (
-                "def generated_tool(input: str) -> dict:\n"
-                '    """Generated scaffold. Replace with real logic.\n\n'
-                "    Returns:\n"
-                "        dict: result\n"
-                '    """\n'
-                "    return {'status': 'ok'}\n"
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error_type": "LLM_EMPTY_RESPONSE",
+                    "message": "Tool generation model returned empty content.",
+                },
             )
-            return {"function_code": scaffold}
 
         # Extract first fenced code block if present; else return content
         code_text = content
@@ -693,6 +680,15 @@ async def generate_tool_code(
         else:
             code_text = code_text.strip()
 
+        if not code_text:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error_type": "LLM_EMPTY_CODE",
+                    "message": "Tool generation model did not return executable code.",
+                },
+            )
+
         args_schema = _build_args_schema_from_code(code_text)
 
         return {
@@ -705,6 +701,14 @@ async def generate_tool_code(
             "group": request.group,
             "args_schema": args_schema,
         }
+    except HTTPException:
+        raise
+    except ToolValidationError as e:
+        raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e
+    except ToolExecutionError as e:
+        raise HTTPException(status_code=502, detail=_tool_error_http_detail(e)) from e
+    except ToolError as e:
+        raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
     except Exception as e:
         logger.error(f"Error generating tool code: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -740,6 +744,12 @@ async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., descripti
         # Execute securely
         result = await tool._execute_securely(validated_args, context=None)  # type: ignore
         return {"success": True, "result": result}
+    except ToolValidationError as e:
+        raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e
+    except ToolExecutionError as e:
+        raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
+    except ToolError as e:
+        raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
     except Exception as e:
         logger.error(f"Error during tool dry-run: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

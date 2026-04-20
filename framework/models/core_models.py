@@ -19,22 +19,13 @@ class BaseAgentInfo(BaseModel):
     """Base model for agent information."""
 
     name: str
-    label: str | None = None
+    label: str | None = None  # Human-readable label (decorator-provided)
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None
     icon_color: str | None = None  # Icon color (e.g., blue, red, green)
     tool_count: int = 0
     sub_agent_count: int = 0
-
-
-class ToolInfoResponse(BaseModel):
-    """Response model for tool information."""
-
-    name: str
-    description: str
-    agent_name: str
-    parameters: dict = {}
 
 
 class HistoryMessage(BaseModel):

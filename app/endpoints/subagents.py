@@ -17,6 +17,7 @@ from app.endpoints.shared import config_to_dict, get_agent_by_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.agent_models import AgentConfig
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
 from framework.utils.icon_resolver import IconResolver
@@ -89,6 +90,35 @@ class SubAgentResponse(BaseModel):
     updated_at: str
 
 
+def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgentResponse:
+    """Build a consistent SubAgentResponse from an AgentConfig + resolved KB IDs."""
+    icon_metadata = IconResolver.get_icon_metadata(
+        icon=agent.icon,
+        icon_type=agent.icon_type,
+        icon_color=agent.icon_color,
+    )
+    return SubAgentResponse(
+        id=agent.agent_id,
+        name=agent.name,
+        description=agent.description or "",
+        icon=icon_metadata.get("icon"),
+        icon_type=icon_metadata.get("type"),
+        icon_url=icon_metadata.get("url"),
+        icon_display=icon_metadata.get("display"),
+        icon_color=agent.icon_color,
+        is_system_agent=agent.implementation_type == "system",
+        implementation_type=agent.implementation_type,
+        created_by_user_id=agent.created_by_user_id,
+        tool_count=agent.tool_count,
+        enable_planning=agent.enable_planning,
+        enable_reflection=agent.enable_reflection,
+        tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
+        knowledge_bases=kb_ids,
+        created_at=agent.created_at.isoformat(),
+        updated_at=agent.updated_at.isoformat(),
+    )
+
+
 @router.get("", response_model=list[SubAgentResponse])
 async def list_sub_agents(
     id: str = Path(..., description="Parent agent ID"),
@@ -108,48 +138,17 @@ async def list_sub_agents(
             include_system_agents=True,
         )
 
-        # Fetch all KB ID lists concurrently
-        kb_id_lists_raw = await asyncio.gather(
+        kb_id_lists = await asyncio.gather(
             *(db.get_knowledge_bases(a.agent_id) for a in sub_agents),
             return_exceptions=True,
         )
 
-        result = []
-        for agent, kb_ids in zip(sub_agents, kb_id_lists_raw, strict=True):
+        result: list[SubAgentResponse] = []
+        for agent, kb_ids in zip(sub_agents, kb_id_lists, strict=True):
             if isinstance(kb_ids, Exception):
                 logger.warning(f"Failed to load KB IDs for sub-agent '{agent.agent_id}': {kb_ids}")
                 kb_ids = []
-            # Resolve icon metadata
-            icon_metadata = IconResolver.get_icon_metadata(
-                icon=agent.icon,
-                icon_type=getattr(agent, "icon_type", None),
-                icon_color=getattr(agent, "icon_color", None),
-            )
-
-            impl_type = getattr(agent, "implementation_type", "system")
-            result.append(
-                SubAgentResponse(
-                    id=agent.agent_id,  # Map agent_id to id for cleaner API
-                    name=agent.name,
-                    description=agent.description or "",
-                    icon=icon_metadata.get("icon"),
-                    icon_type=icon_metadata.get("type"),
-                    icon_url=icon_metadata.get("url"),
-                    icon_display=icon_metadata.get("display"),
-                    icon_color=getattr(agent, "icon_color", None),
-                    is_system_agent=impl_type == "system",  # Derived from implementation_type
-                    implementation_type=impl_type,
-                    created_by_user_id=getattr(agent, "created_by_user_id", None),
-                    tool_count=agent.tool_count,
-                    enable_planning=agent.enable_planning,
-                    enable_reflection=agent.enable_reflection,
-                    tool_assignments=agent.metadata.get("tool_assignments", []) if agent.metadata else [],
-                    knowledge_bases=kb_ids,
-                    created_at=agent.created_at.isoformat(),
-                    updated_at=agent.updated_at.isoformat(),
-                )
-            )
-
+            result.append(_build_sub_agent_response(agent, kb_ids))
         return result
     except HTTPException:
         raise
@@ -190,37 +189,15 @@ async def create_sub_agent(
             knowledge_bases=request.knowledge_bases,
         )
 
-        # Invalidate agent cache so new sub-agent is loaded
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
         await registry.invalidate_cache(id)
-        # Invalidate tenant tool state in case tool_assignments were included
         tool_registry.invalidate_tenant_state()
 
-        # Get KB IDs from junction table
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(created.agent_id)
-
-        impl_type = getattr(created, "implementation_type", "user")
-        return SubAgentResponse(
-            id=created.agent_id,  # Map agent_id to id for cleaner API
-            name=created.name,
-            description=created.description or "",
-            icon=created.icon,
-            icon_type=getattr(created, "icon_type", None),
-            icon_color=getattr(created, "icon_color", None),
-            is_system_agent=impl_type == "system",  # Derived from implementation_type
-            implementation_type=impl_type,
-            created_by_user_id=getattr(created, "created_by_user_id", None),
-            tool_count=created.tool_count,
-            enable_planning=created.enable_planning,
-            enable_reflection=created.enable_reflection,
-            tool_assignments=created.metadata.get("tool_assignments", []) if created.metadata else [],
-            knowledge_bases=kb_ids,
-            created_at=created.created_at.isoformat(),
-            updated_at=created.updated_at.isoformat(),
-        )
+        return _build_sub_agent_response(created, kb_ids)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -249,35 +226,8 @@ async def get_sub_agent(
         if not agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-        # Resolve icon metadata
-        icon_metadata = IconResolver.get_icon_metadata(
-            icon=agent.icon, icon_type=getattr(agent, "icon_type", None), icon_color=getattr(agent, "icon_color", None)
-        )
-
-        # Get KB IDs from junction table
         kb_ids = await db.get_knowledge_bases(agent.agent_id)
-
-        impl_type = getattr(agent, "implementation_type", "system")
-        return SubAgentResponse(
-            id=agent.agent_id,  # Map agent_id to id for cleaner API
-            name=agent.name,
-            description=agent.description or "",
-            icon=icon_metadata.get("icon"),
-            icon_type=icon_metadata.get("type"),
-            icon_url=icon_metadata.get("url"),
-            icon_display=icon_metadata.get("display"),
-            icon_color=getattr(agent, "icon_color", None),
-            is_system_agent=impl_type == "system",  # Derived from implementation_type
-            implementation_type=impl_type,
-            created_by_user_id=getattr(agent, "created_by_user_id", None),
-            tool_count=agent.tool_count,
-            enable_planning=agent.enable_planning,
-            enable_reflection=agent.enable_reflection,
-            tool_assignments=agent.metadata.get("tool_assignments", []) if agent.metadata else [],
-            knowledge_bases=kb_ids,
-            created_at=agent.created_at.isoformat(),
-            updated_at=agent.updated_at.isoformat(),
-        )
+        return _build_sub_agent_response(agent, kb_ids)
     except Exception as e:
         logger.error(f"Error getting sub-agent: {e}", exc_info=True)
         raise HTTPException(
@@ -307,32 +257,25 @@ async def get_sub_agent_config(
         if not sub_agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
 
-        # Get KB IDs from junction table
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(subagent_id)
 
-        # Build config response matching AgentConfigResponse structure
-        config = {
+        sub_config = sub_agent.config
+        return {
             "name": sub_agent.name,
-            "description": getattr(sub_agent, "description", None),
-            "icon": getattr(sub_agent, "icon", None),
-            "llm_config": config_to_dict(getattr(sub_agent, "llm_config", {})),
-            "system_prompt": getattr(sub_agent, "system_prompt", ""),
-            "custom_instructions": getattr(sub_agent, "custom_instructions", None),
-            "examples": getattr(sub_agent, "examples", None),
-            "max_turns": getattr(sub_agent, "max_turns", 10),
-            "enable_planning": getattr(sub_agent, "enable_planning", False),
-            "enable_reflection": getattr(sub_agent, "enable_reflection", False),
-            "max_reflection_attempts": getattr(sub_agent, "max_reflection_attempts", 3),
-            "planning_config": config_to_dict(getattr(sub_agent, "planning_config", {})),
-            "reflection_config": config_to_dict(getattr(sub_agent, "reflection_config", {})),
-            "retrieval_config": config_to_dict(getattr(sub_agent, "retrieval_config", {})),
+            "description": sub_agent.description,
+            "icon": sub_agent.icon,
+            "llm_config": config_to_dict(sub_config.llm_config),
+            "system_prompt": sub_agent.system_prompt,
+            "custom_instructions": sub_config.custom_instructions,
+            "max_turns": sub_config.max_turns,
+            "enable_planning": sub_config.enable_planning,
+            "enable_reflection": sub_config.enable_reflection,
+            "max_reflection_attempts": sub_config.max_reflection_attempts,
             "knowledge_bases": kb_ids,
-            "tool_count": len(sub_agent.get_tools()) if hasattr(sub_agent, "get_tools") else 0,
-            "sub_agent_count": len(sub_agent.get_sub_agents()) if hasattr(sub_agent, "get_sub_agents") else 0,
+            "tool_count": len(sub_agent.list_tools()),
+            "sub_agent_count": len(sub_agent.list_sub_agents()),
         }
-
-        return config
     except Exception as e:
         logger.error(f"Error getting sub-agent config: {e}", exc_info=True)
         raise HTTPException(
@@ -353,46 +296,24 @@ async def update_sub_agent(
     Can only update user sub-agents (not system sub-agents).
     """
     try:
-        updates = request.model_dump(exclude_none=True)
-
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
-            updates=updates,
+            updates=request.model_dump(exclude_none=True),
         )
 
         if not updated:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-        # Invalidate cache
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
         await registry.invalidate_cache(id)
         await registry.invalidate_cache(subagent_id)
-        # Invalidate tenant tool state in case tool_assignments changed
         tool_registry.invalidate_tenant_state()
 
-        # Get KB IDs from junction table
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(updated.agent_id)
-
-        impl_type = getattr(updated, "implementation_type", "user")
-        return SubAgentResponse(
-            id=updated.agent_id,  # Map agent_id to id for cleaner API
-            name=updated.name,
-            description=updated.description or "",
-            icon=updated.icon,
-            is_system_agent=impl_type == "system",  # Derived from implementation_type
-            implementation_type=impl_type,
-            created_by_user_id=getattr(updated, "created_by_user_id", None),
-            tool_count=updated.tool_count,
-            enable_planning=updated.enable_planning,
-            enable_reflection=updated.enable_reflection,
-            tool_assignments=updated.metadata.get("tool_assignments", []) if updated.metadata else [],
-            knowledge_bases=kb_ids,
-            created_at=updated.created_at.isoformat(),
-            updated_at=updated.updated_at.isoformat(),
-        )
+        return _build_sub_agent_response(updated, kb_ids)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
     except Exception as e:
@@ -452,21 +373,12 @@ async def list_subagent_tools(
     try:
         from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
 
-        # Get parent agent
         agent = await get_agent_by_id(id)
-
-        # Get sub-agent
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
 
-        # Get tools from sub-agent's tool manager
-        tools = []
-        if hasattr(sub_agent, "tool_manager") and sub_agent.tool_manager:
-            tool_dicts = sub_agent.tool_manager.list_tools(format="api")
-            tools = tool_dicts
-
-        return tools
+        return sub_agent.tool_manager.list_tools(format="api")
 
     except Exception as e:
         logger.error(f"Error listing sub-agent tools: {e}", exc_info=True)

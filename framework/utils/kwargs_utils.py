@@ -141,46 +141,22 @@ def build_execution_kwargs(
     include_ids: bool = True,
     include_llm_overrides: bool = True,
     include_capabilities: bool = True,
-    additional_overrides: list[str] | None = None,
 ) -> dict[str, Any]:
-    """
-    Build comprehensive execution kwargs from a request model.
+    """Build execution kwargs from a request model."""
+    kwargs: dict[str, Any] = {}
 
-    Args:
-        request: Pydantic model with various override fields
-        include_ids: Whether to include conversation_id and message_id
-        include_llm_overrides: Whether to include LLM overrides
-        include_capabilities: Whether to include capability overrides
-        additional_overrides: Additional override keys to include
-
-    Returns:
-        Dictionary of execution kwargs
-    """
-    kwargs = {}
-
-    # Add IDs if requested
     if include_ids:
         conversation_id, message_id = extract_client_ids(request)
         kwargs["conversation_id"] = conversation_id
         kwargs["message_id"] = message_id
 
-    # Add LLM overrides if requested
     if include_llm_overrides:
-        llm_overrides = build_llm_overrides(request)
-        kwargs.update(llm_overrides)
+        kwargs.update(build_llm_overrides(request))
 
-    # Add capability overrides if requested
     if include_capabilities:
-        capability_overrides = build_capability_overrides(request)
-        kwargs.update(capability_overrides)
+        kwargs.update(build_capability_overrides(request))
 
-    # Add additional overrides if provided
-    if additional_overrides:
-        additional = build_overrides(request, additional_overrides)
-        kwargs.update(additional)
-
-    # Add other common fields
-    for field in ["stream", "verbose", "max_turns", "selected_tools"]:
+    for field in ("max_turns", "selected_tools"):
         value = getattr(request, field, None)
         if value is not None:
             kwargs[field] = value

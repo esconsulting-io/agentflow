@@ -112,21 +112,15 @@ class TestBuildExecutionKwargs:
 
     def test_integration_with_other_fields(self):
         """Test that LLM overrides work alongside other execution kwargs."""
-        request = MockRequest(
-            model="gpt-4o",
-            temperature=0.3,
-            stream=False,
-            verbose=True,
-        )
+        request = MockRequest(model="gpt-4o", temperature=0.3)
         result = build_execution_kwargs(request)
 
-        # Should have both LLM overrides and other fields
         assert result["model"] == "gpt-4o"
         assert result["temperature"] == 0.3
-        assert result["stream"] is False
-        assert result["verbose"] is True
         assert result["conversation_id"] == "test-conv-1"
         assert result["message_id"] == "test-msg-1"
+        assert "stream" not in result
+        assert "verbose" not in result
 
 
 class TestExtractClientIds:

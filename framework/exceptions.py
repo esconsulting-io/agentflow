@@ -82,7 +82,8 @@ class ToolError(FrameworkError):
     ):
         super().__init__(message, details)
         self.tool_name = tool_name
-        self.error_type = error_type
+        # Keep a stable machine-readable type even when callers omit one.
+        self.error_type = error_type or self.__class__.__name__
         self.inputs = inputs or {}
         self._is_retryable = is_retryable
         self.execution_id = execution_id
@@ -222,3 +223,7 @@ class ToolErrorData(BaseModel):
         description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError')"
     )
     message: str = Field(description="Detailed error message")
+    retryable: bool | None = Field(None, description="Whether the error may be retried")
+    details: dict[str, Any] | None = Field(None, description="Additional context payload")
+    inputs: dict[str, Any] | None = Field(None, description="Inputs associated with failure")
+    execution_id: str | None = Field(None, description="Execution identifier for tracing")

@@ -254,7 +254,7 @@ async def create_task(
     description: str | None = None,
     dueAt: str | None = None,
     assignee_user_ids: list[str] | None = None,
-    record_type: Literal["Account", "Opportunity", "Contact"] | None = None,
+    record_type: Literal["Account", "Opportunity", "Contact", "Lead"] | None = None,
     record_uuid: str | None = None,
     meeting_uuid: str | None = None,
     is_agenda: bool | None = None,

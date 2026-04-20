@@ -7,7 +7,7 @@ like planning, thinking, reflection, and knowledge base integration.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,15 +17,7 @@ from config.settings import (
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
-    DEFAULT_PLANNING_LLM_CONFIG,
-    DEFAULT_REFLECTION_LLM_CONFIG,
-    DEFAULT_RETRIEVAL_LLM_CONFIG,
 )
-
-# Import chunking config for knowledge base configuration
-from framework.knowledge.chunking import ChunkingConfig
-
-# Import core models
 from framework.models.core_models import BaseAgentInfo
 
 
@@ -53,104 +45,6 @@ class PlanStatus(str, Enum):
     ACTIVE = "active"
     COMPLETED = "completed"
     ARCHIVED = "archived"
-
-
-class QueryRewriterConfig(BaseModel):
-    """Configuration for query rewriting."""
-
-    model_config = {"protected_namespaces": ()}
-
-    enabled: bool = False
-    model_name: str | None = None
-    prompt_template: str | None = None
-
-
-class RerankerConfig(BaseModel):
-    """Configuration for reranking documents."""
-
-    model_config = {"protected_namespaces": ()}
-
-    enabled: bool = False
-    model_name: str | None = None
-    top_n: int = 5
-
-
-class PlanningConfig(BaseModel):
-    """Configuration for planning capability."""
-
-    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_PLANNING_LLM_CONFIG.copy())
-    prompt_template: str | None = None
-
-
-class ReflectionConfig(BaseModel):
-    """Configuration for reflection capability."""
-
-    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_REFLECTION_LLM_CONFIG.copy())
-    prompt_template: str | None = None
-    max_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
-
-
-class RetrievalConfig(BaseModel):
-    llm_config: dict | None = None
-    auto_search: bool = True
-    query_rewriter_config: QueryRewriterConfig | None = None
-    reranker_config: RerankerConfig | None = None
-    top_k: int = 5
-    similarity_threshold: float = 0.3
-    search_type: Literal["semantic", "hybrid"] = "semantic"
-    context_window: int = 0
-
-    def get_llm_config(self, agent_llm_config: dict[str, Any]) -> dict[str, Any]:
-        """Return effective LLM config for retrieval features.
-        Falls back to retrieval defaults, then agent defaults.
-        """
-        cfg = (self.llm_config or DEFAULT_RETRIEVAL_LLM_CONFIG).copy()
-        if "model" not in cfg and agent_llm_config.get("model"):
-            cfg["model"] = agent_llm_config["model"]
-        if "temperature" not in cfg and "temperature" in agent_llm_config:
-            cfg["temperature"] = agent_llm_config["temperature"]
-        return cfg
-
-
-class KnowledgeConfig(BaseModel):
-    """Configuration for knowledge base integration."""
-
-    name: str
-    source_type: str = "file"  # file, url, pdf, docx
-    source_paths: list[str] = Field(default_factory=list)
-    vector_db_type: str = "faiss"  # faiss, chroma
-    collection_name: str | None = None
-    search_type: str = "hybrid"  # semantic, bm25, hybrid
-    similarity_threshold: float = 0.4  # Lower threshold for better recall in development
-    context_window: int = 2  # Number of surrounding chunks to include
-
-    # Enhanced chunking configuration
-    chunking_config: ChunkingConfig | None = None
-
-    # Direct configuration parameters (used when chunking_config is not provided)
-    chunk_size: int = 500  # Size of text chunks for processing
-    chunk_overlap: int = 50  # Overlap between chunks
-    top_k: int = 10  # Number of top documents to retrieve
-
-    # Optional advanced configs
-    reranker_config: RerankerConfig | None = None
-    query_rewriter_config: QueryRewriterConfig | None = None
-
-    def get_chunking_config(self) -> ChunkingConfig:
-        """Get the chunking configuration, creating a default if none exists."""
-        if self.chunking_config:
-            return self.chunking_config
-
-        # Create default config from direct parameters
-        from framework.knowledge.chunking import get_document_type_config
-
-        base_config = get_document_type_config(self.source_type)
-
-        # Override with configured values
-        base_config.chunk_size = self.chunk_size
-        base_config.chunk_overlap = self.chunk_overlap
-
-        return base_config
 
 
 class AgentConfig(BaseAgentInfo):
@@ -184,7 +78,7 @@ class AgentConfig(BaseAgentInfo):
     max_turns: int = DEFAULT_MAX_TURNS
 
     # LLM generation parameters (agent-specific defaults)
-    reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh)
+    reasoning_effort: str | None = None  # Default reasoning effort for this agent (minimal, low, medium, high)
     max_tokens: int | None = None  # Maximum output tokens for this agent
     top_p: float | None = None  # Nucleus sampling parameter (0.0 to 1.0)
     frequency_penalty: float | None = None  # Repetition penalty (-2.0 to 2.0)
@@ -194,11 +88,6 @@ class AgentConfig(BaseAgentInfo):
     enable_planning: bool = DEFAULT_ENABLE_PLANNING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
-
-    # Capability configurations - now properly included
-    planning_config: PlanningConfig | None = None
-    reflection_config: ReflectionConfig | None = None
-    retrieval_config: RetrievalConfig | None = None
 
     # Knowledge base configuration
     knowledge_bases: list[str] | None = None
@@ -238,7 +127,7 @@ class AgentConfig(BaseAgentInfo):
             merged.update(base.model_dump(exclude_none=True))
 
         if override is not None:
-            for k, v in override.model_dump(exclude_unset=True).items():
+            for k, v in override.model_dump(exclude_none=True).items():
                 if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
                     merged[k] = {**merged[k], **v}
                 else:
@@ -285,14 +174,6 @@ class ReflectionResult(BaseModel):
     critique: str
 
 
-class PlanningResult(BaseModel):
-    """Model for planning tool outcomes."""
-
-    plan_steps: list[str] = []
-    reasoning: str | None = None
-    plan_uuid: str | None = None  # UUID for tracking plan updates
-
-
 class PlanStep(BaseModel):
     """Individual step within a plan."""
 
@@ -322,6 +203,15 @@ class Plan(BaseModel):
         self.version += 1
 
 
+class PlanUpdate(BaseModel):
+    """Update operation for an existing plan."""
+
+    plan_uuid: str
+    operation: PlanOperation
+    step_id: str | None = None  # For step-specific operations
+    step_content: str | None = None  # New content for step operations
+
+
 class LocationResult(BaseModel):
     """Model for user location detection results."""
 
@@ -338,7 +228,6 @@ class LocationResult(BaseModel):
     map_url: str | None = None
 
 
-# === Agent and Tool Info DTOs (centralized) ===
 class AgentInfo(BaseModel):
     """Basic information for listing agents."""
 
@@ -347,19 +236,9 @@ class AgentInfo(BaseModel):
     label: str | None = None
     description: str | None = None
     icon: str | None = None
-    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
-    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
-    icon_display: str | None = None  # Display value for the icon
+    icon_type: str | None = None
+    icon_url: str | None = None
+    icon_display: str | None = None
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)
-
-
-class SubAgentInfo(BaseModel):
-    """Basic information for listing sub-agents."""
-
-    id: str
-    name: str
-    description: str | None = None
-    icon: str | None = None
-    tool_schema: dict[str, Any] = Field(default_factory=dict)

@@ -37,7 +37,7 @@ async def planning(
     query: str,
     conversation_history: list[dict] | None = None,
     **kwargs,  # Framework-injected context
-) -> AsyncGenerator[Any, None]:  # Keep Any since this streams strings and ends with PlanningResult
+) -> AsyncGenerator[Any, None]:
     """
     Generate a structured plan for complex queries with detailed progress tracking.
 

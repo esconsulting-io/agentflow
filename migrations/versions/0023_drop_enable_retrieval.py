@@ -15,8 +15,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.drop_index("idx_agents_enable_retrieval", table_name="agents")
-    op.drop_column("agents", "enable_retrieval")
+    op.execute("DROP INDEX IF EXISTS idx_agents_enable_retrieval")
+    op.execute("ALTER TABLE agents DROP COLUMN IF EXISTS enable_retrieval")
 
 
 def downgrade() -> None:

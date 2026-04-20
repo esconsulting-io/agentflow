@@ -44,7 +44,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., agent=MAIN_AGENT_NAME)` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `global_tool_registry` | Import of `tools/**.py` |
+| `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `tool_registry` | Import of `tools/**.py` |
 | `@tool(..., cache_ref=True, summarizer=fn)` | Tool whose result is cached + auto-registered as an artifact | `ARTIFACTS` + `_REGISTRY` | Same as `@tool` |
 | `@prompt_block(name, agent=...)` | Register a lazy prompt-block builder (sync/async) | `global_prompt_block_registry` | Import of `framework/context/blocks/*.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |

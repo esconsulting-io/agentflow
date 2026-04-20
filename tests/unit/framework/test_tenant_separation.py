@@ -375,7 +375,6 @@ class TestTenantAgnosticStartup:
             patch("agents.register_agent_implementations"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch.object(app, "_discover_skills", new_callable=AsyncMock),
         ):
             mock_factory.list_implementations.return_value = {}
 

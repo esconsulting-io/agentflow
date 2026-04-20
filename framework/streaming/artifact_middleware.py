@@ -93,6 +93,10 @@ PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'data-ref="(cr_[a-f0-9]+)"')
 
+# Pattern to detect an incomplete opening tag with attributes at end of buffer
+# Example: '<cite type="web" id="abc"' (no closing '>' yet)
+PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_]+)(?:\s+[^<>]*)?$")
+
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
@@ -401,6 +405,17 @@ class ArtifactMiddleware:
             return prefix + output + tag_output
 
         # Check for partial tag at end (could be start of a buffered tag)
+        # Handle cases where attributes are being streamed and '>' has not arrived yet.
+        # Without this, fragments like '<cite type="web" id="...'
+        # can leak to the client before the tag is complete.
+        partial_open_with_attrs_match = PARTIAL_OPEN_WITH_ATTRS_PATTERN.search(self.buffer)
+        if partial_open_with_attrs_match:
+            partial_tag_type = partial_open_with_attrs_match.group(1)
+            if partial_tag_type in _get_buffered_tags():
+                output = self.buffer[: partial_open_with_attrs_match.start()]
+                self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
+                return output
+
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
             partial_tag = partial_match.group(0)

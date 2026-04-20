@@ -1,64 +1,79 @@
+"""AgentFlow Python SDK.
+
+Single namespaced root client (`AgentFlow` / `AsyncAgentFlow`) for the
+AgentFlow tenant API. One client = one tenant = one principal.
+
+Quickstart:
+
+```python
+from agentflow import AgentFlow
+
+client = AgentFlow.from_profile("local")
+agent_id = {a.name: a.id for a in client.agents.list()}["MainAgent"]
+result = client.agents.run(agent=agent_id, message="hi")
+print(result.text)
+```
+
+Async mirror:
+
+```python
+from agentflow import AsyncAgentFlow
+
+async with AsyncAgentFlow.from_profile("local") as client:
+    agent_id = {a.name: a.id for a in await client.agents.list()}["MainAgent"]
+    result = await client.agents.run(agent=agent_id, message="hi")
+    print(result.text)
+```
+
+Auth modes (`UserBearer`, `M2MClientCredentials`, `DevBypass`) are all
+constructed implicitly from the kwargs you pass to `AgentFlow(...)`. Profiles
+in `~/.agentflow/credentials.toml` are managed by the `agentflow` CLI.
+
+Hosted docs live at https://docs.useagentflow.co.
 """
-AgentFlow SDK — Python client for creating and managing agents, tools, and knowledge bases.
 
-Quick start:
+from agentflow import errors, events, models
+from agentflow._auth import (
+    AuthStrategy,
+    DevBypass,
+    M2MClientCredentials,
+    Profile,
+    UserBearer,
+    load_profile,
+)
+from agentflow._client import AgentFlow, AsyncAgentFlow
+from agentflow.conversations import AsyncConversation
+from agentflow.runs import (
+    Allow,
+    Block,
+    Decision,
+    Hook,
+    HookContext,
+    HookName,
+    RunOptions,
+)
 
-    import agentflow as af
-
-    af.Client(endpoint="http://localhost:8000")  # or set AGENTFLOW_ENDPOINT
-    agent = await af.Agent.get("MainAgent")
-    response = await agent.chat("Hello!")
-
-See ``examples/`` for end-to-end recipes (tool registration, KB search,
-typed responses, sub-agent creation, etc.).
-"""
-
-from agentflow.agent import Agent, AgentConfig, SubAgent
-from agentflow.approval import Approval
-from agentflow.artifact import Artifact
-from agentflow.artifact_type import ArtifactType
-from agentflow.batch import Batch, BatchStatus
-from agentflow.client import Client
-from agentflow.conversation import Conversation, Message
-from agentflow.knowledge_base import KnowledgeBase, SearchResult
-from agentflow.memory import Memory, MemoryBlock
-from agentflow.settings import Settings
-from agentflow.skill import Skill
-from agentflow.system import HealthStatus, System
-from agentflow.tool import Tool
+__version__ = "0.2.0"
 
 __all__ = [
-    # Client
-    "Client",
-    # Core classes
-    "Agent",
-    "AgentConfig",
-    "SubAgent",
-    "Tool",
-    # Knowledge Bases
-    "KnowledgeBase",
-    "SearchResult",
-    # Skills
-    "Skill",
-    # System
-    "System",
-    "HealthStatus",
-    # Conversations
-    "Conversation",
-    "Message",
-    # Artifacts
-    "Artifact",
-    "ArtifactType",
-    # Approvals
-    "Approval",
-    # Batch
-    "Batch",
-    "BatchStatus",
-    # Settings
-    "Settings",
-    # Memory
-    "Memory",
-    "MemoryBlock",
+    "AgentFlow",
+    "Allow",
+    "AsyncAgentFlow",
+    "AsyncConversation",
+    "AuthStrategy",
+    "Block",
+    "Decision",
+    "DevBypass",
+    "Hook",
+    "HookContext",
+    "HookName",
+    "M2MClientCredentials",
+    "Profile",
+    "RunOptions",
+    "UserBearer",
+    "errors",
+    "events",
+    "load_profile",
+    "models",
+    "__version__",
 ]
-
-__version__ = "0.1.0"

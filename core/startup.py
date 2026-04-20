@@ -75,10 +75,7 @@ class Application:
         await self._create_litellm_service()
         await self._load_application_tools()
 
-        # Step 3b: Discover filesystem skills (global)
-        await self._discover_skills()
-
-        # Step 3c: Validate every registered content item's agent targeting
+        # Step 3b: Validate every registered content item's agent targeting
         # and emit the one-line startup summary (prompt/artifact/skill counts).
         try:
             from framework.content_validation import validate_and_summarize
@@ -214,20 +211,6 @@ class Application:
 
         except (ImportError, RuntimeError, ValueError) as e:
             logger.warning(f"Error loading code-based tools: {e}")
-
-    async def _discover_skills(self) -> None:
-        """Re-run skill discovery in strict mode for non-production environments.
-
-        ``framework.skills`` discovers skills lazily at first import. We rerun
-        with ``strict=True`` so a malformed skill raises at startup instead of
-        silently disappearing from the catalog.
-        """
-        from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
-        from framework.content_paths import customer_skill_roots
-        from framework.skills import default_skill_root, discover_skills
-
-        if settings.ENVIRONMENT in NON_PRODUCTION_ENVIRONMENTS:
-            discover_skills([default_skill_root(), *customer_skill_roots()], strict=True)
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""

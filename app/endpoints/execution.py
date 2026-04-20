@@ -246,7 +246,6 @@ async def _reserve_seq_and_persist_user_message(
 def _build_runtime_kwargs(
     request: Any,
     *,
-    additional_overrides: list[str],
     include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
@@ -256,10 +255,7 @@ def _build_runtime_kwargs(
         include_ids=False,
         include_capabilities=False,
         include_llm_overrides=include_llm_overrides,
-        additional_overrides=additional_overrides,
     )
-    kwargs.pop("stream", None)
-    kwargs.pop("verbose", None)
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -763,7 +759,6 @@ async def chat_with_agent(
 
         kwargs = _build_runtime_kwargs(
             request,
-            additional_overrides=["max_turns", "max_reflection_attempts", "selected_tools"],
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
@@ -1116,7 +1111,6 @@ async def run_sub_agent_directly(
 
         kwargs = _build_runtime_kwargs(
             request,
-            additional_overrides=["max_turns", "max_reflection_attempts"],
             include_llm_overrides=True,
         )
 

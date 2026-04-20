@@ -59,7 +59,6 @@ def upgrade() -> None:
         sa.Column("max_turns", sa.Integer(), nullable=False, server_default="10"),
         sa.Column("enable_planning", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("enable_reflection", sa.Boolean(), nullable=False, server_default=sa.text("false")),
-        sa.Column("enable_retrieval", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("max_reflection_attempts", sa.Integer(), nullable=False, server_default="3"),
         sa.Column("max_conversation_messages", sa.Integer(), nullable=False, server_default="50"),
         sa.Column("target_conversation_messages", sa.Integer(), nullable=False, server_default="30"),
@@ -75,7 +74,6 @@ def upgrade() -> None:
     op.create_index("idx_agents_icon_type", "agents", ["icon_type"])
     op.create_index("idx_agents_enable_planning", "agents", ["enable_planning"])
     op.create_index("idx_agents_enable_reflection", "agents", ["enable_reflection"])
-    op.create_index("idx_agents_enable_retrieval", "agents", ["enable_retrieval"])
     op.create_index("idx_agents_implementation_type", "agents", ["implementation_type"])
     op.create_index("idx_agents_created_by", "agents", ["created_by_user_id"])
 

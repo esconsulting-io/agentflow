@@ -66,6 +66,7 @@ class ToolInfo(BaseModel):
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
+    examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
     agent_id: str | None = None
     agent_name: str | None = None
@@ -329,26 +330,6 @@ class KnowledgeBaseSearchRequest(BaseModel):
     threshold: float = 0.0
 
 
-# Response Models
-
-
-class ToolInfoResponse(BaseModel):
-    """Response model for tool information."""
-
-    id: str
-    name: str
-    label: str | None = None
-    description: str | None = None
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    group: str | None = None
-    tags: list[str] = Field(default_factory=list)
-    icon: str | None = None
-    icon_variant: str | None = None
-    icon_color: str | None = None
-    animation_type: str | None = None
-    requires_approval: bool | None = None
-
-
 class AgentConfigResponse(BaseModel):
     """Response model for agent configuration."""
 
@@ -363,9 +344,6 @@ class AgentConfigResponse(BaseModel):
     enable_planning: bool
     enable_reflection: bool
     max_reflection_attempts: int
-    planning_config: dict[str, Any] | None
-    reflection_config: dict[str, Any] | None
-    retrieval_config: dict[str, Any] | None
     knowledge_bases: list[str] | None
     tool_count: int
     sub_agent_count: int
@@ -382,9 +360,6 @@ class AgentConfigUpdate(BaseModel):
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
-    planning_config: dict[str, Any] | None = None
-    reflection_config: dict[str, Any] | None = None
-    retrieval_config: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
 
 

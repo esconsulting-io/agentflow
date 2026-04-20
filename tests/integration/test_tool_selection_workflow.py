@@ -294,9 +294,9 @@ class TestAPIEndpointToolSelection:
         assert "selected_tools" in kwargs
         assert kwargs["selected_tools"] == ["tool_1", "tool_2"]
 
-        # Verify other fields are included
-        assert kwargs["stream"] is True
-        assert kwargs["verbose"] is False
+        # stream/verbose are passed directly to agent.run(), not via kwargs
+        assert "stream" not in kwargs
+        assert "verbose" not in kwargs
 
     def test_request_without_selected_tools_backward_compatible(self):
         """Test that requests without selected_tools work unchanged."""
@@ -317,9 +317,9 @@ class TestAPIEndpointToolSelection:
         # selected_tools should not be in kwargs when None
         assert "selected_tools" not in kwargs or kwargs["selected_tools"] is None
 
-        # Other fields should work normally
-        assert kwargs["stream"] is True
-        assert kwargs["verbose"] is False
+        # stream/verbose are passed directly to agent.run(), not via kwargs
+        assert "stream" not in kwargs
+        assert "verbose" not in kwargs
 
 
 @pytest.mark.integration
@@ -436,7 +436,7 @@ class TestRealToolSelectionScenarios:
         kwargs = build_execution_kwargs(request)
 
         assert kwargs["selected_tools"] == request.selected_tools
-        assert kwargs["stream"] is True
-        assert kwargs["verbose"] is True
+        assert "stream" not in kwargs
+        assert "verbose" not in kwargs
         assert kwargs["enable_planning"] is True
         assert kwargs["model"] == "openai/gpt-5.4-mini"

@@ -407,6 +407,18 @@ class TestPartialTagHandling:
 
         assert "<timeline>{}</timeline>" in accumulated
 
+    @pytest.mark.asyncio
+    async def test_partial_open_tag_with_attributes_buffered(self, middleware):
+        """Test attribute-bearing partial open tags are buffered."""
+        result1 = await middleware.process_chunk(
+            'Intro <cite type="web" id="https://example.com" source_name="Example"'
+        )
+        assert result1 == "Intro "
+        assert middleware.buffer.startswith('<cite type="web"')
+
+        result2 = await middleware.process_chunk(">Example Source</cite> outro")
+        assert result2 == '<cite type="web" id="https://example.com" source_name="Example">Example Source</cite> outro'
+
 
 class TestBufferSafeguards:
     """Test buffer size limits and safeguards."""
