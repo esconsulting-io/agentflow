@@ -57,6 +57,22 @@ MAX_SUB_AGENT_DEPTH = 4
 # gets silently corrected to serial execution.
 MAX_CONCURRENT_TOOLS = max(1, int(os.getenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", "10")))
 
+# Tools whose output carries UI-only routing fields (``artifact_id``,
+# ``artifact_type``) that the frontend needs for inline cards + sidebar
+# re-open, but the LLM doesn't — trimming them from the tool-result message
+# saves tokens without hiding any useful signal from the model. Applied only
+# at the LLM-history serialization boundary so the event stream + DB
+# ``output_data`` keep the full dict (required for timeline rehydration).
+_UI_ONLY_ARTIFACT_TOOLS: frozenset[str] = frozenset({"planning", "update_plan", "jedi_council"})
+_UI_ONLY_RESULT_FIELDS: frozenset[str] = frozenset({"artifact_id", "artifact_type"})
+
+
+def _llm_facing_result(result: Any, tool_name: str | None) -> Any:
+    """Drop UI-only routing fields before the tool result reaches the LLM."""
+    if tool_name in _UI_ONLY_ARTIFACT_TOOLS and isinstance(result, dict):
+        return {k: v for k, v in result.items() if k not in _UI_ONLY_RESULT_FIELDS}
+    return result
+
 
 @dataclasses.dataclass
 class _ToolCallBatch:
@@ -428,8 +444,11 @@ class ToolExecutor:
                 llm_result = result["result"]
                 tool_name = result.get("tool_name")
                 cached = result.get("cached_summary")
+                # Strip UI-only routing fields right before the LLM sees the
+                # result. The raw dict is still used for output_data (DB) and
+                # event streaming — both need the full fields.
                 content_for_history = serialize_tool_result(
-                    cached if cached is not None else llm_result,
+                    _llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name,
                 )
                 self._append_history_message(
@@ -966,13 +985,6 @@ class ToolExecutor:
             # Record result
             is_error_result = isinstance(final_result, dict) and "error_message" in final_result
             llm_result = final_result if final_result is not None else ""
-
-            if (
-                tool_name in {"planning", "update_plan"}
-                and isinstance(llm_result, dict)
-                and "artifact_id" in llm_result
-            ):
-                llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
             cached_summary = None
             if not is_error_result and isinstance(llm_result, dict):

@@ -15,6 +15,7 @@ from framework.agents.tool_executor import (
     ToolExecutor,
     _build_non_blocking_result,
     _emit_non_blocking_start,
+    _llm_facing_result,
     _normalize_background_status,
     _record_background_task,
     _record_context_error,
@@ -588,6 +589,42 @@ async def test_execute_appends_reasoning_content_when_supplied():
     assert turn["content"] == "calling the tool"
     assert turn["tool_calls"] == [tool_call]
     assert turn["reasoning_content"] == "I should call the tool to find out."
+
+
+class TestLLMFacingResult:
+    """``_llm_facing_result`` strips UI-only routing fields for tools whose
+    artifact is rendered separately, but only at the LLM-history boundary —
+    the raw dict still flows into ``output_data`` for DB/event paths."""
+
+    def test_strips_artifact_fields_for_listed_tools(self):
+        raw = {"artifact_id": "art_abc", "artifact_type": "jedi_council_debate", "answer": "ok", "rounds_run": 2}
+        trimmed = _llm_facing_result(raw, "jedi_council")
+        assert trimmed == {"answer": "ok", "rounds_run": 2}
+        # Input dict must NOT be mutated — DB/event paths still need the full fields.
+        assert "artifact_id" in raw
+        assert "artifact_type" in raw
+
+    def test_strips_for_planning_and_update_plan_too(self):
+        raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "plan_steps": []}
+        for name in ("planning", "update_plan"):
+            trimmed = _llm_facing_result(raw, name)
+            assert "artifact_id" not in trimmed
+            assert trimmed["plan_uuid"] == "uuid"
+
+    def test_passes_through_for_unlisted_tools(self):
+        raw = {"artifact_id": "art_abc", "answer": "ok"}
+        # Not in the allowlist → must return as-is (same dict reference is fine).
+        assert _llm_facing_result(raw, "search_web") is raw
+
+    def test_passes_through_non_dict_results(self):
+        # Strings, lists, None — nothing to strip.
+        assert _llm_facing_result("raw string", "jedi_council") == "raw string"
+        assert _llm_facing_result([1, 2, 3], "jedi_council") == [1, 2, 3]
+        assert _llm_facing_result(None, "jedi_council") is None
+
+    def test_handles_missing_tool_name(self):
+        raw = {"artifact_id": "art_abc", "answer": "ok"}
+        assert _llm_facing_result(raw, None) is raw
 
 
 @pytest.mark.asyncio

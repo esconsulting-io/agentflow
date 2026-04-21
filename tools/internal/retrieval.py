@@ -111,7 +111,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=[MAIN_AGENT_NAME, "JediAgent"],
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
@@ -249,7 +249,7 @@ async def retrieval(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=[MAIN_AGENT_NAME, "JediAgent"],
     label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",

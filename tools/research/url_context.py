@@ -47,7 +47,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "ResearchAgent"],
+    agent=[MAIN_AGENT_NAME, "ResearchAgent", "JediAgent"],
     label="Get URL Context",
     tags=["web", "search", "url"],
     group="Web & Search",

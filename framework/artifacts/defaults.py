@@ -101,6 +101,16 @@ _DEFAULTS_LIST: list[ArtifactDefault] = [
         summarizer_name="draft_plan",
     ),
     ArtifactDefault(
+        name="jedi_council_debate",
+        description="A multi-LLM deliberation from the Jedi Council tool.",
+        body="",  # tool-driven, not LLM-emitted
+        label="Jedi Council",
+        icon="chats",
+        default_status="Complete",
+        streaming_status="Deliberating",
+        summarizer_name="jedi_council_debate",
+    ),
+    ArtifactDefault(
         name="draft_scheduled_task",
         description="A scheduled-task draft the user can review, edit, and save.",
         body=(

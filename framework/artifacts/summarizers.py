@@ -147,6 +147,20 @@ def _report(content: dict[str, Any], _type: str) -> dict[str, Any]:
     }
 
 
+@register_summarizer("jedi_council_debate")
+def _jedi_council_debate(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    cast = content.get("cast") or []
+    turns = content.get("turns") or []
+    synthesis = content.get("synthesis") or ""
+    return {
+        "question": content.get("question", "?"),
+        "council_names": [j.get("name") for j in cast if isinstance(j, dict)],
+        "turn_count": len(turns),
+        "phase": content.get("phase"),
+        "synthesis_preview": synthesis[:240] if isinstance(synthesis, str) else "",
+    }
+
+
 @register_summarizer("slack_channel_history")
 def _slack_channel_history(result: dict[str, Any], _type: str) -> dict[str, Any]:
     items = result.get("messages", [])

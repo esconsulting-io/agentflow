@@ -15,6 +15,7 @@ Placeholder — MainAgent self-spawn:
 
 # Import all agent implementation classes
 from agents.emails_agent import EmailsAgent
+from agents.jedi_agent import JediAgent
 from agents.main_agent import MainAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.records_agent import RecordsAgent
@@ -31,6 +32,7 @@ _AGENT_IMPLEMENTATIONS = (
     TasksAgent,
     ResearchAgent,
     SecretAgent,
+    JediAgent,
 )
 
 

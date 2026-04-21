@@ -1,0 +1,431 @@
+"""
+Unit tests for the jedi_council tool.
+
+Mocks: ArtifactService (DB) and the LLM service. Mocks JediAgent.execute_as_tool
+to return canned per-Jedi text so we exercise the orchestration layer — bounds,
+round sequencing, artifact update shape, synthesis streaming, error paths —
+without paying for real LLM calls.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.database.base import ArtifactData
+from framework.services.artifact_service import ArtifactService
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_CONV_ID = "conv_test_jedi"
+_MSG_ID = "msg_test_jedi"
+_CALL_ID = "call_test_jedi"
+_TENANT = "tenant_test"
+_ART_ID = "art_jedi123"
+
+_KWARGS: dict[str, Any] = {
+    "conversation_id": _CONV_ID,
+    "message_id": _MSG_ID,
+    "call_id": _CALL_ID,
+    "tenant_id": _TENANT,
+}
+
+
+def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
+    return ArtifactData(
+        artifact_id=_ART_ID,
+        conversation_id=_CONV_ID,
+        artifact_type="jedi_council_debate",
+        content=content or {},
+        state={"stream_status": "in_progress"},
+    )
+
+
+def _mock_llm_service(casting_payload: dict, synthesis_chunks: list[str]) -> SimpleNamespace:
+    """Build a mock llm_service whose create_chat_completion handles both flows.
+
+    The first call (stream=False, response_format present) returns the casting
+    payload as JSON. The second call (stream=True) yields the synthesis chunks.
+    """
+    casting_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(casting_payload)))]
+    )
+
+    async def _synthesis_stream():
+        for piece in synthesis_chunks:
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=piece))])
+
+    async def create_chat_completion(**kwargs):  # noqa: ARG001
+        if kwargs.get("stream"):
+            return _synthesis_stream()
+        return casting_response
+
+    return SimpleNamespace(create_chat_completion=create_chat_completion)
+
+
+async def _run_tool(**overrides) -> list[dict[str, Any]]:
+    from tools.internal.jedi_council import jedi_council
+
+    kwargs = {**_KWARGS, **overrides.pop("kwargs", {})}
+    results = []
+    async for item in jedi_council(**overrides, **kwargs):
+        results.append(item)
+    return results
+
+
+async def test_happy_path_council_size_2_rounds_1():
+    """Full run with a minimal 2×1 council. Asserts every phase is reached and
+    the final result has the expected shape."""
+    casting = {
+        "cast": [
+            {
+                "name": "Master Yoda",
+                "pov": "risk-first — surface what could go wrong",
+                "model": "anthropic/claude-opus-4-6",
+            },
+            {
+                "name": "Master Windu",
+                "pov": "pragmatist — what actually ships",
+                "model": "openai/gpt-5.4",
+            },
+        ]
+    }
+
+    created_artifact = _make_artifact()
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):
+        update_calls.append({"artifact_id": artifact_id, "content": dict(content)})
+        return _make_artifact(content=dict(content))
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        """Fake one Jedi turn: yield an END with a canned per-model argument."""
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        text = f"Turn argument from model {kwargs['model']}."
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": text},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=created_artifact),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=created_artifact),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["The ", "Council ", "recommends ", "X."]),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_debater_events),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="Should we ship the new feature?", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert final["artifact_id"] == _ART_ID
+    # ``artifact_type`` must round-trip on the final result so ToolDisplay can
+    # resolve the re-open chip on a fresh page load (when the artifact store
+    # hasn't been populated by a live fetch yet).
+    assert final["artifact_type"] == "jedi_council_debate"
+    assert final["answer"].strip() == "The Council recommends X."
+    assert final["cast"] == ["Master Yoda", "Master Windu"]
+    assert final["rounds_run"] == 1
+
+    phases_seen = [r.get("phase") for r in results if "phase" in r]
+    # Each phase transition must have been yielded at least once.
+    assert "casting" in phases_seen
+    assert "cast_assembled" in phases_seen
+    assert "round_1_start" in phases_seen
+    assert "round_1_turn" in phases_seen
+    assert "synthesizing" in phases_seen
+    assert "complete" in phases_seen
+
+    # Final content update should carry the complete debate structure.
+    final_content = update_calls[-1]["content"]
+    assert final_content["phase"] == "complete"
+    assert final_content["synthesis"] == "The Council recommends X."
+    assert len(final_content["cast"]) == 2
+    assert len(final_content["turns"]) == 2  # 2 Jedi × 1 round
+    for turn in final_content["turns"]:
+        assert turn["streaming"] is False
+        assert turn["argument"].startswith("Turn argument from model")
+
+
+async def test_bounds_clamping():
+    """Out-of-range council_size/rounds are clamped, not errored."""
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
+            {"name": "Master Kenobi", "pov": "c", "model": "xai/grok-4"},
+            {"name": "Master Ahsoka Tano", "pov": "d", "model": "google/gemini-3-pro-preview"},
+            {
+                "name": "Master Luminara",
+                "pov": "e",
+                "model": "anthropic/claude-sonnet-4-5-20250929",
+            },
+        ]
+    }
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "ok"},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["done."]),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_debater_events),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        # council_size=99 → clamped to 5; rounds=99 → clamped to 4
+        results = await _run_tool(question="Big question", council_size=99, rounds=99)
+
+    final = results[-1]
+    assert len(final["cast"]) == 5  # council_size clamped to _COUNCIL_SIZE_MAX
+    assert final["rounds_run"] == 4  # rounds clamped to _ROUNDS_MAX
+
+
+async def test_casting_fallback_on_bad_json():
+    """If casting LLM returns garbage, the tool falls back to a default cast
+    drawn from the roster/pool."""
+    bogus_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json at all"))])
+
+    async def _synth_stream():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="synth"))])
+
+    async def create_chat_completion(**kwargs):
+        if kwargs.get("stream"):
+            return _synth_stream()
+        return bogus_response
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "ok"},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_debater_events),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=3, rounds=1)
+
+    # We still get a complete run — fallback cast used.
+    final = results[-1]
+    assert "answer" in final
+    assert len(final["cast"]) == 3  # backfill produced 3 names
+
+
+async def test_jedi_turn_error_does_not_kill_debate():
+    """If a Jedi's invocation raises, the debate continues with a placeholder."""
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
+        ]
+    }
+
+    call_count = {"n": 0}
+
+    async def _flaky_debater(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RuntimeError("model_provider_down")
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "I speak."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_flaky_debater),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    final = results[-1]
+    # Debate completed despite the first Jedi erroring — the tool did NOT
+    # short-circuit to the error branch.
+    assert "answer" in final
+    assert "error" not in final
+
+
+async def test_per_jedi_fallback_succeeds_on_second_model():
+    """When a Jedi's primary model raises, fallback kicks in and the turn still returns text."""
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
+        ]
+    }
+
+    attempts_by_jedi: dict[str, list[str]] = {}
+
+    async def _flaky_primary_debater(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        model = kwargs["model"]
+        # Extract jedi name from the message (embedded as "YOU ARE ...")
+        msg = kwargs["message"]
+        jedi_name = msg.split("YOU ARE ")[1].split(".")[0].strip()
+        attempts_by_jedi.setdefault(jedi_name, []).append(model)
+
+        # Fail the first attempt for every Jedi (their primary model).
+        if len(attempts_by_jedi[jedi_name]) == 1:
+            raise RuntimeError(f"primary_provider_down for {model}")
+
+        # Second attempt succeeds.
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"Fallback contribution from {model}."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_flaky_primary_debater),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert "answer" in final
+    assert "error" not in final
+
+    # Every Jedi's primary model was tried first, then a cross-provider fallback.
+    for jedi_name, attempted_models in attempts_by_jedi.items():
+        assert len(attempted_models) >= 2, f"{jedi_name}: expected fallback after primary failure"
+        primary_provider = attempted_models[0].split("/", 1)[0]
+        fallback_provider = attempted_models[1].split("/", 1)[0]
+        assert primary_provider != fallback_provider, (
+            f"{jedi_name}: fallback should prefer a different provider (got {primary_provider} -> {fallback_provider})"
+        )
+
+
+async def test_per_jedi_fallback_gives_up_after_full_chain():
+    """When every model in the fallback chain fails, each Jedi yields a placeholder
+    and the council still converges to a synthesized answer."""
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
+        ]
+    }
+
+    call_count = {"n": 0}
+
+    async def _always_failing_debater(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        call_count["n"] += 1
+        # Every single attempt yields an Event.error (sub-agent surfaced failure
+        # without raising) to verify the error-event branch also triggers fallback.
+        yield Event(
+            type=EventType.ERROR,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"error_message": "all providers are on fire"},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_always_failing_debater),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    # Each Jedi walks the full chain (primary + 2 alternates) = 3 calls × 2 Jedi = 6.
+    assert call_count["n"] == 6
+
+    # The tool still completes (synthesis runs over the placeholders).
+    final = results[-1]
+    assert "answer" in final
+
+
+async def test_fallback_chain_prefers_cross_provider():
+    """``_build_jedi_fallback_chain`` puts a different provider immediately after the primary."""
+    from tools.internal.jedi_council import _build_jedi_fallback_chain
+
+    chain = _build_jedi_fallback_chain("anthropic/claude-opus-4-6")
+    assert chain[0] == "anthropic/claude-opus-4-6"
+    assert len(chain) == 3
+    # Slot 1 must be non-Anthropic (provider diversity wins when possible).
+    assert not chain[1].startswith("anthropic/")
+
+
+async def test_personas_helpers():
+    """Pure-logic sanity check on the personas module."""
+    from tools.internal._jedi_council_personas import (
+        JEDI_ROSTER,
+        MODEL_POOL,
+        ROUND_FINAL_STATUS_LINES,
+        ROUND_OPENING_STATUS_LINES,
+        round_status_pool,
+    )
+
+    assert len(JEDI_ROSTER) >= 5
+    assert len(set(JEDI_ROSTER)) == len(JEDI_ROSTER), "roster must have no duplicates"
+    assert any("anthropic" in m for m in MODEL_POOL)
+    assert any("openai" in m for m in MODEL_POOL)
+    assert any("xai" in m for m in MODEL_POOL)
+    assert any("google" in m for m in MODEL_POOL)
+
+    assert round_status_pool(1, 3) is ROUND_OPENING_STATUS_LINES
+    assert round_status_pool(3, 3) is ROUND_FINAL_STATUS_LINES
