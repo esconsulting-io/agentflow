@@ -2433,19 +2433,26 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Access control operations
     async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
-        """Verify the conversation exists within this tenant's database.
+        """Verify conversation access within this tenant.
 
-        Tenant scoping is enforced by the per-tenant DB connection; we no
-        longer filter by the viewer's user_id. The `user_id` parameter is
-        accepted for backward compatibility with existing call sites and is
-        logged on failure for audit, but does not restrict access. Any
-        authenticated tenant member holding the conversation id can load it
-        (owner + trigger-firer still get it in their listings via
-        list_conversations).
+        When ``user_id`` is provided, access is scoped to:
+        - the conversation owner (``conversations.user_id``), or
+        - the workflow trigger actor stamped in metadata
+          (``extra_metadata.triggered_by_user_id``).
+
+        When ``user_id`` is omitted, this falls back to existence-only checks
+        for internal/system call sites.
         """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation).where(Conversation.conversation_id == conversation_id)
+                if user_id:
+                    stmt = stmt.where(
+                        or_(
+                            Conversation.user_id == user_id,
+                            Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
+                        )
+                    )
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:

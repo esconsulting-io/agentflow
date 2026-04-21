@@ -13,8 +13,14 @@ class _FakeScalarResult:
 
 
 class _FakeExecuteResult:
+    def __init__(self, *, scalar_one_or_none=None):
+        self._scalar_one_or_none = scalar_one_or_none
+
     def scalars(self):
         return _FakeScalarResult()
+
+    def scalar_one_or_none(self):
+        return self._scalar_one_or_none
 
 
 class _FakeSession:
@@ -29,7 +35,7 @@ class _FakeSession:
 
     async def execute(self, stmt):
         self._captured["stmt"] = stmt
-        return _FakeExecuteResult()
+        return self._captured.get("execute_result", _FakeExecuteResult())
 
 
 class _FakeSessionFactory:
@@ -125,3 +131,48 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     # Accept either "seq > 42" or "conversation_parts.seq > 42" etc.
     assert "seq > 42" in compiled, f"Expected strict '>' filter, got: {compiled}"
     assert "seq >= 42" not in compiled, f"Must NOT use '>=' filter, got: {compiled}"
+
+
+@pytest.mark.asyncio
+async def test_verify_conversation_access_scopes_to_owner_or_trigger_actor_when_user_id_provided():
+    captured: dict[str, object] = {}
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://example/db",
+        )
+    )
+    db._async_session_factory = _FakeSessionFactory(captured)
+
+    allowed = await db.verify_conversation_access("conv_test", user_id="auth0|viewer")
+
+    assert allowed is False
+    stmt = captured["stmt"]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    where_clause = compiled.split("WHERE", 1)[1]
+    assert "conversation_id = 'conv_test'" in where_clause
+    assert "user_id = 'auth0|viewer'" in where_clause
+    assert "triggered_by_user_id" in where_clause
+    assert " OR " in where_clause
+
+
+@pytest.mark.asyncio
+async def test_verify_conversation_access_without_user_id_checks_existence_only():
+    captured: dict[str, object] = {}
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://example/db",
+        )
+    )
+    db._async_session_factory = _FakeSessionFactory(captured)
+
+    allowed = await db.verify_conversation_access("conv_test", user_id=None)
+
+    assert allowed is False
+    stmt = captured["stmt"]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    where_clause = compiled.split("WHERE", 1)[1]
+    assert "conversation_id = 'conv_test'" in where_clause
+    assert "triggered_by_user_id" not in where_clause
+    assert "user_id =" not in where_clause
