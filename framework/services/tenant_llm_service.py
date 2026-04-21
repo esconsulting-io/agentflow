@@ -178,7 +178,7 @@ class TenantLLMService:
                 self._custom_keys_cache[tenant_id] = (False, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
                 return False
             raise
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
             logger.warning(f"Error checking tenant custom keys for {tenant_id}: {e}. Defaulting to platform keys.")
             return False
 
@@ -327,7 +327,7 @@ class TenantLLMService:
             if is_new_key:
                 try:
                     await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
-                except (ValueError, TypeError, RuntimeError) as e:
+                except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
                     # Don't fail the save if we can't set the flag
                     logger.warning(f"Could not auto-opt-in tenant {tenant_id}: {e}")
 

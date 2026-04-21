@@ -81,6 +81,52 @@ def test_normalize_llm_summary_payload_requires_non_empty_summary(ts):
     assert "summary_preview=type=str,len=3" in message
 
 
+def test_normalize_action_items_requires_title(ts):
+    result = ts._normalize_action_items(
+        [{"owner": "Sam", "description": "Prepare draft", "due": None}],
+        "meeting-no-title",
+    )
+
+    assert result == []
+
+
+def test_normalize_action_items_accepts_name_alias(ts):
+    result = ts._normalize_action_items(
+        [{"name": "Prepare draft", "owner": "Sam", "description": "Prepare draft for review", "due": None}],
+        "meeting-name-alias",
+    )
+
+    assert result == [
+        {
+            "title": "Prepare draft",
+            "owner": "Sam",
+            "description": "Prepare draft for review",
+            "due": None,
+        }
+    ]
+
+
+def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts):
+    legacy_item = [{"owner": "Sam", "description": "Prepare draft for review", "due": None}]
+
+    default_result = ts._normalize_action_items(legacy_item, "meeting-legacy-default")
+    fallback_result = ts._normalize_action_items(
+        legacy_item,
+        "meeting-legacy-fallback",
+        allow_legacy_description_title_fallback=True,
+    )
+
+    assert default_result == []
+    assert fallback_result == [
+        {
+            "title": "Prepare draft for review",
+            "owner": "Sam",
+            "description": "Prepare draft for review",
+            "due": None,
+        }
+    ]
+
+
 def test_normalize_risks_coerces_invalid_severity_without_drop(ts, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
@@ -200,3 +246,35 @@ async def test_summarize_transcript_cached_summary_normalizes_invalid_action_ite
     assert result["summary"] == "Cached summary"
     assert result["has_transcript"] is True
     assert result["action_items"] == []
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_title(ts, monkeypatch):
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached-legacy",
+                    "transcriptSummary": "Cached summary",
+                    "transcriptActionItems": [{"owner": "Sam", "description": "Prepare draft for review", "due": None}],
+                    "transcriptRisks": [],
+                    "transcripts": [{"raw": "speaker: hello world"}],
+                }
+            }
+        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+
+    result = await ts.summarize_transcript("meeting-cached-legacy", force=False)
+
+    assert result["meeting_id"] == "meeting-cached-legacy"
+    assert result["summary"] == "Cached summary"
+    assert result["has_transcript"] is True
+    assert result["action_items"] == [
+        {
+            "title": "Prepare draft for review",
+            "owner": "Sam",
+            "description": "Prepare draft for review",
+            "due": None,
+        }
+    ]

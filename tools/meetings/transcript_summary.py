@@ -30,11 +30,12 @@ _TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
             "items": {
                 "type": "object",
                 "properties": {
+                    "title": {"type": "string"},
                     "owner": {"type": "string"},
                     "description": {"type": "string"},
                     "due": {"type": ["string", "null"]},
                 },
-                "required": ["owner", "description", "due"],
+                "required": ["title", "owner", "description", "due"],
                 "additionalProperties": False,
             },
         },
@@ -67,7 +68,11 @@ query MeetingWithTranscript($uuid: ID!) {
     transcriptActionItems
     transcriptRisks
     transcripts {
-      meetingId createdAt participantNames raw
+      meetingId
+      createdAt
+      participantNames
+      raw
+      text
     }
   }
 }
@@ -92,8 +97,10 @@ USER_PROMPT_TEMPLATE = """{content}
 
 Return valid JSON with these keys:
 - "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
-- "action_items": array of {{"owner": "name", "description": "task",
-  "due": "YYYY-MM-DD or null"}}. Only items explicitly assigned.
+- "action_items": array of {{"title": "short task name", "owner": "name",
+  "description": "task details", "due": "YYYY-MM-DD or null"}}.
+  "title" must be concise (3-8 words) and distinct from "description".
+  Only items explicitly assigned.
 - "risks": array of {{"description": "concern or blocker",
   "severity": "high|medium|low"}}. Concerns, blockers, or
   unresolved issues raised."""
@@ -196,7 +203,12 @@ def _coerce_array_payload(value: Any, *, field_name: str, meeting_id: str) -> li
     return []
 
 
-def _normalize_action_items(raw_items: Any, meeting_id: str) -> list[dict[str, Any]]:
+def _normalize_action_items(
+    raw_items: Any,
+    meeting_id: str,
+    *,
+    allow_legacy_description_title_fallback: bool = False,
+) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     parsed_items = _coerce_array_payload(raw_items, field_name="action_items", meeting_id=meeting_id)
     if raw_items is not None and not isinstance(raw_items, list | str):
@@ -208,11 +220,23 @@ def _normalize_action_items(raw_items: Any, meeting_id: str) -> list[dict[str, A
 
     dropped_count = 0
     dropped_non_object = 0
+    dropped_missing_title = 0
     dropped_missing_description = 0
+    fallback_title_from_description = 0
     for item in parsed_items:
         if not isinstance(item, dict):
             dropped_count += 1
             dropped_non_object += 1
+            continue
+
+        title = _coerce_non_empty_string(item.get("title")) or _coerce_non_empty_string(item.get("name"))
+        if not title and allow_legacy_description_title_fallback:
+            title = _coerce_non_empty_string(item.get("description"))
+            if title:
+                fallback_title_from_description += 1
+        if not title:
+            dropped_count += 1
+            dropped_missing_title += 1
             continue
 
         description = _coerce_non_empty_string(item.get("description"))
@@ -226,6 +250,7 @@ def _normalize_action_items(raw_items: Any, meeting_id: str) -> list[dict[str, A
 
         normalized.append(
             {
+                "title": title,
                 "owner": owner or "",
                 "description": description,
                 "due": due,
@@ -238,7 +263,16 @@ def _normalize_action_items(raw_items: Any, meeting_id: str) -> list[dict[str, A
             f"for meeting {meeting_id} (received={len(parsed_items)}, "
             f"kept={len(normalized)}, dropped={dropped_count}, "
             f"dropped_non_object={dropped_non_object}, "
-            f"dropped_missing_description={dropped_missing_description})"
+            f"dropped_missing_title={dropped_missing_title}, "
+            f"dropped_missing_description={dropped_missing_description}, "
+            f"fallback_title_from_description={fallback_title_from_description})"
+        )
+    elif fallback_title_from_description > 0:
+        logger.warning(
+            f"Transcript summary action_items normalization used legacy "
+            f"description->title fallback for meeting {meeting_id} "
+            f"(received={len(parsed_items)}, kept={len(normalized)}, "
+            f"fallback_title_from_description={fallback_title_from_description})"
         )
 
     return normalized
@@ -333,8 +367,13 @@ def extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
     """Extract raw transcript text from the transcript objects returned by the meeting query.
 
     Recall transcript format: each entry has participant.name and words[].text.
+    The Core API may expose transcript content via either `text` or `raw`.
     """
     for t in transcripts:
+        plain_text = t.get("text")
+        if isinstance(plain_text, str) and plain_text.strip():
+            return plain_text
+
         raw = t.get("raw")
         if isinstance(raw, str) and raw.strip():
             return raw
@@ -416,7 +455,11 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     if not force:
         existing_summary = meeting.get("transcriptSummary")
         if existing_summary:
-            action_items = _normalize_action_items(meeting.get("transcriptActionItems"), meeting_id)
+            action_items = _normalize_action_items(
+                meeting.get("transcriptActionItems"),
+                meeting_id,
+                allow_legacy_description_title_fallback=True,
+            )
             action_items = await _enrich_action_item_owners(action_items)
             return {
                 "meeting_id": meeting_id,
