@@ -737,22 +737,21 @@ python tests/runners/unified_test_runner.py --profile ci
 ### Core Endpoints
 
 - `GET /health` - Health check
-- `GET /agent/` - List all agents
+- `GET /agents` - List all agents
 - `GET /agent/{agent_id}` - Get one agent
 - `POST /agent/{agent_id}/chat` - Chat with agent (supports `stream=true`)
 - `GET /agent/{agent_id}/tools` - List agent tools
 - `POST /agent/{agent_id}/tools/{tool_id}/run` - Run a specific tool
-- `POST /agent/{parent_id}/subagents` - Create a sub-agent
-  (the server has no top-level `POST /agent/` for creation)
+- `POST /agent/{agent_id}/subagents` - Create a sub-agent
 
 ### Knowledge Base Endpoints
 
-- `GET /api/knowledge-bases` - List knowledge bases
-- `GET /api/knowledge-bases/{kb_id}` - Get one knowledge base
-- `POST /api/knowledge-bases/create-from-url` - Create KB from a URL
-- `POST /api/knowledge-bases/create-from-files` - Create KB from uploaded files
-- `POST /api/knowledge-bases/{kb_id}/documents` - Add a document
-- `POST /api/knowledge-bases/{kb_id}/search` - Search a knowledge base
+- `GET /knowledge-bases` - List knowledge bases
+- `GET /knowledge-bases/{id}` - Get one knowledge base
+- `POST /knowledge-bases/create-from-url` - Create KB from a URL
+- `POST /knowledge-bases` - Create KB from uploaded files
+- `POST /knowledge-bases/{id}/documents` - Add a document
+- `POST /knowledge-bases/{id}/search` - Search a knowledge base
 
 ### Cancellation Endpoints
 

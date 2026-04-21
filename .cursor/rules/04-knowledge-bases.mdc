@@ -76,18 +76,18 @@ framework/knowledge/
 - **Config**: filter, settings
 
 ### Agent-Scoped
-- `app/endpoints/kb.py` — `/agent/{agent_id}/kb/*` operations
+- `app/endpoints/knowledge_bases_catalog.py` — `/agents/{id}/knowledge-bases/*` assignment/search operations
 
 ### Key Search Endpoint
 ```
-POST /knowledge-bases/{kb_id}/search
+POST /knowledge-bases/{id}/search
 Body: { query, alpha, rrf_k, freshness, mode, ... }
-Response: { results: [{ content, score, metadata: { source, similarity, bm25_score } }] }
+Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
 
 ## Storage
 - **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts
-- **Global KBs**: auto-initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`
+- **System KBs**: registered in `framework/knowledge/system_kbs.py` and synced per tenant via `core/tenant_bootstrap.py`
 - **Manifest**: `framework/knowledge/kb_persistence.py`
 
 ## Configuration

@@ -158,7 +158,7 @@ make debug                # Debug info
 ## Database Operations
 
 ### Migrations (Alembic)
-Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py` (21 migrations total).
+Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py` (26 migration files).
 
 ```bash
 alembic upgrade head                # Apply all

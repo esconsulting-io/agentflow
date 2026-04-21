@@ -72,13 +72,13 @@ tools/                     # Tool implementations by domain
 app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (20 files)
 app/execution/             # Execution attachments
-skills/                    # Prompt-based agent playbooks (11 playbook dirs)
+skills/                    # Prompt-based agent playbooks (12 playbook dirs)
 agentflow/                 # Python SDK client library
 examples/                  # SDK usage examples
 clients/                   # Client-specific integrations
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0020_injection_lookup_idx)
+migrations/versions/       # Alembic migrations (currently through 0025_unify_resources)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 assets/icons/              # Provider and tool icons (SVG)

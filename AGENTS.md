@@ -50,7 +50,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `core/seed_kbs.py` |
-| `artifact(type, label, summarizer, ...)` | Register an artifact type (LLM-emitted drafts, reports, custom-metadata tool artifacts) | `ARTIFACTS` | Import of `framework/artifacts/specs.py` |
+| `load_artifact_defaults()` / `register_default(...)` | Register artifact type defaults (framework + cache-ref tool artifacts) | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` / `framework/decorators/tool.py` |
 
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → context modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `framework/context/blocks/` is auto-discovered — no manual import needed.
 
@@ -59,13 +59,13 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 |---|---|---|---|
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
 | Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func) | Auto at startup |
-| Artifact type | `artifacts/<type>/` | `ARTIFACT.py` (`@artifact` decorated func; docstring = teaching prompt, body = summarizer) | Auto at startup |
+| Artifact type defaults | `framework/artifacts/defaults.py` | `ArtifactDefault(...)` entries | Synced per tenant at bootstrap |
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
 | Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each entry should contain any of `prompts/`, `artifacts/`, `skills/` subdirectories with the same per-item structure. Framework-shipped content still loads first; customer additions layer on top.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Prompt folder discovery supports these paths. Artifact/skill customer-path loading is not implemented in the current startup flow; keep those in framework defaults until discovery is added.
 
 **Inspect an agent's full catalog**: `python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
 
@@ -96,7 +96,7 @@ make db-shell     # psql shell
 |------|---------|
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
-| `agents/__init__.py` | Agent factory registration (8 agents) |
+| `agents/__init__.py` | Agent factory registration (7 agents) |
 | `framework/agents/agent.py` | Base Agent class (~1493 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |

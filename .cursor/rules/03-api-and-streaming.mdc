@@ -14,7 +14,7 @@ app/endpoints/
   execution.py           # Agent execution and chat
   capabilities.py        # Capability overrides
   conversations.py       # Conversation management
-  kb.py                  # Agent-scoped KB operations
+  knowledge_bases_catalog.py  # Agent-scoped KB assignment/search operations
   cancellation.py        # Request cancellation
   llm.py                 # Direct LLM service access
   prompts.py             # Prompt configuration
@@ -34,6 +34,11 @@ app/endpoints/
   completions.py         # OpenAI-compatible completions
   files.py               # File management
   tool_cache.py          # Tool result caching
+  manifests.py           # Agent content catalog endpoint
+  memory.py              # User memory block endpoints
+  skills.py              # Skill catalog + agent skill assignment
+  artifact_types.py      # Artifact type catalog + agent artifact assignment
+  context_blocks.py      # Prompt/context block introspection + rendering
   vapi_webhook.py        # VAPI voice AI webhook
   journey_webhook.py     # Customer journey webhook
   knowledge_bases/       # KB sub-package (20 files: browse, create, delete, filter, preview, search, etc.)
@@ -49,12 +54,11 @@ Three prefix groups:
 - **Execution**: `/agent/{agent_id}/chat`
 - **Tools**: `/agent/{agent_id}/tools/{tool_name}/*`
 - **Sub-agents**: `/agent/{agent_id}/subagents/{subagent_id}/*`
-- **Agent KB**: `/agent/{agent_id}/kb/*`
+- **Agent KB assignment/search**: `/agents/{id}/knowledge-bases/*`
 - **Prompts**: `/agent/{agent_id}/prompts/*`
 - **Capabilities**: `/agent/{agent_id}/capability/*`
 
 **Service routes (`/api/` prefix):**
-- **Knowledge bases**: `/api/knowledge-bases/*`
 - **Attachments**: `/api/attachments/*`
 - **Approvals**: `/api/approvals/*`
 - **LLM**: `/api/llm/*`
@@ -70,10 +74,9 @@ Three prefix groups:
 - **Tool cache**: `/api/agents/{agent_id}/warm-tools`, `/api/agents/{agent_id}/invalidate-cache`
 - **VAPI webhook**: `/api/vapi/webhook`, `/api/calls/*`
 - **Journey webhook**: `/internal/journey/*`
-- **KB docs**: `/knowledge/*`
 
 **Root-level (no prefix):**
-- `/models`, `/cancel/*`, `/health`, `/`, `/artifacts/*`, `/settings/*`, `/tasks/*`
+- `/models`, `/cancel/*`, `/health`, `/ready`, `/`, `/artifacts/*`, `/settings/*`, `/tasks/*`, `/memory/*`, `/skills/*`, `/artifact-types/*`, `/knowledge-bases/*`, `/knowledge/*`, `/agents/{id}/knowledge-bases/*`, `/agents/{name}/manifest`
 
 ## SSE Streaming
 - **Helper**: `framework/utils/sse.py` — `create_sse_response(async_gen)`
@@ -84,7 +87,7 @@ Three prefix groups:
 - **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:
   1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
   This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
-- **Report artifact content**: `framework/artifacts/specs.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
+- **Report artifact content**: `framework/artifacts/defaults.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
 
 ## Models & Validation
 - Pydantic models for all request/response validation
