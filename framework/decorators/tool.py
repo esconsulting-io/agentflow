@@ -584,11 +584,11 @@ def _register_cache_ref_artifact(
     this, the agent's ``available_artifacts`` catalog never lists the
     cache-ref tag and the LLM never emits it.
 
-    For custom display/actions, add the artifact to
-    ``framework/artifacts/defaults.py`` directly and omit ``cache_ref`` here.
+    For custom display/actions, declare the type via ``@artifact`` in
+    ``artifacts/<type>/ARTIFACT.py`` and omit ``cache_ref`` here.
     """
     from framework.artifacts.defaults import ArtifactDefault, register_default
-    from framework.artifacts.summarizers import _SUMMARIZERS
+    from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
     from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig
 
     artifact_name = tool_name.removeprefix("get_")
@@ -609,6 +609,10 @@ def _register_cache_ref_artifact(
         )
     else:
         _SUMMARIZERS[artifact_name] = summarizer_fn
+    # Strict: every cache-ref artifact has a summarizer registered atomically
+    # above, so a later missing-summarizer lookup indicates a bug, not a
+    # legacy code path that never registered.
+    _STRICT_TYPES.add(artifact_name)
 
     register_default(
         ArtifactDefault(

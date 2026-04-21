@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.artifacts.defaults import _DEFAULTS_LIST, ArtifactDefault, register_default
+from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -45,7 +45,7 @@ pytestmark = [
 
 def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) -> None:
     """Register a transient artifact type for test purposes."""
-    if not any(d.name == type_name for d in _DEFAULTS_LIST):
+    if type_name not in _DEFAULTS:
         register_default(
             ArtifactDefault(
                 name=type_name,
@@ -63,7 +63,7 @@ def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) 
 
 def _unregister_test_artifact(type_name: str) -> None:
     """Remove a transient artifact type after tests."""
-    _DEFAULTS_LIST[:] = [d for d in _DEFAULTS_LIST if d.name != type_name]
+    _DEFAULTS.pop(type_name, None)
     invalidate_artifact_type_caches()
 
 

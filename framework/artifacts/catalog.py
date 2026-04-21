@@ -112,7 +112,19 @@ async def get_artifact(db, id_or_name: str) -> Artifact | None:
 
 
 def derive_status(spec: Artifact, state: dict[str, Any]) -> str:
-    """Derive human-readable status from artifact state using the spec's actions."""
+    """Map an artifact's runtime state dict to a human-readable status label.
+
+    Resolution: iterate ``spec.actions`` in REVERSE declaration order and
+    return the first action whose corresponding state flag is truthy. Falls
+    back to ``spec.default_status`` if no action flag is set.
+
+    Later-declared actions therefore take priority. This matters when an
+    artifact can transition through multiple states in sequence — e.g. a
+    scheduled task can be both ``scheduled`` and later ``deleted``; declaring
+    ``deleted`` last makes deletion mask the prior scheduling. Authors must
+    order the ``actions`` dict so the most-terminal / highest-priority label
+    comes last.
+    """
     for action_name in reversed(list(spec.actions)):
         if state.get(action_name):
             return action_name

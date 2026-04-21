@@ -2,7 +2,13 @@
 
 import pytest
 
+from framework.artifacts.defaults import load_artifact_defaults
 from framework.artifacts.summarizers import get_summarizer
+
+# Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
+# its ``@artifact`` decorator and registers its summarizer in _SUMMARIZERS.
+# In production this runs during tenant_bootstrap; tests don't hit that path.
+load_artifact_defaults()
 
 _summarize_draft_email = get_summarizer("draft_email")
 _summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")

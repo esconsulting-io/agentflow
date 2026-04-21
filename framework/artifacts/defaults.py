@@ -2,6 +2,15 @@
 Framework-shipped artifact defaults — read at bootstrap time and upserted
 into each tenant's ``artifacts`` table.
 
+``_DEFAULTS`` is populated from two registration paths:
+
+1. **``artifacts/<type>/ARTIFACT.py`` files** at the repo root, discovered by
+   ``load_artifact_defaults()``. The ``@artifact`` decorator in
+   ``framework.artifacts.specs`` populates ``_DEFAULTS`` (via
+   ``register_default``) and ``_SUMMARIZERS`` atomically for each file.
+2. **Cache-ref tools** via ``@tool(cache_ref=True, summarizer=fn)`` — see
+   ``_register_cache_ref_artifact`` in ``framework.decorators.tool``.
+
 Each entry carries metadata + the ``summarizer_name`` key into the
 ``framework.artifacts.summarizers`` registry. Bootstrap also reads
 ``default_agents`` to populate the ``agent_artifacts`` junction.
@@ -10,8 +19,14 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+import importlib.util
+from pathlib import Path
+import sys
 import uuid
+
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 # Stable namespace so the same artifact name always maps to the same UUID
 # across processes and tenants.
@@ -32,6 +47,12 @@ class ArtifactDefault:
     icon: str
     default_status: str = "Draft"
     streaming_status: str = ""
+    # Ordered dict of state-flag → timestamp-field-name (or None). Resolution
+    # semantics (see ``framework.artifacts.catalog.derive_status``): when the
+    # runtime state dict has multiple flags truthy, the LATER-declared action
+    # wins. Declare entries in order of increasing priority — e.g. a draft
+    # that can be either ``sent`` or ``deleted`` should declare ``deleted``
+    # last so deletion masks a prior send.
     actions: dict[str, str | None] = field(default_factory=dict)
     supports_streaming: bool = True
     display_mode: str = "panel"
@@ -43,251 +64,112 @@ class ArtifactDefault:
         return artifact_id_for(self.name)
 
 
-_MAIN_AGENT = "MainAgent"
+# Populated by:
+#   - ``load_artifact_defaults()`` importing ``artifacts/<type>/ARTIFACT.py`` files
+#     (each triggers the ``@artifact`` decorator in ``framework.artifacts.specs``)
+#   - ``_register_cache_ref_artifact`` in ``framework.decorators.tool`` via
+#     ``@tool(cache_ref=True)``
+# Keyed by name for O(1) dedup and lookup.
+_DEFAULTS: dict[str, ArtifactDefault] = {}
 
 
-_DEFAULTS_LIST: list[ArtifactDefault] = [
-    ArtifactDefault(
-        name="draft_email",
-        description="An email draft the user can review, edit, and send.",
-        body=(
-            "**Email Draft:**\n"
-            "`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`\n"
-            "Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.\n"
-            "For replies in an existing thread, include threading fields so the draft lands in the correct thread:\n"
-            "- `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from email_threads or get_email)\n"
-            "- `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` (messageId from get_email)\n"
-            "- `<references>space-separated Message-IDs</references>` (from email headers)\n"
-            "When attachments are relevant, include attachment filenames from user-uploaded conversation files.\n"
-            'Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; '
-            "fallback: comma-separated names.\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Email",
-        icon="email",
-        actions={"sent": "sent_at"},
-        streaming_status="Composing",
-        summarizer_name="draft_email",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="draft_meeting_invite",
-        description="A meeting invitation the user can review, edit, and schedule.",
-        body=(
-            "**Meeting Scheduler:**\n"
-            "`<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime>"
-            "<endDateTime>ISO</endDateTime><attendees>email1,email2</attendees>"
-            "<description>...</description></draft_meeting_invite>`\n"
-            "Required: name, startDateTime, endDateTime. Optional: attendees, description.\n"
-            'To revise: add `id="art_xxx"` attribute.\n'
-            "Use this when proposing a *new* meeting the user can edit + save + schedule. "
-            "Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the live "
-            "sidebar for latest details)."
-        ),
-        label="Meeting Invitation",
-        icon="calendar",
-        actions={"scheduled": "scheduled_at"},
-        streaming_status="Composing",
-        summarizer_name="draft_meeting_invite",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="draft_plan",
-        description="A multi-step plan the agent has produced for review.",
-        body="",  # no LLM-emitted teaching — produced by planning capability
-        label="Plan",
-        icon="checklist",
-        streaming_status="Planning",
-        summarizer_name="draft_plan",
-    ),
-    ArtifactDefault(
-        name="jedi_council_debate",
-        description="A multi-LLM deliberation from the Jedi Council tool.",
-        body="",  # tool-driven, not LLM-emitted
-        label="Jedi Council",
-        icon="chats",
-        default_status="Complete",
-        streaming_status="Deliberating",
-        summarizer_name="jedi_council_debate",
-    ),
-    ArtifactDefault(
-        name="draft_scheduled_task",
-        description="A scheduled-task draft the user can review, edit, and save.",
-        body=(
-            "**Scheduled Task Draft:**\n"
-            '`<draft_scheduled_task>{"name":"...","instructions":"...","scheduleKind":"ONCE",'
-            '"runAt":"ISO","schedule":"0 9 * * 1-5","timezone":"America/New_York"}</draft_scheduled_task>`\n'
-            "Required: name, instructions, scheduleKind.\n"
-            "If `scheduleKind` is `ONCE`, include `runAt`.\n"
-            "If `scheduleKind` is `RECURRING`, include `schedule` and `timezone`.\n"
-            "Use this when the user should review, edit, and save an agent scheduled task that wakes "
-            "this conversation later.\n"
-            "Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request is for a future "
-            "conversation follow-up, a specific future run time, or a recurring cadence.\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Scheduled Task",
-        icon="schedule",
-        actions={"scheduled": None, "deleted": None},
-        streaming_status="Composing",
-        summarizer_name="draft_scheduled_task",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="draft_slack_message",
-        description="A Slack message draft the user can review and send/schedule.",
-        body=(
-            "**Slack Draft:**\n"
-            "`<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts>"
-            "<scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at></draft_slack_message>`\n"
-            "Required: channel, text. Optional: thread_ts, scheduled_at.\n"
-            "Use `scheduled_at` only for scheduled Slack delivery and provide it as an absolute "
-            "ISO 8601 datetime with `Z` or an explicit timezone offset.\n"
-            "Use this when drafting a Slack message for user review/edit before sending or scheduling.\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Slack Message",
-        icon="chat",
-        actions={"sent": "sent_at", "scheduled": "scheduled_at"},
-        streaming_status="Composing",
-        summarizer_name="draft_slack_message",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="draft_task",
-        description="A task draft the user can review, edit, and save.",
-        body=(
-            "**Task Draft:**\n"
-            '`<draft_task>{"name":"...","description":"...","dueAt":"ISO",'
-            '"assignees":[{"userId":"...","email":"..."}],'
-            '"record":{"id":"...","name":"...","type":"account"}}</draft_task>`\n'
-            "Required: name. Optional: description, dueAt, assignees, record.\n"
-            "If `record` is included, `record.id` is required.\n"
-            "The user can review, edit, and save the task.\n"
-            "Use this only for a normal task the user or team should track.\n"
-            "Do not use `<draft_task>` when the request is for the agent to wake this conversation "
-            "later, follow up at a specific time, or run on a recurring cadence; use "
-            "`<draft_scheduled_task>` instead.\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Task",
-        icon="checklist",
-        actions={"created": "created_at"},
-        streaming_status="Composing",
-        summarizer_name="draft_task",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="calendar",
-        description="An interactive calendar view loaded from a tool result.",
-        body="",  # cache-ref / tool-result driven — no LLM-emitted teaching needed
-        label="Calendar",
-        icon="calendar_month",
-        default_status="Loaded",
-        streaming_status="Loading",
-        supports_streaming=False,
-        display_mode="inline",
-        summarizer_name="calendar",
-    ),
-    ArtifactDefault(
-        name="records_table",
-        description="A tabular view of CRM records loaded from a tool result.",
-        body="",
-        label="Records",
-        icon="table",
-        default_status="Loaded",
-        streaming_status="Loading",
-        supports_streaming=False,
-        summarizer_name="records_table",
-    ),
-    ArtifactDefault(
-        name="report",
-        description="A standalone Markdown document the user can read, edit, and download.",
-        body=(
-            "**Report:**\n"
-            "`<report><title>...</title><content>...markdown...</content></report>`\n"
-            "Required: title, content.\n"
-            "The `content` field is full Markdown — use headings, lists, tables, bold/italic, "
-            "code blocks, and images via `![alt](url)`.\n"
-            "Do NOT repeat the title as the first heading inside `content` — the title is already "
-            "displayed separately above the document body.\n"
-            "Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the "
-            "report renderer only supports Markdown. For source references, use markdown links: "
-            "`[Source Title](url)`.\n"
-            "For charts, embed a fenced code block with language `chart` containing a JSON object: "
-            '`{"type":"bar","series":[...],"categories":[...]}`.\n'
-            "Use this when the user asks for a report, summary document, analysis, or any structured "
-            "document meant for reading or export.\n"
-            "Do not use this for short inline answers — use it only when the user wants a standalone "
-            "document they can review, edit, and download.\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Report",
-        icon="description",
-        actions={"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        default_status="Ready",
-        streaming_status="Writing",
-        summarizer_name="report",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="slack_channel_history",
-        description="Channel history loaded from a Slack tool result.",
-        body=(
-            "**Slack Channel History:**\n"
-            '`<slack_channel_history ref="CACHE_ID" />` — use this after fetching channel history. '
-            "When the tool result includes a `cache_id`, emit the self-closing ref tag. The system "
-            "resolves the full payload automatically.\n"
-            "For small uncached results, wrap the full JSON payload: "
-            "`<slack_channel_history>{...}</slack_channel_history>`\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Slack Channel History",
-        icon="chat",
-        default_status="Loaded",
-        streaming_status="Loading",
-        summarizer_name="slack_channel_history",
-        default_agents=[_MAIN_AGENT],
-    ),
-    ArtifactDefault(
-        name="slack_thread_history",
-        description="Thread replies loaded from a Slack tool result.",
-        body=(
-            "**Slack Thread History:**\n"
-            '`<slack_thread_history ref="CACHE_ID" />` — use this after fetching thread replies. '
-            "When the tool result includes a `cache_id`, emit the self-closing ref tag. The system "
-            "resolves the full payload automatically.\n"
-            "For small uncached results, wrap the full JSON payload: "
-            "`<slack_thread_history>{...}</slack_thread_history>`\n"
-            'To revise: add `id="art_xxx"` attribute.'
-        ),
-        label="Slack Thread History",
-        icon="chat",
-        default_status="Loaded",
-        streaming_status="Loading",
-        summarizer_name="slack_thread_history",
-        default_agents=[_MAIN_AGENT],
-    ),
-]
+def _default_artifacts_root() -> Path:
+    """Repo-root ``artifacts/`` directory scanned for ``<type>/ARTIFACT.py`` files.
+
+    Mirrors ``framework.skills.defaults._default_skills_root``.
+    """
+    return Path(__file__).resolve().parents[2] / "artifacts"
 
 
-def load_artifact_defaults() -> list[ArtifactDefault]:
-    """Cache-ref tool registrations may add to the list at import time."""
-    return list(_DEFAULTS_LIST)
+def _import_artifact_module(type_name: str, path: Path) -> None:
+    """Import one ``ARTIFACT.py`` so its ``@artifact`` side-effect fires.
+
+    Uses a stable ``framework.artifacts._discovered.<type>`` module name so
+    sys.modules caches the import; subsequent scans short-circuit and do not
+    re-fire the decorator.
+    """
+    module_name = f"framework.artifacts._discovered.{type_name}"
+    if module_name in sys.modules:
+        return
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not build module spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # Roll back the sys.modules entry so a later retry can surface the
+        # import error cleanly instead of silently short-circuiting.
+        sys.modules.pop(module_name, None)
+        raise
+
+
+def load_artifact_defaults(
+    root: Path | None = None,
+    *,
+    strict: bool = False,
+) -> list[ArtifactDefault]:
+    """Return all framework-shipped artifact defaults.
+
+    Walks ``<root>/<type>/ARTIFACT.py`` and imports each file (whose
+    ``@artifact`` decorator registers into ``_DEFAULTS`` and ``_SUMMARIZERS``),
+    then returns ``_DEFAULTS.values()`` — which also includes any cache-ref
+    tool registrations that fired at import time. Underscore-prefixed folders
+    are treated as templates and skipped.
+
+    Mirrors ``framework.skills.defaults.load_skill_defaults``. ``strict=True``
+    raises on invalid entries (for non-prod startup); the default logs and
+    skips so a single broken file can't take down the tenant bootstrap.
+    """
+    base = root or _default_artifacts_root()
+    if base.is_dir():
+        for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
+            artifact_py = type_dir / "ARTIFACT.py"
+            if not artifact_py.is_file():
+                # Empty folder — surface only under strict validation. This is
+                # benign for work-in-progress types being scaffolded before
+                # their ARTIFACT.py lands.
+                if strict:
+                    raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
+                continue
+            try:
+                _import_artifact_module(type_dir.name, artifact_py)
+            except Exception as exc:
+                if strict:
+                    raise
+                logger.warning(
+                    f"Skipping invalid artifact at {type_dir}: {exc}",
+                    event="artifact.discovery.import_failed",
+                    data={"dir": str(type_dir), "error": str(exc)},
+                )
+                continue
+            # Folder-name ↔ ``@artifact(type=...)`` kwarg must match. Catches
+            # the common copy-the-template-and-forget-to-rename-type bug where
+            # the decorator registers under the template's placeholder name.
+            if type_dir.name not in _DEFAULTS:
+                msg = (
+                    f"Artifact folder {type_dir.name!r} imported but no entry "
+                    f"matching that name appeared in _DEFAULTS. Ensure "
+                    f"ARTIFACT.py declares @artifact(type={type_dir.name!r}, ...)."
+                )
+                if strict:
+                    raise ValueError(msg)
+                logger.warning(
+                    msg,
+                    event="artifact.discovery.name_mismatch",
+                    data={"dir": str(type_dir)},
+                )
+
+    return list(_DEFAULTS.values())
 
 
 def register_default(default: ArtifactDefault) -> None:
-    """Add a default at import time (used by ``@tool(cache_ref=True)``)."""
-    if any(d.name == default.name for d in _DEFAULTS_LIST):
-        return
-    _DEFAULTS_LIST.append(default)
-
-
-def _ensure_summarizer(name: str | None) -> Any:
-    """Imported by code that runs the artifact pipeline at runtime."""
-    from framework.artifacts.summarizers import get_summarizer
-
-    return get_summarizer(name)
+    """Add a default at import time (used by ``@tool(cache_ref=True)`` and
+    by the ``@artifact`` decorator via ``framework.artifacts.specs``). Skips
+    if a default with the same name is already registered — the first
+    registration wins."""
+    _DEFAULTS.setdefault(default.name, default)
 
 
 __all__ = [
