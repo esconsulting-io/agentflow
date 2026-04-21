@@ -98,6 +98,8 @@ Three prefix groups:
 - Cooperative cancellation with `call_id` propagation
 - All long-running operations support `/cancel/*` endpoints
 - Proper `asyncio.CancelledError` cleanup
+- Active-call ownership is tenant/user scoped: cancellation/list endpoints pass the caller's tenant + user and only act on matching calls
+- Internal self-cancel paths (for example SSE disconnect cleanup) can use admin wildcard ownership (`tenant=None`, `user_id=None`) when cancelling their own root call
 
 ## Auth
 - Auth0 middleware in `framework/middleware/`

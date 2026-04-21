@@ -8,7 +8,7 @@ A powerful, production-ready AI agent framework backend built with FastAPI. Feat
 - **🛠️ Advanced Tool Sharing System**: Global tool registry with automatic deduplication and shared instances across agents
 - **🔧 Explicit Agent Registration**: Decorators configure agents and tools; agent implementations are registered in `agents/__init__.py`
 - **⚡ Real-time Streaming**: Advanced chunk streaming via Server-Sent Events (SSE)
-- **⛔ Execution Cancellation**: Cancel any running agent execution with cooperative cancellation system
+- **⛔ Execution Cancellation**: Cancel caller-owned running agent executions with cooperative cancellation
 - **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search and AI-powered document processing
 - **🧠 Enhanced Memory Management**: Smart conversation memory with token-based limits, summarization, and context preservation
 - **🔧 Production-Grade Architecture**: Clean separation of concerns with comprehensive error handling and zero-duplicate tool instances
@@ -317,7 +317,7 @@ AgentFlow features a robust cooperative cancellation system that allows you to s
 
 - **🔄 Universal Cooperative Cancellation**: All executables (agents, tools, sub-agents) check for cancellation at every event
 - **⚡ Event-Level Responsiveness**: Cancellation detected immediately during LLM streaming, tool execution, and sub-agent calls  
-- **🎯 Granular Control**: Cancel specific executions by call ID or cancel all at once
+- **🎯 Granular Control**: Cancel specific executions by call ID or cancel all active calls owned by the current tenant/user
 - **🛡️ Safe & Non-Breaking**: No forceful task termination - graceful exits only
 - **📊 Real-time Tracking**: Monitor active executions through API endpoints
 - **🔗 Event Integration**: Cancellation events are properly streamed to frontend
@@ -347,9 +347,10 @@ curl -X POST http://localhost:8000/cancel/all
 
 1. **Registration**: Every execution automatically registers with a unique `call_id` in the base `Executable` class
 2. **Tracking**: The system maintains a registry of active calls with cancellation tokens (`asyncio.Event`)
-3. **Universal Checking**: All executables (agents, tools, sub-agents) check for cancellation before processing each event
-4. **Event-Level Responsiveness**: Cancellation is detected immediately during streaming operations (LLM responses, tool execution, etc.)
-5. **Cleanup**: Automatic deregistration when executions complete (success or cancellation)
+3. **Ownership Scoping**: Active calls record owner (`tenant`, `user_id`) and cancel/list operations enforce owner matching
+4. **Universal Checking**: All executables (agents, tools, sub-agents) check for cancellation before processing each event
+5. **Event-Level Responsiveness**: Cancellation is detected immediately during streaming operations (LLM responses, tool execution, etc.)
+6. **Cleanup**: Automatic deregistration when executions complete (success or cancellation)
 
 ### Architecture
 
@@ -755,9 +756,9 @@ python tests/runners/unified_test_runner.py --profile ci
 
 ### Cancellation Endpoints
 
-- `GET /cancel/active-calls` - List all active agent executions
-- `POST /cancel/{call_id}` - Cancel a specific execution by call ID
-- `POST /cancel/all` - Cancel all active executions
+- `GET /cancel/active-calls` - List active executions visible to the authenticated tenant/user
+- `POST /cancel/{call_id}` - Cancel a specific execution by call ID when owned by the authenticated tenant/user
+- `POST /cancel/all` - Cancel all active executions owned by the authenticated tenant/user
 
 ### Meetings Endpoints
 
