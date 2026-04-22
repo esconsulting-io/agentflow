@@ -35,6 +35,28 @@ _name_to_id: dict[str, dict[str, str]] = {}
 _INITIALIZE_TIMEOUT_SEC = 30.0
 
 
+def _emit_cache_metric(event: str, lookup: str) -> None:
+    """Emit a hit/miss metric for a KB registry lookup.
+
+    Mirrors ``PromptBlockRegistry._emit_cache_metric`` so KB lookups have the
+    same observability shape as prompt-block lookups. ``event`` is one of
+    ``"hit"`` / ``"miss"``. ``lookup`` is ``"id"`` or ``"name"`` — the index
+    the caller hit. Routes through ``safe_increment`` so a telemetry outage
+    never breaks KB lookup.
+
+    Cardinality is deliberately kept to (event × lookup) = 4 series total.
+    Tenant id is intentionally not tagged: a multi-tenant deployment would
+    explode the tag space, and the tenant-scoped registry already isolates
+    per-tenant lookup behavior in the underlying dicts.
+    """
+    from framework.observability.metrics import safe_increment
+
+    safe_increment(
+        "kb_registry_cache",
+        tags=[f"event:{event}", f"lookup:{lookup}"],
+    )
+
+
 async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) -> None:
     """Register a knowledge base in the tenant-scoped registry.
 
@@ -80,27 +102,45 @@ def get_all() -> list[KnowledgeBase]:
     return list(_knowledge_bases.get(tenant, {}).values())
 
 
-def get_by_name(name: str) -> KnowledgeBase | None:
-    """Get a specific knowledge base by name for the current tenant."""
-    tenant = _tenant_key()
+def _lookup_by_id(tenant: str, id: str) -> KnowledgeBase | None:
+    """Inner id lookup — no metric emission."""
+    return _knowledge_bases.get(tenant, {}).get(id)
+
+
+def _lookup_by_name(tenant: str, name: str) -> KnowledgeBase | None:
+    """Inner name lookup — no metric emission."""
     kb_id = _name_to_id.get(tenant, {}).get(name)
     if kb_id is None:
         return None
     return _knowledge_bases.get(tenant, {}).get(kb_id)
 
 
+def get_by_name(name: str) -> KnowledgeBase | None:
+    """Get a specific knowledge base by name for the current tenant."""
+    kb = _lookup_by_name(_tenant_key(), name)
+    _emit_cache_metric("hit" if kb is not None else "miss", "name")
+    return kb
+
+
 def get_by_id(id: str) -> KnowledgeBase | None:
     """Get a specific knowledge base by ID for the current tenant."""
-    tenant = _tenant_key()
-    return _knowledge_bases.get(tenant, {}).get(id)
+    kb = _lookup_by_id(_tenant_key(), id)
+    _emit_cache_metric("hit" if kb is not None else "miss", "id")
+    return kb
 
 
 def get(id_or_name: str) -> KnowledgeBase | None:
-    """Get a knowledge base by ID or name (tries ID first)."""
-    kb = get_by_id(id_or_name)
-    if kb is not None:
-        return kb
-    return get_by_name(id_or_name)
+    """Get a knowledge base by ID or name (tries ID first).
+
+    Emits a single metric tagged ``lookup:composite`` per call — the
+    id+name fallback is an internal detail of this helper, so emitting
+    from both underlying lookups would double-count every call made
+    with a name argument and inflate the miss rate on the dashboard.
+    """
+    tenant = _tenant_key()
+    kb = _lookup_by_id(tenant, id_or_name) or _lookup_by_name(tenant, id_or_name)
+    _emit_cache_metric("hit" if kb is not None else "miss", "composite")
+    return kb
 
 
 def clear(global_clear: bool = False) -> None:
