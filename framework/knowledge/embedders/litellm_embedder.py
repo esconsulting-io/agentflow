@@ -305,12 +305,5 @@ class LiteLLMEmbedder(BaseEmbedder):
         """
         return self._embedding_dim
 
-    def get_chroma_embedding_function(self):
-        """
-        ChromaDB support removed - returns None.
-        Kept for backwards compatibility.
-        """
-        return None
-
 
 __all__ = ["LiteLLMEmbedder"]

@@ -84,8 +84,7 @@ async def get_user_location(
                 map_url=f"https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}&zoom=12",
             )
 
-            yield result
-            return
+            return result
 
         # Default to IP geolocation for "auto" or "ip" methods
         logger.info("Using IP geolocation for location detection")
@@ -108,7 +107,7 @@ async def get_user_location(
         )
 
         logger.info(f"Location detected: {result.city}, {result.country} ({result.latitude}, {result.longitude})")
-        yield result
+        return result
 
     except Exception as e:
         logger.error(f"Location detection failed: {e}")

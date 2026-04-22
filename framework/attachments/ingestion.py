@@ -45,7 +45,7 @@ async def ingest_file(
     original_filename: str,
     agent_id: str,
     conversation_id: str | None,
-    tenant: str | None = None,
+    tenant: str,
 ) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
@@ -55,7 +55,7 @@ async def ingest_file(
         original_filename: Original filename from upload
         agent_id: ID of the agent
         conversation_id: ID of the conversation
-        tenant: Tenant name for S3 bucket scoping (optional for backwards compat)
+        tenant: Tenant name for S3 bucket scoping
 
     Returns:
         Dict with file_id, metadata, and content
@@ -63,11 +63,9 @@ async def ingest_file(
     Raises:
         ValueError: If file is invalid or too large
     """
-
-    if not tenant or not str(tenant).strip():
+    normalized_tenant = tenant.strip()
+    if not normalized_tenant:
         raise ValueError("tenant is required for attachment ingestion")
-
-    normalized_tenant = str(tenant).strip()
 
     # Validate file exists
     if not os.path.exists(file_path):

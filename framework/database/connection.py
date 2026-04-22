@@ -110,49 +110,36 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     """Parse a database URL and return appropriate configuration."""
     parsed = urlparse(database_url)
 
-    if parsed.scheme in ("postgresql", "postgres", "postgresql+asyncpg"):
-        # Convert to asyncpg if using standard postgresql:// scheme
-        if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
-            database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-        elif database_url.startswith("postgres://"):
-            database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
-
-        # Connection math for multi-replica deployment:
-        # Total PG connections = replicas * tenants * (pool_size + max_overflow)
-        # E.g. 4 replicas * 20 tenants * 15 = 1,200 connections.
-        # Aurora max_connections scales with instance size (~2000 for db.r6g.large).
-        # Tune via DB_POOL_SIZE / DB_MAX_OVERFLOW env vars.
-        return DatabaseConfig(
-            database_type="postgresql",
-            connection_string=database_url,
-            pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
-            max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
-            pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
-            pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "3600")),
-            echo=os.getenv("DB_ECHO", "false").lower() == "true",
-        )
-    elif parsed.scheme == "snowflake":
-        # Future implementation for Snowflake
-        raise NotImplementedError("Snowflake database support not yet implemented")
-    elif parsed.scheme in ("sqlite", "sqlite+aiosqlite"):
-        # Future implementation for SQLite
-        raise NotImplementedError("SQLite database support not yet implemented")
-    else:
+    if parsed.scheme not in ("postgresql", "postgres", "postgresql+asyncpg"):
         raise ValueError(f"Unsupported database scheme: {parsed.scheme}")
+
+    # Convert to asyncpg if using standard postgresql:// scheme
+    if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
+        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    elif database_url.startswith("postgres://"):
+        database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    # Connection math for multi-replica deployment:
+    # Total PG connections = replicas * tenants * (pool_size + max_overflow)
+    # E.g. 4 replicas * 20 tenants * 15 = 1,200 connections.
+    # Aurora max_connections scales with instance size (~2000 for db.r6g.large).
+    # Tune via DB_POOL_SIZE / DB_MAX_OVERFLOW env vars.
+    return DatabaseConfig(
+        database_type="postgresql",
+        connection_string=database_url,
+        pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
+        pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
+        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "3600")),
+        echo=os.getenv("DB_ECHO", "false").lower() == "true",
+    )
 
 
 def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
     """Create a database instance based on configuration."""
-    if config.database_type == "postgresql":
-        return PostgreSQLDatabase(config)
-    elif config.database_type == "snowflake":
-        # Future: return SnowflakeDatabase(config)
-        raise NotImplementedError("Snowflake database support not yet implemented")
-    elif config.database_type == "sqlite":
-        # Future: return SQLiteDatabase(config)
-        raise NotImplementedError("SQLite database support not yet implemented")
-    else:
+    if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
+    return PostgreSQLDatabase(config)
 
 
 async def get_database() -> DatabaseInterface:

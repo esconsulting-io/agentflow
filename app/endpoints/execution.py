@@ -261,16 +261,10 @@ def _build_runtime_kwargs(
         kwargs.update(build_capability_overrides(request))
 
     if include_llm_overrides:
-        effort_override = getattr(request, "reasoning_effort_override", None)
-        if effort_override is not None:
-            kwargs["reasoning_effort_override"] = effort_override
-        else:
-            effort = getattr(request, "reasoning_effort", None)
-            if effort is not None:
-                kwargs["reasoning_effort"] = effort
-        reasoning_summary = getattr(request, "reasoning_summary", None)
-        if reasoning_summary is not None:
-            kwargs["reasoning_summary"] = reasoning_summary
+        if request.reasoning_effort is not None:
+            kwargs["reasoning_effort"] = request.reasoning_effort
+        if request.reasoning_summary is not None:
+            kwargs["reasoning_summary"] = request.reasoning_summary
 
     return kwargs
 
@@ -373,7 +367,6 @@ class MessageSummary(BaseModel):
     conversation_id: str
     role: str
     content: str
-    tool_calls: list[dict[str, Any]] | None
     timestamp: str
 
 
@@ -458,7 +451,12 @@ async def warm_context(
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
 
-    await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session")
+    await _with_timeout(
+        prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session"),
+        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+        None,
+        "warm_context_blocks",
+    )
     return {"status": "ok"}
 
 
@@ -577,7 +575,7 @@ async def chat_with_agent(
             the loaded conversation's metadata so ``Agent._do()`` can seed it
             into ``ResponseChainManager`` without a second DB round-trip.
             """
-            session_ctx = getattr(request, "session_context", None) or {}
+            session_ctx = request.session_context or {}
             page_data = session_ctx.get("page") or {}
             conv_metadata: dict[str, Any] = {
                 "auto_created": True,
@@ -769,10 +767,10 @@ async def chat_with_agent(
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
-            client_timezone=getattr(request, "client_timezone", None),
+            client_timezone=request.client_timezone,
             user_profile=user_profile,
             prompt_configs=prompt_configs,
-            session_context=getattr(request, "session_context", None),
+            session_context=request.session_context,
         )
         # Store the snapshot so _prepare_request_context gets a cache hit.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
@@ -1089,7 +1087,7 @@ async def run_sub_agent_directly(
         conversation_id, message_id = extract_client_ids(request)
 
         # Ensure conversation exists (race-safe under concurrent first writes).
-        session_ctx = getattr(request, "session_context", None) or {}
+        session_ctx = request.session_context or {}
         await _ensure_conversation_exists(
             conversation_id=conversation_id,
             current_user=current_user,
@@ -1144,10 +1142,10 @@ async def run_sub_agent_directly(
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
-            client_timezone=getattr(request, "client_timezone", None),
+            client_timezone=request.client_timezone,
             user_profile=user_profile,
             prompt_configs=prompt_configs,
-            session_context=getattr(request, "session_context", None),
+            session_context=request.session_context,
         )
 
         event_generator = sub_agent.run(
@@ -1313,7 +1311,6 @@ async def get_full_conversation(
                 conversation_id=p.conversation_id,
                 role="assistant" if p.part_type == "agent" else p.part_type,
                 content=p.content or "",
-                tool_calls=None,
                 timestamp=p.started_at.isoformat() if p.started_at else "",
             )
             for p in parts

@@ -211,25 +211,6 @@ class DatabaseBackedRegistry:
         # Now get by ID
         return await self.get_agent_by_id(agent_id, use_cache=use_cache)
 
-    async def list_all_agents(self) -> list[AgentConfig]:
-        """
-        List all agents from database.
-
-        Returns:
-            List of agent configurations from database
-
-        Raises:
-            RuntimeError: If registry not initialized for current tenant
-        """
-        await self._ensure_tenant_initialized()
-
-        try:
-            db = await get_database()
-            return await db.list_agents()
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error listing agents: {e}")
-            return []
-
     async def list_active_agents(self, include_system_agents: bool = True) -> list[AgentConfig]:
         """
         List only active agents from database.
@@ -259,29 +240,6 @@ class DatabaseBackedRegistry:
             return all_agents
 
         return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
-
-    async def agent_exists(self, agent_id: str) -> bool:
-        """
-        Check if an agent exists in the database.
-
-        Args:
-            agent_id: UUID of the agent to check
-
-        Returns:
-            True if agent exists, False otherwise
-
-        Raises:
-            RuntimeError: If registry not initialized for current tenant
-        """
-        await self._ensure_tenant_initialized()
-
-        try:
-            db = await get_database()
-            agent_data = await db.get_agent(agent_id)
-            return agent_data is not None
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error checking agent existence {agent_id}: {e}")
-            return False
 
     async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         """

@@ -46,7 +46,8 @@ async def update_memory_block(
     _validate_block_content(content, block_type)
     db = await get_database()
     result = await db.upsert_memory_block(user_id, "user", user_id, block_type, content)
-    assert result is not None  # no CAS engaged → upsert always persists
+    if result is None:
+        raise RuntimeError(f"upsert_memory_block returned None for user_id={user_id} block_type={block_type}")
     if block_type == "core":
         invalidate_user_prompt_block_cache()
     return result

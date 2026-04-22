@@ -4,7 +4,6 @@ Framework Models Package
 
 __all__ = [
     "BaseAgentInfo",
-    "HistoryMessage",
     "ToolRequest",
     "ToolResponse",
     "LLMParams",
@@ -30,7 +29,6 @@ __all__ = [
 def __getattr__(name: str):
     if name in {
         "BaseAgentInfo",
-        "HistoryMessage",
         "LLMParams",
         "RetryConfig",
         "ToolRequest",

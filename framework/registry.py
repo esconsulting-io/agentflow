@@ -585,19 +585,3 @@ class GlobalToolRegistry:
 
 # Global instance
 tool_registry = GlobalToolRegistry()
-
-
-# Convenience functions for global access
-def register_tool_globally(tool: Tool, target_agents: list[str] | None = None) -> Tool:
-    """Register a tool in the global registry."""
-    return tool_registry.register_tool(tool, target_agents)
-
-
-def get_global_tool(name_or_id: str) -> Tool | None:
-    """Get a tool from the global registry."""
-    return tool_registry.get_tool(name_or_id)
-
-
-def get_tools_for_agent_globally(agent_name: str) -> list[Tool]:
-    """Get all tools available to a specific agent from global registry."""
-    return tool_registry.get_tools_for_agent(agent_name)

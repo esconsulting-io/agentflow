@@ -20,23 +20,6 @@ _initialization_lock = asyncio.Lock()
 _is_initialized = False
 
 
-def register_client_sync(name: str, init_func: Callable[[], Awaitable[Any]]) -> None:
-    """
-    Register a client initialization function synchronously.
-
-    This is a non-async version of register_client to be used during module import.
-
-    Args:
-        name: Unique identifier for the client
-        init_func: Async function that initializes and returns the client
-    """
-    if name in _client_initializers:
-        logging.getLogger(__name__).warning(f"Client '{name}' already registered, overwriting previous registration")
-
-    _client_initializers[name] = init_func
-    logging.getLogger(__name__).info(f"Registered client initializer (sync): {name}")
-
-
 async def register_client(name: str, init_func: Callable[[], Awaitable[Any]]) -> None:
     """
     Register a client initialization function.
@@ -50,25 +33,6 @@ async def register_client(name: str, init_func: Callable[[], Awaitable[Any]]) ->
 
     _client_initializers[name] = init_func
     logger.info(f"Registered client initializer: {name}")
-
-
-def register_tool_dependency_sync(tool_name: str, client_name: str) -> None:
-    """
-    Register that a tool depends on a specific client (synchronously).
-
-    This is a non-async version to be used during module import.
-
-    Args:
-        tool_name: Name of the tool
-        client_name: Name of the client it depends on
-    """
-    if tool_name not in _tool_dependencies:
-        _tool_dependencies[tool_name] = set()
-
-    _tool_dependencies[tool_name].add(client_name)
-    logging.getLogger(__name__).debug(
-        f"Registered dependency (sync): tool '{tool_name}' depends on client '{client_name}'"
-    )
 
 
 async def register_tool_dependency(tool_name: str, client_name: str) -> None:

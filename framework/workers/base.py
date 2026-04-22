@@ -187,31 +187,3 @@ class PollingWorker(TenantWorker):
 
             # Wait before next poll
             await asyncio.sleep(self.poll_interval)
-
-
-class OneTimeWorker(TenantWorker):
-    """
-    Base class for workers that run once and exit.
-
-    Useful for one-time tasks like migrations, backfills, or
-    scheduled jobs triggered by ECS tasks.
-
-    Usage:
-        class BackfillWorker(OneTimeWorker):
-            async def execute(self):
-                # Do the backfill work
-                pass
-    """
-
-    @abstractmethod
-    async def execute(self) -> None:
-        """
-        Execute the one-time task.
-
-        Subclasses must implement this method.
-        """
-        pass
-
-    async def run(self) -> None:
-        """Execute the task and exit."""
-        await self.execute()

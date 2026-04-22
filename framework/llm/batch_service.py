@@ -67,18 +67,24 @@ class BatchLLMService:
         if cancellation_token and cancellation_token.is_set():
             raise OperationCancelled("batch")
 
-        # Build message sets for all items
-        message_sets = []
-        for item in items:
+        # Build message sets for all items. Record per-index build errors
+        # so we can return {success: False, ...} for them later instead of
+        # round-tripping a placeholder prompt through the LLM and surfacing
+        # garbage output as a successful result.
+        message_sets: list[list[dict]] = []
+        build_errors: dict[int, str] = {}
+        for index, item in enumerate(items):
             if cancellation_token and cancellation_token.is_set():
                 raise OperationCancelled("batch")
             try:
                 messages = build_messages(item)
                 message_sets.append(messages)
-            except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                logger.error(f"Failed to build messages for item: {e}")
-                # Add empty messages to maintain index alignment
-                message_sets.append([{"role": "user", "content": "Error: Failed to build prompt"}])
+            except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
+                logger.error(f"Failed to build messages for item {index}: {e}")
+                build_errors[index] = f"build_messages failed: {e}"
+                # Placeholder preserves index alignment for create_batch_completion;
+                # the LLM response for this slot is ignored below.
+                message_sets.append([{"role": "user", "content": ""}])
 
         # Process with LLM service create_batch_completion
         llm_results = await self.llm_service.create_batch_completion(
@@ -95,7 +101,11 @@ class BatchLLMService:
 
         # Format results
         results = []
-        for _item, llm_result in zip(items, llm_results, strict=False):
+        for index, llm_result in enumerate(llm_results):
+            if index in build_errors:
+                results.append({"success": False, "result": None, "error": build_errors[index]})
+                continue
+
             if not llm_result.get("success"):
                 results.append({"success": False, "result": None, "error": llm_result.get("error", "Unknown error")})
                 continue

@@ -124,13 +124,6 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         )
         return embedding.tolist()
 
-    def get_chroma_embedding_function(self):
-        """
-        ChromaDB support removed - returns None.
-        Kept for backwards compatibility.
-        """
-        return None
-
     def get_embedding_dimension(self) -> int | None:
         try:
             if hasattr(self.model, "get_sentence_embedding_dimension"):

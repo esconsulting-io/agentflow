@@ -302,18 +302,6 @@ class ApprovalPermissionError(ApprovalError):
         super().__init__(f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'")
 
 
-# Event types for approval workflow
-class ApprovalEventType:
-    """Event types for approval workflow streaming."""
-
-    APPROVAL_REQUIRED = "approval_required"
-    APPROVAL_APPROVED = "approval_approved"
-    APPROVAL_DENIED = "approval_denied"
-    APPROVAL_TIMEOUT = "approval_timeout"
-    APPROVAL_BYPASSED = "approval_bypassed"
-    APPROVAL_CANCELLED = "approval_cancelled"
-
-
 class ApprovalRequestEvent(BaseModel):
     """Event data for approval requests."""
 

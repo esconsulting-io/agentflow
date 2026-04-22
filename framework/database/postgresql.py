@@ -715,7 +715,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
-        """Convert database ConversationPart model to ConversationPartData."""
         return ConversationPartData(
             part_id=db_part.part_id,
             conversation_id=db_part.conversation_id,
@@ -1138,7 +1137,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
-        """Convert SQLAlchemy ArtifactInstance to ArtifactData."""
         return ArtifactData(
             artifact_id=db_artifact.artifact_id,
             conversation_id=db_artifact.conversation_id,
@@ -1609,7 +1607,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     def _tool_to_data(self, db_tool: ToolModel) -> dict[str, Any]:
-        """Convert SQLAlchemy ToolModel to data dictionary."""
         return {
             "tool_id": str(db_tool.tool_id),
             "created_by_user_id": db_tool.created_by_user_id,  # Auth0 user ID string
@@ -2466,7 +2463,6 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
-        """Convert SQLAlchemy Conversation to ConversationData."""
         return ConversationData(
             conversation_id=db_conversation.conversation_id,
             user_id=db_conversation.user_id,  # Auth0 user ID string
@@ -2480,7 +2476,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
-        """Convert SQLAlchemy ExecutionMetric to ExecutionMetricData."""
         return ExecutionMetricData(
             metric_id=db_metric.metric_id,
             call_id=db_metric.call_id,
@@ -2501,7 +2496,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _attachment_to_data(self, db_attachment: Attachment) -> AttachmentData:
-        """Convert SQLAlchemy Attachment to AttachmentData."""
         return AttachmentData(
             attachment_id=db_attachment.attachment_id,
             conversation_id=db_attachment.conversation_id,
@@ -2516,7 +2510,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
-        """Convert SQLAlchemy Agent to AgentConfig."""
         metadata = db_agent.extra_metadata or {}
 
         return AgentConfig(
@@ -2548,7 +2541,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _user_settings_to_data(self, db_settings: UserSettings) -> UserSettingsData:
-        """Convert SQLAlchemy UserSettings to UserSettingsData."""
         return UserSettingsData(
             id=str(db_settings.id),
             user_id=db_settings.user_id,  # Auth0 user ID string
@@ -2558,7 +2550,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _prompt_config_to_data(self, db_config: PromptConfig) -> PromptConfigData:
-        """Convert SQLAlchemy PromptConfig to PromptConfigData."""
         return PromptConfigData(
             id=str(db_config.id),
             agent_id=db_config.agent_id,

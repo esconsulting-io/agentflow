@@ -11,7 +11,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.models.enums import ExecutionType, MessageRole, RetryStrategy
+from framework.models.enums import ExecutionType, RetryStrategy
 
 
 # === CORE MESSAGE MODELS ===
@@ -26,20 +26,6 @@ class BaseAgentInfo(BaseModel):
     icon_color: str | None = None  # Icon color (e.g., blue, red, green)
     tool_count: int = 0
     sub_agent_count: int = 0
-
-
-class HistoryMessage(BaseModel):
-    """Enhanced history message with support for nested agent and tool calls."""
-
-    role: MessageRole
-    content: str
-    message_id: str = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}")
-    tool_results: list["ToolResponse"] | None = None
-    tool_calls: list[dict[str, Any]] | None = None
-    call_depth: int | None = 0
-    timestamp: datetime | None = Field(default_factory=datetime.now)
-    conversation_id: str | None = None
-    error: dict[str, Any] | None = None
 
 
 # === REQUEST/RESPONSE MODELS ===
@@ -136,41 +122,3 @@ class RetryConfig(BaseModel):
         default=None, description="Specific exceptions that should trigger a retry"
     )
     max_retry_time: float | None = Field(default=None, description="Maximum total time in seconds to spend retrying")
-
-
-class BaseToolInput(BaseModel):
-    """Base model for tool input validation."""
-
-    # Pydantic v2 config (replaces class Config)
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
-
-    def validate_input(self) -> None:
-        """Validate input values. Override in subclasses for custom validation."""
-        pass
-
-
-class StandardErrorResponse(BaseModel):
-    """Standard error response format for all API endpoints."""
-
-    error: str
-    error_code: str
-    details: dict[str, Any] | None = None
-    timestamp: datetime
-    request_id: str | None = None
-
-    @classmethod
-    def create(
-        cls,
-        error: str,
-        error_code: str = "GENERAL_ERROR",
-        details: dict[str, Any] | None = None,
-        request_id: str | None = None,
-    ) -> "StandardErrorResponse":
-        """Create a standard error response."""
-        return cls(
-            error=error,
-            error_code=error_code,
-            details=details,
-            timestamp=datetime.now(),
-            request_id=request_id,
-        )

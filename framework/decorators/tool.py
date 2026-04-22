@@ -64,13 +64,6 @@ R = TypeVar("R")  # Captures return type
 # === Enhanced Helper Functions ===
 
 
-def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
-    """Normalize ``@tool(agent=...)`` targeting; ``None`` means "register globally"."""
-    from framework.prompts.block_registry import normalize_agents
-
-    return normalize_agents(agent) or None
-
-
 def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
     """
     Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
@@ -190,7 +183,6 @@ class DecoratedToolFunction(Generic[P, R]):
             "tool_instance",
             "target_agent",
             "retry_config",
-            "inject_context_on_error",
             "_tool",
         }
     )
@@ -201,13 +193,11 @@ class DecoratedToolFunction(Generic[P, R]):
         tool_instance: Tool,
         target_agent: str | list[str] | None = None,
         retry_config: Any | None = None,
-        inject_context_on_error: bool = False,
     ):
         self.func = func
         self.tool_instance = tool_instance
         self.target_agent = target_agent
         self.retry_config = retry_config
-        self.inject_context_on_error = inject_context_on_error
 
         # Preserve function metadata
         self.__name__ = func.__name__
@@ -247,7 +237,6 @@ class DecoratedToolFunction(Generic[P, R]):
                 self.tool_instance,
                 self.target_agent,
                 self.retry_config,
-                self.inject_context_on_error,
             )
         return self
 
@@ -291,7 +280,6 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
-    inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
@@ -316,7 +304,6 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
-    inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
@@ -346,7 +333,6 @@ def tool(
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
         icon_variant: Icon variant (outline, solid)
         retry_config: Retry configuration for error handling
-        inject_context_on_error: Whether to inject context on errors
         require_approval: Whether tool requires user approval before execution.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
@@ -448,9 +434,13 @@ def tool(
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
 
-        # Process approval configuration
+        # Process approval configuration. ``@tool(agent=...)`` with None means
+        # "register globally"; normalize_agents returns [] for None, which we
+        # coerce back to None so the registry knows to skip agent-scoping.
         approval_config = _process_approval_config(require_approval, func_name)
-        target_agents = _normalize_target_agents(agent)
+        from framework.prompts.block_registry import normalize_agents
+
+        target_agents = normalize_agents(agent) or None
 
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)
@@ -525,7 +515,6 @@ def tool(
             tool_instance=tool_instance,
             target_agent=agent,
             retry_config=retry_config,
-            inject_context_on_error=inject_context_on_error,
         )
 
         return decorated_func

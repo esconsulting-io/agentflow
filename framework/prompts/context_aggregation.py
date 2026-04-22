@@ -129,7 +129,6 @@ def _format_document_tag(
     metadata = file_info.get("metadata", {}) or {}
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
-    _safe_str(metadata.get("file_type") or "unknown")
 
     text, page_count = _get_attachment_text(file_info)
     text = _middle_truncate(

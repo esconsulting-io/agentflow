@@ -408,7 +408,6 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         "max_conversation_messages": 4,
         "target_conversation_messages": 2,
         "preserve_recent_turns": 1,
-        "prompt_version": "conversation_memory_v1",
         "summary_model": "openai/gpt-5.2",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
@@ -446,7 +445,6 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
             "max_conversation_messages": 4,
             "target_conversation_messages": 2,
             "preserve_recent_turns": 1,
-            "prompt_version": "conversation_memory_v1",
             "summary_model": "openai/gpt-5.2",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }

@@ -12,7 +12,7 @@ from functools import cached_property
 import json
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
+from typing import Any, ClassVar, Optional, cast
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -68,10 +68,6 @@ from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
-
-if TYPE_CHECKING:
-    pass
-
 
 logger = get_logger()
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from framework.batch.job_store import (
     get_status,
@@ -29,9 +29,6 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, Eve
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
-
-if TYPE_CHECKING:
-    pass
 
 logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0

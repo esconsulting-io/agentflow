@@ -70,7 +70,6 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
 
         filename = metadata.get("original_name", "unknown")
         file_id = metadata.get("file_id", "unknown")
-        metadata.get("file_type", "unknown")
         processing = metadata.get("processing", False)
 
         text = metadata.get("summary", "Processing...") if processing else content.get("text", "")

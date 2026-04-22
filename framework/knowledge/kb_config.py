@@ -142,25 +142,3 @@ class KBConfig:
         from dataclasses import asdict
 
         return asdict(self)
-
-
-def create_kb_config(
-    name: str,
-    description: str,
-    **kwargs,
-) -> KBConfig:
-    """
-    Factory function to create KBConfig with named parameters.
-
-    This provides backwards compatibility with the old KnowledgeBase
-    constructor that accepted many keyword arguments.
-
-    Args:
-        name: Knowledge base name (required)
-        description: Knowledge base description (required)
-        **kwargs: All other KBConfig parameters
-
-    Returns:
-        Configured KBConfig instance
-    """
-    return KBConfig(name=name, description=description, **kwargs)

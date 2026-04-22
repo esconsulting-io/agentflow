@@ -107,22 +107,3 @@ def agent(
     if cls is None:
         return decorator
     return decorator(cls)
-
-
-def get_agent_config(cls: type) -> AgentConfig | None:
-    """Get the AgentConfig from a decorated class."""
-    config = getattr(cls, "_agent_config", None)
-    if isinstance(config, AgentConfig):
-        return config
-    return None
-
-
-def is_agent_class(cls: type) -> bool:
-    """Check if a class is decorated with @agent."""
-    return get_agent_config(cls) is not None
-
-
-def get_agent_name(cls: type) -> str | None:
-    """Get the agent name from a decorated class."""
-    config = get_agent_config(cls)
-    return config.name if config else None

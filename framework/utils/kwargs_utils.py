@@ -50,55 +50,16 @@ def extract_client_ids(request: BaseModel) -> tuple[str, str]:
     return conversation_id, message_id
 
 
-def build_overrides(request: BaseModel, allowed_keys: list[str], override_suffix: str = "_override") -> dict[str, Any]:
-    """
-    Build a dictionary of overrides from a request model.
+_CAPABILITY_FIELDS = ("enable_planning", "enable_reflection")
 
-    Args:
-        request: Pydantic model with override fields
-        allowed_keys: List of keys to check for overrides
-        override_suffix: Suffix to append to keys when looking for override fields
 
-    Returns:
-        Dictionary of override values
-    """
+def build_capability_overrides(request: BaseModel) -> dict[str, Any]:
+    """Collect non-None capability flags from a request for pass-through."""
     overrides = {}
-
-    for key in allowed_keys:
-        # Look for the override field (e.g., "model")
-        override_field = f"{key}{override_suffix}"
-        value = getattr(request, override_field, None)
-
-        if value is not None:
-            overrides[key] = value
-
-    return overrides
-
-
-def build_capability_overrides(request: BaseModel, capabilities: list[str] | None = None) -> dict[str, Any]:
-    """
-    Build capability overrides from a request model.
-
-    Args:
-        request: Pydantic model with capability fields
-        capabilities: List of capability names to check for (defaults to standard capabilities)
-
-    Returns:
-        Dictionary of capability overrides
-    """
-    if capabilities is None:
-        capabilities = [
-            "enable_planning",
-            "enable_reflection",
-        ]
-
-    overrides = {}
-
-    for capability in capabilities:
+    for capability in _CAPABILITY_FIELDS:
         value = getattr(request, capability, None)
         if value is not None:
             overrides[capability] = value
-
     return overrides
 
 
@@ -177,19 +138,6 @@ def build_call_id(prefix: str = "call") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
-def build_simple_overrides(**kwargs) -> dict[str, Any]:
-    """
-    Build overrides from keyword arguments, filtering out None values.
-
-    Args:
-        **kwargs: Key-value pairs where None values are filtered out
-
-    Returns:
-        Dictionary of non-None override values
-    """
-    return {k: v for k, v in kwargs.items() if v is not None}
-
-
 def build_llm_overrides_simple(
     model: str | None = None,
     temperature: float | None = None,
@@ -199,27 +147,15 @@ def build_llm_overrides_simple(
     presence_penalty: float | None = None,
     reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Build LLM overrides from simple parameters.
-
-    Args:
-        model: Optional model override
-        temperature: Optional temperature override
-        max_tokens: Optional max tokens override
-        top_p: Optional top_p override
-        frequency_penalty: Optional frequency penalty override
-        presence_penalty: Optional presence penalty override
-        reasoning_effort: Optional reasoning effort override
-
-    Returns:
-        Dictionary of LLM overrides
-    """
-    return build_simple_overrides(
-        model=model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        top_p=top_p,
-        frequency_penalty=frequency_penalty,
-        presence_penalty=presence_penalty,
-        reasoning_effort=reasoning_effort,
-    )
+    """Collect non-None LLM overrides from individual kwargs (for call sites
+    that don't have a BaseModel request object handy)."""
+    candidates = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "top_p": top_p,
+        "frequency_penalty": frequency_penalty,
+        "presence_penalty": presence_penalty,
+        "reasoning_effort": reasoning_effort,
+    }
+    return {k: v for k, v in candidates.items() if v is not None}

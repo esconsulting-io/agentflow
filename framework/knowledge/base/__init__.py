@@ -90,9 +90,6 @@ class BaseEmbedder(ABC):
     async def embed_query(self, query: str) -> list[float]:
         pass
 
-    def get_chroma_embedding_function(self) -> Any | None:
-        return None
-
     def get_embedding_dimension(self) -> int | None:
         """Return embedding dimensionality if known, else None."""
         return None

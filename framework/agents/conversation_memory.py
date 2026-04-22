@@ -53,7 +53,6 @@ class MemoryCheckpoint(BaseModel):
     max_conversation_messages: int
     target_conversation_messages: int
     preserve_recent_turns: int
-    prompt_version: str = ""
     summary_model: str = DEFAULT_AGENT_LLM_MODEL
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -583,8 +582,7 @@ class ConversationMemoryManager:
 
         # Never split inside an assistant+tool turn. Loop until the boundary
         # is clean: no tool at the start of recent, no assistant-with-tool_calls
-        # at the end of old. The single-pass version only moved one message and
-        # could leave orphaned tool parts at the checkpoint boundary.
+        # at the end of old.
         split = len(messages) - count
         while 0 < split < len(messages):
             role = normalize_role(messages[split].get("role"))

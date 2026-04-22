@@ -42,7 +42,7 @@ def _parse_step_order(raw_order: str, default_order: int) -> int:
         return default_order
     try:
         return int(raw_order.strip())
-    except (ValueError, TypeError, RuntimeError):
+    except (ValueError, TypeError):
         return default_order
 
 

@@ -15,7 +15,7 @@ async def test_ingest_file_requires_tenant():
             original_filename="a.txt",
             agent_id="agent-a",
             conversation_id="conv-a",
-            tenant=None,
+            tenant="",
         )
 
 
