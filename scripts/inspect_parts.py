@@ -12,7 +12,7 @@ async def inspect():
         # Find the latest conversation
         r = await conn.execute(
             text("""
-            SELECT conversation_id, title, created_at
+            SELECT id, title, created_at
             FROM conversations
             ORDER BY created_at DESC
             LIMIT 3

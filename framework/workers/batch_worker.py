@@ -105,9 +105,9 @@ class BatchJobWorker(PollingWorker):
         Args:
             job: Job record from the database
         """
-        job_id = job.get("job_id")
+        job_id = job.get("id")
         if not job_id:
-            logger.error("Job missing job_id, skipping")
+            logger.error("Job missing id, skipping")
             return
 
         metadata = job.get("metadata")

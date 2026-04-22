@@ -453,7 +453,7 @@ async def assign_kb_to_main_agent(kb_id: str) -> None:
     async with db.async_session_factory() as session:
         main_agent_id = await session.scalar(
             text(
-                "SELECT agent_id FROM agents "
+                "SELECT id FROM agents "
                 "WHERE name = 'MainAgent' AND implementation_type = 'system' AND is_active = true "
                 "LIMIT 1"
             )

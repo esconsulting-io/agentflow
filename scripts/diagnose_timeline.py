@@ -14,13 +14,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 async def main():
     engine = create_async_engine("postgresql+asyncpg://postgres:postgres@localhost:5432/syncly")
     async with engine.connect() as conn:
-        r = await conn.execute(text("SELECT conversation_id FROM conversations ORDER BY created_at DESC LIMIT 1"))
+        r = await conn.execute(text("SELECT id FROM conversations ORDER BY created_at DESC LIMIT 1"))
         conv_id = r.scalar()
         print(f"Conversation: {conv_id}\n")
 
         r = await conn.execute(
             text("""
-            SELECT part_id, seq, part_type, call_id, parent_call_id, root_call_id,
+            SELECT id, seq, part_type, call_id, parent_call_id, root_call_id,
                    tool_name, status, content, started_at, completed_at, duration_ms,
                    display_metadata, output_data, error_info
             FROM conversation_parts

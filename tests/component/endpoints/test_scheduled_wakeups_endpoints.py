@@ -34,7 +34,7 @@ def test_list_conversation_scheduled_wakeups_returns_note_field():
 
     now = datetime.now(timezone.utc)
     store_row = {
-        "wakeup_id": "wake_123",
+        "id": "wake_123",
         "conversation_id": "conv_123",
         "tool_call_id": "call_123",
         "note": "follow up after pause",
@@ -84,7 +84,7 @@ def test_cancel_conversation_scheduled_wakeup_success():
     client = TestClient(app)
 
     wakeup_row = {
-        "wakeup_id": "wake_123",
+        "id": "wake_123",
         "conversation_id": "conv_123",
         "tool_call_id": "call_123",
         "note": "follow up",
@@ -135,7 +135,7 @@ def test_cancel_conversation_scheduled_wakeup_rejects_terminal_status():
     client = TestClient(app)
 
     wakeup_row = {
-        "wakeup_id": "wake_123",
+        "id": "wake_123",
         "conversation_id": "conv_123",
         "tool_call_id": "call_123",
         "note": "follow up",

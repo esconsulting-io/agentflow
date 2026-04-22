@@ -105,7 +105,7 @@ class ScheduledWakeWorker(PollingWorker):
     async def _process_wakeup(self, wakeup: dict[str, Any]) -> None:
         # Fields are guaranteed NOT NULL + CHECK-constrained at the DB layer
         # and validated at write time by the sleep tool. Direct access is safe.
-        wakeup_id: str = wakeup["wakeup_id"]
+        wakeup_id: str = wakeup["id"]
         conversation_id: str = wakeup["conversation_id"]
         tool_call_id: str = wakeup["tool_call_id"]
         note: str = wakeup["note"]

@@ -157,12 +157,12 @@ async def _sync_relationships(db: Any) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT name, agent_id FROM agents "
+                "SELECT name, id FROM agents "
                 "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
             ),
             {"names": list(all_names)},
         )
-        name_to_id = {r.name: r.agent_id for r in rows}
+        name_to_id = {r.name: r.id for r in rows}
 
         # Build the desired set of (parent_id, child_id) edges from code.
         desired_edges: set[tuple[Any, Any]] = set()
@@ -218,10 +218,10 @@ async def _sync_counts(db: Any) -> int:
             text(
                 "UPDATE agents SET "
                 "tool_count = (SELECT COUNT(*) FROM agent_tools"
-                " WHERE agent_tools.agent_id = agents.agent_id"
+                " WHERE agent_tools.agent_id = agents.id"
                 " AND agent_tools.is_active = true), "
                 "sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
-                " WHERE agent_subagents.parent_id = agents.agent_id) "
+                " WHERE agent_subagents.parent_id = agents.id) "
                 "WHERE implementation_type = 'system'"
             )
         )
@@ -247,12 +247,12 @@ async def _sync_prompt_defaults(db: Any) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT agent_id, name FROM agents "
+                "SELECT id, name FROM agents "
                 "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
             ),
             {"names": agent_names},
         )
-        name_to_id = {r.name: r.agent_id for r in rows}
+        name_to_id = {r.name: r.id for r in rows}
 
         for agent_name in agent_names:
             agent_id = name_to_id.get(agent_name)
@@ -294,12 +294,12 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         async with db.async_session_factory() as session:
             rows = await session.execute(
                 text(
-                    "SELECT name, agent_id FROM agents "
+                    "SELECT name, id FROM agents "
                     "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
                 ),
                 {"names": list(needed)},
             )
-            name_to_agent_id = {r.name: r.agent_id for r in rows}
+            name_to_agent_id = {r.name: r.id for r in rows}
 
     await asyncio.gather(
         *(

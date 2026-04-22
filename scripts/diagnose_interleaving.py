@@ -44,7 +44,7 @@ async def run(conversation_id: str | None = None) -> None:
             row = await conn.fetchrow("""
                 SELECT DISTINCT cp.conversation_id, c.title, c.updated_at
                 FROM conversation_parts cp
-                JOIN conversations c ON c.conversation_id = cp.conversation_id
+                JOIN conversations c ON c.id = cp.conversation_id
                 WHERE cp.part_type = 'sub_agent'
                 ORDER BY c.updated_at DESC
                 LIMIT 1
@@ -62,7 +62,7 @@ async def run(conversation_id: str | None = None) -> None:
         # Get all parts
         parts = await conn.fetch(
             """
-            SELECT part_id, part_type, seq, content, call_id, parent_call_id,
+            SELECT id AS part_id, part_type, seq, content, call_id, parent_call_id,
                    root_call_id, tool_name, status, input_data, output_data,
                    started_at, completed_at
             FROM conversation_parts

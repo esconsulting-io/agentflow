@@ -27,10 +27,10 @@ async def _extract_single(engine, conversation_id: str) -> EvalDataset:
     async with engine.connect() as conn:
         conv_row = await conn.execute(
             text("""
-                SELECT c.conversation_id, COALESCE(a.name, 'MainAgent') as agent_name
+                SELECT c.id AS conversation_id, COALESCE(a.name, 'MainAgent') as agent_name
                 FROM conversations c
-                LEFT JOIN agents a ON c.agent_id = a.agent_id
-                WHERE c.conversation_id = :cid
+                LEFT JOIN agents a ON c.agent_id = a.id
+                WHERE c.id = :cid
             """),
             {"cid": conversation_id},
         )
@@ -129,7 +129,7 @@ async def _extract_batch(engine, user_id: str, limit: int) -> list[EvalDataset]:
     async with engine.connect() as conn:
         result = await conn.execute(
             text("""
-                SELECT conversation_id
+                SELECT id
                 FROM conversations
                 WHERE user_id = :uid AND is_active = true
                 ORDER BY updated_at DESC

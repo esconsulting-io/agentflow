@@ -38,7 +38,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
 
     async def _claim_wakeup_or_fail(wakeup_id: str) -> dict:
         claimed_rows = await claim_due_scheduled_wakeups(limit=1000, lease_seconds=900)
-        claimed = next((row for row in claimed_rows if row["wakeup_id"] == wakeup_id), None)
+        claimed = next((row for row in claimed_rows if row["id"] == wakeup_id), None)
         assert claimed is not None, f"Expected wakeup '{wakeup_id}' to be claimed"
         return claimed
 
@@ -124,7 +124,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             limit=100,
             offset=0,
         )
-        active_ids = {row["wakeup_id"] for row in active_rows}
+        active_ids = {row["id"] for row in active_rows}
         assert wakeup_complete not in active_ids
         assert wakeup_failed not in active_ids
         assert wakeup_cancelled not in active_ids
@@ -135,7 +135,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             limit=100,
             offset=0,
         )
-        by_id = {row["wakeup_id"]: row for row in all_rows}
+        by_id = {row["id"]: row for row in all_rows}
         assert by_id[wakeup_complete]["status"] == SCHEDULED_WAKEUP_STATUS_COMPLETED
         assert by_id[wakeup_failed]["status"] == SCHEDULED_WAKEUP_STATUS_FAILED
         assert by_id[wakeup_cancelled]["status"] == SCHEDULED_WAKEUP_STATUS_CANCELLED

@@ -144,7 +144,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_conversation = Conversation(
-                    conversation_id=conversation.conversation_id,
+                    id=conversation.conversation_id,
                     user_id=conversation.user_id,  # Auth0 user ID string
                     title=conversation.title,
                     agent_id=conversation.agent_id,
@@ -207,7 +207,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         COALESCE(extra_metadata::jsonb, '{}'::jsonb) || CAST(:delta AS jsonb)
                     ),
                     updated_at = :updated_at
-                    WHERE conversation_id = :conversation_id
+                    WHERE id = :conversation_id
                     """
                 )
                 await session.execute(
@@ -247,14 +247,14 @@ class PostgreSQLDatabase(DatabaseInterface):
                         )
                     )::json,
                     updated_at = :updated_at
-                    WHERE conversation_id = :conversation_id
+                    WHERE id = :conversation_id
                       AND (
                         :expected_updated_at IS NULL
                         OR COALESCE(
                             extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
                         ) = :expected_updated_at
                       )
-                    RETURNING conversation_id
+                    RETURNING id
                     """
                 )
                 result = await session.execute(
@@ -363,7 +363,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     UPDATE conversations
                     SET next_seq = next_seq + :block_size,
                         updated_at = now()
-                    WHERE conversation_id = :conversation_id
+                    WHERE id = :conversation_id
                     RETURNING next_seq - :block_size AS start_seq
                     """
                 )
@@ -386,7 +386,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_part = ConversationPart(
-                    part_id=part.part_id,
+                    id=part.part_id,
                     conversation_id=part.conversation_id,
                     part_type=part.part_type,
                     seq=part.seq,
@@ -483,7 +483,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         response_row.completed_at = utc_now_naive()
                 else:
                     response_row = ConversationPart(
-                        part_id=response_part_template.part_id,
+                        id=response_part_template.part_id,
                         conversation_id=response_part_template.conversation_id,
                         part_type=response_part_template.part_type,
                         seq=response_part_template.seq,
@@ -556,7 +556,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = stmt.order_by(
                     ConversationPart.seq,
                     ConversationPart.started_at,
-                    ConversationPart.part_id,
+                    ConversationPart.id,
                 )
                 if limit is not None:
                     stmt = stmt.limit(limit)
@@ -611,7 +611,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .order_by(
                         ConversationPart.seq,
                         ConversationPart.started_at,
-                        ConversationPart.part_id,
+                        ConversationPart.id,
                     )
                 )
                 result = await session.execute(stmt)
@@ -649,7 +649,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .order_by(
                         ConversationPart.seq,
                         ConversationPart.started_at,
-                        ConversationPart.part_id,
+                        ConversationPart.id,
                     )
                 )
                 result = await session.execute(sub_agent_stmt)
@@ -665,7 +665,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .order_by(
                         ConversationPart.seq,
                         ConversationPart.started_at,
-                        ConversationPart.part_id,
+                        ConversationPart.id,
                     )
                 )
                 if limit is not None:
@@ -703,7 +703,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 if exclude_part_ids:
-                    parts = [p for p in parts if p.part_id not in exclude_part_ids]
+                    parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             logger.error(
@@ -716,7 +716,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
         return ConversationPartData(
-            part_id=db_part.part_id,
+            part_id=db_part.id,
             conversation_id=db_part.conversation_id,
             part_type=db_part.part_type,
             seq=db_part.seq if db_part.seq is not None else 0,
@@ -743,7 +743,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_metric = ExecutionMetric(
-                    metric_id=metric.metric_id,
+                    id=metric.metric_id,
                     call_id=metric.call_id,
                     conversation_id=metric.conversation_id,
                     execution_type=metric.execution_type.value,
@@ -816,7 +816,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     func.sum(ExecutionMetric.output_tokens).label("output_tokens"),
                     func.sum(ExecutionMetric.total_cost).label("total_cost"),
                     func.sum(ExecutionMetric.llm_calls).label("llm_calls"),
-                    func.count(ExecutionMetric.metric_id).label("total_executions"),
+                    func.count(ExecutionMetric.id).label("total_executions"),
                     # Use boolean cast to integer to avoid SQLAlchemy case/else_ issues across versions
                     func.sum(cast(ExecutionMetric.success, Integer)).label("successful_executions"),
                 ).where(ExecutionMetric.conversation_id == conversation_id)
@@ -852,7 +852,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_attachment = Attachment(
-                    attachment_id=attachment.attachment_id,
+                    id=attachment.attachment_id,
                     conversation_id=attachment.conversation_id,
                     part_id=attachment.part_id,
                     filename=attachment.filename,
@@ -983,7 +983,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_artifact = ArtifactInstance(
-                    artifact_id=artifact.artifact_id,
+                    id=artifact.artifact_id,
                     conversation_id=artifact.conversation_id,
                     artifact_type=artifact.artifact_type,
                     content=artifact.content,
@@ -1087,7 +1087,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         async with self.async_session_factory() as session:
             result = await session.execute(
-                select(ArtifactInstance).where(ArtifactInstance.artifact_id == artifact_id).with_for_update()
+                select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
             )
             db_artifact = result.scalar_one_or_none()
             if not db_artifact:
@@ -1138,7 +1138,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
         return ArtifactData(
-            artifact_id=db_artifact.artifact_id,
+            artifact_id=db_artifact.id,
             conversation_id=db_artifact.conversation_id,
             artifact_type=db_artifact.artifact_type,
             content=db_artifact.content,
@@ -1161,9 +1161,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         if not normalized_name:
             raise ValueError("Agent name is required")
 
-        stmt = select(Agent.agent_id).where(func.lower(Agent.name) == normalized_name.lower())
+        stmt = select(Agent.id).where(func.lower(Agent.name) == normalized_name.lower())
         if exclude_agent_id:
-            stmt = stmt.where(Agent.agent_id != exclude_agent_id)
+            stmt = stmt.where(Agent.id != exclude_agent_id)
         stmt = stmt.limit(1)
 
         existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
@@ -1177,7 +1177,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 await self._assert_agent_name_available(session, name=agent.name)
                 db_agent = Agent(
-                    agent_id=agent.agent_id,
+                    id=agent.agent_id,
                     name=(agent.name or "").strip(),
                     description=agent.description,
                     icon=agent.icon,
@@ -1331,7 +1331,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             await self._assert_agent_name_available(
                                 session,
                                 name=normalized_name,
-                                exclude_agent_id=str(db_agent.agent_id),
+                                exclude_agent_id=str(db_agent.id),
                             )
                             agent_data["name"] = normalized_name
 
@@ -1343,7 +1343,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         skip_none=True,
                     )
                     db_agent.updated_at = now
-                    logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                    logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.id})")
                 else:
                     # Create new agent
 
@@ -1352,7 +1352,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     await self._assert_agent_name_available(session, name=normalized_name)
 
                     db_agent = Agent(
-                        agent_id=agent_id,
+                        id=agent_id,
                         name=normalized_name,
                         description=agent_data.get("description"),
                         icon=agent_data.get("icon"),
@@ -1378,7 +1378,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         is_active=agent_data.get("is_active", True),
                     )
                     session.add(db_agent)
-                    logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                    logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")
 
                 await session.commit()
                 return self._agent_to_data(db_agent)
@@ -1419,7 +1419,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Return the total number of agents."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(select(func.count(Agent.agent_id)))
+                result = await session.execute(select(func.count(Agent.id)))
                 return result.scalar_one()
         except SQLAlchemyError as e:
             logger.error(f"Failed to count agents: {e}")
@@ -1438,7 +1438,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 now = utc_now_naive()
 
                 db_tool = ToolModel(
-                    tool_id=tool_id,
+                    id=tool_id,
                     created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
                     name=tool_data["name"],
                     description=tool_data.get("description"),
@@ -1453,7 +1453,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_tool)
                 await session.commit()
-                logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.id})")
                 return self._tool_to_data(db_tool)
 
         except SQLAlchemyError as e:
@@ -1576,14 +1576,14 @@ class PostgreSQLDatabase(DatabaseInterface):
                         skip_none=True,
                     )
                     db_tool.updated_at = now
-                    logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                    logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.id})")
                 else:
                     # Create new tool
 
                     tool_id = tool_data.get("tool_id") or str(uuid.uuid4())
 
                     db_tool = ToolModel(
-                        tool_id=tool_id,
+                        id=tool_id,
                         created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
                         name=tool_data["name"],
                         description=tool_data.get("description"),
@@ -1597,7 +1597,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         extra_metadata=tool_data.get("metadata"),
                     )
                     session.add(db_tool)
-                    logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                    logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.id})")
 
                 await session.commit()
                 return self._tool_to_data(db_tool)
@@ -1608,7 +1608,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _tool_to_data(self, db_tool: ToolModel) -> dict[str, Any]:
         return {
-            "tool_id": str(db_tool.tool_id),
+            "tool_id": str(db_tool.id),
             "created_by_user_id": db_tool.created_by_user_id,  # Auth0 user ID string
             "name": db_tool.name,
             "description": db_tool.description,
@@ -2240,7 +2240,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         exists(
                             select(ConversationPart.conversation_id).where(
                                 and_(
-                                    ConversationPart.conversation_id == Conversation.conversation_id,
+                                    ConversationPart.conversation_id == Conversation.id,
                                     ConversationPart.part_type.in_(("user", "agent")),
                                     ConversationPart.content.ilike(f"%{t}%"),
                                 )
@@ -2257,11 +2257,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if normalized_user_id:
                     conditions.append(Conversation.user_id == normalized_user_id)
 
-                matching_ids = select(Conversation.conversation_id).where(and_(*conditions)).distinct()
+                matching_ids = select(Conversation.id).where(and_(*conditions)).distinct()
 
                 search_stmt = (
                     select(Conversation)
-                    .where(Conversation.conversation_id.in_(matching_ids))
+                    .where(Conversation.id.in_(matching_ids))
                     .order_by(desc(Conversation.updated_at))
                     .limit(limit)
                 )
@@ -2442,7 +2442,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(Conversation.conversation_id == conversation_id)
+                stmt = select(Conversation).where(Conversation.id == conversation_id)
                 if user_id:
                     stmt = stmt.where(
                         or_(
@@ -2464,7 +2464,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
         return ConversationData(
-            conversation_id=db_conversation.conversation_id,
+            conversation_id=db_conversation.id,
             user_id=db_conversation.user_id,  # Auth0 user ID string
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
@@ -2477,7 +2477,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
         return ExecutionMetricData(
-            metric_id=db_metric.metric_id,
+            metric_id=db_metric.id,
             call_id=db_metric.call_id,
             conversation_id=db_metric.conversation_id,
             execution_type=ExecutionType(db_metric.execution_type),
@@ -2497,7 +2497,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _attachment_to_data(self, db_attachment: Attachment) -> AttachmentData:
         return AttachmentData(
-            attachment_id=db_attachment.attachment_id,
+            attachment_id=db_attachment.id,
             conversation_id=db_attachment.conversation_id,
             part_id=db_attachment.part_id,
             filename=db_attachment.filename,
@@ -2513,7 +2513,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         metadata = db_agent.extra_metadata or {}
 
         return AgentConfig(
-            agent_id=db_agent.agent_id,
+            agent_id=db_agent.id,
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,

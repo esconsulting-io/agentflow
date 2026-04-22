@@ -10,7 +10,7 @@ from framework.workers.scheduled_wake_worker import ScheduledWakeWorker
 
 def _base_wakeup(*, wakeup_id: str, attempts: int, max_attempts: int) -> dict:
     return {
-        "wakeup_id": wakeup_id,
+        "id": wakeup_id,
         "conversation_id": "conv_123",
         "tool_call_id": "call_123",
         "note": "check in with user",

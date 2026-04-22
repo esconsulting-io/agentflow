@@ -56,7 +56,7 @@ class Agent(Base):
     __tablename__ = "agents"
     __mapper_args__ = {"eager_defaults": True}
 
-    agent_id = Column(String(255), primary_key=True)
+    id = Column(String(255), primary_key=True)
     name = Column(String(255), nullable=False)
     description = Column(Text)
     icon = Column(String(100))
@@ -104,10 +104,10 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __mapper_args__ = {"eager_defaults": True}
 
-    conversation_id = Column(String(255), primary_key=True)
+    id = Column(String(255), primary_key=True)
     user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     title = Column(String(500))
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="SET NULL"))
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
     agent_config = Column(JSON)
     extra_metadata = Column(JSON)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -136,14 +136,14 @@ class ExecutionMetric(Base):
     __tablename__ = "execution_metrics"
     __mapper_args__ = {"eager_defaults": True}
 
-    metric_id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
+    id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
     call_id = Column(
         String(255),
         nullable=False,  # Logical join to conversation_parts.call_id (FK dropped in migration 005)
     )
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
     execution_type = Column(String(50), nullable=False)
@@ -196,10 +196,10 @@ class ConversationPart(Base):
     __tablename__ = "conversation_parts"
     __mapper_args__ = {"eager_defaults": True}
 
-    part_id = Column(String(255), primary_key=True)
+    id = Column(String(255), primary_key=True)
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
     part_type = Column(
@@ -269,15 +269,15 @@ class Attachment(Base):
     __tablename__ = "attachments"
     __mapper_args__ = {"eager_defaults": True}
 
-    attachment_id = Column(String(255), primary_key=True)
+    id = Column(String(255), primary_key=True)
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="SET NULL"),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,  # Nullable for universal uploads not tied to a conversation
     )
     part_id = Column(
         String(255),
-        ForeignKey("conversation_parts.part_id", ondelete="SET NULL"),
+        ForeignKey("conversation_parts.id", ondelete="SET NULL"),
         nullable=True,  # Links attachment to a conversation_part (user part)
     )
     filename = Column(String(500), nullable=False)
@@ -483,7 +483,7 @@ class PromptConfig(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=False)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(String(255), nullable=True)  # NULL means tenant default
     block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     custom_instructions = Column(Text, nullable=True)
@@ -547,7 +547,7 @@ class ToolModel(Base):
     __tablename__ = "tools"
     __mapper_args__ = {"eager_defaults": True}
 
-    tool_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
 
     # Tool identification
@@ -592,8 +592,8 @@ class AgentSubagents(Base):
 
     __tablename__ = "agent_subagents"
 
-    parent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
-    child_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    parent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    child_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     config = Column(JSONB, server_default="{}")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
@@ -612,7 +612,7 @@ class AgentTools(Base):
 
     __tablename__ = "agent_tools"
 
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     tool_name = Column(String(255), primary_key=True)
     config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
@@ -630,7 +630,7 @@ class AgentKnowledgeBases(Base):
 
     __tablename__ = "agent_knowledge_bases"
 
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     knowledge_base_id = Column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
@@ -651,7 +651,7 @@ class AgentSkills(Base):
 
     __tablename__ = "agent_skills"
 
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     skill_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
     config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
@@ -670,7 +670,7 @@ class AgentArtifacts(Base):
 
     __tablename__ = "agent_artifacts"
 
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     artifact_id = Column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
@@ -698,10 +698,10 @@ class ArtifactInstance(Base):
     __tablename__ = "artifact_instances"
     __mapper_args__ = {"eager_defaults": True}
 
-    artifact_id = Column(String(36), primary_key=True)
+    id = Column(String(36), primary_key=True)
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
     artifact_type = Column(String(50), nullable=False)  # references ArtifactModel.name

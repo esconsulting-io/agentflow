@@ -129,7 +129,7 @@ class ToolService:
             await session.execute(
                 sa.text("""
                 INSERT INTO tools (
-                    tool_id, created_by_user_id, name, description,
+                    id, created_by_user_id, name, description,
                     function_code, configuration, is_system_tool, tool_type,
                     created_at, updated_at, is_active, extra_metadata
                 )
@@ -162,9 +162,7 @@ class ToolService:
     async def get_tool(tool_id: str) -> ToolData | None:
         """Get a tool by ID."""
         async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
-                sa.text("SELECT * FROM tools WHERE tool_id = :tool_id"), {"tool_id": tool_id}
-            )
+            result = await session.execute(sa.text("SELECT * FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
             row = result.fetchone()
             return ToolService._row_to_tool_data(row) if row else None
 
@@ -220,7 +218,7 @@ class ToolService:
         set_parts.append("updated_at = :updated_at")
 
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE tool_id = :tool_id"), params)
+            await session.execute(sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE id = :tool_id"), params)
             await session.commit()
         logger.info(f"Updated tool '{tool.name}'")
         return await ToolService.get_tool(tool_id)
@@ -235,7 +233,7 @@ class ToolService:
             raise PermissionError("Cannot delete system tools")
 
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(sa.text("DELETE FROM tools WHERE tool_id = :tool_id"), {"tool_id": tool_id})
+            await session.execute(sa.text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
             await session.commit()
         logger.info(f"Deleted tool '{tool.name}'")
         return True
@@ -248,7 +246,7 @@ class ToolService:
         # Handle extra_metadata column (renamed from metadata in migration 030)
         metadata_value = getattr(row, "extra_metadata", None) or getattr(row, "metadata", None)
         return ToolData(
-            tool_id=str(row.tool_id),
+            tool_id=str(row.id),
             created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
             name=row.name,
             description=row.description,

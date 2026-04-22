@@ -184,7 +184,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                 if agent_name not in agent_id_cache:
                     agent_id_cache[agent_name] = await session.scalar(
                         text(
-                            "SELECT agent_id FROM agents "
+                            "SELECT id FROM agents "
                             "WHERE name = :name AND implementation_type = 'system' AND is_active = true "
                             "LIMIT 1"
                         ),

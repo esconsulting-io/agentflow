@@ -78,7 +78,7 @@ async def create_job(
                 sa.text(
                     """
                     INSERT INTO batch_jobs (
-                        job_id,
+                        id,
                         created_by_user_id,
                         status,
                         total_items,
@@ -146,7 +146,7 @@ async def mark_processing(job_id: str) -> bool:
                 UPDATE batch_jobs
                 SET status = 'processing',
                     started_at = :now
-                WHERE job_id = :job_id
+                WHERE id = :job_id
                   AND status = 'queued'
                 """
             ),
@@ -166,7 +166,7 @@ async def mark_completed(job_id: str) -> bool:
                 UPDATE batch_jobs
                 SET status = 'completed',
                     completed_at = :now
-                WHERE job_id = :job_id
+                WHERE id = :job_id
                   AND status = 'processing'
                 """
             ),
@@ -187,7 +187,7 @@ async def mark_failed(job_id: str, error: str) -> bool:
                 SET status = 'failed',
                     error = :error,
                     completed_at = :now
-                WHERE job_id = :job_id
+                WHERE id = :job_id
                   AND status = 'processing'
                 """
             ),
@@ -211,7 +211,7 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                     SET status = 'cancelled',
                         error = :error,
                         completed_at = :now
-                    WHERE job_id = :job_id
+                    WHERE id = :job_id
                       AND status IN ('queued', 'processing')
                     """
                 ),
@@ -254,7 +254,7 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                     """
                     UPDATE batch_jobs
                     SET processed_items = :processed
-                    WHERE job_id = :job_id
+                    WHERE id = :job_id
                     """
                 ),
                 {"job_id": job_id, "processed": processed_count},
@@ -344,7 +344,7 @@ async def save_results(
                     """
                     UPDATE batch_jobs
                     SET processed_items = :processed
-                    WHERE job_id = :job_id
+                    WHERE id = :job_id
                     """
                 ),
                 {"job_id": job_id, "processed": processed},
@@ -363,11 +363,11 @@ async def get_status(job_id: str) -> dict[str, Any] | None:
         result = await session.execute(
             sa.text(
                 """
-                SELECT job_id, created_by_user_id, status,
+                SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
-                WHERE job_id = :job_id
+                WHERE id = :job_id
                 """
             ),
             {"job_id": job_id},
@@ -431,11 +431,11 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
         result = await session.execute(
             sa.text(
                 """
-                SELECT job_id, created_by_user_id, status,
+                SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
-                WHERE job_id = :job_id
+                WHERE id = :job_id
                 """
             ),
             {"job_id": job_id},
@@ -475,7 +475,7 @@ async def get_pending_jobs(
         result = await session.execute(
             sa.text(
                 """
-                SELECT job_id, created_by_user_id, status,
+                SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
@@ -498,7 +498,7 @@ async def get_pending_jobs(
                     metadata = json.loads(metadata)
                 except json.JSONDecodeError as e:
                     logger.warning(
-                        f"Skipping queued batch job with invalid metadata JSON (job_id={job.get('job_id')}): {e}",
+                        f"Skipping queued batch job with invalid metadata JSON (job_id={job.get('id')}): {e}",
                     )
                     continue
             if tenant_id is not None:
@@ -507,7 +507,7 @@ async def get_pending_jobs(
                     logger.warning(
                         "Skipping queued batch job outside tenant scope",
                         extra={
-                            "job_id": job.get("job_id"),
+                            "job_id": job.get("id"),
                             "worker_tenant_id": tenant_id,
                             "job_tenant_id": metadata_tenant_id,
                         },
@@ -570,7 +570,7 @@ async def recover_stale_async_jobs(
             result = await session.execute(
                 sa.text(
                     f"""
-                    SELECT job_id, total_items, metadata, started_at
+                    SELECT id, total_items, metadata, started_at
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND started_at IS NOT NULL
@@ -591,7 +591,7 @@ async def recover_stale_async_jobs(
                         metadata = json.loads(metadata)
                     except json.JSONDecodeError as e:
                         logger.warning(
-                            f"Skipping stale job with invalid metadata JSON (job_id={row.job_id}): {e}",
+                            f"Skipping stale job with invalid metadata JSON (job_id={row.id}): {e}",
                         )
                         continue
                 if not isinstance(metadata, dict):
@@ -607,7 +607,7 @@ async def recover_stale_async_jobs(
                 if tenant_id is not None and metadata_tenant_id != tenant_id:
                     continue
 
-                job_id = str(row.job_id)
+                job_id = str(row.id)
                 item_rows = await session.execute(
                     sa.text(
                         """
@@ -645,7 +645,7 @@ async def recover_stale_async_jobs(
                                 started_at = NULL,
                                 completed_at = NULL,
                                 error = NULL
-                            WHERE job_id = :job_id
+                            WHERE id = :job_id
                               AND status = 'processing'
                               AND started_at = :original_started_at
                             """
@@ -674,7 +674,7 @@ async def recover_stale_async_jobs(
                                 """
                                 UPDATE conversation_parts
                                 SET status = 'queued'
-                                WHERE part_id = :part_id
+                                WHERE id = :part_id
                                 """
                             ),
                             {"part_id": tool_call_id.strip()},
@@ -690,7 +690,7 @@ async def recover_stale_async_jobs(
                             processed_items = :processed_items,
                             completed_at = :completed_at,
                             error = :error
-                        WHERE job_id = :job_id
+                        WHERE id = :job_id
                           AND status = 'processing'
                         """
                     ),
@@ -709,7 +709,7 @@ async def recover_stale_async_jobs(
                             UPDATE conversation_parts
                             SET status = :status,
                                 completed_at = COALESCE(completed_at, :completed_at)
-                            WHERE part_id = :part_id
+                            WHERE id = :part_id
                             """
                         ),
                         {
@@ -725,7 +725,7 @@ async def recover_stale_async_jobs(
                                 SELECT conversation_id, part_type, call_id, parent_call_id, root_call_id,
                                        tool_name, started_at
                                 FROM conversation_parts
-                                WHERE part_id = :part_id
+                                WHERE id = :part_id
                                 """
                             ),
                             {"part_id": tool_call_id.strip()},
@@ -739,7 +739,7 @@ async def recover_stale_async_jobs(
                                     """
                                     UPDATE conversations
                                     SET next_seq = next_seq + 1
-                                    WHERE conversation_id = :conversation_id
+                                    WHERE id = :conversation_id
                                     RETURNING next_seq - 1 AS reserved_seq
                                     """
                                 ),
@@ -755,7 +755,7 @@ async def recover_stale_async_jobs(
                                 sa.text(
                                     """
                                     INSERT INTO conversation_parts (
-                                        part_id,
+                                        id,
                                         conversation_id,
                                         part_type,
                                         seq,
@@ -795,7 +795,7 @@ async def recover_stale_async_jobs(
                                         NULL,
                                         NULL
                                     )
-                                    ON CONFLICT (part_id) DO UPDATE
+                                    ON CONFLICT (id) DO UPDATE
                                     SET seq = EXCLUDED.seq,
                                         error_info = EXCLUDED.error_info,
                                         status = EXCLUDED.status,

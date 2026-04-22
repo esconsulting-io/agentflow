@@ -32,7 +32,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
 async def test_batch_worker_marks_failed_when_dispatch_raises():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
-        "job_id": "job_123",
+        "id": "job_123",
         "request_payload": {"operation": "classify"},
         "metadata": {"operation": "classify"},
     }
@@ -62,7 +62,7 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
 async def test_batch_worker_dispatches_async_jobs_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
-        "job_id": "job_async_123",
+        "id": "job_async_123",
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},

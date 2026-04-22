@@ -49,7 +49,7 @@ async def get_batch_status(
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
 
     return JobStatusResponse(
-        job_id=job["job_id"],
+        job_id=job["id"],
         status=job["status"],
         progress={
             "processed": job["processed_items"],

@@ -287,7 +287,7 @@ def _is_duplicate_background_part_error(exc: Exception) -> bool:
         message = str(cursor).lower()
         if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
             return True
-        if "unique constraint failed: conversation_parts.part_id" in message:
+        if "unique constraint failed: conversation_parts.id" in message:
             return True
         if "conversation_parts_pkey" in message:
             return True

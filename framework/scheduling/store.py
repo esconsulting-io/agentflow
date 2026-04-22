@@ -27,7 +27,7 @@ _ACTIVE_STATUSES = (
 )
 
 _WAKEUP_COLUMNS = (
-    "wakeup_id, conversation_id, tool_call_id, note, "
+    "id, conversation_id, tool_call_id, note, "
     "scheduled_seconds, run_at, status, attempts, max_attempts, "
     "claimed_at, completed_at, last_error, created_at, updated_at"
 )
@@ -76,14 +76,14 @@ async def create_scheduled_wakeup(
                 sa.text(
                     """
                     INSERT INTO scheduled_wakeups (
-                        wakeup_id, conversation_id, tool_call_id,
+                        id, conversation_id, tool_call_id,
                         note, scheduled_seconds, run_at,
                         status, attempts, max_attempts,
                         claimed_at, completed_at, last_error,
                         created_at, updated_at
                     )
                     VALUES (
-                        :wakeup_id, :conversation_id, :tool_call_id,
+                        :id, :conversation_id, :tool_call_id,
                         :note, :scheduled_seconds, :run_at,
                         :status, 0, :max_attempts,
                         NULL, NULL, NULL,
@@ -92,7 +92,7 @@ async def create_scheduled_wakeup(
                     """
                 ),
                 {
-                    "wakeup_id": wakeup_id,
+                    "id": wakeup_id,
                     "conversation_id": conversation_id,
                     "tool_call_id": tool_call_id,
                     "note": note,
@@ -153,7 +153,7 @@ async def claim_due_scheduled_wakeups(
                 sa.text(
                     """
                     WITH candidate AS (
-                        SELECT wakeup_id
+                        SELECT id
                         FROM scheduled_wakeups
                         WHERE (
                             (status = :scheduled_status AND run_at <= :now)
@@ -175,9 +175,9 @@ async def claim_due_scheduled_wakeups(
                         updated_at = :now,
                         last_error = NULL
                     FROM candidate
-                    WHERE sw.wakeup_id = candidate.wakeup_id
+                    WHERE sw.id = candidate.id
                     RETURNING
-                        sw.wakeup_id,
+                        sw.id,
                         sw.conversation_id,
                         sw.tool_call_id,
                         sw.note,
@@ -218,12 +218,12 @@ async def mark_scheduled_wakeup_completed(wakeup_id: str) -> bool:
                         completed_at = :now,
                         updated_at = :now,
                         last_error = NULL
-                    WHERE wakeup_id = :wakeup_id
+                    WHERE id = :id
                       AND status = :processing_status
                     """
                 ),
                 {
-                    "wakeup_id": wakeup_id,
+                    "id": wakeup_id,
                     "completed_status": SCHEDULED_WAKEUP_STATUS_COMPLETED,
                     "processing_status": SCHEDULED_WAKEUP_STATUS_PROCESSING,
                     "now": now,
@@ -257,13 +257,13 @@ async def mark_scheduled_wakeup_retry(
                         claimed_at = NULL,
                         updated_at = :now,
                         last_error = :error_message
-                    WHERE wakeup_id = :wakeup_id
+                    WHERE id = :id
                       AND status = :processing_status
                       AND attempts < max_attempts
                     """
                 ),
                 {
-                    "wakeup_id": wakeup_id,
+                    "id": wakeup_id,
                     "scheduled_status": SCHEDULED_WAKEUP_STATUS_SCHEDULED,
                     "processing_status": SCHEDULED_WAKEUP_STATUS_PROCESSING,
                     "retry_at": normalized_retry_at,
@@ -296,12 +296,12 @@ async def mark_scheduled_wakeup_failed(
                         completed_at = :now,
                         updated_at = :now,
                         last_error = :error_message
-                    WHERE wakeup_id = :wakeup_id
+                    WHERE id = :id
                       AND status = :processing_status
                     """
                 ),
                 {
-                    "wakeup_id": wakeup_id,
+                    "id": wakeup_id,
                     "failed_status": SCHEDULED_WAKEUP_STATUS_FAILED,
                     "processing_status": SCHEDULED_WAKEUP_STATUS_PROCESSING,
                     "error_message": error_message,
@@ -322,8 +322,8 @@ async def get_scheduled_wakeup(
 ) -> dict[str, Any] | None:
     """Fetch one scheduled wakeup row by ID."""
     async with _wakeup_session() as session:
-        where = "WHERE wakeup_id = :wakeup_id"
-        params: dict[str, Any] = {"wakeup_id": wakeup_id}
+        where = "WHERE id = :id"
+        params: dict[str, Any] = {"id": wakeup_id}
         if conversation_id is not None:
             where += " AND conversation_id = :conversation_id"
             params["conversation_id"] = conversation_id
@@ -390,7 +390,7 @@ async def cancel_scheduled_wakeup(
                         completed_at = :now,
                         updated_at = :now,
                         last_error = :reason
-                    WHERE wakeup_id = :wakeup_id
+                    WHERE id = :id
                       AND conversation_id = :conversation_id
                       AND status IN :active_statuses
                     """
@@ -399,7 +399,7 @@ async def cancel_scheduled_wakeup(
                     "cancelled_status": SCHEDULED_WAKEUP_STATUS_CANCELLED,
                     "now": now,
                     "reason": reason,
-                    "wakeup_id": wakeup_id,
+                    "id": wakeup_id,
                     "conversation_id": conversation_id,
                     "active_statuses": list(_ACTIVE_STATUSES),
                 },

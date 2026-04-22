@@ -68,7 +68,7 @@ class TenantToolState:
                         text("""
                             SELECT at.agent_id, at.tool_name, a.name as agent_name
                             FROM agent_tools at
-                            JOIN agents a ON at.agent_id = a.agent_id
+                            JOIN agents a ON at.agent_id = a.id
                             WHERE at.is_active = true AND a.is_active = true
                         """)
                     )
@@ -177,7 +177,7 @@ class TenantToolState:
                     )
                     result = await session.execute(
                         text("""
-                            INSERT INTO tools (tool_id, name, description, configuration, is_system_tool, is_active)
+                            INSERT INTO tools (id, name, description, configuration, is_system_tool, is_active)
                             VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
                             ON CONFLICT (name) DO NOTHING
                         """),
@@ -190,8 +190,8 @@ class TenantToolState:
                     tools_synced += result.rowcount or 0
 
                 # --- Upsert agent_tools assignments ---
-                result = await session.execute(text("SELECT agent_id, name FROM agents WHERE is_active = true"))
-                agent_name_to_id = {row.name: str(row.agent_id) for row in result.fetchall()}
+                result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
+                agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
 
                 assignments_synced = 0
                 for tool_name, agent_names in all_targets.items():
@@ -224,7 +224,7 @@ class TenantToolState:
                                     SELECT unnest(CAST(:valid_ids AS text[]))
                                   )
                                   AND agent_id IN (
-                                    SELECT a.agent_id FROM agents a
+                                    SELECT a.id FROM agents a
                                     JOIN tools t ON t.name = :tool_name AND t.is_system_tool = true
                                     WHERE a.is_active = true
                                   )

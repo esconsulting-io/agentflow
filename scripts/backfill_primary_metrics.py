@@ -45,20 +45,20 @@ def _build_backfilled_metrics(row: dict[str, Any]) -> dict[str, Any]:
     cm = dict(row.get("custom_metrics") or {})
     model = cm.get("primary_model") or _first_model(row.get("models_used"))
     if not model:
-        raise ValueError(f"Cannot determine model for metric_id={row.get('metric_id')}")
+        raise ValueError(f"Cannot determine model for metric_id={row.get('id')}")
 
     total_tokens = cm.get("primary_total_tokens")
     if total_tokens is None:
         total_tokens = row.get("total_tokens")
     if total_tokens is None:
-        raise ValueError(f"Cannot determine total_tokens for metric_id={row.get('metric_id')}")
+        raise ValueError(f"Cannot determine total_tokens for metric_id={row.get('id')}")
     total_tokens = int(total_tokens)
 
     context_window_size = cm.get("primary_context_window_size")
     if context_window_size is None:
         context_window_size = get_model_context_window(model)
     if context_window_size is None:
-        raise ValueError(f"Context window not found for model '{model}' metric_id={row.get('metric_id')}")
+        raise ValueError(f"Context window not found for model '{model}' metric_id={row.get('id')}")
     context_window_size = int(context_window_size)
 
     context_usage_percentage = cm.get("primary_context_usage_percentage")
@@ -80,7 +80,7 @@ async def run(apply: bool) -> int:
                 await session.execute(
                     text(
                         """
-                    SELECT metric_id, call_id, conversation_id, models_used, total_tokens, custom_metrics
+                    SELECT id, call_id, conversation_id, models_used, total_tokens, custom_metrics
                     FROM execution_metrics
                     WHERE execution_type = 'agent'
                     ORDER BY timestamp DESC
@@ -102,7 +102,7 @@ async def run(apply: bool) -> int:
                 fixed_cm = _build_backfilled_metrics(row_dict)
                 to_fix.append(
                     {
-                        "metric_id": row_dict["metric_id"],
+                        "metric_id": row_dict["id"],
                         "call_id": row_dict["call_id"],
                         "conversation_id": row_dict["conversation_id"],
                         "custom_metrics": fixed_cm,
@@ -132,7 +132,7 @@ async def run(apply: bool) -> int:
                     """
                     UPDATE execution_metrics
                     SET custom_metrics = CAST(:custom_metrics AS JSON)
-                    WHERE metric_id = :metric_id
+                    WHERE id = :metric_id
                     """
                 ),
                 {

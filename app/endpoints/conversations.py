@@ -69,7 +69,7 @@ def _to_iso(value: Any) -> str | None:
 
 def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
     return ScheduledWakeupResponse(
-        wakeup_id=str(record["wakeup_id"]),
+        wakeup_id=str(record["id"]),
         conversation_id=str(record["conversation_id"]),
         tool_call_id=str(record["tool_call_id"]),
         note=str(record["note"]),

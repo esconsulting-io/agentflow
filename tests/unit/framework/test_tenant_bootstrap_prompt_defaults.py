@@ -39,7 +39,7 @@ class _FakePromptSyncSession:
     async def execute(self, stmt, params):
         self.execute_calls.append({"stmt": stmt, "params": params})
         sql = str(stmt)
-        if "SELECT agent_id, name FROM agents" in sql:
+        if "SELECT id, name FROM agents" in sql:
             return _FakeRowsResult(self._rows)
 
         if self._insert_idx >= len(self._insert_rowcounts):
@@ -69,7 +69,7 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
         _agent_config = SimpleNamespace(name="GhostAgent")
 
     fake_session = _FakePromptSyncSession(
-        rows=[SimpleNamespace(name="MainAgent", agent_id="agent-main-1")],
+        rows=[SimpleNamespace(name="MainAgent", id="agent-main-1")],
         insert_rowcounts=[1],
     )
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))

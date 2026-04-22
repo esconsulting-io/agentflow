@@ -22,7 +22,7 @@ logger = get_logger()
 CACHED_RESULTS_TABLE = sa.Table(
     "cached_results",
     sa.MetaData(),
-    sa.Column("cache_id", sa.String(20), primary_key=True),
+    sa.Column("id", sa.String(20), primary_key=True),
     sa.Column("conversation_id", sa.String(255), nullable=False),
     sa.Column("data", JSONB, nullable=False),
     sa.Column("items_key", sa.String(255), nullable=True),
@@ -54,7 +54,7 @@ class ResultCache:
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.insert(CACHED_RESULTS_TABLE).values(
-                    cache_id=cache_id,
+                    id=cache_id,
                     conversation_id=conversation_id,
                     data=data,
                     items_key=items_key,
@@ -70,7 +70,7 @@ class ResultCache:
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(CACHED_RESULTS_TABLE.c.data).where(
-                    CACHED_RESULTS_TABLE.c.cache_id == cache_id,
+                    CACHED_RESULTS_TABLE.c.id == cache_id,
                     CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
                     _NOT_EXPIRED,
                 )
@@ -84,7 +84,7 @@ class ResultCache:
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(
-                    CACHED_RESULTS_TABLE.c.cache_id == cache_id,
+                    CACHED_RESULTS_TABLE.c.id == cache_id,
                     CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
                     _NOT_EXPIRED,
                 )
@@ -123,7 +123,7 @@ class ResultCache:
                 expired_ids = (
                     (
                         await session.execute(
-                            sa.select(CACHED_RESULTS_TABLE.c.cache_id)
+                            sa.select(CACHED_RESULTS_TABLE.c.id)
                             .where(
                                 CACHED_RESULTS_TABLE.c.expires_at.isnot(None),
                                 CACHED_RESULTS_TABLE.c.expires_at <= sa.func.now(),
@@ -138,7 +138,7 @@ class ResultCache:
                     break
                 await session.execute(
                     sa.delete(CACHED_RESULTS_TABLE).where(
-                        CACHED_RESULTS_TABLE.c.cache_id.in_(expired_ids),
+                        CACHED_RESULTS_TABLE.c.id.in_(expired_ids),
                     )
                 )
                 await session.commit()
