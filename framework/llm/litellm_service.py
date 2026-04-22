@@ -173,6 +173,98 @@ def _emit_llm_histograms_async(
         coro.close()
 
 
+def _anthropic_model_family(model: str) -> str:
+    """Coarsen an Anthropic model identifier to a bounded-cardinality family.
+
+    DataDog custom metric tag cardinality is billed per unique value. The
+    full Anthropic model string embeds a date suffix
+    (``claude-sonnet-4-5-20250929``), which rolls over on every model
+    release and fragments the dashboard. Bucket to ``haiku`` / ``sonnet``
+    / ``opus`` so hit-rate stays comparable across model upgrades, with
+    ``other`` as a catch-all for unrecognised names.
+    """
+    lowered = model.lower()
+    if "haiku" in lowered:
+        return "haiku"
+    if "sonnet" in lowered:
+        return "sonnet"
+    if "opus" in lowered:
+        return "opus"
+    return "other"
+
+
+def _emit_anthropic_cache_metric(
+    model: str,
+    cache_read_tokens: int,
+    cache_creation_tokens: int,
+) -> None:
+    """Emit Anthropic prompt-cache hit/miss/partial metrics for one response.
+
+    Mirrors ``kb_registry._emit_cache_metric`` so the Anthropic prompt
+    cache has the same observability shape as the in-process KB and
+    prompt-block caches. Emits two counter signals:
+
+    - ``anthropic_prompt_cache`` with ``event:hit|miss|partial`` — one
+      increment per response, classified from the token counters. Pure
+      hit = read > 0 and creation == 0; pure miss = creation > 0 and
+      read == 0; partial = both > 0 (a request that partially matched an
+      existing breakpoint and wrote a new one). Responses where both
+      counters are zero (too short to qualify for caching, or provider
+      returned no cache fields) are bucketed as ``miss``.
+    - ``anthropic_prompt_cache.tokens`` with ``kind:read_tokens`` /
+      ``kind:creation_tokens`` — value-bearing counters so
+      hit-rate-by-tokens can be derived on the dashboard side. Emitted
+      only when the respective counter is non-zero — a per-response
+      increment of zero is an information-free series that wastes
+      DogStatsD budget.
+
+    Tag cardinality is bounded by:
+    - ``event`` ∈ {hit, miss, partial} = 3
+    - ``model`` ∈ {haiku, sonnet, opus, other} = 4
+    - ``kind`` (token counters only) ∈ {read_tokens, creation_tokens} = 2
+
+    Tenant id is intentionally NOT tagged — the same reasoning as #323:
+    a multi-tenant deployment would explode the tag space. Per-tenant
+    hit-rate is accessible via LLM span attributes on the trace side.
+
+    Routes every emission through ``safe_increment`` / a suppressed
+    ``MetricsClient.increment`` so a DataDog or UDP outage can never
+    propagate into the LLM request path.
+    """
+    from framework.observability.metrics import MetricsClient, safe_increment
+
+    if cache_read_tokens > 0 and cache_creation_tokens > 0:
+        event = "partial"
+    elif cache_read_tokens > 0:
+        event = "hit"
+    else:
+        event = "miss"
+
+    family = _anthropic_model_family(model)
+    safe_increment(
+        "anthropic_prompt_cache",
+        tags=[f"event:{event}", f"model:{family}"],
+    )
+
+    # Value-bearing token counters — ``safe_increment`` is value=1, so
+    # call ``MetricsClient.increment`` directly for the token totals and
+    # wrap in ``suppress(Exception)`` to preserve the never-raise contract.
+    if cache_read_tokens > 0:
+        with contextlib.suppress(Exception):
+            MetricsClient.get().increment(
+                "anthropic_prompt_cache.tokens",
+                value=cache_read_tokens,
+                tags=["kind:read_tokens", f"model:{family}"],
+            )
+    if cache_creation_tokens > 0:
+        with contextlib.suppress(Exception):
+            MetricsClient.get().increment(
+                "anthropic_prompt_cache.tokens",
+                value=cache_creation_tokens,
+                tags=["kind:creation_tokens", f"model:{family}"],
+            )
+
+
 # ============================================================================
 # PER-TENANT BUDGET ENFORCEMENT
 # ============================================================================
@@ -1142,6 +1234,16 @@ class LiteLLMService:
                 stream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
             _emit_llm_histograms_async(model=model, histograms=stream_histograms)
 
+            # Anthropic prompt-cache hit/miss classification for W2.7.
+            # The histograms above graph raw token *amounts*; the counter
+            # below gives per-response hit/miss/partial classification
+            # mirroring ``kb_registry._emit_cache_metric``. Gate on
+            # ``_is_anthropic_model`` so we don't pollute the counter
+            # with OpenAI / xAI responses that have no comparable
+            # ``cache_creation_input_tokens`` semantics.
+            if _is_anthropic_model(model):
+                _emit_anthropic_cache_metric(model, cache_read_tokens, cache_creation_tokens)
+
             try:
                 if span is not None:
                     span.set_tag("llm.input_tokens", input_tokens)
@@ -1596,6 +1698,14 @@ class LiteLLMService:
                         histograms=nonstream_histograms,
                         counters={"llm.calls": 1},
                     )
+
+                    # Anthropic prompt-cache hit/miss classification for W2.7.
+                    # Counterpart of the streaming emission in
+                    # ``_wrap_stream_with_metrics``. Gated on the same
+                    # ``_is_anthropic_model`` predicate so non-Anthropic
+                    # providers don't register as misses.
+                    if _is_anthropic_model(target_model):
+                        _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
                     # Monitor LiteLLM overhead from headers (conditionally)
                     if self.enable_overhead_monitoring:
