@@ -1,0 +1,325 @@
+# AgentFlow Architecture
+
+This document traces a single request end-to-end and names the source
+files that own each step. Decorator reference, directory structure,
+and feature-specific guidance live in `AGENTS.md` (symlinked as
+`CLAUDE.md`) and the rule files under `.cursor/rules/` — this doc
+complements them rather than duplicating them.
+
+## 1. Request lifecycle
+
+`POST /agent/{id}/chat` is the canonical streaming path. Tool and
+sub-agent direct invocations
+(`POST /agent/{id}/tools/{tool_id}/run`,
+`POST /agent/{id}/subagents/{subagent_id}/run`) share the same spine
+without the turn loop.
+
+```
+HTTP POST /agent/{id}/chat             (router in app/endpoints/execution.py)
+  |
+  v
+TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
+  |
+  v
+Depends(get_current_principal)         (framework/middleware/auth0_middleware.py)
+  |-- JWT verified via JWKS (user token OR client-credentials machine token)
+  |-- DynamoDB cache (30 min TTL) or Auth0 /userinfo for user principals
+  |-- _apply_tenant_context()
+  |     -> validate_tenant_name()
+  |     -> set_current_tenant()        (framework/database/connection.py)
+  v
+chat_with_agent()                      (app/endpoints/execution.py)
+  |-- try_acquire_request_lock()       (dedup on (conversation_id, message_id))
+  |-- _set_request_tool_context()      (bearer/tenant/user ContextVars)
+  |-- get_agent_by_id()                (DatabaseBackedRegistry; lazy per tenant)
+  |-- parallel gather: history rebuild, attachments, KB search, entity
+  |                    resolution, context blocks, user profile/settings
+  |-- reserve seq block + persist user message part
+  |-- agent.run(...)                   (Executable.run in framework/models/executable.py)
+  v
+Executable.run()
+  |-- register_call(call_id)           (framework/cancellation.py)
+  |-- build ExecutionContext, emit START
+  |-- delegate to self._do(...)
+  v
+Agent._do()                            (framework/agents/agent.py)
+  |-- build system prompts (cached base + per-request addendum)
+  |-- turn loop:
+  |     |-- self.chat()  -> LLM stream (framework/llm/litellm_service.py)
+  |     |    -> DELTA events; tool_calls collected
+  |     |-- if tool_calls -> ToolExecutor.execute(...)
+  |     |                    (framework/agents/tool_executor.py)
+  |     +-- if content and no tool_calls -> optional reflection -> END
+  v
+create_sse_response(event_generator)   (framework/utils/sse.py)
+  |-- try_acquire_sse_slot()           (bounded semaphore, 503 when full)
+  |-- encode Event -> "data: {...}\n\n"
+  |-- on client disconnect: cancel_call(root_call_id)
+  |-- on shutdown: mark_sse_shutting_down() rejects new slots
+```
+
+Persistence runs alongside the event stream: user message part at
+request start; assistant text / reasoning segments and tool-part
+completions enqueued via `enqueue_outbox` (see §6); execution metrics
+at END. Cancellation is cooperative — `POST /cancel/{call_id}` (in
+`app/endpoints/cancellation.py`) calls `cancel_call(call_id)`, which
+sets the `asyncio.Event` registered by `Executable.run`; polling tools
+check `context.cancellation_token`.
+
+## 2. Module boundaries
+
+- `main.py` — uvicorn shim. Imports `app.asgi:app`.
+- `app/` — HTTP surface. `app/asgi.py` builds the FastAPI app, mounts
+  middleware (CORS, GZip, tracing), wires `app/lifespan.py`, and
+  dual-mounts every customer-facing router under its legacy prefix
+  **and** `/api/v1/*`. `app/endpoints/*.py` parse inputs, check
+  authZ, then delegate to framework services. `app/endpoints/shared.py`
+  holds cross-endpoint helpers. `app/endpoints/principal_guards.py`
+  scopes machine principals to specific endpoints.
+- `framework/` — the engine. `agents/` (base `Agent`, `SubAgent`,
+  `AgentFactory`, `ToolExecutor`, memory, history), `models/` (the
+  `Executable` protocol, `Event`, `ExecutionContext`), `tools/`
+  (registry, manager, schema validation), `prompts/` (registry,
+  builder, discovery), `knowledge/` (RAG + PGVector), `llm/`
+  (multi-provider LiteLLM wrapper), `services/` (persistence:
+  conversation, execution, approval, outbox), `database/`, `workers/`
+  (batch, scheduled, outbox, stale-call cleanup), `middleware/`,
+  `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
+  must not import from `app/` or `agents/`.
+- `agents/` — concrete classes (`MainAgent`, `SecretAgent`,
+  `EmailsAgent`, `MeetingsAgent`, `TasksAgent`, `RecordsAgent`,
+  `ResearchAgent`, `JediAgent`). `agents/__init__.py` registers them
+  with `AgentFactory.register_implementation(...)`.
+- `tools/` — tool implementations grouped by domain. Auto-imported
+  by `framework.tools.discovery` at Phase 1 startup.
+- `prompts/`, `artifacts/`, `skills/` — **content primitives**
+  (folder-per-item). See §7 and `docs/extending.md`.
+- `core/` — `core/startup.py` runs the two-phase init;
+  `core/tenant_bootstrap.py` upserts agents, tool assignments,
+  sub-agent edges, artifacts, and system KBs into a tenant DB.
+- `config/` — `config/settings.py` centralises env reads; exports
+  `settings`, `MAIN_AGENT_NAME`, retrieval defaults, the
+  `ADDITIONAL_CONTENT_PATHS` list, Auth0 claim keys.
+- `migrations/` — Alembic, baseline at `0001_baseline_schema.py`.
+
+See `.cursor/rules/00-project-overview.mdc` for the full directory map.
+
+## 3. Multi-tenancy
+
+AgentFlow is **database-per-tenant** PostgreSQL. There is no tenant
+column inside tenant DBs — the tenant *is* the database.
+
+- **ContextVar propagation.** `framework/database/connection.py`
+  defines `_current_tenant: ContextVar[str | None]`.
+  `set_current_tenant(name)` validates against `_VALID_TENANT_RE` and
+  binds the contextvar. `get_database()` reads it, caches an async
+  `PostgreSQLDatabase` per tenant, and builds the URL via
+  `_build_tenant_database_url` (Aurora creds preferred; falls back to
+  rewriting `DATABASE_URL`'s path).
+- **Where it gets set.** `framework/middleware/auth0_middleware.py`
+  extracts the `tenant` claim from the Auth0 JWT custom claims (user
+  principals) or matches a machine token's `tenant` claim against the
+  `snc-tenant` header (machine principals), then calls
+  `_apply_tenant_context(...)` before the endpoint handler runs.
+- **Request-scoped identity.** `framework/context/tool_context.py`
+  keeps parallel ContextVars for bearer token, tenant id, user id,
+  agent id, and per-call allowlists (skills, artifacts, knowledge
+  bases). Endpoints set them via `_set_request_tool_context(...)`.
+- **Workers and background tasks.** `fire_and_forget` in
+  `framework/utils/async_tasks.py` and `asyncio.create_task` both
+  snapshot contextvars at task-creation time (Python 3.11+), so
+  tenant continues to resolve inside outbox applies, batch jobs, and
+  sub-agent fan-out. The worker loops in `app/lifespan.py` re-enter
+  via `tenant_context(name)` — an async context manager that
+  sets and clears safely under exceptions.
+- **Not tenant-scoped (and safe).** Python-level registries are
+  global because their contents are identical per deployment:
+  `AgentFactory` implementations, the `@tool` registry, the prompt
+  block registry, the LLM service. Anything *assigned* to an agent or
+  customised per tenant lives in the tenant DB: `agent_tools`,
+  `agent_subagents`, user-created tools, knowledge bases,
+  conversations, artifacts. `TenantToolState` in
+  `framework/registry.py` lazy-loads those per tenant on first access.
+
+Bootstrapping a tenant DB (migrations + agent/tool/KB upsert) runs
+via `core.tenant_bootstrap.bootstrap_tenant` during provisioning and
+on-demand at first use.
+
+## 4. Prompt assembly
+
+System prompts are composed from named **blocks**, discovered at
+import time and registered into a single
+`framework.prompts.block_registry.prompt_block_registry`. Blocks come
+from three sources, all auto-discovered:
+
+- **Static markdown blocks.** `prompts/<name>/PROMPT.md` with YAML
+  frontmatter (agents, category, order). Framework-provided blocks
+  live in the top-level `prompts/` tree.
+- **Dynamic blocks.** `prompts/<name>/PROMPT.py` exporting an async
+  function decorated with `@prompt_block(name, agent=...)` (defined
+  in `framework/prompts/block_registry.py`). Rendered per request
+  with access to tenant context, personalization, and allowlists.
+- **Customer blocks.** Same folder shape under any path listed in
+  `ADDITIONAL_CONTENT_PATHS` (see §7).
+
+`framework/prompts/builder/prompt_builder.PromptBuilder` assembles
+the prompt:
+
+1. `_load_default_blocks()` pulls the agent's default block set via
+   `get_agent_blocks(agent_name)` (resolves agent-specific blocks
+   declared in each block's frontmatter).
+2. `set_enabled_blocks(ids)` — caller-supplied override (e.g. a
+   tenant prompt configuration).
+3. `set_block_contents(...)` — per-block content overrides.
+4. `set_custom_instructions(...)` — appended as a trailing block.
+5. `build()` renders enabled blocks in canonical
+   `(order, block_id)` order so two configurations that enable the
+   same set produce byte-identical prompts (keeps provider prompt
+   caches warm across tenants).
+
+`Agent._do()` emits the static base prompt as the first system
+message (cached via `@cached_property system_prompt` so LiteLLM
+prompt caching stays effective) and a second system message for
+per-request additions (datetime, personalization, request context).
+
+## 5. Tool dispatch and approval
+
+`ToolExecutor` in `framework/agents/tool_executor.py` handles the
+set of tool calls the LLM emits each turn.
+
+- **Dispatch.** Each call is scheduled via `asyncio.create_task`; the
+  executor fans out then drains a bounded `event_queue:
+  asyncio.Queue(maxsize=200)` so events from sibling tasks interleave
+  under a monotonic seq counter reparented by the outer context.
+- **Concurrency cap.** A semaphore sized by
+  `AGENTFLOW_MAX_CONCURRENT_TOOLS` (default 10, floor 1) throttles
+  actual parallelism within a turn. Excess calls queue on the
+  semaphore rather than exhausting DB pools or provider rate limits.
+- **Lookup.** The tool name is resolved against the agent's
+  `ToolManager` first, then its `sub_agents` dict. Arguments are
+  parsed by `parse_tool_input_to_args` in
+  `framework/tools/clean_validation.py` against the tool's pydantic
+  `args_schema`.
+- **Non-blocking tools.** A tool call with `blocking=False` is durably
+  persisted via `create_job` in `framework/batch/job_store.py`, the
+  executor emits a START with `non_blocking=True`, returns a
+  `{status, task_id, mode: "non_blocking"}` stub to the LLM, and the
+  job runs under `process_tool_job` / `process_sub_agent_job`.
+  Background task handles surface via `context.custom_metrics`
+  under `background_tasks`.
+- **Approvals.** Tools declared with `@tool(require_approval=True)`
+  (or overridden per-tenant) run through `ApprovalManager` in
+  `framework/services/approval_manager.py`. The executor emits an
+  `APPROVAL_REQUIRED` event and awaits a future resolved by
+  `POST /api/approvals/{id}/respond`. Bypass rules live in
+  `framework/services/bypass_manager.py`. Approval events always
+  emit regardless of `verbose=False` — they are re-parented to the
+  visible container before emission.
+- **Cancellation.** `context.cancellation_token` is threaded into
+  each tool and sub-agent invocation. Polling tools check it; the
+  executor also gates task scheduling on it between siblings. The
+  `cancel_on_first_failure` mode cancels unfinished siblings when one
+  tool raises.
+
+## 6. Streaming durability
+
+AgentFlow emits events to the client and persists them to the tenant
+DB on the same request. Hot-path writes are routed through a
+**persistence outbox** so a process crash or SIGKILL mid-stream does
+not leave the DB inconsistent with what the user saw.
+
+- **Outbox contract.** `enqueue_outbox(handler_name, payload)` in
+  `framework/services/outbox_service.py` INSERTs into
+  `persistence_outbox` and commits synchronously — once it returns,
+  the intent to write is durable. Three handlers are registered at
+  import time in `framework/services/outbox_handlers.py`:
+  `complete_execution_part`, `record_text_segment`,
+  `record_reasoning_segment`. Unknown handler names fail loudly at
+  enqueue.
+- **Inline apply.** By default `enqueue_outbox` also kicks off a
+  `fire_and_forget` `_apply_with_claim` that locks the row
+  (`FOR UPDATE SKIP LOCKED`), runs the handler, and deletes the row
+  on success. This keeps happy-path latency flat.
+- **Worker fallback.** `_run_outbox_worker` in `app/lifespan.py`
+  polls each known tenant every 10s (`poll_tenant` in
+  `framework/workers/outbox_worker.py`), claims any unprocessed rows,
+  and retries with exponential backoff capped at one hour. Retries
+  are idempotent — handlers collide on caller-supplied `part_id`
+  primary keys and treat `IntegrityError` as "already applied".
+- **SSE lifecycle.** `create_sse_response` in `framework/utils/sse.py`
+  enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
+  200, 503 when full), a 30-minute connection timeout, and graceful
+  disconnect handling: on `CancelledError` or `GeneratorExit` the
+  handler calls `cancel_call(root_call_id)` and releases the slot
+  exactly once.
+- **Graceful shutdown.** The lifespan teardown calls
+  `mark_sse_shutting_down()` first (new slot acquires get 503
+  immediately), cancels worker tasks with a 5s per-task timeout,
+  drains fire-and-forget tasks for up to 20s, then closes the
+  application and the shared HTTP client.
+
+Guarantee: once `enqueue_outbox` returns, the handler will run
+at-least-once; combined with idempotent handlers this means any event
+the client observed is eventually reflected in the tenant DB.
+
+## 7. Extension story
+
+Every extension point is a decorator or a folder under a known
+top-level directory, evaluated at import time during Phase 1 startup
+(`core/startup.py`). No manual registration.
+
+- **Content primitives.** `prompts/`, `artifacts/`, and `skills/` are
+  folder-per-item. New folders are discovered automatically. Framework
+  blocks live in the repo root; customer blocks live under any path
+  in the `ADDITIONAL_CONTENT_PATHS` env var (comma-separated). Each
+  customer base may contain `prompts/`, `artifacts/`, and `skills/`
+  subdirectories — resolution helpers are in
+  `framework/content_paths.py`. Framework-first collision rule:
+  name collisions are skipped with a WARN log.
+- **Agents.** New class under `agents/` decorated with `@agent(...)`
+  or `@sub_agent(..., agent=MAIN_AGENT_NAME)`, registered in
+  `agents/__init__.py` via `AgentFactory.register_implementation`.
+  Name must match the DB `agents.name` row upserted by
+  `core/tenant_bootstrap.py`.
+- **Tools.** Function under `tools/<domain>/*.py` decorated with
+  `@tool(agent="AgentName", ...)`. Auto-imported by
+  `framework.tools.discovery.import_tool_modules`. Tenant-level
+  assignment is an `agent_tools` DB row loaded lazily by
+  `TenantToolState` (`framework/registry.py`).
+- **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
+  `@artifact(type="...")` registers the artifact type, its
+  summarizer, and its teaching prompt;
+  `register_cached_tool(tool_name=..., summarizer=fn)` in the same
+  file wires a tool's `result_cache` to use that summarizer.
+  Defaults bootstrap into every tenant's `artifacts` table.
+- **Prompt blocks and entity resolvers.** `@prompt_block(name)` in a
+  `PROMPT.py`, or `@entity_resolver(system)` under
+  `framework/context/resolvers/`. Both register at import time.
+- **System knowledge bases.** `system_kb(id, name, agents=[...])` in
+  `framework/knowledge/system_kbs.py`; populated into every tenant
+  during `bootstrap_tenant`.
+
+See `docs/extending.md` for worked examples and
+`.cursor/rules/02-agents-and-tools.mdc` for the full decorator
+reference.
+
+## 8. Further reading
+
+- `AGENTS.md` (symlinked as `CLAUDE.md`) — quick start, commands,
+  decorator cheat sheet, key files, large-file refactor candidates.
+- `README.md` — repo overview and setup.
+- `.cursor/rules/00-project-overview.mdc` — directory structure,
+  deployment, multi-tenancy summary.
+- `.cursor/rules/01-code-conventions.mdc` — imports, formatting,
+  security, execution protocol.
+- `.cursor/rules/02-agents-and-tools.mdc` — agent roster,
+  `AgentFactory`, every decorator, LLM, skills, SDK.
+- `.cursor/rules/03-api-and-streaming.mdc` — endpoint files, URL
+  patterns, SSE, cancellation, auth.
+- `.cursor/rules/04-knowledge-bases.mdc` — RAG pipeline, PGVector,
+  document sources, search, KB endpoints.
+- `.cursor/rules/05-testing-and-ops.mdc` — test runner, Makefile,
+  migrations, Docker, debugging.
+- `docs/extending.md` — folder-per-item worked examples.
+- `scripts/inspect_agent.py` — dump an agent's full catalog
+  (prompt blocks, tools, skills, artifacts, sub-agents).
