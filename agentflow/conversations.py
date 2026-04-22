@@ -161,7 +161,7 @@ class AsyncConversation:
 
         async for raw in self._transport.stream_sse(
             "POST",
-            f"/agent/{self.agent_id}/chat",
+            f"/api/v1/agent/{self.agent_id}/chat",
             json_body=body,
         ):
             event = parse_event(raw)

@@ -49,7 +49,7 @@ def test_recommend_threads_tenant_id_to_llm_service():
 
     with patch.object(llm.ServiceRegistry, "get", return_value=llm_service):
         response = client.post(
-            "/api/llm/recommend",
+            "/llm/recommend",
             json={
                 "user_input": "I need concise follow-up wording",
                 "candidates": ["Long verbose option", "Short clear option"],
@@ -73,7 +73,7 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
 
     with patch.object(llm.ServiceRegistry, "get", return_value=llm_service):
         response = client.post(
-            "/api/llm/autocomplete",
+            "/llm/autocomplete",
             json={
                 "partial_prompt": "Please review the attached proposal and",
                 "model": "openai/gpt-5.4-nano",

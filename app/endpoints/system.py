@@ -193,10 +193,10 @@ async def get_system_info():
             },
             "endpoints": {
                 "agents": "/agents",
-                "agent_chat": "/agent/{id}/chat",
-                "agent_run": "/agent/{id}/run",
+                "agent_chat": "/api/v1/agent/{id}/chat",
+                "agent_run": "/api/v1/agent/{id}/run",
                 "tools": "/tools",
-                "knowledge_bases": "/knowledge-bases",
+                "knowledge_bases": "/api/v1/knowledge-bases",
                 "system_info": "/system/info",
             },
         }

@@ -10,11 +10,11 @@ from agentflow.resources._base import AsyncResource
 
 class AsyncKnowledgeBasesResource(AsyncResource):
     async def list(self) -> list[KnowledgeBase]:
-        data = await self._transport.get_json("/api/knowledge-bases")
+        data = await self._transport.get_json("/api/v1/knowledge-bases")
         return [KnowledgeBase.model_validate(item) for item in data]
 
     async def retrieve(self, kb: str) -> KnowledgeBase:
-        data = await self._transport.get_json(f"/api/knowledge-bases/{kb}")
+        data = await self._transport.get_json(f"/api/v1/knowledge-bases/{kb}")
         return KnowledgeBase.model_validate(data)
 
     async def update(
@@ -24,11 +24,11 @@ class AsyncKnowledgeBasesResource(AsyncResource):
     ) -> KnowledgeBase:
         if not fields:
             raise ValueError("No fields supplied to update")
-        data = await self._transport.put_json(f"/api/knowledge-bases/{kb}", json_body=fields)
+        data = await self._transport.put_json(f"/api/v1/knowledge-bases/{kb}", json_body=fields)
         return KnowledgeBase.model_validate(data)
 
     async def delete(self, kb: str) -> None:
-        await self._transport.request("DELETE", f"/api/knowledge-bases/{kb}")
+        await self._transport.request("DELETE", f"/api/v1/knowledge-bases/{kb}")
 
     async def search(
         self,
@@ -55,7 +55,7 @@ class AsyncKnowledgeBasesResource(AsyncResource):
             payload["rerank"] = rerank
         payload.update(extra)
         data = await self._transport.post_json(
-            f"/api/knowledge-bases/{kb}/search",
+            f"/api/v1/knowledge-bases/{kb}/search",
             json_body=payload,
         )
         return KBSearchResponse.model_validate(data)
@@ -73,33 +73,33 @@ class AsyncKnowledgeBasesResource(AsyncResource):
             payload["limit"] = limit
         payload.update(extra)
         data = await self._transport.post_json(
-            "/api/knowledge-bases/search",
+            "/api/v1/knowledge-bases/search",
             json_body=payload,
         )
         return KBSearchResponse.model_validate(data)
 
     async def refresh(self, kb: str) -> dict[str, Any]:
-        return await self._transport.post_json(f"/api/knowledge-bases/{kb}/refresh")
+        return await self._transport.post_json(f"/api/v1/knowledge-bases/{kb}/refresh")
 
     async def list_documents(self, kb: str) -> list[dict[str, Any]]:
-        data = await self._transport.get_json(f"/api/knowledge-bases/{kb}/documents")
+        data = await self._transport.get_json(f"/api/v1/knowledge-bases/{kb}/documents")
         return data["documents"]
 
     async def list_files(self, kb: str) -> list[dict[str, Any]]:
-        return await self._transport.get_json(f"/api/knowledge-bases/{kb}/files")
+        return await self._transport.get_json(f"/api/v1/knowledge-bases/{kb}/files")
 
     async def delete_document(self, kb: str, document_id: str) -> None:
         await self._transport.request(
             "DELETE",
-            f"/api/knowledge-bases/{kb}/documents/{document_id}",
+            f"/api/v1/knowledge-bases/{kb}/documents/{document_id}",
         )
 
     async def get_chunk(self, kb: str, chunk_id: str) -> KBChunk:
-        data = await self._transport.get_json(f"/api/knowledge-bases/{kb}/chunks/{chunk_id}")
+        data = await self._transport.get_json(f"/api/v1/knowledge-bases/{kb}/chunks/{chunk_id}")
         return KBChunk.model_validate(data)
 
     async def summary(self, kb: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/api/knowledge-bases/{kb}/summary")
+        return await self._transport.get_json(f"/api/v1/knowledge-bases/{kb}/summary")
 
 
 __all__ = ["AsyncKnowledgeBasesResource"]

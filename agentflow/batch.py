@@ -99,7 +99,7 @@ class Batch:
             Batch instance
         """
         client = client or Client.get_instance()
-        response = await client.post("/api/batches", payload)
+        response = await client.post("/api/v1/batches", payload)
         logger.info(f"Submitted batch job '{response.get('id', response.get('batch_id', ''))}'")
         return cls(BatchStatus.from_api_response(response), client)
 
@@ -120,7 +120,7 @@ class Batch:
             Batch instance
         """
         client = client or Client.get_instance()
-        response = await client.get(f"/api/batches/{batch_id}")
+        response = await client.get(f"/api/v1/batches/{batch_id}")
         return cls(BatchStatus.from_api_response(response), client)
 
     # === Class Methods: Synchronous Completions ===
@@ -142,7 +142,7 @@ class Batch:
             Classification result
         """
         client = client or Client.get_instance()
-        return await client.post("/api/completions/label", payload)
+        return await client.post("/api/v1/completions/label", payload)
 
     @classmethod
     async def extract(
@@ -161,7 +161,7 @@ class Batch:
             Extraction result
         """
         client = client or Client.get_instance()
-        return await client.post("/api/completions/extract", payload)
+        return await client.post("/api/v1/completions/extract", payload)
 
     @classmethod
     async def summarize(
@@ -180,7 +180,7 @@ class Batch:
             Summary result
         """
         client = client or Client.get_instance()
-        return await client.post("/api/completions/summarize", payload)
+        return await client.post("/api/v1/completions/summarize", payload)
 
     @classmethod
     async def enrich(
@@ -199,7 +199,7 @@ class Batch:
             Enrichment result
         """
         client = client or Client.get_instance()
-        return await client.post("/api/completions/enrich", payload)
+        return await client.post("/api/v1/completions/enrich", payload)
 
     @classmethod
     async def run(
@@ -218,7 +218,7 @@ class Batch:
             Completion result
         """
         client = client or Client.get_instance()
-        return await client.post("/api/completions/run", payload)
+        return await client.post("/api/v1/completions/run", payload)
 
     # === Instance Methods ===
 
@@ -229,7 +229,7 @@ class Batch:
         Returns:
             Updated Batch (self)
         """
-        response = await self._client.get(f"/api/batches/{self.id}")
+        response = await self._client.get(f"/api/v1/batches/{self.id}")
         self.info = BatchStatus.from_api_response(response)
         return self
 
@@ -240,7 +240,7 @@ class Batch:
         Returns:
             Batch output data
         """
-        return await self._client.get(f"/api/batches/{self.id}/output")
+        return await self._client.get(f"/api/v1/batches/{self.id}/output")
 
     async def cancel(self) -> bool:
         """
@@ -249,7 +249,7 @@ class Batch:
         Returns:
             True if cancelled
         """
-        await self._client.post(f"/api/batches/{self.id}/cancel")
+        await self._client.post(f"/api/v1/batches/{self.id}/cancel")
         self.info.status = "cancelled"
         logger.info(f"Cancelled batch '{self.id}'")
         return True

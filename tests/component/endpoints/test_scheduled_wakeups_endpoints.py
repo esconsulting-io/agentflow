@@ -62,7 +62,7 @@ def test_list_conversation_scheduled_wakeups_returns_note_field():
             new=AsyncMock(return_value=[store_row]),
         ) as list_mock,
     ):
-        response = client.get("/api/conversations/conv_123/scheduled-wakeups")
+        response = client.get("/conversations/conv_123/scheduled-wakeups")
 
     assert response.status_code == 200
     payload = response.json()
@@ -117,7 +117,7 @@ def test_cancel_conversation_scheduled_wakeup_success():
             new=AsyncMock(return_value=True),
         ) as cancel_mock,
     ):
-        response = client.post("/api/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
+        response = client.post("/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
 
     assert response.status_code == 200
     payload = response.json()
@@ -163,6 +163,6 @@ def test_cancel_conversation_scheduled_wakeup_rejects_terminal_status():
             new=AsyncMock(return_value=wakeup_row),
         ),
     ):
-        response = client.post("/api/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
+        response = client.post("/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
 
     assert response.status_code == 409

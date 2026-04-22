@@ -74,7 +74,7 @@ class Memory:
             List of MemoryBlock instances
         """
         client = client or Client.get_instance()
-        response = await client.get("/memory/blocks")
+        response = await client.get("/api/v1/memory/blocks")
         blocks = response if isinstance(response, list) else response.get("blocks", [])
         return [MemoryBlock.from_api_response(b) for b in blocks]
 
@@ -95,7 +95,7 @@ class Memory:
             MemoryBlock instance
         """
         client = client or Client.get_instance()
-        response = await client.get(f"/memory/blocks/{block_type}")
+        response = await client.get(f"/api/v1/memory/blocks/{block_type}")
         return MemoryBlock.from_api_response(response)
 
     @classmethod
@@ -117,7 +117,7 @@ class Memory:
             Updated MemoryBlock instance
         """
         client = client or Client.get_instance()
-        response = await client.put(f"/memory/blocks/{block_type}", data)
+        response = await client.put(f"/api/v1/memory/blocks/{block_type}", data)
         logger.info(f"Updated memory block '{block_type}'")
         return MemoryBlock.from_api_response(response)
 
@@ -138,6 +138,6 @@ class Memory:
             True if deleted
         """
         client = client or Client.get_instance()
-        await client.delete(f"/memory/blocks/{block_type}")
+        await client.delete(f"/api/v1/memory/blocks/{block_type}")
         logger.info(f"Deleted memory block '{block_type}'")
         return True

@@ -24,11 +24,11 @@ class AsyncBatchesResource(AsyncResource):
         if model is not None:
             payload["model"] = model
         payload.update(extra)
-        data = await self._transport.post_json("/api/batches", json_body=payload)
+        data = await self._transport.post_json("/api/v1/batches", json_body=payload)
         return BatchJob.model_validate(data)
 
     async def retrieve(self, batch_id: str) -> BatchJob:
-        data = await self._transport.get_json(f"/api/batches/{batch_id}")
+        data = await self._transport.get_json(f"/api/v1/batches/{batch_id}")
         return BatchJob.model_validate(data)
 
     async def output(
@@ -41,13 +41,13 @@ class AsyncBatchesResource(AsyncResource):
     ) -> BatchOutput:
         params = {"format": format, "offset": offset, "limit": limit}
         data = await self._transport.get_json(
-            f"/api/batches/{batch_id}/output",
+            f"/api/v1/batches/{batch_id}/output",
             params=params,
         )
         return BatchOutput.model_validate(data)
 
     async def cancel(self, batch_id: str) -> dict[str, Any]:
-        return await self._transport.post_json(f"/api/batches/{batch_id}/cancel")
+        return await self._transport.post_json(f"/api/v1/batches/{batch_id}/cancel")
 
     async def run(
         self,
@@ -58,27 +58,27 @@ class AsyncBatchesResource(AsyncResource):
     ) -> CompletionRunResult:
         payload: dict[str, Any] = {"operation": operation, "items": items}
         payload.update(extra)
-        data = await self._transport.post_json("/api/completions/run", json_body=payload)
+        data = await self._transport.post_json("/api/v1/completions/run", json_body=payload)
         return CompletionRunResult.model_validate(data)
 
     async def label(self, *, items: list[dict[str, Any]], **extra: Any) -> CompletionRunResult:
         payload: dict[str, Any] = {"items": items, **extra}
-        data = await self._transport.post_json("/api/completions/label", json_body=payload)
+        data = await self._transport.post_json("/api/v1/completions/label", json_body=payload)
         return CompletionRunResult.model_validate(data)
 
     async def extract(self, *, items: list[dict[str, Any]], **extra: Any) -> CompletionRunResult:
         payload: dict[str, Any] = {"items": items, **extra}
-        data = await self._transport.post_json("/api/completions/extract", json_body=payload)
+        data = await self._transport.post_json("/api/v1/completions/extract", json_body=payload)
         return CompletionRunResult.model_validate(data)
 
     async def summarize(self, *, items: list[dict[str, Any]], **extra: Any) -> CompletionRunResult:
         payload: dict[str, Any] = {"items": items, **extra}
-        data = await self._transport.post_json("/api/completions/summarize", json_body=payload)
+        data = await self._transport.post_json("/api/v1/completions/summarize", json_body=payload)
         return CompletionRunResult.model_validate(data)
 
     async def enrich(self, *, items: list[dict[str, Any]], **extra: Any) -> CompletionRunResult:
         payload: dict[str, Any] = {"items": items, **extra}
-        data = await self._transport.post_json("/api/completions/enrich", json_body=payload)
+        data = await self._transport.post_json("/api/v1/completions/enrich", json_body=payload)
         return CompletionRunResult.model_validate(data)
 
 

@@ -60,7 +60,7 @@ class Approval:
     async def list_pending(cls, client: Client | None = None) -> list[Approval]:
         """List all pending approval requests."""
         client = client or Client.get_instance()
-        response = await client.get("/api/approvals/pending")
+        response = await client.get("/api/v1/approvals/pending")
         rows = response if isinstance(response, list) else response.get("approvals", [])
         return [cls._from_api(a, client) for a in rows]
 
@@ -68,33 +68,33 @@ class Approval:
     async def get(cls, approval_id: str, client: Client | None = None) -> Approval:
         """Get an approval request by ID."""
         client = client or Client.get_instance()
-        response = await client.get(f"/api/approvals/{approval_id}")
+        response = await client.get(f"/api/v1/approvals/{approval_id}")
         return cls._from_api(response, client)
 
     @classmethod
     async def get_stats(cls, tool_id: str, client: Client | None = None) -> dict[str, Any]:
         """Get approval statistics for a specific tool."""
         client = client or Client.get_instance()
-        return await client.get(f"/api/approvals/tools/{tool_id}/stats")
+        return await client.get(f"/api/v1/approvals/tools/{tool_id}/stats")
 
     @classmethod
     async def get_summary(cls, client: Client | None = None) -> dict[str, Any]:
         """Get the approvals dashboard summary."""
         client = client or Client.get_instance()
-        return await client.get("/api/approvals/dashboard/summary")
+        return await client.get("/api/v1/approvals/dashboard/summary")
 
     @classmethod
     async def bulk_respond(cls, responses: list[dict[str, Any]], client: Client | None = None) -> dict[str, Any]:
         """Respond to multiple approval requests at once."""
         client = client or Client.get_instance()
-        return await client.post("/api/approvals/bulk-respond", {"responses": responses})
+        return await client.post("/api/v1/approvals/bulk-respond", {"responses": responses})
 
     async def approve(self, reason: str | None = None) -> Approval:
         """Approve this request. Returns self with refreshed status."""
         payload: dict[str, Any] = {"status": "approved"}
         if reason:
             payload["reason"] = reason
-        await self.client.post(f"/api/approvals/{self.id}/respond", payload)
+        await self.client.post(f"/api/v1/approvals/{self.id}/respond", payload)
         self.status = "approved"
         return self
 
@@ -103,12 +103,12 @@ class Approval:
         payload: dict[str, Any] = {"status": "denied"}
         if reason:
             payload["reason"] = reason
-        await self.client.post(f"/api/approvals/{self.id}/respond", payload)
+        await self.client.post(f"/api/v1/approvals/{self.id}/respond", payload)
         self.status = "denied"
         return self
 
     async def cancel(self) -> bool:
         """Cancel this approval request."""
-        await self.client.delete(f"/api/approvals/{self.id}")
+        await self.client.delete(f"/api/v1/approvals/{self.id}")
         self.status = "cancelled"
         return True

@@ -46,7 +46,7 @@ def test_summarize_transcript_rejects_machine_principal(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-123", "force": False},
     )
 
@@ -64,7 +64,7 @@ def test_summarize_transcript_allows_user_principal(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-123", "force": False},
     )
 
@@ -83,7 +83,7 @@ def test_summarize_transcript_maps_missing_meeting_to_404(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-404", "force": False},
     )
 
@@ -101,7 +101,7 @@ def test_summarize_transcript_maps_missing_transcript_to_404(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-no-transcript", "force": False},
     )
 
@@ -119,7 +119,7 @@ def test_summarize_transcript_maps_pending_transcript_to_404(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-pending", "force": False},
     )
 
@@ -137,7 +137,7 @@ def test_summarize_transcript_maps_unexpected_error_to_502(monkeypatch):
     monkeypatch.setattr(meetings, "summarize_transcript", summarize_mock)
 
     response = client.post(
-        "/api/meetings/summarize-transcript",
+        "/meetings/summarize-transcript",
         json={"meeting_id": "meeting-500", "force": False},
     )
 

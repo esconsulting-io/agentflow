@@ -38,7 +38,7 @@ def _unexpected_sync_call(*_args, **_kwargs):
     [
         (
             "GET",
-            "/api/conversations/conv-123/llm-format",
+            "/api/v1/conversations/conv-123/llm-format",
             None,
             lambda monkeypatch: (
                 monkeypatch.setattr(
@@ -55,7 +55,7 @@ def _unexpected_sync_call(*_args, **_kwargs):
         ),
         (
             "DELETE",
-            "/api/conversations/conv-123",
+            "/api/v1/conversations/conv-123",
             None,
             lambda monkeypatch: monkeypatch.setattr(
                 conversations_endpoints.ConversationService,
@@ -65,7 +65,7 @@ def _unexpected_sync_call(*_args, **_kwargs):
         ),
         (
             "PUT",
-            "/api/conversations/conv-123",
+            "/api/v1/conversations/conv-123",
             {"title": "Renamed"},
             lambda monkeypatch: monkeypatch.setattr(
                 conversations_endpoints.ConversationService,
@@ -106,7 +106,7 @@ async def test_conversations_endpoints_require_conversation_access(
     [
         (
             "GET",
-            "/agent/conversations/conv-123/title",
+            "/api/v1/agent/conversations/conv-123/title",
             None,
             lambda monkeypatch: monkeypatch.setattr(
                 execution_endpoints.title_service,
@@ -116,7 +116,7 @@ async def test_conversations_endpoints_require_conversation_access(
         ),
         (
             "GET",
-            "/agent/conversations/conv-123",
+            "/api/v1/agent/conversations/conv-123",
             None,
             lambda monkeypatch: (
                 monkeypatch.setattr(
@@ -133,7 +133,7 @@ async def test_conversations_endpoints_require_conversation_access(
         ),
         (
             "PUT",
-            "/agent/conversations/conv-123/title",
+            "/api/v1/agent/conversations/conv-123/title",
             {"title": "Renamed"},
             lambda monkeypatch: (
                 monkeypatch.setattr(
@@ -150,7 +150,7 @@ async def test_conversations_endpoints_require_conversation_access(
         ),
         (
             "POST",
-            "/agent/conversations/conv-123/title/generate",
+            "/api/v1/agent/conversations/conv-123/title/generate",
             {"seed_message": "Hello"},
             lambda monkeypatch: (
                 monkeypatch.setattr(
@@ -167,7 +167,7 @@ async def test_conversations_endpoints_require_conversation_access(
         ),
         (
             "POST",
-            "/agent/test-agent/conversations/conv-123/compress",
+            "/api/v1/agent/test-agent/conversations/conv-123/compress",
             None,
             lambda monkeypatch: monkeypatch.setattr(
                 execution_endpoints,

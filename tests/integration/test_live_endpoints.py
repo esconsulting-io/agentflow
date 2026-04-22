@@ -135,7 +135,7 @@ class TestAgentDetailEndpoints:
 
     def test_get_agent_details(self, agent_id):
         """Should return detailed agent information."""
-        resp = get(f"/agent/{agent_id}")
+        resp = get(f"/api/v1/agent/{agent_id}")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -148,7 +148,7 @@ class TestAgentDetailEndpoints:
 
     def test_list_agent_tools(self, agent_id):
         """Should list tools available to the agent."""
-        resp = get(f"/agent/{agent_id}/tools")
+        resp = get(f"/api/v1/agent/{agent_id}/tools")
         assert resp.status_code == 200
 
         tools = validate_list_response(resp.json(), min_items=1, context="agent_tools")
@@ -165,7 +165,7 @@ class TestAgentDetailEndpoints:
 
     def test_list_agent_subagents(self, agent_id):
         """Should list sub-agents (may be empty)."""
-        resp = get(f"/agent/{agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{agent_id}/subagents")
         assert resp.status_code == 200
         # Sub-agents list can be empty
         assert isinstance(resp.json(), list)
@@ -185,7 +185,7 @@ class TestPromptEndpoints:
 
     def test_get_prompt_blocks(self, agent_id):
         """Should return available prompt blocks."""
-        resp = get(f"/agent/{agent_id}/prompts/blocks")
+        resp = get(f"/api/v1/agent/{agent_id}/prompts/blocks")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -209,7 +209,7 @@ class TestPromptEndpoints:
 
     def test_get_prompt_configuration(self, agent_id):
         """Should return current prompt configuration."""
-        resp = get(f"/agent/{agent_id}/prompts/config")
+        resp = get(f"/api/v1/agent/{agent_id}/prompts/config")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -223,7 +223,7 @@ class TestPromptEndpoints:
     def test_prompt_preview(self, agent_id):
         """Should generate a prompt preview."""
         resp = post(
-            f"/agent/{agent_id}/prompts/preview",
+            f"/api/v1/agent/{agent_id}/prompts/preview",
             json={
                 "block_ids": ["role", "communication", "instructions"],
                 "custom_instructions": "Test custom instructions",
@@ -250,7 +250,7 @@ class TestPromptEndpoints:
     def test_validate_prompt_configuration(self, agent_id):
         """Should validate prompt configuration."""
         resp = post(
-            f"/agent/{agent_id}/prompts/validate",
+            f"/api/v1/agent/{agent_id}/prompts/validate",
             json={"block_ids": ["role", "communication"]},
         )
         assert resp.status_code == 200
@@ -266,7 +266,7 @@ class TestPromptEndpoints:
     def test_validate_empty_blocks_fails(self, agent_id):
         """Empty blocks should fail validation."""
         resp = post(
-            f"/agent/{agent_id}/prompts/validate",
+            f"/api/v1/agent/{agent_id}/prompts/validate",
             json={"block_ids": []},
         )
         assert resp.status_code == 200
@@ -288,7 +288,7 @@ class TestPromptBlockDetails:
 
     def test_get_block_details_role(self, agent_id):
         """Should return details for the 'role' block."""
-        resp = get(f"/agent/{agent_id}/prompts/blocks/role")
+        resp = get(f"/api/v1/agent/{agent_id}/prompts/blocks/role")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -303,7 +303,7 @@ class TestPromptBlockDetails:
 
     def test_get_block_details_nonexistent(self, agent_id):
         """Should return 404 for non-existent block."""
-        resp = get(f"/agent/{agent_id}/prompts/blocks/nonexistent_block_xyz")
+        resp = get(f"/api/v1/agent/{agent_id}/prompts/blocks/nonexistent_block_xyz")
         assert resp.status_code == 404
 
 
@@ -322,7 +322,7 @@ class TestKnowledgeBaseEndpoints:
         agent_id = agents[0]["id"]
 
         # Try to access KB through agent endpoint
-        resp = get(f"/agents/{agent_id}/knowledge-bases")
+        resp = get(f"/api/v1/agents/{agent_id}/knowledge-bases")
         # This may or may not exist depending on setup
         if resp.status_code == 404:
             pytest.skip("Agent KB endpoint not available")
@@ -347,7 +347,7 @@ class TestSubAgentEndpoints:
     @pytest.fixture
     def subagent_id(self, main_agent_id) -> str | None:
         """Get a sub-agent ID if available."""
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         if resp.status_code == 200:
             subagents = resp.json()
             if len(subagents) > 0:
@@ -356,7 +356,7 @@ class TestSubAgentEndpoints:
 
     def test_list_subagents(self, main_agent_id):
         """Should list sub-agents for main agent."""
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         assert resp.status_code == 200
 
         subagents = resp.json()
@@ -374,7 +374,7 @@ class TestSubAgentEndpoints:
         if subagent_id is None:
             pytest.skip("No sub-agents available for testing")
 
-        resp = get(f"/agent/{main_agent_id}/subagents/{subagent_id}/prompts/blocks")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents/{subagent_id}/prompts/blocks")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -397,7 +397,7 @@ class TestResponseQuality:
     def test_prompt_preview_contains_expected_content(self, agent_id):
         """Prompt preview should contain actual prompt content, not empty/placeholder."""
         resp = post(
-            f"/agent/{agent_id}/prompts/preview",
+            f"/api/v1/agent/{agent_id}/prompts/preview",
             json={
                 "block_ids": ["role", "communication", "instructions", "tool_guidance"],
             },
@@ -419,7 +419,7 @@ class TestResponseQuality:
 
     def test_agent_has_reasonable_tool_count(self, agent_id):
         """Agent should have a reasonable number of tools (not 0, not excessive)."""
-        resp = get(f"/agent/{agent_id}/tools")
+        resp = get(f"/api/v1/agent/{agent_id}/tools")
         assert resp.status_code == 200
 
         tools = resp.json()
@@ -436,7 +436,7 @@ class TestResponseQuality:
 
     def test_blocks_have_content(self, agent_id):
         """All static blocks should have actual content."""
-        resp = get(f"/agent/{agent_id}/prompts/blocks")
+        resp = get(f"/api/v1/agent/{agent_id}/prompts/blocks")
         assert resp.status_code == 200
 
         blocks = resp.json()["blocks"]
@@ -462,7 +462,7 @@ class TestSubAgentIntegration:
 
     def test_main_agent_has_subagents(self, main_agent_id):
         """MainAgent should have sub-agents registered."""
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         assert resp.status_code == 200
 
         subagents = validate_list_response(resp.json(), min_items=1, context="subagents")
@@ -480,12 +480,12 @@ class TestSubAgentIntegration:
     def test_subagents_are_exposed_as_tools(self, main_agent_id):
         """Sub-agents should appear as callable tools on the main agent."""
         # Get sub-agents
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         subagents = resp.json()
         subagent_names = {sa["name"] for sa in subagents}
 
         # Get main agent's tools
-        resp = get(f"/agent/{main_agent_id}/tools")
+        resp = get(f"/api/v1/agent/{main_agent_id}/tools")
         tools = resp.json()
         tool_names = {t["name"] for t in tools}
 
@@ -496,7 +496,7 @@ class TestSubAgentIntegration:
     def test_subagent_has_its_own_tools(self, main_agent_id):
         """Sub-agents should have their own specialized tools."""
         # Get a sub-agent (try MeetingsAgent first)
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         subagents = resp.json()
 
         meetings_agent = next((sa for sa in subagents if "meeting" in sa["name"].lower()), None)
@@ -504,7 +504,7 @@ class TestSubAgentIntegration:
             pytest.skip("MeetingsAgent not found")
 
         # Check MeetingsAgent has tools
-        resp = get(f"/agent/{meetings_agent['id']}/tools")
+        resp = get(f"/api/v1/agent/{meetings_agent['id']}/tools")
         assert resp.status_code == 200
 
         tools = validate_list_response(resp.json(), min_items=1, context="subagent_tools")
@@ -517,7 +517,7 @@ class TestSubAgentIntegration:
 
     def test_subagent_prompt_configuration(self, main_agent_id):
         """Sub-agents should have their own prompt configurations."""
-        resp = get(f"/agent/{main_agent_id}/subagents")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents")
         subagents = resp.json()
 
         if not subagents:
@@ -526,7 +526,7 @@ class TestSubAgentIntegration:
         subagent = subagents[0]
 
         # Get sub-agent's prompt blocks
-        resp = get(f"/agent/{main_agent_id}/subagents/{subagent['id']}/prompts/blocks")
+        resp = get(f"/api/v1/agent/{main_agent_id}/subagents/{subagent['id']}/prompts/blocks")
         assert resp.status_code == 200
 
         data = resp.json()
@@ -551,7 +551,7 @@ class TestNestedToolCalls:
         main_id = agents["MainAgent"]
 
         # Get main agent's tool list
-        resp = get(f"/agent/{main_id}/tools")
+        resp = get(f"/api/v1/agent/{main_id}/tools")
         tools = resp.json()
 
         # Should have substantial number of tools (direct + sub-agent wrappers)
@@ -578,7 +578,7 @@ class TestNestedToolCalls:
                 continue
 
             agent_id = agents[agent_name]
-            resp = get(f"/agent/{agent_id}/tools")
+            resp = get(f"/api/v1/agent/{agent_id}/tools")
 
             if resp.status_code != 200:
                 continue
@@ -598,7 +598,7 @@ class TestNestedToolCalls:
             pytest.skip("MainAgent not found")
 
         main_id = agents["MainAgent"]
-        resp = get(f"/agent/{main_id}/tools")
+        resp = get(f"/api/v1/agent/{main_id}/tools")
         tools = resp.json()
 
         # Check that at least some tools have schemas
@@ -627,7 +627,7 @@ class TestAgentToolExecution:
     def test_tool_endpoint_exists(self, main_agent_id):
         """Tool execution endpoint should exist."""
         # Get a simple tool
-        resp = get(f"/agent/{main_agent_id}/tools")
+        resp = get(f"/api/v1/agent/{main_agent_id}/tools")
         tools = resp.json()
 
         # Find a simple tool like calculator
@@ -636,14 +636,14 @@ class TestAgentToolExecution:
             pytest.skip("Calculator tool not found")
 
         # Check the tool detail endpoint exists
-        resp = get(f"/agent/{main_agent_id}/tools/calculator")
+        resp = get(f"/api/v1/agent/{main_agent_id}/tools/calculator")
         # Should return tool info (200) or method not allowed if only POST
         assert resp.status_code in [200, 405, 404]
 
     def test_agent_chat_endpoint_exists(self, main_agent_id):
         """Agent chat endpoint should be accessible."""
         # Just check the endpoint responds (don't actually send a message)
-        resp = get(f"/agent/{main_agent_id}")
+        resp = get(f"/api/v1/agent/{main_agent_id}")
         assert resp.status_code == 200
 
         data = resp.json()

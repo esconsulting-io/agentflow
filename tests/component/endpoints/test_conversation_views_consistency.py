@@ -200,8 +200,8 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             new=AsyncMock(return_value=_FakeDB()),
         ),
     ):
-        timeline_resp = client.get("/api/conversations/conv_consistency/timeline")
-        llm_resp = client.get("/api/conversations/conv_consistency/llm-format")
+        timeline_resp = client.get("/conversations/conv_consistency/timeline")
+        llm_resp = client.get("/conversations/conv_consistency/llm-format")
 
     assert timeline_resp.status_code == 200
     assert llm_resp.status_code == 200
@@ -319,8 +319,8 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             new=AsyncMock(return_value=_FakeDB()),
         ),
     ):
-        timeline_resp = client.get("/api/conversations/conv_consistency/timeline")
-        llm_resp = client.get("/api/conversations/conv_consistency/llm-format")
+        timeline_resp = client.get("/conversations/conv_consistency/timeline")
+        llm_resp = client.get("/conversations/conv_consistency/llm-format")
 
     assert timeline_resp.status_code == 200
     assert llm_resp.status_code == 200

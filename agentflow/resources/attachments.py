@@ -11,7 +11,7 @@ from agentflow.resources._base import AsyncResource
 
 def _attachment_path(file_id: str | None, agent: str | None, suffix: str = "") -> str:
     """Build the attachments URL for tenant-wide vs. agent-scoped variants."""
-    base = "/api/attachments" if agent is None else f"/agents/{agent}/attachments"
+    base = "/api/v1/attachments" if agent is None else f"/api/v1/agents/{agent}/attachments"
     if file_id is not None:
         base = f"{base}/{file_id}"
     return base + suffix

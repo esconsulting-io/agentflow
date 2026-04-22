@@ -151,7 +151,7 @@ def cancellation_harness(monkeypatch):
 async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["active_calls"] = ["call-1", "call-2"]
 
-    response = await api_client.get("/cancel/active-calls")
+    response = await api_client.get("/api/v1/cancel/active-calls")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -167,7 +167,7 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
     cancellation_harness["cancel_all_calls_return"] = ["call-a", "call-b"]
     cancellation_harness["mark_children_result"] = {"call-a": 2, "call-b": 0}
 
-    response = await api_client.post("/cancel/all")
+    response = await api_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
     payload = response.json()
@@ -184,7 +184,7 @@ async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClien
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["is_call_active_map"][call_id] = [False]
 
-    response = await api_client.post(f"/cancel/{call_id}")
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     payload = response.json()
@@ -201,7 +201,7 @@ async def test_cancel_execution_can_return_not_fully_cancelled(api_client: Async
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["is_call_active_map"][call_id] = [True, True, True, True]
 
-    response = await api_client.post(f"/cancel/{call_id}")
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     payload = response.json()
@@ -212,14 +212,14 @@ async def test_cancel_execution_can_return_not_fully_cancelled(api_client: Async
 async def test_cancel_execution_returns_not_found_when_call_missing(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_call_default"] = False
 
-    response = await api_client.post("/cancel/call-missing")
+    response = await api_client.post("/api/v1/cancel/call-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
 
 
 async def test_cancel_background_task_returns_404_when_unknown(api_client: AsyncClient, cancellation_harness):
-    response = await api_client.post("/cancel/background-task/job-missing")
+    response = await api_client.post("/api/v1/cancel/background-task/job-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Background task 'job-missing' not found"
@@ -229,12 +229,12 @@ async def test_cancel_background_task_surfaces_access_errors(api_client: AsyncCl
     cancellation_harness["job_responses"]["job-1"] = {"status": "queued", "metadata": {"config": {}}}
 
     cancellation_harness["validate_error"] = PermissionError("not your job")
-    forbidden = await api_client.post("/cancel/background-task/job-1")
+    forbidden = await api_client.post("/api/v1/cancel/background-task/job-1")
     assert forbidden.status_code == 403
     assert forbidden.json()["detail"] == "not your job"
 
     cancellation_harness["validate_error"] = ValueError("already finalized")
-    conflict = await api_client.post("/cancel/background-task/job-1")
+    conflict = await api_client.post("/api/v1/cancel/background-task/job-1")
     assert conflict.status_code == 409
     assert conflict.json()["detail"] == "already finalized"
 
@@ -245,7 +245,7 @@ async def test_cancel_background_task_queued_updates_execution_status(api_client
         "metadata": {"config": {"tool_call_id": "tool-call-1"}},
     }
 
-    response = await api_client.post("/cancel/background-task/job-queued")
+    response = await api_client.post("/api/v1/cancel/background-task/job-queued")
 
     assert response.status_code == 200
     payload = response.json()
@@ -265,7 +265,7 @@ async def test_cancel_background_task_queued_conflict_includes_fresh_status(
     ]
     cancellation_harness["mark_cancelled_map"]["job-racing"] = False
 
-    response = await api_client.post("/cancel/background-task/job-racing")
+    response = await api_client.post("/api/v1/cancel/background-task/job-racing")
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Background task 'job-racing' could not be cancelled from state 'running'"
@@ -277,7 +277,7 @@ async def test_cancel_background_task_running_requires_handle(api_client: AsyncC
         "metadata": {"config": {}},
     }
 
-    response = await api_client.post("/cancel/background-task/job-no-handle")
+    response = await api_client.post("/api/v1/cancel/background-task/job-no-handle")
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Background task 'job-no-handle' is missing a cancellation handle"
@@ -290,7 +290,7 @@ async def test_cancel_background_task_running_requests_cancellation(api_client: 
     }
     cancellation_harness["cancel_call_map"]["tool-call-running"] = True
 
-    response = await api_client.post("/cancel/background-task/job-running")
+    response = await api_client.post("/api/v1/cancel/background-task/job-running")
 
     assert response.status_code == 200
     payload = response.json()
@@ -306,7 +306,7 @@ async def test_cancel_background_task_running_handles_already_cancelled(api_clie
     ]
     cancellation_harness["cancel_call_map"]["tool-call-3"] = False
 
-    response = await api_client.post("/cancel/background-task/job-already-cancelled")
+    response = await api_client.post("/api/v1/cancel/background-task/job-already-cancelled")
 
     assert response.status_code == 200
     payload = response.json()
@@ -321,7 +321,7 @@ async def test_cancel_background_task_running_conflicts_when_completed(api_clien
     ]
     cancellation_harness["cancel_call_map"]["tool-call-4"] = False
 
-    response = await api_client.post("/cancel/background-task/job-completed")
+    response = await api_client.post("/api/v1/cancel/background-task/job-completed")
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Background task 'job-completed' is already completed and cannot be cancelled"
@@ -331,10 +331,10 @@ async def test_cancel_background_task_terminal_and_cancelled_states(api_client: 
     cancellation_harness["job_responses"]["job-cancelled"] = {"status": "cancelled", "metadata": {"config": {}}}
     cancellation_harness["job_responses"]["job-failed"] = {"status": "failed", "metadata": {"config": {}}}
 
-    cancelled_response = await api_client.post("/cancel/background-task/job-cancelled")
+    cancelled_response = await api_client.post("/api/v1/cancel/background-task/job-cancelled")
     assert cancelled_response.status_code == 200
     assert cancelled_response.json()["status"] == "cancelled"
 
-    failed_response = await api_client.post("/cancel/background-task/job-failed")
+    failed_response = await api_client.post("/api/v1/cancel/background-task/job-failed")
     assert failed_response.status_code == 409
     assert failed_response.json()["detail"] == "Background task 'job-failed' is already failed and cannot be cancelled"

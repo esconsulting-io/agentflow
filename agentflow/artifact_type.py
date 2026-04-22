@@ -77,7 +77,7 @@ class ArtifactType:
     async def list(cls, client: Client | None = None) -> list[ArtifactType]:
         """List every artifact type in the catalog."""
         client = client or Client.get_instance()
-        response = await client.get("/artifact-types")
+        response = await client.get("/api/v1/artifact-types")
         rows = response if isinstance(response, list) else []
         return [cls._from_api(r, client) for r in rows]
 
@@ -85,14 +85,14 @@ class ArtifactType:
     async def get(cls, id_or_name: str, client: Client | None = None) -> ArtifactType:
         """Get one artifact type (with body/teaching prompt)."""
         client = client or Client.get_instance()
-        response = await client.get(f"/artifact-types/{id_or_name}")
+        response = await client.get(f"/api/v1/artifact-types/{id_or_name}")
         return cls._from_api(response, client)
 
     @classmethod
     async def list_for_agent(cls, agent_id: str, client: Client | None = None) -> list[ArtifactType]:
         """List artifact types assigned to a specific agent."""
         client = client or Client.get_instance()
-        response = await client.get(f"/agents/{agent_id}/artifacts")
+        response = await client.get(f"/api/v1/agents/{agent_id}/artifacts")
         rows = response if isinstance(response, list) else []
         return [cls._from_api(r, client) for r in rows]
 
@@ -127,7 +127,7 @@ class ArtifactType:
             "display_mode": display_mode,
             "summarizer_name": summarizer_name,
         }
-        response = await client.post("/artifact-types", payload)
+        response = await client.post("/api/v1/artifact-types", payload)
         return cls._from_api(response, client)
 
     async def update(
@@ -165,7 +165,7 @@ class ArtifactType:
             payload["display_mode"] = display_mode
         if summarizer_name is not None:
             payload["summarizer_name"] = summarizer_name
-        response = await self.client.put(f"/artifact-types/{self.id}", payload)
+        response = await self.client.put(f"/api/v1/artifact-types/{self.id}", payload)
         refreshed = self._from_api(response, self.client)
         # Refresh local fields in place.
         for f in (
@@ -187,12 +187,12 @@ class ArtifactType:
 
     async def delete(self) -> None:
         """Delete this artifact type."""
-        await self.client.delete(f"/artifact-types/{self.id}")
+        await self.client.delete(f"/api/v1/artifact-types/{self.id}")
 
     async def attach_to_agent(self, agent_id: str) -> None:
         """Attach this artifact type to an agent via the ``agent_artifacts`` junction."""
-        await self.client.post(f"/agents/{agent_id}/artifacts/{self.id}", {})
+        await self.client.post(f"/api/v1/agents/{agent_id}/artifacts/{self.id}", {})
 
     async def detach_from_agent(self, agent_id: str) -> None:
         """Detach this artifact type from an agent."""
-        await self.client.delete(f"/agents/{agent_id}/artifacts/{self.id}")
+        await self.client.delete(f"/api/v1/agents/{agent_id}/artifacts/{self.id}")

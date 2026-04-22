@@ -26,11 +26,11 @@ class AsyncAgentToolsResource(AsyncResource):
     """`client.agents.tools.*` — tools registered against a specific agent."""
 
     async def list(self, agent: str) -> list[Tool]:
-        data = await self._transport.get_json(f"/agent/{agent}/tools")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/tools")
         return [Tool.model_validate(item) for item in data]
 
     async def retrieve(self, agent: str, tool: str) -> Tool:
-        data = await self._transport.get_json(f"/agent/{agent}/tools/{tool}")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/tools/{tool}")
         return Tool.model_validate(data)
 
     async def create(
@@ -82,16 +82,16 @@ class AsyncAgentToolsResource(AsyncResource):
             payload["examples"] = examples
         if execution_timeout is not None:
             payload["execution_timeout"] = execution_timeout
-        response = await self._transport.post_json(f"/agent/{agent}/tools", json_body=payload)
+        response = await self._transport.post_json(f"/api/v1/agent/{agent}/tools", json_body=payload)
         return await self.retrieve(agent, response["tool_id"])
 
     async def delete(self, agent: str, tool: str) -> None:
-        await self._transport.request("DELETE", f"/agent/{agent}/tools/{tool}")
+        await self._transport.request("DELETE", f"/api/v1/agent/{agent}/tools/{tool}")
 
     async def set_approval(self, agent: str, tool: str, *, enabled: bool, timeout: int = 300) -> bool:
         """Toggle approval gating for a tool. Returns the new `requires_approval` flag."""
         data = await self._transport.put_json(
-            f"/agent/{agent}/tools/{tool}/approval",
+            f"/api/v1/agent/{agent}/tools/{tool}/approval",
             json_body={"enabled": enabled, "timeout": timeout},
         )
         return bool(data["requires_approval"])
@@ -104,7 +104,7 @@ class AsyncAgentToolsResource(AsyncResource):
         arguments: dict[str, Any] | None = None,
     ) -> ToolDryRunResult:
         data = await self._transport.post_json(
-            f"/agent/{agent}/tools/dry-run",
+            f"/api/v1/agent/{agent}/tools/dry-run",
             json_body={"function_code": function_code, "arguments": arguments or {}},
         )
         return ToolDryRunResult.model_validate(data)
@@ -114,11 +114,11 @@ class AsyncAgentSubagentsResource(AsyncResource):
     """`client.agents.subagents.*` — sub-agents of a parent agent."""
 
     async def list(self, agent: str) -> list[SubAgent]:
-        data = await self._transport.get_json(f"/agent/{agent}/subagents")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/subagents")
         return [SubAgent.model_validate(item) for item in data]
 
     async def retrieve(self, agent: str, subagent: str) -> SubAgent:
-        data = await self._transport.get_json(f"/agent/{agent}/subagents/{subagent}")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/subagents/{subagent}")
         return SubAgent.model_validate(data)
 
     async def create(
@@ -148,7 +148,7 @@ class AsyncAgentSubagentsResource(AsyncResource):
             payload["llm_config"] = llm_config
         if knowledge_bases is not None:
             payload["knowledge_bases"] = knowledge_bases
-        data = await self._transport.post_json(f"/agent/{agent}/subagents", json_body=payload)
+        data = await self._transport.post_json(f"/api/v1/agent/{agent}/subagents", json_body=payload)
         return SubAgent.model_validate(data)
 
     async def update(
@@ -160,28 +160,28 @@ class AsyncAgentSubagentsResource(AsyncResource):
         if not fields:
             raise ValueError("No fields supplied to update")
         data = await self._transport.patch_json(
-            f"/agent/{agent}/subagents/{subagent}",
+            f"/api/v1/agent/{agent}/subagents/{subagent}",
             json_body=fields,
         )
         return SubAgent.model_validate(data)
 
     async def delete(self, agent: str, subagent: str) -> None:
-        await self._transport.request("DELETE", f"/agent/{agent}/subagents/{subagent}")
+        await self._transport.request("DELETE", f"/api/v1/agent/{agent}/subagents/{subagent}")
 
     async def list_tools(self, agent: str, subagent: str) -> list[Tool]:
-        data = await self._transport.get_json(f"/agent/{agent}/subagents/{subagent}/tools")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/subagents/{subagent}/tools")
         return [Tool.model_validate(item) for item in data]
 
     async def assign_tool(self, agent: str, subagent: str, *, tool: str) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/subagents/{subagent}/tools",
+            f"/api/v1/agent/{agent}/subagents/{subagent}/tools",
             json_body={"tool_name": tool},
         )
 
     async def unassign_tool(self, agent: str, subagent: str, *, tool: str) -> None:
         await self._transport.request(
             "DELETE",
-            f"/agent/{agent}/subagents/{subagent}/tools/{tool}",
+            f"/api/v1/agent/{agent}/subagents/{subagent}/tools/{tool}",
         )
 
 
@@ -189,44 +189,44 @@ class AsyncAgentPromptsResource(AsyncResource):
     """`client.agents.prompts.*` — prompt blocks and saved configurations."""
 
     async def list_blocks(self, agent: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/agent/{agent}/prompts/blocks")
+        return await self._transport.get_json(f"/api/v1/agent/{agent}/prompts/blocks")
 
     async def get_block(self, agent: str, block_id: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/agent/{agent}/prompts/blocks/{block_id}")
+        return await self._transport.get_json(f"/api/v1/agent/{agent}/prompts/blocks/{block_id}")
 
     async def get_config(self, agent: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/agent/{agent}/prompts/config")
+        return await self._transport.get_json(f"/api/v1/agent/{agent}/prompts/config")
 
     async def save(self, agent: str, *, configuration: dict[str, Any]) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/prompts/config",
+            f"/api/v1/agent/{agent}/prompts/config",
             json_body=configuration,
         )
 
     async def reset(self, agent: str) -> dict[str, Any]:
-        return await self._transport.delete_json(f"/agent/{agent}/prompts/config")
+        return await self._transport.delete_json(f"/api/v1/agent/{agent}/prompts/config")
 
     async def preview(self, agent: str, *, configuration: dict[str, Any]) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/prompts/preview",
+            f"/api/v1/agent/{agent}/prompts/preview",
             json_body=configuration,
         )
 
     async def full_preview(self, agent: str, *, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/prompts/full-preview",
+            f"/api/v1/agent/{agent}/prompts/full-preview",
             json_body=payload,
         )
 
     async def validate(self, agent: str, *, configuration: dict[str, Any]) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/prompts/validate",
+            f"/api/v1/agent/{agent}/prompts/validate",
             json_body=configuration,
         )
 
     async def analyze(self, agent: str, *, configuration: dict[str, Any]) -> dict[str, Any]:
         return await self._transport.post_json(
-            f"/agent/{agent}/prompts/analyze",
+            f"/api/v1/agent/{agent}/prompts/analyze",
             json_body=configuration,
         )
 
@@ -235,7 +235,7 @@ class AsyncAgentKnowledgeBasesResource(AsyncResource):
     """`client.agents.knowledge_bases.*` — KBs scoped to a specific agent."""
 
     async def list(self, agent: str) -> list[KnowledgeBase]:
-        data = await self._transport.get_json(f"/agent/{agent}/kb")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}/kb")
         return [KnowledgeBase.model_validate(item) for item in data["knowledge_bases"]]
 
     async def search(
@@ -251,7 +251,7 @@ class AsyncAgentKnowledgeBasesResource(AsyncResource):
         payload: dict[str, Any] = {"query": query, "limit": limit, "threshold": threshold}
         payload.update(extra)
         data = await self._transport.post_json(
-            f"/agent/{agent}/kb/{kb}/search",
+            f"/api/v1/agent/{agent}/kb/{kb}/search",
             json_body=payload,
         )
         return [KBChunk.model_validate(item) for item in data["documents"]]
@@ -261,8 +261,9 @@ class AsyncAgentsResource(AsyncResource):
     """`client.agents.*` — agent CRUD and execution.
 
     Every method that takes an `agent` argument expects the agent's UUID, which
-    matches the server contract at `/agent/{agent_id}/...`. Resolve a name to an
-    id once with `client.agents.list()` and reuse the id for subsequent calls.
+    matches the server contract at `/api/v1/agent/{agent_id}/...`. Resolve a
+    name to an id once with `client.agents.list()` and reuse the id for
+    subsequent calls.
     """
 
     def __init__(self, transport: Any, *, client: AsyncAgentFlow) -> None:
@@ -274,11 +275,11 @@ class AsyncAgentsResource(AsyncResource):
         self.knowledge_bases = AsyncAgentKnowledgeBasesResource(transport)
 
     async def list(self) -> list[Agent]:
-        data = await self._transport.get_json("/agent/")
+        data = await self._transport.get_json("/api/v1/agent/")
         return [Agent.model_validate(item) for item in data]
 
     async def retrieve(self, agent: str) -> Agent:
-        data = await self._transport.get_json(f"/agent/{agent}")
+        data = await self._transport.get_json(f"/api/v1/agent/{agent}")
         return Agent.model_validate(data)
 
     async def update(
@@ -293,19 +294,19 @@ class AsyncAgentsResource(AsyncResource):
         """
         if not fields:
             raise ValueError("No fields supplied to update")
-        await self._transport.patch_json(f"/agent/{agent}/config", json_body=fields)
+        await self._transport.patch_json(f"/api/v1/agent/{agent}/config", json_body=fields)
         return await self.retrieve(agent)
 
     async def replace(self, agent: str, *, configuration: dict[str, Any]) -> Agent:
         """Replace agent config and re-fetch the canonical `Agent`."""
-        await self._transport.put_json(f"/agent/{agent}/config", json_body=configuration)
+        await self._transport.put_json(f"/api/v1/agent/{agent}/config", json_body=configuration)
         return await self.retrieve(agent)
 
     async def delete(self, agent: str) -> None:
-        await self._transport.request("DELETE", f"/agent/{agent}")
+        await self._transport.request("DELETE", f"/api/v1/agent/{agent}")
 
     async def get_config(self, agent: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/agent/{agent}/config")
+        return await self._transport.get_json(f"/api/v1/agent/{agent}/config")
 
     async def run(
         self,

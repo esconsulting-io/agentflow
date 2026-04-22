@@ -139,10 +139,10 @@ class TestFactoryIdentityIsolation:
         # If the old shared-override bug regressed, both clients would hit
         # the last-written override — making this test fail on exactly one
         # side of each pair.
-        resp_a_own = await client_a.get(f"/api/conversations/{conv_a_id}")
-        resp_b_on_a = await client_b.get(f"/api/conversations/{conv_a_id}")
-        resp_b_own = await client_b.get(f"/api/conversations/{conv_b_id}")
-        resp_a_on_b = await client_a.get(f"/api/conversations/{conv_b_id}")
+        resp_a_own = await client_a.get(f"/api/v1/conversations/{conv_a_id}")
+        resp_b_on_a = await client_b.get(f"/api/v1/conversations/{conv_a_id}")
+        resp_b_own = await client_b.get(f"/api/v1/conversations/{conv_b_id}")
+        resp_a_on_b = await client_a.get(f"/api/v1/conversations/{conv_b_id}")
 
         # A can reach its own conversation (2xx/4xx OK — not 5xx).
         assert resp_a_own.status_code < 500, f"client_a own: {resp_a_own.status_code} {resp_a_own.text}"
@@ -185,7 +185,7 @@ class TestConversationIsolation:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/api/conversations/{conv_id}")
+        resp = await client_b.get(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code == 404, (
             f"Tenant B GET returned {resp.status_code} (body={resp.text!r}). "
             "Cross-tenant lookup must 404 — leaking 200 here is a data exfiltration bug."
@@ -197,7 +197,7 @@ class TestConversationIsolation:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/api/conversations/{conv_id}")
+        resp = await client_b.delete(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code in (403, 404), (
             f"Tenant B DELETE returned {resp.status_code}. Must refuse cross-tenant mutation."
         )
@@ -219,7 +219,7 @@ class TestConversationIsolation:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
 
         client_a = await asgi_client_as(tenant_a, user_id="user-a")
-        resp = await client_a.get(f"/api/conversations/{conv_id}")
+        resp = await client_a.get(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code < 500, (
             f"Tenant A GET returned 5xx ({resp.status_code}) body={resp.text!r} — the route is broken, "
             "not the isolation property. Fix the route before trusting the isolation tests."
@@ -246,7 +246,7 @@ class TestKnowledgeBaseIsolation:
         await _seed_knowledge_base(tenant_a, kb_id=kb_id, name=f"kb-{kb_id[:8]}")
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/knowledge-bases/{kb_id}")
+        resp = await client_b.get(f"/api/v1/knowledge-bases/{kb_id}")
         assert resp.status_code == 404, (
             f"Tenant B GET returned {resp.status_code} (body={resp.text!r}). Cross-tenant KB lookup must 404."
         )
@@ -257,7 +257,7 @@ class TestKnowledgeBaseIsolation:
         await _seed_knowledge_base(tenant_a, kb_id=kb_id, name=f"kb-{kb_id[:8]}")
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/knowledge-bases/{kb_id}")
+        resp = await client_b.delete(f"/api/v1/knowledge-bases/{kb_id}")
         assert resp.status_code in (403, 404)
         assert await _count_rows(tenant_a, "knowledge_bases", "id", kb_id) == 1
 
@@ -275,12 +275,12 @@ class TestKnowledgeBaseIsolation:
         await _seed_knowledge_base(tenant_a, kb_id=kb_id, name=kb_name)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get("/knowledge-bases")
+        resp = await client_b.get("/api/v1/knowledge-bases")
         # If the list endpoint exists and responds OK, verify content. If it
         # returns 404/405/501 we can't make the assertion — fail open with a
         # clear message rather than a flaky test.
         if resp.status_code != 200:
-            pytest.skip(f"/knowledge-bases returned {resp.status_code}; list probe skipped")
+            pytest.skip(f"/api/v1/knowledge-bases returned {resp.status_code}; list probe skipped")
         payload: Any = resp.json()
         names: list[str] = []
         if isinstance(payload, list):
@@ -336,7 +336,7 @@ class TestArtifactIsolation:
         await _seed_artifact_instance(tenant_a, artifact_id=artifact_id, conversation_id=conv_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/artifacts/{artifact_id}")
+        resp = await client_b.get(f"/api/v1/artifacts/{artifact_id}")
         assert resp.status_code == 404, (
             f"Tenant B GET on artifact {artifact_id} returned {resp.status_code}. "
             "Cross-tenant artifact lookup must 404."
@@ -352,7 +352,7 @@ class TestArtifactIsolation:
         await _seed_artifact_instance(tenant_a, artifact_id=artifact_id, conversation_id=conv_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/artifacts/conversation/{conv_id}")
+        resp = await client_b.get(f"/api/v1/artifacts/conversation/{conv_id}")
         # Any surface that returns tenant A's artifact to tenant B is a leak.
         if resp.status_code != 200:
             # A 404 on the conversation itself (doesn't exist in tenant B) is
@@ -454,7 +454,7 @@ class TestAttachmentIsolation:
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         # Probe the universal router — the S3 fetch happens after the DB
         # metadata lookup, so a row miss short-circuits before touching S3.
-        resp = await client_b.get(f"/api/attachments/{attachment_id}")
+        resp = await client_b.get(f"/api/v1/attachments/{attachment_id}")
         assert resp.status_code == 404, (
             f"Tenant B GET on attachment {attachment_id} returned {resp.status_code} "
             f"(body={resp.text!r}). Cross-tenant attachment lookup must 404."
@@ -466,7 +466,7 @@ class TestAttachmentIsolation:
         await _seed_attachment(tenant_a, attachment_id=attachment_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/api/attachments/{attachment_id}")
+        resp = await client_b.delete(f"/api/v1/attachments/{attachment_id}")
         assert resp.status_code in (403, 404), (
             f"Tenant B DELETE on attachment {attachment_id} returned {resp.status_code}. "
             "Must refuse cross-tenant mutation."
@@ -485,9 +485,9 @@ class TestAttachmentIsolation:
         await _seed_attachment(tenant_a, attachment_id=attachment_id, filename=filename)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get("/api/attachments")
+        resp = await client_b.get("/api/v1/attachments")
         if resp.status_code != 200:
-            pytest.skip(f"/api/attachments returned {resp.status_code}; list probe skipped")
+            pytest.skip(f"/api/v1/attachments returned {resp.status_code}; list probe skipped")
         payload: Any = resp.json()
         items = payload.get("attachments", []) if isinstance(payload, dict) else payload
         ids = {
@@ -584,7 +584,7 @@ class TestSettingsIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
-        resp = await client_b.get("/settings")
+        resp = await client_b.get("/api/v1/settings")
         assert resp.status_code == 200, (
             f"Tenant B GET /settings returned {resp.status_code} (body={resp.text!r}); "
             "the defaults-merge path must work for the happy case so the isolation assertion is meaningful"
@@ -620,7 +620,7 @@ class TestSettingsIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
         resp = await client_b.patch(
-            "/settings",
+            "/api/v1/settings",
             json={"settings": {"personalization": {"customInstructions": "TENANT_B_WROTE_THIS"}}},
         )
         assert resp.status_code < 500, f"Tenant B PATCH /settings returned 5xx ({resp.status_code}) body={resp.text!r}"
@@ -661,7 +661,7 @@ class TestSettingsIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
-        resp = await client_b.post("/settings/reset")
+        resp = await client_b.post("/api/v1/settings/reset")
         assert resp.status_code < 500, (
             f"Tenant B POST /settings/reset returned 5xx ({resp.status_code}) body={resp.text!r}"
         )
@@ -808,7 +808,7 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/agent/{agent_id_b}/prompts/config")
+        resp = await client_b.get(f"/api/v1/agent/{agent_id_b}/prompts/config")
         if resp.status_code != 200:
             pytest.skip(
                 f"GET /agent/{agent_id_b}/prompts/config returned {resp.status_code}; "
@@ -839,7 +839,7 @@ class TestPromptConfigIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.put(
-            f"/agent/{agent_id_b}/prompts/config",
+            f"/api/v1/agent/{agent_id_b}/prompts/config",
             json={"block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
         )
         assert resp.status_code < 500, f"Tenant B PUT returned 5xx ({resp.status_code}) body={resp.text!r}"
@@ -878,7 +878,7 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/agent/{agent_id_b}/prompts/config")
+        resp = await client_b.delete(f"/api/v1/agent/{agent_id_b}/prompts/config")
         assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"
 
         # Tenant A's row must still exist.
@@ -917,7 +917,7 @@ class TestConversationAccessControl:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
-        resp = await client_a2.get(f"/api/conversations/{conv_id}")
+        resp = await client_a2.get(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code == 404, (
             f"User-A2 GET on user-A1's conversation {conv_id} returned {resp.status_code} "
             f"(body={resp.text!r}). Same-tenant cross-user read must 404."
@@ -929,7 +929,7 @@ class TestConversationAccessControl:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
-        resp = await client_a2.delete(f"/api/conversations/{conv_id}")
+        resp = await client_a2.delete(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code in (403, 404), (
             f"User-A2 DELETE on user-A1's conversation returned {resp.status_code}. "
             "Must refuse same-tenant cross-user mutation."
@@ -946,9 +946,9 @@ class TestConversationAccessControl:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
-        resp = await client_a2.get("/api/conversations")
+        resp = await client_a2.get("/api/v1/conversations")
         if resp.status_code != 200:
-            pytest.skip(f"/api/conversations returned {resp.status_code}; list probe skipped")
+            pytest.skip(f"/api/v1/conversations returned {resp.status_code}; list probe skipped")
         payload: Any = resp.json()
         items = payload.get("conversations", []) if isinstance(payload, dict) else payload
         ids = {
@@ -974,7 +974,7 @@ class TestConversationAccessControl:
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
 
         client_a1 = await asgi_client_as(tenant_a, user_id="user-a1")
-        resp = await client_a1.get(f"/api/conversations/{conv_id}")
+        resp = await client_a1.get(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code < 500, (
             f"Owner GET returned 5xx ({resp.status_code}) body={resp.text!r} — route is broken, not the ACL property"
         )

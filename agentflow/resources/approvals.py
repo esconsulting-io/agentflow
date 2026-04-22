@@ -26,11 +26,11 @@ class AsyncApprovalsResource(AsyncResource):
         }
         if tool_name is not None:
             params["tool_name"] = tool_name
-        data = await self._transport.get_json("/api/approvals/pending", params=params)
+        data = await self._transport.get_json("/api/v1/approvals/pending", params=params)
         return ApprovalListPage.model_validate(data)
 
     async def retrieve(self, approval_id: str) -> ApprovalRequest:
-        data = await self._transport.get_json(f"/api/approvals/{approval_id}")
+        data = await self._transport.get_json(f"/api/v1/approvals/{approval_id}")
         return ApprovalRequest.model_validate(data)
 
     async def respond(
@@ -47,7 +47,7 @@ class AsyncApprovalsResource(AsyncResource):
         if modified_arguments is not None:
             body["modified_arguments"] = modified_arguments
         return await self._transport.post_json(
-            f"/api/approvals/{approval_id}/respond",
+            f"/api/v1/approvals/{approval_id}/respond",
             json_body=body,
         )
 
@@ -62,7 +62,7 @@ class AsyncApprovalsResource(AsyncResource):
         if reason is not None:
             body["reason"] = reason
         return await self._transport.post_json(
-            "/api/approvals/bulk-respond",
+            "/api/v1/approvals/bulk-respond",
             json_body=body,
         )
 
@@ -70,16 +70,16 @@ class AsyncApprovalsResource(AsyncResource):
         params = {"reason": reason} if reason is not None else None
         response = await self._transport.request(
             "DELETE",
-            f"/api/approvals/{approval_id}",
+            f"/api/v1/approvals/{approval_id}",
             params=params,
         )
         return response.json()
 
     async def summary(self) -> dict[str, Any]:
-        return await self._transport.get_json("/api/approvals/dashboard/summary")
+        return await self._transport.get_json("/api/v1/approvals/dashboard/summary")
 
     async def tool_stats(self, tool_id: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/api/approvals/tools/{tool_id}/stats")
+        return await self._transport.get_json(f"/api/v1/approvals/tools/{tool_id}/stats")
 
 
 __all__ = ["ApprovalDecision", "AsyncApprovalsResource"]

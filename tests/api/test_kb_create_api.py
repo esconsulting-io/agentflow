@@ -62,7 +62,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     }
 
     response = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -83,7 +83,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     assert set(mv.get("fields") or []) >= {"title", "summary"}
 
     # Cleanup KB
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -98,7 +98,7 @@ def test_create_kb_invalid_json_returns_400():
         "user_metadata": "{invalid-json}",
     }
     response = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -116,14 +116,14 @@ def test_create_kb_with_zip_archive():
         "vector_db_type": "pgvector",
     }
     response = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
     assert response.status_code == 201, response.text
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -139,7 +139,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
         "user_metadata": default_metadata,
     }
     create_resp = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -152,7 +152,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
         "top_k": 3,
         "metadata_filters": {"department": "sales"},
     }
-    sr = client.post(f"/knowledge-bases/{kb_name}/search", json=search_body)
+    sr = client.post(f"/api/v1/knowledge-bases/{kb_name}/search", json=search_body)
     assert sr.status_code == 200, sr.text
     res = sr.json()
     assert isinstance(res.get("documents"), list)
@@ -164,13 +164,13 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
         "top_k": 3,
         "filters_sql": "metadata->>'department'='sales'",
     }
-    sr2 = client.post(f"/knowledge-bases/{kb_name}/search", json=search_body_sql)
+    sr2 = client.post(f"/api/v1/knowledge-bases/{kb_name}/search", json=search_body_sql)
     assert sr2.status_code == 200, sr2.text
     res2 = sr2.json()
     assert isinstance(res2.get("documents"), list)
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -183,7 +183,7 @@ def test_manifest_persistence_after_remove(_monkeypatch):
         "vector_db_type": "pgvector",
     }
     create = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -191,7 +191,7 @@ def test_manifest_persistence_after_remove(_monkeypatch):
 
     # Remove via JSON endpoint and ensure counts go to zero
     rm = client.post(
-        f"/knowledge-bases/{kb_name}/update-files-json",
+        f"/api/v1/knowledge-bases/{kb_name}/update-files-json",
         json={
             "action": "remove",
             "remove_filenames": ["persist.txt"],
@@ -199,7 +199,7 @@ def test_manifest_persistence_after_remove(_monkeypatch):
     )
     assert rm.status_code == 200, rm.text
 
-    after = client.get(f"/knowledge-bases/{kb_name}")
+    after = client.get(f"/api/v1/knowledge-bases/{kb_name}")
     assert after.status_code == 200
     meta = after.json()
     assert meta.get("file_count") == 0
@@ -208,14 +208,14 @@ def test_manifest_persistence_after_remove(_monkeypatch):
     # Simulate app restart by re-importing main app lifespan
     # Here we call GET /knowledge-bases to force any lazy loading; if the manifest persisted,
     # the KB should still exist with zero files
-    lst = client.get("/knowledge-bases")
+    lst = client.get("/api/v1/knowledge-bases")
     assert lst.status_code == 200
     kbs = lst.json()
     names = {k.get("name") for k in kbs}
     assert kb_name in names
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -229,7 +229,7 @@ def test_json_append_and_replace_flow(_tmp_path):
         "vector_db_type": "pgvector",
     }
     create = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -247,14 +247,14 @@ def test_json_append_and_replace_flow(_tmp_path):
 
     # Append using JSON
     app_res = client.post(
-        f"/knowledge-bases/{kb_name}/update-files-json",
+        f"/api/v1/knowledge-bases/{kb_name}/update-files-json",
         json={
             "action": "append",
             "file_paths": [str(f1), str(f2)],
         },
     )
     assert app_res.status_code == 200, app_res.text
-    meta = client.get(f"/knowledge-bases/{kb_name}").json()
+    meta = client.get(f"/api/v1/knowledge-bases/{kb_name}").json()
     assert meta.get("file_count") >= 3  # seed + 2 appended
 
     # Create replacement file
@@ -262,18 +262,18 @@ def test_json_append_and_replace_flow(_tmp_path):
     f3.write_text("Replace content")
 
     rep_res = client.post(
-        f"/knowledge-bases/{kb_name}/update-files-json",
+        f"/api/v1/knowledge-bases/{kb_name}/update-files-json",
         json={
             "action": "replace",
             "file_paths": [str(f3)],
         },
     )
     assert rep_res.status_code == 200, rep_res.text
-    meta2 = client.get(f"/knowledge-bases/{kb_name}").json()
+    meta2 = client.get(f"/api/v1/knowledge-bases/{kb_name}").json()
     assert meta2.get("file_count") == 1
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -291,7 +291,7 @@ def test_retrieval_filters_on_pgvector_when_available():
         "user_metadata": json.dumps({"department": "eng"}),
     }
     resp = client.post(
-        "/knowledge-bases",
+        "/api/v1/knowledge-bases",
         files={"files": files["files"]},
         data=data,
     )
@@ -304,8 +304,8 @@ def test_retrieval_filters_on_pgvector_when_available():
         "top_k": 2,
         "metadata_filters": {"department": "eng"},
     }
-    sr = client.post(f"/knowledge-bases/{kb_name}/search", json=body)
+    sr = client.post(f"/api/v1/knowledge-bases/{kb_name}/search", json=body)
     assert sr.status_code == 200
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
     assert del_resp.status_code in (200, 404)

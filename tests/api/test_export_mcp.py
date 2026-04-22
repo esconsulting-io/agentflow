@@ -30,7 +30,7 @@ def test_export_mcp_bundle_smoke():
     if not main:
         pytest.skip("MainAgent not found; skipping MCP export smoke test")
 
-    subs_resp = client.get(f"/agent/{main['id']}/subagents")
+    subs_resp = client.get(f"/api/v1/agent/{main['id']}/subagents")
     assert subs_resp.status_code == 200
     subagents = subs_resp.json()
 
@@ -43,7 +43,7 @@ def test_export_mcp_bundle_smoke():
 
     # Export bundle
     export_resp = client.post(
-        f"/agent/{main['id']}/subagents/{sub_id}/export/mcp",
+        f"/api/v1/agent/{main['id']}/subagents/{sub_id}/export/mcp",
         json={
             "include_tools": True,
             "include_kbs": False,

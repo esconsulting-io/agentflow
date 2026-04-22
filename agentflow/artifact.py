@@ -57,14 +57,14 @@ class Artifact:
     async def get(cls, artifact_id: str, client: Client | None = None) -> Artifact:
         """Get an artifact by ID."""
         client = client or Client.get_instance()
-        response = await client.get(f"/artifacts/{artifact_id}")
+        response = await client.get(f"/api/v1/artifacts/{artifact_id}")
         return cls._from_api(response, client)
 
     @classmethod
     async def list_for_conversation(cls, conversation_id: str, client: Client | None = None) -> list[Artifact]:
         """List all artifacts in a conversation."""
         client = client or Client.get_instance()
-        response = await client.get(f"/artifacts/conversation/{conversation_id}")
+        response = await client.get(f"/api/v1/artifacts/conversation/{conversation_id}")
         rows = response if isinstance(response, list) else response.get("artifacts", [])
         return [cls._from_api(a, client) for a in rows]
 
@@ -72,28 +72,28 @@ class Artifact:
     async def list_types(cls, client: Client | None = None) -> list[dict[str, Any]]:
         """List available artifact type definitions (raw dicts; use ``ArtifactType.list`` for typed)."""
         client = client or Client.get_instance()
-        response = await client.get("/artifacts/types")
+        response = await client.get("/api/v1/artifacts/types")
         return response if isinstance(response, list) else response.get("types", [])
 
     async def update_state(self, state: dict[str, Any]) -> Artifact:
         """Update the artifact state. Returns self with refreshed state."""
-        response = await self.client.patch(f"/artifacts/{self.id}/state", state)
+        response = await self.client.patch(f"/api/v1/artifacts/{self.id}/state", state)
         self.state = response["state"]
         return self
 
     async def update_content(self, content: dict[str, Any]) -> Artifact:
         """Update the artifact content. Returns self with refreshed content."""
-        response = await self.client.patch(f"/artifacts/{self.id}/content", content)
+        response = await self.client.patch(f"/api/v1/artifacts/{self.id}/content", content)
         self.content = response["content"]
         return self
 
     async def download(self) -> bytes:
         """Download the artifact as a DOCX file."""
-        return await self.client.get_bytes(f"/artifacts/{self.id}/download")
+        return await self.client.get_bytes(f"/api/v1/artifacts/{self.id}/download")
 
     async def record_interaction(self, interaction_type: str) -> dict[str, Any]:
         """Record a user interaction (e.g., ``"viewed"``, ``"edited"``, ``"shared"``)."""
         return await self.client.post(
-            f"/artifacts/{self.id}/interaction",
+            f"/api/v1/artifacts/{self.id}/interaction",
             {"interaction_type": interaction_type},
         )

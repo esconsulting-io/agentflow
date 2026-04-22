@@ -179,7 +179,7 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
     other_task = await _open_pending_request(approval_manager, other_request)
 
     try:
-        response = await api_client.get("/api/approvals/pending")
+        response = await api_client.get("/api/v1/approvals/pending")
         assert response.status_code == 200
 
         data = response.json()
@@ -203,7 +203,7 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
 
 @pytest.mark.asyncio
 async def test_get_approval_request_returns_404_for_missing_request(api_client: AsyncClient):
-    response = await api_client.get(f"/api/approvals/{uuid.uuid4()}")
+    response = await api_client.get(f"/api/v1/approvals/{uuid.uuid4()}")
     assert response.status_code == 404
     assert response.json()["detail"] == "Approval request not found"
 
@@ -217,7 +217,7 @@ async def test_get_approval_request_forbidden_for_non_owner(
     task = await _open_pending_request(approval_manager, request)
 
     try:
-        response = await api_client.get(f"/api/approvals/{request.id}")
+        response = await api_client.get(f"/api/v1/approvals/{request.id}")
         assert response.status_code == 403
         assert response.json()["detail"] == "Not authorized to view this approval"
     finally:
@@ -234,7 +234,7 @@ async def test_respond_to_approval_approves_request(
     task = await _open_pending_request(approval_manager, request)
 
     response = await api_client.post(
-        f"/api/approvals/{request.id}/respond",
+        f"/api/v1/approvals/{request.id}/respond",
         json={"status": "approved", "reason": "Approved for testing"},
     )
     assert response.status_code == 200
@@ -264,7 +264,7 @@ async def test_bulk_respond_to_approvals_approves_multiple_requests(
     second_task = await _open_pending_request(approval_manager, second_request)
 
     response = await api_client.post(
-        "/api/approvals/bulk-respond",
+        "/api/v1/approvals/bulk-respond",
         json={
             "approval_ids": [first_request.id, second_request.id],
             "status": "approved",
@@ -295,12 +295,12 @@ async def test_get_tool_approval_stats_uses_tool_id(
     task = await _open_pending_request(approval_manager, request)
 
     await api_client.post(
-        f"/api/approvals/{request.id}/respond",
+        f"/api/v1/approvals/{request.id}/respond",
         json={"status": "approved", "reason": "Approved for stats"},
     )
     await task
 
-    response = await api_client.get(f"/api/approvals/tools/{tool_id}/stats")
+    response = await api_client.get(f"/api/v1/approvals/tools/{tool_id}/stats")
     assert response.status_code == 200
 
     data = response.json()
@@ -319,7 +319,7 @@ async def test_cancel_approval_cancels_pending_request(
     request = await _build_request(tool_name="delete_file")
     task = await _open_pending_request(approval_manager, request)
 
-    response = await api_client.delete(f"/api/approvals/{request.id}?reason=Cancelled%20for%20testing")
+    response = await api_client.delete(f"/api/v1/approvals/{request.id}?reason=Cancelled%20for%20testing")
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
@@ -337,7 +337,7 @@ async def test_cancel_approval_cancels_pending_request(
 @pytest.mark.asyncio
 async def test_invalid_status_payload_returns_422(api_client: AsyncClient):
     response = await api_client.post(
-        f"/api/approvals/{uuid.uuid4()}/respond",
+        f"/api/v1/approvals/{uuid.uuid4()}/respond",
         json={"status": "invalid_action", "reason": "Bad status"},
     )
     assert response.status_code == 422

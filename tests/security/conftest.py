@@ -175,8 +175,8 @@ async def asgi_client_as():
 
         # Each client's requests authenticate as its own tenant — header-based,
         # so the clients don't share a global override.
-        await client_a.get("/api/conversations")
-        await client_b.get("/api/conversations")
+        await client_a.get("/api/v1/conversations")
+        await client_b.get("/api/v1/conversations")
 
     Under the hood, this fixture installs three dependency overrides once
     (for ``get_current_user``, ``get_optional_user``, and

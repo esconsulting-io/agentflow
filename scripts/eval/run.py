@@ -2,7 +2,7 @@
 
 Hits the real chat endpoints so auth, tool credentials, context aggregation,
 and persistence all behave identically to production:
-- user / none mode: /agent/{id}/chat
+- user / none mode: /api/v1/agent/{id}/chat
 - m2m mode: /internal/evals/{id}/chat
 
 Usage:
@@ -80,7 +80,7 @@ class AuthContext:
     """Concrete request configuration for replay and catalog requests."""
 
     mode: str
-    endpoint_prefix: str = "/agent"
+    endpoint_prefix: str = "/api/v1/agent"
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -397,7 +397,7 @@ def _build_request_headers(auth: EvalRequestAuth, *, content_type: str | None = 
 
 
 def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
-    endpoint_prefix = "/internal/evals" if auth.mode == "m2m" else "/agent"
+    endpoint_prefix = "/internal/evals" if auth.mode == "m2m" else "/api/v1/agent"
     headers = _build_request_headers(auth, content_type=None)
     return AuthContext(
         mode=auth.mode,
@@ -770,7 +770,7 @@ async def _fetch_artifact_summaries(
     summaries: list[str] = []
     for artifact_type, artifact_id in artifact_refs:
         try:
-            resp = await client.get(f"{base_url}/artifacts/{artifact_id}", headers=headers, timeout=10.0)
+            resp = await client.get(f"{base_url}/api/v1/artifacts/{artifact_id}", headers=headers, timeout=10.0)
             if resp.status_code == 200:
                 data = resp.json()
                 content = data.get("content", {})

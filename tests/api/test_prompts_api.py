@@ -508,7 +508,7 @@ async def _request(method: str, path: str, **kwargs):
 
 
 async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
-    resp = await _request("GET", f"/agent/{prompt_api_harness['agent_id']}/prompts/blocks")
+    resp = await _request("GET", f"/api/v1/agent/{prompt_api_harness['agent_id']}/prompts/blocks")
     assert resp.status_code == 200
 
     data = resp.json()
@@ -517,7 +517,7 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
     assert [block["id"] for block in data["blocks"]] == ["role", "communication"]
     assert data["blocks"][0]["name"] == "PromptAgent Role"
 
-    detail = await _request("GET", f"/agent/{prompt_api_harness['agent_id']}/prompts/blocks/role")
+    detail = await _request("GET", f"/api/v1/agent/{prompt_api_harness['agent_id']}/prompts/blocks/role")
     assert detail.status_code == 200
     assert detail.json()["content"] == "PromptAgent:role"
     assert detail.json()["block_type"] == "static"
@@ -525,7 +525,7 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
 
     missing = await _request(
         "GET",
-        f"/agent/{prompt_api_harness['agent_id']}/prompts/blocks/{prompt_api_harness['missing_block_id']}",
+        f"/api/v1/agent/{prompt_api_harness['agent_id']}/prompts/blocks/{prompt_api_harness['missing_block_id']}",
     )
     assert missing.status_code == 404
 
@@ -535,7 +535,7 @@ async def test_agent_prompt_config_round_trip(prompt_api_harness):
     prompt_config_service = prompt_api_harness["prompt_config_service"]
     user_id = "auth0|prompt-test-user"
 
-    default_resp = await _request("GET", f"/agent/{agent_id}/prompts/config")
+    default_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert default_resp.status_code == 200
     assert default_resp.json()["block_ids"] == ["role", "communication", "PromptAgent-custom"]
 
@@ -543,7 +543,7 @@ async def test_agent_prompt_config_round_trip(prompt_api_harness):
         "block_ids": [" role ", "communication", "role", " "],
         "custom_instructions": "  Agent save  ",
     }
-    save_resp = await _request("POST", f"/agent/{agent_id}/prompts/config", json=create_payload)
+    save_resp = await _request("POST", f"/api/v1/agent/{agent_id}/prompts/config", json=create_payload)
     assert save_resp.status_code == 200
     saved = save_resp.json()
     assert saved["block_ids"] == ["role", "communication"]
@@ -557,21 +557,21 @@ async def test_agent_prompt_config_round_trip(prompt_api_harness):
         "block_ids": ["role"],
         "custom_instructions": "Agent update",
     }
-    update_resp = await _request("PUT", f"/agent/{agent_id}/prompts/config", json=update_payload)
+    update_resp = await _request("PUT", f"/api/v1/agent/{agent_id}/prompts/config", json=update_payload)
     assert update_resp.status_code == 200
     updated = update_resp.json()
     assert updated["block_ids"] == ["role"]
     assert updated["custom_instructions"] == "Agent update"
 
-    refreshed = await _request("GET", f"/agent/{agent_id}/prompts/config")
+    refreshed = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert refreshed.status_code == 200
     assert refreshed.json()["block_ids"] == ["role"]
 
-    reset_resp = await _request("DELETE", f"/agent/{agent_id}/prompts/config")
+    reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/prompts/config")
     assert reset_resp.status_code == 200
     assert reset_resp.json()["block_ids"] == ["role", "communication", "PromptAgent-custom"]
 
-    reset_config = await _request("GET", f"/agent/{agent_id}/prompts/config")
+    reset_config = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert reset_config.status_code == 200
     assert reset_config.json()["block_ids"] == ["role", "communication", "PromptAgent-custom"]
 
@@ -592,23 +592,23 @@ async def test_agent_prompt_config_uses_canonical_id_and_reset_returns_tenant_de
 
     save_resp = await _request(
         "POST",
-        f"/agent/{agent_id}/prompts/config",
+        f"/api/v1/agent/{agent_id}/prompts/config",
         json={"block_ids": ["role"], "custom_instructions": "User override"},
     )
     assert save_resp.status_code == 200
     assert canonical_agent_id in prompt_config_service._configs[user_id]
     assert agent_id not in prompt_config_service._configs[user_id]
 
-    get_resp = await _request("GET", f"/agent/{agent_id}/prompts/config")
+    get_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert get_resp.status_code == 200
     assert get_resp.json()["block_ids"] == ["role"]
 
-    reset_resp = await _request("DELETE", f"/agent/{agent_id}/prompts/config")
+    reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/prompts/config")
     assert reset_resp.status_code == 200
     assert reset_resp.json()["block_ids"] == ["communication"]
     assert reset_resp.json()["custom_instructions"] == "Tenant default"
 
-    after_reset = await _request("GET", f"/agent/{agent_id}/prompts/config")
+    after_reset = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert after_reset.status_code == 200
     assert after_reset.json()["block_ids"] == ["communication"]
 
@@ -621,7 +621,7 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness):
         "block_ids": ["communication", "role"],
         "custom_instructions": "Preview instructions",
     }
-    preview_resp = await _request("POST", f"/agent/{agent_id}/prompts/preview", json=preview_payload)
+    preview_resp = await _request("POST", f"/api/v1/agent/{agent_id}/prompts/preview", json=preview_payload)
     assert preview_resp.status_code == 200
     preview = preview_resp.json()
     assert preview["preview"] == "PromptAgent preview: communication | role"
@@ -632,7 +632,7 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness):
 
     validate_resp = await _request(
         "POST",
-        f"/agent/{agent_id}/prompts/validate",
+        f"/api/v1/agent/{agent_id}/prompts/validate",
         json={"block_ids": ["role", "communication"]},
     )
     assert validate_resp.status_code == 200
@@ -641,7 +641,7 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness):
 
     invalid_validate = await _request(
         "POST",
-        f"/agent/{agent_id}/prompts/validate",
+        f"/api/v1/agent/{agent_id}/prompts/validate",
         json={"block_ids": []},
     )
     assert invalid_validate.status_code == 200
@@ -655,17 +655,17 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):
     agent_id = prompt_api_harness["agent_id"]
     subagent_id = prompt_api_harness["subagent_id"]
 
-    sub_blocks = await _request("GET", f"/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks")
+    sub_blocks = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks")
     assert sub_blocks.status_code == 200
     sub_blocks_data = sub_blocks.json()
     assert sub_blocks_data["agent_defaults"] == ["role", "communication", "PromptSubAgent-custom"]
     assert sub_blocks_data["blocks"][0]["name"] == "PromptSubAgent Role"
 
-    sub_detail = await _request("GET", f"/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks/role")
+    sub_detail = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks/role")
     assert sub_detail.status_code == 200
     assert sub_detail.json()["name"] == "PromptSubAgent Role"
 
-    sub_config = await _request("GET", f"/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
+    sub_config = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
     assert sub_config.status_code == 200
     assert sub_config.json()["block_ids"] == ["role", "communication", "PromptSubAgent-custom"]
 
@@ -675,7 +675,7 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):
     }
     save_resp = await _request(
         "POST",
-        f"/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
+        f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
         json=save_payload,
     )
     assert save_resp.status_code == 200
@@ -687,7 +687,7 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):
     }
     update_resp = await _request(
         "PUT",
-        f"/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
+        f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
         json=update_payload,
     )
     assert update_resp.status_code == 200
@@ -695,31 +695,31 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):
 
     preview_resp = await _request(
         "POST",
-        f"/agent/{agent_id}/subagents/{subagent_id}/prompts/preview",
+        f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/preview",
         json={"block_ids": ["role"]},
     )
     assert preview_resp.status_code == 200
     assert preview_resp.json()["preview"].startswith("PromptSubAgent preview:")
 
-    reset_resp = await _request("DELETE", f"/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
+    reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
     assert reset_resp.status_code == 200
     assert reset_resp.json()["block_ids"] == ["role", "communication", "PromptSubAgent-custom"]
 
     missing_subagent = await _request(
         "GET",
-        f"/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/blocks",
+        f"/api/v1/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/blocks",
     )
     assert missing_subagent.status_code == 404
 
     missing_subagent_detail = await _request(
         "GET",
-        f"/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/blocks/role",
+        f"/api/v1/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/blocks/role",
     )
     assert missing_subagent_detail.status_code == 404
 
     missing_subagent_config = await _request(
         "GET",
-        f"/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/config",
+        f"/api/v1/agent/{agent_id}/subagents/{prompt_api_harness['missing_subagent_id']}/prompts/config",
     )
     assert missing_subagent_config.status_code == 404
 
@@ -739,7 +739,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
 
     resp = await _request(
         "POST",
-        f"/agent/{agent_id}/prompts/full-preview",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
         json={
             "message": "Hello there",
             "attachment_ids": ["file-1"],

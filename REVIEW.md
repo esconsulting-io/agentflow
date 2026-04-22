@@ -443,7 +443,7 @@ neighbours where the scope is tight.
 - W2.6 Real-tool-invocation test suite (one family at a time).
 - W2.7 Cache observability — hit/miss metrics on KB registry, Anthropic prompt cache.
 - W2.8 Reflection-preamble UX signal (emit "refining…" event when reflection rejects preamble).
-- W2.9 URL migration phase 2 — deprecate old paths with `Deprecation` + `Sunset` headers; document the `/api/v1/` pattern.
+- W2.9 URL migration finalised — legacy paths deleted outright (no back-compat window; AgentFlow is pre-production). `/api/v1/*` is the one true customer-facing URL shape.
 
 ### Wave 3 — quality & legibility sweep (when velocity allows)
 
@@ -459,7 +459,7 @@ neighbours where the scope is tight.
 
 - `litellm_service.py` decomposition (user-deferred).
 - `framework/database/postgresql.py` repository split.
-- URL migration phase 3 — delete old paths after sunset window.
+- ~~URL migration phase 3 — delete old paths after sunset window.~~ (Completed in W2.9; no sunset window was needed.)
 
 ---
 

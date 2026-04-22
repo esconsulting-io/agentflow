@@ -40,24 +40,24 @@ def test_incremental_remove_via_json_decrements_counts():
         "chunk_size": "200",
         "chunk_overlap": "10",
     }
-    create = client.post("/knowledge-bases", files=files, data=data)
+    create = client.post("/api/v1/knowledge-bases", files=files, data=data)
     assert create.status_code == 201, create.text
 
-    detail = client.get(f"/knowledge-bases/{name}")
+    detail = client.get(f"/api/v1/knowledge-bases/{name}")
     assert detail.status_code == 200
     before = detail.json()
     assert (before.get("file_count") or 0) >= 1
     assert (before.get("chunk_count") or 0) >= 1
 
     # Get actual filename from files endpoint
-    files_resp = client.get(f"/knowledge-bases/{name}/files")
+    files_resp = client.get(f"/api/v1/knowledge-bases/{name}/files")
     assert files_resp.status_code == 200
     files_data = files_resp.json()
     assert len(files_data) >= 1
     actual_filename = files_data[0]["filename"]
 
     rm = client.post(
-        f"/knowledge-bases/{name}/update-files-json",
+        f"/api/v1/knowledge-bases/{name}/update-files-json",
         json={
             "action": "remove",
             "remove_filenames": [actual_filename],
@@ -68,13 +68,13 @@ def test_incremental_remove_via_json_decrements_counts():
     assert body.get("action") == "remove"
     assert body.get("status") == "completed"
 
-    after = client.get(f"/knowledge-bases/{name}")
+    after = client.get(f"/api/v1/knowledge-bases/{name}")
     assert after.status_code == 200
     meta = after.json()
     assert meta.get("file_count") == 0
     assert meta.get("chunk_count") == 0
 
-    del_resp = client.delete(f"/knowledge-bases/{name}")
+    del_resp = client.delete(f"/api/v1/knowledge-bases/{name}")
     assert del_resp.status_code in (200, 404)
 
 
@@ -88,7 +88,7 @@ def test_preview_with_plain_files():
         "chunk_overlap": "50",
         "chunking_strategy": "recursive",
     }
-    resp = client.post("/knowledge-bases/preview", files=files, data=data)
+    resp = client.post("/api/v1/knowledge-bases/preview", files=files, data=data)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert "preview" in body
@@ -113,7 +113,7 @@ def test_preview_with_zip():
     files = [
         ("files", ("archive.zip", zbytes, "application/zip")),
     ]
-    resp = client.post("/knowledge-bases/preview", files=files)
+    resp = client.post("/api/v1/knowledge-bases/preview", files=files)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert "preview" in body
@@ -130,6 +130,6 @@ def test_create_kb_invalid_multi_vector_fields_type_returns_400():
         "enable_multi_vector": "true",
         "multi_vector_fields": '{"title":1}',  # wrong type — dict, not array
     }
-    resp = client.post("/knowledge-bases", files=files, data=data)
+    resp = client.post("/api/v1/knowledge-bases", files=files, data=data)
     assert resp.status_code == 400
     assert "multi_vector_fields must be a JSON array" in resp.text

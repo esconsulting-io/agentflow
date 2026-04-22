@@ -16,7 +16,7 @@ PUBLIC_ROUTES = [
     "/docs",  # Swagger documentation
     "/redoc",  # ReDoc documentation
     "/openapi.json",  # OpenAPI schema
-    "/settings/defaults",  # Base application defaults (no user data)
+    "/api/v1/settings/defaults",  # Base application defaults (no user data)
 ]
 
 # Public route prefixes that don't require authentication

@@ -56,21 +56,21 @@ class Skill:
     async def list(cls, client: Client | None = None) -> list[Skill]:
         """List all discovered skills (without body content)."""
         client = client or Client.get_instance()
-        response = await client.get("/skills")
+        response = await client.get("/api/v1/skills")
         return [cls._from_api(s, client) for s in (response if isinstance(response, list) else [])]
 
     @classmethod
     async def get(cls, name: str, client: Client | None = None) -> Skill:
         """Get a skill by name, including its full playbook body."""
         client = client or Client.get_instance()
-        response = await client.get(f"/skills/{name}")
+        response = await client.get(f"/api/v1/skills/{name}")
         return cls._from_api(response, client)
 
     @classmethod
     async def list_for_agent(cls, agent_id: str, client: Client | None = None) -> list[Skill]:
         """List skills assigned to a specific agent."""
         client = client or Client.get_instance()
-        response = await client.get(f"/agents/{agent_id}/skills")
+        response = await client.get(f"/api/v1/agents/{agent_id}/skills")
         return [cls._from_api(s, client) for s in (response if isinstance(response, list) else [])]
 
     @classmethod
@@ -87,13 +87,13 @@ class Skill:
         payload: dict[str, Any] = {"name": name, "description": description, "body": body}
         if files:
             payload["files"] = files
-        response = await client.post("/skills", payload)
+        response = await client.post("/api/v1/skills", payload)
         return cls._from_api(response, client)
 
     async def get_content(self, file_path: str | None = None) -> str:
         """Get the full playbook content, or a support file within the skill."""
         params = {"file_path": file_path} if file_path else None
-        response = await self.client.get(f"/skills/{self.name}/content", params=params)
+        response = await self.client.get(f"/api/v1/skills/{self.name}/content", params=params)
         return response.get("content", "")
 
     async def update(
@@ -110,7 +110,7 @@ class Skill:
             payload["body"] = body
         if files is not None:
             payload["files"] = files
-        response = await self.client.put(f"/skills/{self.id}", payload)
+        response = await self.client.put(f"/api/v1/skills/{self.id}", payload)
         # Refresh local fields from the server response.
         refreshed = self._from_api(response, self.client)
         self.id = refreshed.id
@@ -121,12 +121,12 @@ class Skill:
 
     async def delete(self) -> None:
         """Delete this skill."""
-        await self.client.delete(f"/skills/{self.id}")
+        await self.client.delete(f"/api/v1/skills/{self.id}")
 
     async def attach_to_agent(self, agent_id: str) -> None:
         """Attach this skill to an agent via the ``agent_skills`` junction."""
-        await self.client.post(f"/agents/{agent_id}/skills/{self.id}", {})
+        await self.client.post(f"/api/v1/agents/{agent_id}/skills/{self.id}", {})
 
     async def detach_from_agent(self, agent_id: str) -> None:
         """Detach this skill from an agent."""
-        await self.client.delete(f"/agents/{agent_id}/skills/{self.id}")
+        await self.client.delete(f"/api/v1/agents/{agent_id}/skills/{self.id}")

@@ -200,7 +200,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "verbose": True,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -268,7 +268,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
             "verbose": True,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -349,7 +349,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
             "verbose": True,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -435,7 +435,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -498,7 +498,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
             "reasoning_effort": "medium",
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/OverrideMini/run",
+            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -552,7 +552,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/RecordsAgent/run",
+            f"/api/v1/agent/{agent_id}/subagents/RecordsAgent/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -585,7 +585,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
             "stream": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/tools/simple_tool/run",
+            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -696,7 +696,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -795,7 +795,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -915,7 +915,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1037,7 +1037,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1069,7 +1069,7 @@ async def test_chat_rejects_removed_conversation_history_field(test_registry):
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1095,7 +1095,7 @@ async def test_subagent_run_rejects_removed_reset_conversation_history_field(tes
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1231,7 +1231,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
             "verbose": False,
         }
         resp = await ac.post(
-            f"/agent/{agent_id}/chat",
+            f"/api/v1/agent/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )

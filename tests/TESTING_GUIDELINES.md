@@ -18,7 +18,7 @@ After analyzing our test suite, we discovered that **70% of API tests were compl
 ```python
 # ❌ BAD: This tests nothing
 def test_approval_endpoint():
-    response = requests.get("/api/approvals/pending")
+    response = requests.get("/api/v1/approvals/pending")
     if response.status_code == 404:
         pytest.skip("Not implemented")
     assert response.status_code == 200  # Meaningless assertion
@@ -31,7 +31,7 @@ def test_approval_endpoint():
 # ❌ BAD: Uses fake ID that will always return 404
 def test_get_approval():
     test_approval_id = "test-approval-123"  # Fake hardcoded ID
-    response = requests.get(f"/api/approvals/{test_approval_id}")
+    response = requests.get(f"/api/v1/approvals/{test_approval_id}")
     assert response.status_code in [200, 404]  # Proves nothing
 ```
 
@@ -41,7 +41,7 @@ def test_get_approval():
 ```python
 # ❌ BAD: Any JSON response passes this
 def test_approval_response():
-    response = requests.get("/api/approvals/pending")
+    response = requests.get("/api/v1/approvals/pending")
     data = response.json()
     assert isinstance(data, (list, dict))  # Meaningless check
     print(f"✅ Retrieved data")  # False confidence
@@ -53,7 +53,7 @@ def test_approval_response():
 ```python
 # ❌ BAD: Hides real configuration errors
 def test_s3_upload():
-    response = requests.post("/api/s3/upload", files=files)
+    response = requests.post("/api/v1/s3/upload", files=files)
     if response.status_code == 500:
         pytest.skip("S3 not configured")  # Masks real errors
 ```

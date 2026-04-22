@@ -51,7 +51,7 @@ class Settings:
             Settings dict
         """
         client = client or Client.get_instance()
-        return await client.get("/settings")
+        return await client.get("/api/v1/settings")
 
     @classmethod
     async def get_defaults(cls, client: Client | None = None) -> dict[str, Any]:
@@ -65,7 +65,7 @@ class Settings:
             Default settings dict
         """
         client = client or Client.get_instance()
-        return await client.get("/settings/defaults")
+        return await client.get("/api/v1/settings/defaults")
 
     @classmethod
     async def update(
@@ -84,7 +84,7 @@ class Settings:
             Updated settings dict
         """
         client = client or Client.get_instance()
-        response = await client.patch("/settings", settings)
+        response = await client.patch("/api/v1/settings", settings)
         logger.info("Updated settings")
         return response
 
@@ -100,6 +100,6 @@ class Settings:
             Reset settings dict
         """
         client = client or Client.get_instance()
-        response = await client.post("/settings/reset")
+        response = await client.post("/api/v1/settings/reset")
         logger.info("Reset settings to defaults")
         return response

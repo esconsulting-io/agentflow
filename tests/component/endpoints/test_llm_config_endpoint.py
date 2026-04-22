@@ -102,7 +102,7 @@ def test_save_llm_configuration_rejects_machine_principal():
     client = TestClient(app)
 
     response = client.post(
-        "/api/llm/config",
+        "/llm/config",
         json={
             "provider": "openai",
             "api_key": "sk-test",
@@ -118,7 +118,7 @@ def test_get_llm_configuration_rejects_machine_principal():
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    response = client.get("/api/llm/config")
+    response = client.get("/llm/config")
 
     assert response.status_code == 403
     assert response.json() == {"detail": "This endpoint requires a user principal."}
@@ -129,7 +129,7 @@ def test_delete_llm_configuration_rejects_machine_principal():
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    response = client.delete("/api/llm/config/config-123")
+    response = client.delete("/llm/config/config-123")
 
     assert response.status_code == 403
     assert response.json() == {"detail": "This endpoint requires a user principal."}
@@ -153,7 +153,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
     response = client.post(
-        "/api/llm/config",
+        "/llm/config",
         json={
             "provider": "openai",
             "api_key": "sk-new",
@@ -204,7 +204,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
     monkeypatch.setattr(llm, "get_database", fake_get_database)
 
     response = client.post(
-        "/api/llm/config",
+        "/llm/config",
         json={
             "provider": "openai",
             "model_preferences": {"chat": "new"},

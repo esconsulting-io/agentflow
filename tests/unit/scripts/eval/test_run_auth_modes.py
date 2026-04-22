@@ -37,7 +37,7 @@ async def test_build_auth_context_user_mode_uses_agent_endpoint():
     ctx = await run_module._build_auth_context(client=AsyncMock(), args=args)
 
     assert ctx.mode == "user"
-    assert ctx.endpoint_prefix == "/agent"
+    assert ctx.endpoint_prefix == "/api/v1/agent"
     assert ctx.headers == {"Authorization": "Bearer user-token"}
 
 

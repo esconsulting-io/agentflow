@@ -48,7 +48,7 @@ async def test_request_refreshes_once_on_401_then_succeeds():
 
     transport = await _new_transport(handler, strategy=strategy)
     try:
-        response = await transport.request("GET", "/api/models")
+        response = await transport.request("GET", "/api/v1/models")
     finally:
         await transport.aclose()
 
@@ -73,7 +73,7 @@ async def test_request_retries_429_with_retry_after_delay(monkeypatch: pytest.Mo
     monkeypatch.setattr(transport, "_sleep_backoff", sleep_backoff)
 
     try:
-        response = await transport.request("GET", "/api/models")
+        response = await transport.request("GET", "/api/v1/models")
     finally:
         await transport.aclose()
 
@@ -98,7 +98,7 @@ async def test_request_retries_transport_errors(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(transport, "_sleep_backoff", sleep_backoff)
 
     try:
-        response = await transport.request("GET", "/api/models")
+        response = await transport.request("GET", "/api/v1/models")
     finally:
         await transport.aclose()
 
@@ -123,7 +123,7 @@ async def test_post_multipart_refreshes_once_on_401_and_uses_multipart_content_t
     transport = await _new_transport(handler, strategy=strategy)
     try:
         result = await transport.post_multipart(
-            "/api/files/upload",
+            "/api/v1/files/upload",
             files={"file": ("note.txt", io.BytesIO(b"hello"), "text/plain")},
             data={"scope": "tests"},
         )
@@ -152,7 +152,7 @@ async def test_post_multipart_does_not_retry_non_auth_failures():
     try:
         with pytest.raises(errors.ServerError, match="temporary failure"):
             await transport.post_multipart(
-                "/api/files/upload",
+                "/api/v1/files/upload",
                 files={"file": ("note.txt", io.BytesIO(b"hello"), "text/plain")},
             )
     finally:

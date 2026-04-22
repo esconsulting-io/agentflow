@@ -50,13 +50,13 @@ Mis-filed under `endpoints/`:
 
 **Proposal:** `/api/v1/{domain}` for all public endpoints; `/internal/v1/{domain}` for internal.
 
-**Migration path** (to avoid breaking existing clients):
-- Add the new `/api/v1/*` routes in parallel. Mount old routes with `deprecated=True` in OpenAPI.
-- Have each old route return the same handler as the new route (no handler duplication).
-- After one release cycle, return `410 Gone` with a `Link:` header pointing to the new URL.
-- After two release cycles, delete.
+**Migration status (2026-04-22):**
 
-**If that migration feels too disruptive**, a smaller win: adopt `/api/v1` *prefix-only* for new endpoints and freeze the old scheme in place. Less clean but lower risk.
+- W1.10 (#318): added `/api/v1/*` mounts alongside legacy paths (dual-mount).
+- W2.9 (this PR): **deleted** the legacy mounts. `/api/v1/*` is the only
+  customer-facing URL shape. AgentFlow is pre-production, so no
+  deprecation window was needed — the simpler move was to rip the legacy
+  mounts out and pin the invariant with a unit-level 404 test.
 
 ## 3. `/internal/*` policy
 

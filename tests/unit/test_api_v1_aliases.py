@@ -1,19 +1,17 @@
-"""Tests for the ``/api/v1/*`` URL alias phase.
+"""Tests that pin the ``/api/v1/*`` URL surface invariants.
 
-Two concerns:
+Three concerns:
 
-- **Backward compat**: every legacy customer-facing path (``/api/meetings``,
-  ``/artifacts``, ``/agent/<id>/chat``, etc.) must still resolve to a
-  registered route. The Syncly SPA and any third-party caller on the old
-  URLs keeps working.
-- **New surface**: the canonical ``/api/v1/...`` mounts must exist for
-  every customer-facing router. Customers integrate against these.
-- **Internal isolation**: ``/internal/*`` routers are *not* aliased
-  under ``/api/v1`` — they're machine-to-machine and must stay pinned.
-
-The SDK's ``_normalize_path`` helper is covered separately in
-``tests/unit/test_sdk_v1_normalization.py`` since it has no dependency on
-the FastAPI app.
+- **Customer-facing routes under /api/v1**: every customer-facing router
+  is reachable under ``/api/v1/...``. That's the one true URL shape.
+- **No legacy mounts**: the legacy URL prefixes that PR #318 temporarily
+  dual-mounted (``/agent/*``, ``/artifacts/*``, ``/api/<name>/*``,
+  bareword ``/memory``, ``/tasks``, etc.) must NOT resolve — those mounts
+  were deleted in W2.9.
+- **Internal isolation**: ``/internal/*`` routers are not under
+  ``/api/v1`` — they're machine-to-machine and stay pinned.
+- **System probes unversioned**: ``/``, ``/health``, ``/ready`` stay at
+  the root — ALB/k8s hit fixed paths.
 """
 
 from __future__ import annotations
@@ -29,37 +27,9 @@ def asgi_routes() -> set[str]:
     return {route.path for route in app.routes if hasattr(route, "path")}
 
 
-class TestLegacyPathsPreserved:
-    @pytest.mark.parametrize(
-        "legacy_path",
-        [
-            # Previously-``/api/<name>`` routers — still reachable via
-            # their pre-PR paths after the dual-mount.
-            "/api/activity/timeline",
-            "/api/approvals/pending",
-            "/api/attachments",
-            "/api/batches",
-            "/api/conversations/{conversation_id}",
-            "/api/emails/send",
-            "/api/llm/cache/stats",
-            "/api/meetings/summarize-transcript",
-            "/api/questions/{question_id}/respond",
-            "/api/s3/stats",
-            # Non-``/api`` routers that the SPA still calls.
-            "/artifacts/{artifact_id}",
-            "/cancel/{call_id}",
-            "/memory/blocks",
-            "/settings",
-            "/tasks/",
-            "/knowledge-bases",
-            "/agent/{id}/chat",
-        ],
-    )
-    def test_legacy_path_registered(self, asgi_routes: set[str], legacy_path: str):
-        assert legacy_path in asgi_routes, f"Legacy path {legacy_path!r} disappeared — backward compat broken"
+class TestV1RoutesMounted:
+    """Every customer-facing endpoint resolves under ``/api/v1``."""
 
-
-class TestV1AliasesMounted:
     @pytest.mark.parametrize(
         "v1_path",
         [
@@ -80,16 +50,62 @@ class TestV1AliasesMounted:
             "/api/v1/tasks/",
             "/api/v1/knowledge-bases",
             "/api/v1/agent/{id}/chat",
-            # doc_router lives under /knowledge, not /knowledge-bases —
-            # covers the non-``/api`` v1 alias explicitly.
+            # doc_router lives under /knowledge, not /knowledge-bases.
             "/api/v1/knowledge/document",
         ],
     )
-    def test_v1_alias_registered(self, asgi_routes: set[str], v1_path: str):
-        assert v1_path in asgi_routes, f"v1 alias {v1_path!r} missing — customer integration would 404"
+    def test_v1_route_registered(self, asgi_routes: set[str], v1_path: str):
+        assert v1_path in asgi_routes, f"v1 route {v1_path!r} missing — customer integration would 404"
 
 
-class TestInternalPathsNotAliased:
+class TestLegacyMountsDeleted:
+    """Legacy URL prefixes that W1.10 dual-mounted must not respond."""
+
+    @pytest.mark.parametrize(
+        "legacy_prefix",
+        [
+            # Non-``/api`` router prefixes
+            "/agent",
+            "/agents",
+            "/artifacts",
+            "/attachments",
+            "/cancel",
+            "/memory",
+            "/settings",
+            "/tasks",
+            "/skills",
+            "/artifact-types",
+            "/knowledge",
+            "/knowledge-bases",
+            # ``/api/<name>`` (unversioned) router prefixes
+            "/api/activity",
+            "/api/approvals",
+            "/api/attachments",
+            "/api/batches",
+            "/api/completions",
+            "/api/conversations",
+            "/api/emails",
+            "/api/files",
+            "/api/llm",
+            "/api/meetings",
+            "/api/questions",
+            "/api/s3",
+            "/api/knowledge-bases",
+        ],
+    )
+    def test_legacy_prefix_has_no_routes(self, asgi_routes: set[str], legacy_prefix: str):
+        """No route may start with a legacy prefix anymore."""
+        bleed = [path for path in asgi_routes if path == legacy_prefix or path.startswith(f"{legacy_prefix}/")]
+        # Carve out the top-level ``/agents`` admin endpoints — they're system
+        # probes, not router mounts, and intentionally stay unversioned.
+        if legacy_prefix == "/agents":
+            bleed = [p for p in bleed if p not in {"/agents", "/agents/stats"}]
+        # The top-level ``/artifacts`` string doesn't exist as a route. But
+        # ``/artifacts/...`` would. The parametrize above covers both.
+        assert not bleed, f"Legacy prefix {legacy_prefix!r} still has routes: {bleed[:5]}"
+
+
+class TestInternalPathsNotUnderV1:
     """Machine-to-machine ``/internal/*`` routers must not leak into /api/v1."""
 
     @pytest.mark.parametrize(
@@ -101,6 +117,26 @@ class TestInternalPathsNotAliased:
             assert not path.startswith(f"/api/v1{internal_path_fragment}"), (
                 f"Internal path {path!r} leaked into the public /api/v1 surface"
             )
+
+    @pytest.mark.parametrize(
+        "internal_prefix",
+        ["/internal/evals", "/internal/llm", "/internal/journey"],
+    )
+    def test_internal_still_at_fixed_path(self, asgi_routes: set[str], internal_prefix: str):
+        """Internal routers kept their unversioned paths — machine clients stay pinned."""
+        assert any(p == internal_prefix or p.startswith(f"{internal_prefix}/") for p in asgi_routes), (
+            f"Internal prefix {internal_prefix!r} is missing from route table"
+        )
+
+
+class TestVapiWebhookPathsPreserved:
+    """Vapi calls the URLs we registered upstream; versioning would desync."""
+
+    @pytest.mark.parametrize("vapi_prefix", ["/api/vapi", "/api/calls"])
+    def test_vapi_path_still_at_fixed_mount(self, asgi_routes: set[str], vapi_prefix: str):
+        assert any(p.startswith(f"{vapi_prefix}/") for p in asgi_routes), (
+            f"Vapi webhook prefix {vapi_prefix!r} is missing — upstream registration would 404"
+        )
 
 
 class TestSystemProbesUnversioned:
@@ -117,38 +153,48 @@ class TestSystemProbesUnversioned:
         )
 
 
-class TestMountCoverage:
-    def test_every_legacy_api_path_has_v1_counterpart(self, asgi_routes: set[str]):
-        """Any ``/api/X`` that existed pre-PR must have a ``/api/v1/X`` mirror.
+class TestLegacyRequestReturns404:
+    """Integration-level smoke: a representative legacy URL 404s through FastAPI.
 
-        Webhook receivers (``/api/vapi/...``, ``/api/calls/...``) are
-        intentionally excluded — Vapi calls fixed paths, and versioning
-        them under ``/api/v1`` would either desync the webhook URL we
-        registered upstream or create dead aliases nobody calls.
-        """
-        legacy = {p for p in asgi_routes if p.startswith("/api/") and not p.startswith("/api/v1/")}
-        legacy -= {p for p in legacy if p.startswith("/api/vapi/") or p.startswith("/api/calls/")}
-        missing = []
-        for legacy_path in legacy:
-            expected_v1 = "/api/v1/" + legacy_path[len("/api/") :]
-            if expected_v1 not in asgi_routes:
-                missing.append((legacy_path, expected_v1))
-        assert not missing, f"Legacy paths without v1 aliases: {missing[:10]}"
+    This pins the "legacy is gone" invariant at the request layer, not just the
+    route-registration layer — if a future middleware accidentally rewrote
+    legacy paths back onto handlers, the route-registration tests above would
+    still pass but this would fail. Uses ``ASGITransport`` directly (skipping
+    ``TestClient``'s lifespan context) so these tests don't fight with
+    event-loop-scoped singletons initialised in the app lifespan.
+    """
 
-    @pytest.mark.parametrize(
-        "legacy_prefix",
-        ["/artifacts", "/memory", "/settings", "/tasks", "/cancel", "/knowledge-bases", "/knowledge"],
-    )
-    def test_non_api_legacy_prefix_has_v1_counterpart(self, asgi_routes: set[str], legacy_prefix: str):
-        """Routers mounted at non-``/api`` prefixes (SPA-accessed) must also
-        have ``/api/v1/<prefix>/...`` aliases registered. Catches a regression
-        where someone drops one of these routers from ``_V1_ALIAS_ROUTERS``.
-        """
-        legacy_for_prefix = {p for p in asgi_routes if p == legacy_prefix or p.startswith(f"{legacy_prefix}/")}
-        assert legacy_for_prefix, f"Sanity: expected some legacy routes under {legacy_prefix!r}"
-        missing = []
-        for legacy_path in legacy_for_prefix:
-            expected_v1 = f"/api/v1{legacy_path}"
-            if expected_v1 not in asgi_routes:
-                missing.append((legacy_path, expected_v1))
-        assert not missing, f"Non-/api legacy paths without v1 aliases under {legacy_prefix!r}: {missing[:5]}"
+    @pytest.mark.asyncio
+    async def test_legacy_agent_chat_returns_404(self):
+        from httpx import ASGITransport, AsyncClient
+
+        from app.asgi import app
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post("/agent/any-id/chat", json={"message": "hi"})
+        assert resp.status_code == 404, f"Legacy path /agent/<id>/chat should 404 after W2.9, got {resp.status_code}"
+
+    @pytest.mark.asyncio
+    async def test_legacy_artifacts_returns_404(self):
+        from httpx import ASGITransport, AsyncClient
+
+        from app.asgi import app
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/artifacts/any-id")
+        assert resp.status_code == 404, f"Legacy path /artifacts/<id> should 404 after W2.9, got {resp.status_code}"
+
+    @pytest.mark.asyncio
+    async def test_legacy_api_approvals_returns_404(self):
+        from httpx import ASGITransport, AsyncClient
+
+        from app.asgi import app
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/approvals/pending")
+        assert resp.status_code == 404, (
+            f"Legacy path /api/approvals/pending should 404 after W2.9, got {resp.status_code}"
+        )

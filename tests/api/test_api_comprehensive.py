@@ -456,7 +456,7 @@ class ComprehensiveAPITests:
         }
 
         print_test("Create knowledge base with two files")
-        result = self.client.post("/knowledge-bases", files=files, data=data)
+        result = self.client.post("/api/v1/knowledge-bases", files=files, data=data)
         print_result(result)
         self.record_result(result)
         if not result.success:
@@ -464,7 +464,7 @@ class ComprehensiveAPITests:
 
         # Get KB id by listing and matching name
         print_test("List knowledge bases to find created KB")
-        list_result = self.client.get("/knowledge-bases")
+        list_result = self.client.get("/api/v1/knowledge-bases")
         print_result(list_result)
         self.record_result(list_result)
         assert list_result.success
@@ -486,7 +486,7 @@ class ComprehensiveAPITests:
         }
 
         print_test("Search KB with filters_sql predicate")
-        search_result = self.client.post(f"/knowledge-bases/{created_id}/search", json=search_body)
+        search_result = self.client.post(f"/api/v1/knowledge-bases/{created_id}/search", json=search_body)
         print_result(search_result)
         self.record_result(search_result)
         assert search_result.success
@@ -617,7 +617,7 @@ class ComprehensiveAPITests:
                 agent_id = agent.get("id")
                 agent_name = agent.get("name")
                 if agent_id:
-                    uuid_result = self.client.get(f"/agent/{agent_id}")
+                    uuid_result = self.client.get(f"/api/v1/agent/{agent_id}")
                     if uuid_result.success:
                         print(f"      ✓ Successfully accessed {agent_name} by UUID")
                     else:
@@ -634,7 +634,7 @@ class ComprehensiveAPITests:
             print("❌ Failed to select test agent - cannot continue with agent-specific tests")
             raise AssertionError()  # Test failed
         print_test("Get agent details")
-        result = self.client.get(f"/agent/{self.test_agent_id}")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}")
         print_result(result)
         self.record_result(result)
 
@@ -645,7 +645,7 @@ class ComprehensiveAPITests:
 
         # Test 4: Get agent configuration
         print_test("Get agent configuration")
-        result = self.client.get(f"/agent/{self.test_agent_id}/config")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/config")
         print_result(result)
         self.record_result(result)
 
@@ -656,7 +656,7 @@ class ComprehensiveAPITests:
 
         # Test 5: List agent tools
         print_test("List agent tools")
-        result = self.client.get(f"/agent/{self.test_agent_id}/tools")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/tools")
         print_result(result)
         self.record_result(result)
 
@@ -671,7 +671,7 @@ class ComprehensiveAPITests:
 
         # Test 6: List agent sub-agents
         print_test("List agent sub-agents")
-        result = self.client.get(f"/agent/{self.test_agent_id}/subagents")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/subagents")
         print_result(result)
         self.record_result(result)
 
@@ -689,7 +689,7 @@ class ComprehensiveAPITests:
             "enable_reflection": True,
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json=sub_agent_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json=sub_agent_data)
         print_result(result)
         self.record_result(result)
 
@@ -701,14 +701,14 @@ class ComprehensiveAPITests:
         # Test 8: Get sub-agent information
         if self.test_sub_agent_id:
             print_test("Get sub-agent information")
-            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}")
+            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}")
             print_result(result)
             self.record_result(result)
 
         # Test 9: Get sub-agent tools
         if self.test_sub_agent_id:
             print_test("Get sub-agent tools")
-            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/tools")
+            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/tools")
             print_result(result)
             self.record_result(result)
 
@@ -745,7 +745,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=run_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=run_data)
         print_result(result)
         self.record_result(result)
 
@@ -763,7 +763,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=chat_data)
         print_result(result)
         self.record_result(result)
 
@@ -780,7 +780,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=stream_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=stream_data)
         print_result(result)
         self.record_result(result)
 
@@ -799,7 +799,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=model_override_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=model_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -826,7 +826,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=temp_override_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=temp_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -845,7 +845,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=both_override_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=both_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -872,7 +872,7 @@ class ComprehensiveAPITests:
             }
 
             result = self.client.post(
-                f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/run",
+                f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/run",
                 json=sub_call_data,
             )
             print_result(result)
@@ -901,7 +901,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{capability_agent_id}/capability/plan", json=plan_data)
+        result = self.client.post(f"/api/v1/agent/{capability_agent_id}/capability/plan", json=plan_data)
         print_result(result)
         self.record_result(result)
 
@@ -918,7 +918,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(f"/agent/{capability_agent_id}/capability/reflect", json=reflect_data)
+        result = self.client.post(f"/api/v1/agent/{capability_agent_id}/capability/reflect", json=reflect_data)
         print_result(result)
         self.record_result(result)
 
@@ -940,7 +940,7 @@ class ComprehensiveAPITests:
 
         # Test 1: List global knowledge bases
         print_test("List global knowledge bases")
-        result = self.client.get("/knowledge-bases")
+        result = self.client.get("/api/v1/knowledge-bases")
         print_result(result)
         self.record_result(result)
 
@@ -954,7 +954,7 @@ class ComprehensiveAPITests:
         # Test 2: Get specific knowledge base details (if available)
         if self.test_kb_id:
             print_test("Get knowledge base details")
-            result = self.client.get(f"/knowledge-bases/{self.test_kb_id}")
+            result = self.client.get(f"/api/v1/knowledge-bases/{self.test_kb_id}")
             print_result(result)
             self.record_result(result)
 
@@ -962,14 +962,14 @@ class ComprehensiveAPITests:
         if self.test_kb_id:
             print_test("Search knowledge base")
             search_payload = {"query": "test search query", "limit": 5}
-            result = self.client.post(f"/knowledge-bases/{self.test_kb_id}/search", json=search_payload)
+            result = self.client.post(f"/api/v1/knowledge-bases/{self.test_kb_id}/search", json=search_payload)
             print_result(result)
             self.record_result(result)
 
         # Test 4: List agent-specific knowledge bases (requires test agent)
         if self.test_agent_id:
             print_test("List agent knowledge bases")
-            result = self.client.get(f"/agents/{self.test_agent_id}/knowledge-bases")
+            result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/knowledge-bases")
             print_result(result)
             self.record_result(result)
 
@@ -995,7 +995,7 @@ class ComprehensiveAPITests:
 
         # Test 1: Get available prompt blocks
         print_test("Get prompt blocks")
-        result = self.client.get(f"/agent/{self.test_agent_id}/prompts/blocks")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/prompts/blocks")
         print_result(result)
         self.record_result(result)
 
@@ -1008,7 +1008,7 @@ class ComprehensiveAPITests:
 
         # Test 2: Get current prompt configuration
         print_test("Get current prompt configuration")
-        result = self.client.get(f"/agent/{self.test_agent_id}/prompts/config")
+        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/prompts/config")
         print_result(result)
         self.record_result(result)
 
@@ -1019,7 +1019,7 @@ class ComprehensiveAPITests:
                 "block_ids": available_blocks,
                 "custom_instructions": "Test validation",
             }
-            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/validate", json=validation_payload)
+            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/prompts/validate", json=validation_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1030,7 +1030,7 @@ class ComprehensiveAPITests:
                 "block_ids": available_blocks,
                 "custom_instructions": "This is a test preview",
             }
-            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/preview", json=preview_payload)
+            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/prompts/preview", json=preview_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1041,7 +1041,7 @@ class ComprehensiveAPITests:
                 "block_ids": available_blocks,
                 "custom_instructions": "Test configuration saved via API",
             }
-            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/config", json=config_payload)
+            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/prompts/config", json=config_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1052,7 +1052,7 @@ class ComprehensiveAPITests:
                 "block_ids": available_blocks[:2],  # Use fewer blocks
                 "custom_instructions": "Updated test configuration",
             }
-            result = self.client.put(f"/agent/{self.test_agent_id}/prompts/config", json=updated_payload)
+            result = self.client.put(f"/api/v1/agent/{self.test_agent_id}/prompts/config", json=updated_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1060,20 +1060,22 @@ class ComprehensiveAPITests:
         if available_blocks:
             print_test("Get block details")
             block_id = available_blocks[0]
-            result = self.client.get(f"/agent/{self.test_agent_id}/prompts/blocks/{block_id}")
+            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/prompts/blocks/{block_id}")
             print_result(result)
             self.record_result(result)
 
         # Test 8: Reset prompt configuration
         print_test("Reset prompt configuration")
-        result = self.client.delete(f"/agent/{self.test_agent_id}/prompts/config")
+        result = self.client.delete(f"/api/v1/agent/{self.test_agent_id}/prompts/config")
         print_result(result)
         self.record_result(result)
 
         # Test 9: Sub-agent prompt configuration (if sub-agent available)
         if self.test_sub_agent_id and available_blocks:
             print_test("Sub-agent prompt configuration")
-            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/blocks")
+            result = self.client.get(
+                f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/blocks"
+            )
             print_result(result)
             self.record_result(result)
 
@@ -1084,7 +1086,7 @@ class ComprehensiveAPITests:
                     "custom_instructions": "Sub-agent test configuration",
                 }
                 result = self.client.post(
-                    f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/config",
+                    f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/config",
                     json=subagent_config,
                 )
                 print_result(result)
@@ -1105,7 +1107,7 @@ class ComprehensiveAPITests:
 
         # Test 1: Invalid agent ID
         print_test("Invalid agent ID")
-        result = self.client.get("/agent/invalid-agent-id")
+        result = self.client.get("/api/v1/agent/invalid-agent-id")
         print_result(result, "Should return 404 for invalid agent ID", expected_status=404)
         self.record_result(result, expected_status=404)
 
@@ -1117,14 +1119,14 @@ class ComprehensiveAPITests:
 
         # Test 3: Missing required parameters
         print_test("Missing required parameters")
-        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json={})  # Missing required fields
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json={})  # Missing required fields
         print_result(result, "Should return 422 for missing parameters", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 4: Invalid JSON payload
         print_test("Invalid JSON payload")
         result = self.client.post(
-            f"/agent/{self.test_agent_id}/subagents",
+            f"/api/v1/agent/{self.test_agent_id}/subagents",
             data="invalid json",
             headers={"Content-Type": "application/json"},
         )
@@ -1134,7 +1136,7 @@ class ComprehensiveAPITests:
         # Test 5: Invalid agent ID for tools endpoint (specific test for the bug we fixed)
         print_test("Invalid agent ID for tools endpoint")
         invalid_agent_id = "c2f8a972-68b0-4556-b830-e617f58a5292"  # The specific ID that was failing
-        result = self.client.get(f"/agent/{invalid_agent_id}/tools")
+        result = self.client.get(f"/api/v1/agent/{invalid_agent_id}/tools")
         print_result(
             result,
             "Should return 404 for invalid agent ID on tools endpoint",
@@ -1145,7 +1147,7 @@ class ComprehensiveAPITests:
         # Test 6: Valid agent ID for tools endpoint
         print_test("Valid agent ID for tools endpoint")
         if self.test_agent_id:
-            result = self.client.get(f"/agent/{self.test_agent_id}/tools")
+            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/tools")
             print_result(result, "Should return 200 with tools list for valid agent ID")
             self.record_result(result)
             if result.success and isinstance(result.response_data, list):
@@ -1153,7 +1155,7 @@ class ComprehensiveAPITests:
 
         # Test 7: Invalid agent ID for subagents endpoint
         print_test("Invalid agent ID for subagents endpoint")
-        result = self.client.get(f"/agent/{invalid_agent_id}/subagents")
+        result = self.client.get(f"/api/v1/agent/{invalid_agent_id}/subagents")
         print_result(
             result,
             "Should return 404 for invalid agent ID on subagents endpoint",
@@ -1172,7 +1174,7 @@ class ComprehensiveAPITests:
         }
 
         if self.test_agent_id:
-            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=large_data)
+            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=large_data)
             # Large payloads should be accepted (200) - this tests the server can handle them
             print_result(result, "Should handle large payloads appropriately")
             self.record_result(result)  # Expect success (200) for large payload handling
@@ -1203,7 +1205,7 @@ class ComprehensiveAPITests:
 
         response_times = []
         for _i in range(3):
-            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=simple_data)
+            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=simple_data)
             if result.success:
                 response_times.append(result.response_time)
             self.record_result(result)
@@ -1229,7 +1231,7 @@ class ComprehensiveAPITests:
                 "stream": False,
                 "verbose": False,
             }
-            return self.client.post(f"/agent/{self.test_agent_id}/chat", json=data)
+            return self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=data)
 
         # Run concurrent requests
         concurrent_results = []
@@ -1275,7 +1277,7 @@ class ComprehensiveAPITests:
             },
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json=valid_agent_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json=valid_agent_data)
         print_result(result, "Should accept valid sub-agent schema")
         self.record_result(result)
 
@@ -1286,7 +1288,7 @@ class ComprehensiveAPITests:
 
         # Test 2: Invalid schema - missing required fields
         print_test("Invalid schema - missing required fields")
-        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json={})  # Missing required fields
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json={})  # Missing required fields
         print_result(result, "Should return 422 for missing required fields", expected_status=422)
         self.record_result(result, expected_status=422)
 
@@ -1298,14 +1300,14 @@ class ComprehensiveAPITests:
             "enable_planning": "not_boolean",  # Should be boolean
         }
 
-        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json=wrong_type_data)
+        result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json=wrong_type_data)
         print_result(result, "Should return 422 for wrong data types", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 4: Response schema validation
         if self.test_agent_id:
             print_test("Response schema validation")
-            result = self.client.get(f"/agent/{self.test_agent_id}/config")
+            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/config")
 
             if result.success and result.response_data:
                 config = result.response_data
@@ -1334,7 +1336,7 @@ class ComprehensiveAPITests:
         # Clean up the schema test sub-agent
         if schema_test_agent_id:
             print_test("Cleanup schema test sub-agent")
-            cleanup_result = self.client.delete(f"/agent/{self.test_agent_id}/subagents/{schema_test_agent_id}")
+            cleanup_result = self.client.delete(f"/api/v1/agent/{self.test_agent_id}/subagents/{schema_test_agent_id}")
             print_result(cleanup_result, "Should successfully delete schema test sub-agent")
             # Don't record this result in stats as it's cleanup
 
@@ -1363,7 +1365,7 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=chat_data)
                 # Should accept the model (may fail for other reasons but not model validation)
                 if result.status_code == 422:
                     # Check if it's a model validation error
@@ -1393,7 +1395,7 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=chat_data)
 
                 # Should return 422 validation error
                 if result.status_code == 422:
@@ -1422,7 +1424,7 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/chat", json=chat_data)
 
                 # Should return 422 validation error
                 if result.status_code == 422:
@@ -1447,7 +1449,7 @@ class ComprehensiveAPITests:
         # Test 1: Delete created test sub-agent
         if self.test_agent_id and self.test_sub_agent_id:
             print_test("Delete test sub-agent")
-            result = self.client.delete(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}")
+            result = self.client.delete(f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}")
             print_result(result, "Should successfully delete test sub-agent")
             self.record_result(result)
 

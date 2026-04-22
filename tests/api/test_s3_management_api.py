@@ -123,7 +123,7 @@ def s3_harness(monkeypatch):
 async def test_get_s3_status_success(api_client: AsyncClient, s3_harness):
     s3_harness["list_files_map"][""] = []
 
-    response = await api_client.get("/api/s3/status")
+    response = await api_client.get("/api/v1/s3/status")
 
     assert response.status_code == 200
     payload = response.json()
@@ -136,7 +136,7 @@ async def test_get_s3_status_success(api_client: AsyncClient, s3_harness):
 async def test_get_s3_status_handles_connection_errors(api_client: AsyncClient, s3_harness):
     s3_harness["list_files_errors"][""] = OSError("status boom")
 
-    response = await api_client.get("/api/s3/status")
+    response = await api_client.get("/api/v1/s3/status")
 
     assert response.status_code == 200
     payload = response.json()
@@ -156,7 +156,7 @@ async def test_list_s3_files_applies_prefix_and_transforms_payload(api_client: A
     ]
 
     response = await api_client.get(
-        "/api/s3/files",
+        "/api/v1/s3/files",
         params={"file_type": "attachments", "prefix": "reports", "max_files": 10},
     )
 
@@ -170,7 +170,7 @@ async def test_list_s3_files_applies_prefix_and_transforms_payload(api_client: A
 
 
 async def test_list_s3_files_invalid_file_type_is_reported(api_client: AsyncClient, s3_harness):
-    response = await api_client.get("/api/s3/files", params={"file_type": "invalid-type"})
+    response = await api_client.get("/api/v1/s3/files", params={"file_type": "invalid-type"})
 
     assert response.status_code == 400
     assert "Invalid file_type" in response.json()["detail"]
@@ -190,7 +190,7 @@ async def test_get_s3_bucket_stats_aggregates_categories(api_client: AsyncClient
         {"key": "temp/d.txt", "size": 40, "last_modified": "2026-04-10T12:00:00Z", "etag": "d"}
     ]
 
-    response = await api_client.get("/api/s3/stats")
+    response = await api_client.get("/api/v1/s3/stats")
 
     assert response.status_code == 200
     payload = response.json()
@@ -207,7 +207,7 @@ async def test_upload_file_to_s3_success(api_client: AsyncClient, s3_harness):
     s3_harness["metadata_map"][expected_key] = {"size": 11, "content_type": "text/plain"}
 
     response = await api_client.post(
-        "/api/s3/upload",
+        "/api/v1/s3/upload",
         data={"file_type": "attachments", "path_components": "customer/reports"},
         files={"file": ("upload.txt", b"hello world", "text/plain")},
     )
@@ -227,7 +227,7 @@ async def test_upload_file_to_s3_success(api_client: AsyncClient, s3_harness):
 
 async def test_upload_file_to_s3_invalid_type_is_rejected(api_client: AsyncClient, s3_harness):
     response = await api_client.post(
-        "/api/s3/upload",
+        "/api/v1/s3/upload",
         data={"file_type": "invalid", "path_components": "tmp"},
         files={"file": ("upload.txt", b"hello", "text/plain")},
     )
@@ -241,7 +241,7 @@ async def test_delete_s3_file_success(api_client: AsyncClient, s3_harness):
     s3_harness["file_exists_map"][file_key] = True
     s3_harness["delete_results_map"][file_key] = True
 
-    response = await api_client.delete(f"/api/s3/file/{file_key}")
+    response = await api_client.delete(f"/api/v1/s3/file/{file_key}")
 
     assert response.status_code == 200
     assert response.json()["message"] == f"File deleted successfully: {file_key}"
@@ -249,7 +249,7 @@ async def test_delete_s3_file_success(api_client: AsyncClient, s3_harness):
 
 
 async def test_delete_s3_file_missing_is_reported(api_client: AsyncClient, s3_harness):
-    response = await api_client.delete("/api/s3/file/attachments/missing.txt")
+    response = await api_client.delete("/api/v1/s3/file/attachments/missing.txt")
 
     assert response.status_code == 404
     assert "File not found: attachments/missing.txt" in response.json()["detail"]
@@ -259,7 +259,7 @@ async def test_get_s3_download_url_success(api_client: AsyncClient, s3_harness):
     file_key = "attachments/download.txt"
     s3_harness["file_exists_map"][file_key] = True
 
-    response = await api_client.get(f"/api/s3/download/{file_key}", params={"expiration": 900})
+    response = await api_client.get(f"/api/v1/s3/download/{file_key}", params={"expiration": 900})
 
     assert response.status_code == 200
     payload = response.json()
@@ -270,7 +270,7 @@ async def test_get_s3_download_url_success(api_client: AsyncClient, s3_harness):
 
 
 async def test_get_s3_download_url_missing_file_is_reported(api_client: AsyncClient, s3_harness):
-    response = await api_client.get("/api/s3/download/attachments/missing.txt")
+    response = await api_client.get("/api/v1/s3/download/attachments/missing.txt")
 
     assert response.status_code == 404
     assert "File not found: attachments/missing.txt" in response.json()["detail"]
@@ -286,7 +286,7 @@ async def test_cleanup_temp_files_deletes_only_old_entries(api_client: AsyncClie
     ]
     s3_harness["delete_results_map"]["temp/old.tmp"] = True
 
-    response = await api_client.post("/api/s3/cleanup-temp", params={"older_than_hours": 24})
+    response = await api_client.post("/api/v1/s3/cleanup-temp", params={"older_than_hours": 24})
 
     assert response.status_code == 200
     payload = response.json()

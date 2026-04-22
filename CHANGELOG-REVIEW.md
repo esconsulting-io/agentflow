@@ -18,7 +18,8 @@ while it's in flight.
 | 2026-04-22 | #326 | Persist partial artifact on streaming failure instead of discarding | W2.2 artifact partial-rescue | Wave 2 |
 | 2026-04-22 | #327 | Thread cancellation token into sub-agent execution | W2.3 sub-agent cancellation | Wave 2 |
 | 2026-04-22 | #328 | Extract `_park_and_commit` to dedupe outbox park-on-error paths | Post-#317 refactor surfaced during self-review | Wave 1 |
+| 2026-04-22 | W2.9 | Delete legacy URL paths — `/api/v1/*` is the one true shape (closes loop on #318 dual-mount) | W2.9 — scope simplified: no prod yet, no back-compat needed | Wave 2 |
 
 **Wave 1 status:** Complete (W1.1 webhook auth already live; W1.2/W1.6/W1.7/W1.8 verified in place on dev; W1.3–W1.5, W1.9–W1.10 shipped above).
 
-**Wave 2 status:** 3 of 9 items shipped (W2.2, W2.3, and the KB half of W2.7). Remaining: W2.1, W2.4, W2.5, W2.6, W2.7 (Anthropic-cache half), W2.8, W2.9.
+**Wave 2 status:** 4 of 9 items shipped (W2.2, W2.3, KB half of W2.7, W2.9). Remaining: W2.1, W2.4, W2.5, W2.6, W2.7 (Anthropic-cache half), W2.8.

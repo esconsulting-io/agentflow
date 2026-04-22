@@ -35,7 +35,7 @@ class AsyncConversationsResource(AsyncResource):
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if agent is not None:
             params["agent_id"] = agent
-        data = await self._transport.get_json("/agent/conversations", params=params)
+        data = await self._transport.get_json("/api/v1/agent/conversations", params=params)
         return ConversationListPage.model_validate(data)
 
     async def create(
@@ -79,11 +79,11 @@ class AsyncConversationsResource(AsyncResource):
         The server returns `{conversation: {...}, messages: [...]}`; we flatten
         that into a single `ConversationDetail` for the SDK contract.
         """
-        data = await self._transport.get_json(f"/agent/conversations/{conversation_id}")
+        data = await self._transport.get_json(f"/api/v1/agent/conversations/{conversation_id}")
         return ConversationDetail.model_validate({**data["conversation"], "messages": data["messages"]})
 
     async def delete(self, conversation_id: str) -> None:
-        await self._transport.request("DELETE", f"/api/conversations/{conversation_id}")
+        await self._transport.request("DELETE", f"/api/v1/conversations/{conversation_id}")
 
     async def update(
         self,
@@ -103,14 +103,14 @@ class AsyncConversationsResource(AsyncResource):
         if not payload:
             raise ValueError("update() requires at least one of title, is_active, metadata")
         data = await self._transport.put_json(
-            f"/api/conversations/{conversation_id}",
+            f"/api/v1/conversations/{conversation_id}",
             json_body=payload,
         )
         return ConversationInfo.model_validate(data["conversation"])
 
     async def set_title(self, conversation_id: str, *, title: str) -> str:
         data = await self._transport.put_json(
-            f"/agent/conversations/{conversation_id}/title",
+            f"/api/v1/agent/conversations/{conversation_id}/title",
             json_body={"title": title},
         )
         return data["title"]
@@ -123,13 +123,13 @@ class AsyncConversationsResource(AsyncResource):
         force: bool = False,
     ) -> str:
         data = await self._transport.post_json(
-            f"/agent/conversations/{conversation_id}/title/generate",
+            f"/api/v1/agent/conversations/{conversation_id}/title/generate",
             json_body={"seed_message": seed_message, "force": force},
         )
         return data["title"]
 
     async def timeline(self, conversation_id: str) -> dict[str, Any]:
-        return await self._transport.get_json(f"/api/conversations/{conversation_id}/timeline")
+        return await self._transport.get_json(f"/api/v1/conversations/{conversation_id}/timeline")
 
 
 __all__ = ["AsyncConversationsResource"]

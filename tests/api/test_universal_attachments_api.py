@@ -156,7 +156,7 @@ async def test_upload_universal_attachment_without_conversation_id(
     api_client: AsyncClient, universal_attachments_harness
 ):
     response = await api_client.post(
-        "/api/attachments",
+        "/api/v1/attachments",
         files={"file": ("universal.txt", b"hello universal", "text/plain")},
     )
 
@@ -176,7 +176,7 @@ async def test_upload_universal_attachment_validates_known_conversation(
     api_client: AsyncClient, universal_attachments_harness
 ):
     response = await api_client.post(
-        "/api/attachments",
+        "/api/v1/attachments",
         files={"file": ("universal.txt", b"hello universal", "text/plain")},
         data={"conversation_id": "conv-1"},
     )
@@ -190,7 +190,7 @@ async def test_upload_universal_attachment_rejects_unknown_conversation(
     api_client: AsyncClient, universal_attachments_harness
 ):
     response = await api_client.post(
-        "/api/attachments",
+        "/api/v1/attachments",
         files={"file": ("universal.txt", b"hello universal", "text/plain")},
         data={"conversation_id": "missing-conversation"},
     )
@@ -203,7 +203,7 @@ async def test_upload_universal_attachment_rejects_unsupported_file_type(
     api_client: AsyncClient, universal_attachments_harness
 ):
     response = await api_client.post(
-        "/api/attachments",
+        "/api/v1/attachments",
         files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
     )
 
@@ -227,7 +227,7 @@ async def test_list_universal_attachments_returns_search_results(
     ]
 
     response = await api_client.get(
-        "/api/attachments",
+        "/api/v1/attachments",
         params={"conversation_id": "conv-1", "query": "alpha", "file_type": ".txt", "limit": 7},
     )
 
@@ -267,7 +267,7 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
         },
     }
 
-    response = await api_client.get("/api/attachments/universal-file-details")
+    response = await api_client.get("/api/v1/attachments/universal-file-details")
 
     assert response.status_code == 200
     payload = response.json()
@@ -292,7 +292,7 @@ async def test_get_universal_attachment_content_formats_file_type(
         "content": {"summary": "pdf summary", "text": "pdf body"},
     }
 
-    response = await api_client.get("/api/attachments/universal-file-content/content")
+    response = await api_client.get("/api/v1/attachments/universal-file-content/content")
 
     assert response.status_code == 200
     payload = response.json()
@@ -315,7 +315,7 @@ async def test_universal_attachment_delete_success(api_client: AsyncClient, univ
         "content": {"summary": "s", "text": "delete"},
     }
 
-    response = await api_client.delete("/api/attachments/universal-file-delete")
+    response = await api_client.delete("/api/v1/attachments/universal-file-delete")
 
     assert response.status_code == 200
     assert response.json()["message"] == "Attachment universal-file-delete deleted successfully"
@@ -327,7 +327,7 @@ async def test_universal_attachment_delete_success(api_client: AsyncClient, univ
 async def test_universal_attachment_delete_returns_404_for_missing_file(
     api_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.delete("/api/attachments/universal-file-missing")
+    response = await api_client.delete("/api/v1/attachments/universal-file-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment not found: universal-file-missing"
@@ -344,7 +344,7 @@ async def test_download_universal_attachment_streams_bytes(api_client: AsyncClie
     }
     universal_attachments_harness["download_map"]["attachments/universal/download.txt"] = b"universal-bytes"
 
-    response = await api_client.get("/api/attachments/universal-file-download/download")
+    response = await api_client.get("/api/v1/attachments/universal-file-download/download")
 
     assert response.status_code == 200
     assert response.content == b"universal-bytes"
@@ -363,7 +363,7 @@ async def test_download_universal_attachment_requires_s3_key(api_client: AsyncCl
         "s3_key": "",
     }
 
-    response = await api_client.get("/api/attachments/universal-no-key/download")
+    response = await api_client.get("/api/v1/attachments/universal-no-key/download")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment universal-no-key has no S3 key"

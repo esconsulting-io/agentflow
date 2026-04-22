@@ -36,7 +36,7 @@ async def test_openapi_schema_loads(client):
 
 
 async def test_artifact_types_endpoint(client):
-    resp = await client.get("/artifacts/types")
+    resp = await client.get("/api/v1/artifacts/types")
     assert resp.status_code == 200
     types = resp.json()
     assert isinstance(types, list)

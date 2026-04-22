@@ -141,7 +141,7 @@ def test_list_all_conversations_returns_paginated_results():
         "list_conversations",
         new=AsyncMock(return_value=convs),
     ):
-        response = client.get("/api/conversations", params={"limit": 10, "offset": 0})
+        response = client.get("/conversations", params={"limit": 10, "offset": 0})
 
     assert response.status_code == 200
     body = response.json()
@@ -175,7 +175,7 @@ def test_get_conversation_returns_metadata_only():
             new=AsyncMock(return_value=conv),
         ),
     ):
-        response = client.get("/api/conversations/conv_meta")
+        response = client.get("/conversations/conv_meta")
 
     assert response.status_code == 200
     body = response.json()
@@ -205,7 +205,7 @@ def test_get_conversation_returns_404_for_nonexistent():
             new=AsyncMock(return_value=None),
         ),
     ):
-        response = client.get("/api/conversations/conv_missing")
+        response = client.get("/conversations/conv_missing")
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
@@ -247,7 +247,7 @@ def test_get_conversation_timeline_returns_correct_structure():
             new=AsyncMock(return_value=[user_part, agent_part]),
         ),
     ):
-        response = client.get("/api/conversations/conv_t1/timeline")
+        response = client.get("/conversations/conv_t1/timeline")
 
     assert response.status_code == 200
     body = response.json()
@@ -272,7 +272,7 @@ def test_delete_conversation_returns_404_for_nonexistent():
             new=AsyncMock(return_value=False),
         ),
     ):
-        response = client.delete("/api/conversations/conv_missing")
+        response = client.delete("/conversations/conv_missing")
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
@@ -294,7 +294,7 @@ def test_delete_conversation_succeeds_for_valid_conversation():
             new=AsyncMock(return_value=True),
         ),
     ):
-        response = client.delete("/api/conversations/conv_valid")
+        response = client.delete("/conversations/conv_valid")
 
     assert response.status_code == 200
     body = response.json()
@@ -320,7 +320,7 @@ def test_update_conversation_changes_title():
             new=AsyncMock(return_value=updated),
         ) as update_mock,
     ):
-        response = client.put("/api/conversations/conv_upd", json={"title": "New Title"})
+        response = client.put("/conversations/conv_upd", json={"title": "New Title"})
 
     assert response.status_code == 200
     body = response.json()
@@ -358,7 +358,7 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
             new=AsyncMock(return_value=llm_history),
         ),
     ):
-        response = client.get("/api/conversations/conv_llm/llm-format")
+        response = client.get("/conversations/conv_llm/llm-format")
 
     assert response.status_code == 200
     body = response.json()
@@ -417,7 +417,7 @@ def test_timeline_includes_tool_execution_events_in_correct_order():
             new=AsyncMock(return_value=[user_part, agent_part, tool_req, tool_resp]),
         ),
     ):
-        response = client.get("/api/conversations/conv_tools/timeline")
+        response = client.get("/conversations/conv_tools/timeline")
 
     assert response.status_code == 200
     body = response.json()
@@ -440,7 +440,7 @@ def test_unauthorized_access_returns_401():
         "list_conversations",
         new=AsyncMock(),
     ) as mock_list:
-        response = client.get("/api/conversations")
+        response = client.get("/conversations")
 
     assert response.status_code == 401
     mock_list.assert_not_awaited()
@@ -456,7 +456,7 @@ def test_conversation_access_denied_returns_404():
         "require_conversation_access",
         new=AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found")),
     ):
-        response = client.get("/api/conversations/conv_other_user/timeline")
+        response = client.get("/conversations/conv_other_user/timeline")
 
     assert response.status_code == 404
 
@@ -470,7 +470,7 @@ def test_update_conversation_rejects_empty_updates():
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
-        response = client.put("/api/conversations/conv_upd", json={})
+        response = client.put("/conversations/conv_upd", json={})
 
     # FastAPI parses empty dict as None for the updates parameter since it's dict | None
     # The endpoint checks "if not updates" and returns 400
