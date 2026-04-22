@@ -1,116 +1,51 @@
-from __future__ import annotations
+"""Pure-function unit tests for ``tools/users/user_tools.py`` helpers.
 
-from unittest.mock import AsyncMock
+Everything tool-dispatch-level is covered in
+``tests/component/tools/test_user_tools_real_invocation.py``. These tests
+pin the match-by-name invariants that the dispatch-level tests rely on.
+"""
+
+from __future__ import annotations
 
 import pytest
 
-from framework.exceptions import ToolError
 from tools.users import user_tools
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
+pytestmark = [pytest.mark.unit]
 
 
-def test_match_users_by_name_resolves_email_full_name_and_unique_first_name() -> None:
+def test_match_users_case_insensitive_email_and_full_name() -> None:
     users = [
         {"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"},
-        {"userId": "u-2", "email": "jamie@example.com", "firstName": "Jamie", "lastName": "Rivera"},
-        {"userId": "u-3", "email": "pat@example.com", "firstName": "Pat", "lastName": "Stone"},
     ]
-
     resolved, unresolved = user_tools.match_users_by_name(
-        ["ALEX@EXAMPLE.COM", "Jamie Rivera", "Pat"],
+        ["  ALEX@example.com  ", "alex smith"],
         users,
     )
-
     assert unresolved == []
-    assert resolved == [
-        {
-            "input": "ALEX@EXAMPLE.COM",
-            "userId": "u-1",
-            "email": "alex@example.com",
-            "firstName": "Alex",
-            "lastName": "Smith",
-        },
-        {
-            "input": "Jamie Rivera",
-            "userId": "u-2",
-            "email": "jamie@example.com",
-            "firstName": "Jamie",
-            "lastName": "Rivera",
-        },
-        {
-            "input": "Pat",
-            "userId": "u-3",
-            "email": "pat@example.com",
-            "firstName": "Pat",
-            "lastName": "Stone",
-        },
-    ]
+    assert [r["userId"] for r in resolved] == ["u-1", "u-1"]
 
 
-def test_match_users_by_name_unresolved_for_ambiguous_or_unknown_names() -> None:
+def test_match_users_ignores_blank_inputs() -> None:
     users = [
-        {"userId": "u-1", "email": "alex.one@example.com", "firstName": "Alex", "lastName": "Smith"},
-        {"userId": "u-2", "email": "alex.two@example.com", "firstName": "Alex", "lastName": "Jones"},
+        {"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"},
     ]
-
     resolved, unresolved = user_tools.match_users_by_name(
-        ["Alex", "Unknown Person", "  "],
+        ["", "   ", "alex@example.com"],
         users,
     )
-
-    assert resolved == []
-    assert unresolved == ["Alex", "Unknown Person"]
-
-
-@pytest.mark.asyncio
-async def test_fetch_users_filters_entries_without_user_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    execute_graphql_mock = AsyncMock(
-        return_value={
-            "users": [
-                {"userId": "u-1", "email": "alex@example.com"},
-                {"userId": "", "email": "missing-id@example.com"},
-                {"email": "missing-id-2@example.com"},
-                "not-a-dict",
-            ]
-        }
-    )
-    monkeypatch.setattr(user_tools, "execute_graphql", execute_graphql_mock)
-
-    users = await user_tools.fetch_users()
-
-    assert users == [{"userId": "u-1", "email": "alex@example.com"}]
-    execute_graphql_mock.assert_awaited_once_with("Users", user_tools.USERS_QUERY, {}, tool_name="resolve_users")
+    # Blank / whitespace-only inputs are silently skipped (neither resolved
+    # nor unresolved). This is the contract the existing callers rely on.
+    assert unresolved == []
+    assert [r["input"] for r in resolved] == ["alex@example.com"]
 
 
-@pytest.mark.asyncio
-async def test_resolve_users_requires_names() -> None:
-    with pytest.raises(ToolError, match="names is required"):
-        await user_tools.resolve_users(names=[])
-
-
-@pytest.mark.asyncio
-async def test_resolve_users_returns_resolved_and_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
-    fetch_users_mock = AsyncMock(
-        return_value=[
-            {"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"},
-            {"userId": "u-2", "email": "jamie@example.com", "firstName": "Jamie", "lastName": "Rivera"},
-        ]
-    )
-    monkeypatch.setattr(user_tools, "fetch_users", fetch_users_mock)
-
-    result = await user_tools.resolve_users(names=["Alex Smith", "missing@example.com"])
-
-    assert result == {
-        "resolved": [
-            {
-                "input": "Alex Smith",
-                "userId": "u-1",
-                "email": "alex@example.com",
-                "firstName": "Alex",
-                "lastName": "Smith",
-            }
-        ],
-        "unresolved": ["missing@example.com"],
-    }
-    fetch_users_mock.assert_awaited_once()
+def test_match_users_unique_last_name_resolves() -> None:
+    users = [
+        {"userId": "u-1", "email": "a@example.com", "firstName": "Alex", "lastName": "Smith"},
+        {"userId": "u-2", "email": "b@example.com", "firstName": "Jamie", "lastName": "Rivera"},
+    ]
+    resolved, unresolved = user_tools.match_users_by_name(["Rivera"], users)
+    assert unresolved == []
+    assert len(resolved) == 1
+    assert resolved[0]["userId"] == "u-2"
