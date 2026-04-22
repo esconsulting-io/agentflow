@@ -212,7 +212,12 @@ class TenantProvisioner:
 
         1. Create PostgreSQL database
         2. Run Alembic migrations
-        3. Seed default data
+        3. Seed default data via ``bootstrap_tenant`` (idempotent system-data sync)
+
+        A ``bootstrap_tenant`` failure is propagated: the raised exception
+        leaves the tenant DB on disk but marks the provisioning call as failed
+        so callers do not treat a half-provisioned tenant as ready. Rollback
+        is the caller's responsibility via ``deprovision_tenant``.
 
         Args:
             tenant: The tenant name (becomes the database name)
@@ -230,33 +235,25 @@ class TenantProvisioner:
             "errors": [],
         }
 
-        try:
-            # Step 1: Create database
-            result["database_created"] = await self.create_database(tenant)
+        # Step 1: Create database — raises on failure (nothing to roll back).
+        result["database_created"] = await self.create_database(tenant)
 
-            # Step 2: Run migrations
-            if run_migrations:
-                try:
-                    await self.run_migrations(tenant)
-                    result["migrations_run"] = True
-                except (ConnectionError, RuntimeError, OSError) as e:
-                    result["errors"].append(f"Migration error: {e}")
+        # Step 2: Run migrations — raises on failure so callers see a
+        # half-provisioned tenant explicitly rather than via a quiet ``errors``
+        # list that silently propagates into lazy-bootstrap on first request.
+        if run_migrations:
+            await self.run_migrations(tenant)
+            result["migrations_run"] = True
 
-            # Step 3: Seed default data
-            if seed_data and result["migrations_run"]:
-                try:
-                    await self.seed_default_data(tenant)
-                    result["data_seeded"] = True
-                except (ConnectionError, RuntimeError, OSError) as e:
-                    result["errors"].append(f"Seeding error: {e}")
+        # Step 3: Bootstrap system data. Must be explicit (not lazy) so a crash
+        # between "create DB" and "first request" cannot leave a tenant that
+        # lazy-bootstrap later treats as fresh — see REVIEW.md §3 item 9 (W2.4).
+        if seed_data and result["migrations_run"]:
+            await self.seed_default_data(tenant)
+            result["data_seeded"] = True
 
-            logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
-            return result
-
-        except (ConnectionError, RuntimeError, OSError) as e:
-            result["errors"].append(f"Provisioning error: {e}")
-            logger.error(f"Tenant provisioning failed for '{tenant}': {e}")
-            return result
+        logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
+        return result
 
     async def deprovision_tenant(self, tenant: str, force: bool = False) -> bool:
         """
