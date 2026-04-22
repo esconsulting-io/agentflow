@@ -17,10 +17,6 @@ Two registration paths write into ``_SUMMARIZERS`` and ``_STRICT_TYPES``:
 
 Both add to ``_STRICT_TYPES`` so a missing lookup raises instead of silently
 falling back to passthrough.
-
-``register_summarizer`` is still exported as a low-level escape hatch for
-tests and edge cases that only need summarizer registration without full
-artifact metadata. Prefer ``@artifact`` for production types.
 """
 
 from __future__ import annotations
@@ -40,23 +36,6 @@ _SUMMARIZERS: dict[str, Summarizer] = {}
 # here; a missing lookup raises KeyError instead of silently falling back to
 # passthrough.
 _STRICT_TYPES: set[str] = set()
-
-
-def register_summarizer(name: str) -> Callable[[Summarizer], Summarizer]:
-    """Decorator. Adds ``fn`` to the lookup keyed on ``name`` and marks the
-    type strict so a lookup miss raises.
-
-    Low-level escape hatch. Prefer ``@artifact`` in
-    ``framework.artifacts.specs`` for production types so metadata, teaching
-    prompt, and summarizer stay co-located in one file.
-    """
-
-    def decorator(fn: Summarizer) -> Summarizer:
-        _SUMMARIZERS[name] = fn
-        _STRICT_TYPES.add(name)
-        return fn
-
-    return decorator
 
 
 def get_summarizer(name: str | None) -> Summarizer:
@@ -88,4 +67,4 @@ def _passthrough(content: dict[str, Any], _type: str) -> dict[str, Any]:
     return content
 
 
-__all__ = ["Summarizer", "get_summarizer", "register_summarizer"]
+__all__ = ["Summarizer", "get_summarizer"]

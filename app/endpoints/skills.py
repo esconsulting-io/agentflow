@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.skills import Skill, get_skill, list_skills
 
 router = APIRouter(tags=["skills"])
@@ -106,6 +107,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
     skill = await get_skill(db, row["id"])
     if skill is None:
         raise HTTPException(status_code=500, detail="Created row not found")
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return _skill_to_dict(skill, include_body=True)
 
 
@@ -113,7 +115,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
 async def update_skill(
     request: SkillUpdateRequest,
     id_or_name: str = Path(..., description="Skill id or name"),
-    _user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     db = await get_database()
     skill = await get_skill(db, id_or_name)
@@ -125,6 +127,7 @@ async def update_skill(
         body=request.body,
         files=request.files,
     )
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id)
     return _skill_to_dict(fresh, include_body=True) if fresh else _skill_to_dict(skill, include_body=True)
 
@@ -132,13 +135,14 @@ async def update_skill(
 @router.delete("/skills/{id_or_name}", summary="Delete Skill", response_model=MessageResponse)
 async def delete_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
-    _user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     db = await get_database()
     skill = await get_skill(db, id_or_name)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     await db.delete_db_skill(skill.id)
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill.name}' deleted.")
 
 
@@ -156,17 +160,18 @@ async def get_agent_skills(id: str = Path(..., description="The agent ID")):
     "/agents/{id}/skills/{skill_id}",
     summary="Attach Skill to Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def attach_skill_to_agent(
     id: str = Path(..., description="The agent ID"),
     skill_id: str = Path(..., description="Skill ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
     if await get_skill(db, skill_id) is None:
         raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
     await db.assign_skill(id, skill_id)
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill_id}' attached to agent '{id}'")
 
 
@@ -174,11 +179,11 @@ async def attach_skill_to_agent(
     "/agents/{id}/skills/{skill_id}",
     summary="Detach Skill from Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def detach_skill_from_agent(
     id: str = Path(..., description="The agent ID"),
     skill_id: str = Path(..., description="Skill ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
@@ -188,4 +193,5 @@ async def detach_skill_from_agent(
             status_code=404,
             detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
         )
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill_id}' detached from agent '{id}'")

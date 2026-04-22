@@ -20,7 +20,23 @@ from app.endpoints.shared import MessageResponse, get_agent_by_id
 from framework.artifacts import Artifact, get_artifact, list_artifacts
 from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
+
+
+def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
+    """Invalidate both the streaming-type parser cache and the tenant's
+    prompt block cache.
+
+    The streaming cache (``invalidate_tenant_artifact_type_cache``) keeps the
+    artifact parser state fresh; the prompt block cache drives the
+    ``<available_artifacts>`` catalog the LLM sees. Mutations to tenant
+    artifact types must bust both across every user in the tenant (not just
+    the caller) to avoid up-to-5-minute staleness on either path.
+    """
+    invalidate_tenant_artifact_type_cache(tenant_name)
+    invalidate_tenant_prompt_block_cache(tenant_name)
+
 
 router = APIRouter(tags=["artifact-types"])
 
@@ -133,7 +149,7 @@ async def create_artifact_type(
     spec = await get_artifact(db, row["id"])
     if spec is None:
         raise HTTPException(status_code=500, detail="Created row not found")
-    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return _spec_to_dict(spec, include_body=True)
 
 
@@ -162,7 +178,7 @@ async def update_artifact_type(
     )
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
     fresh = await get_artifact(db, spec.id)
     return _spec_to_dict(fresh, include_body=True) if fresh else _spec_to_dict(spec, include_body=True)
 
@@ -181,7 +197,7 @@ async def delete_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     await db.delete_db_artifact(spec.id)
-    invalidate_tenant_artifact_type_cache(current_user.tenant_name)
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
 
 
@@ -199,17 +215,18 @@ async def get_agent_artifacts(id: str = Path(..., description="The agent ID")):
     "/agents/{id}/artifacts/{artifact_id}",
     summary="Attach Artifact Type to Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def attach_artifact_to_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
     if await get_artifact(db, artifact_id) is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
     await db.assign_artifact(id, artifact_id)
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' attached to agent '{id}'")
 
 
@@ -217,11 +234,11 @@ async def attach_artifact_to_agent(
     "/agents/{id}/artifacts/{artifact_id}",
     summary="Detach Artifact Type from Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def detach_artifact_from_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
@@ -231,4 +248,5 @@ async def detach_artifact_from_agent(
             status_code=404,
             detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
         )
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' detached from agent '{id}'")

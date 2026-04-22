@@ -197,6 +197,24 @@ class PromptBlockRegistry:
         for k in stale:
             self._cache.pop(k, None)
 
+    def invalidate_tenant_cache(self, tenant_id: str) -> None:
+        """Evict every cached block for ``tenant_id`` across all users.
+
+        Use after catalog mutations (skill / artifact-type / KB assignments)
+        that change what every tenant user sees — per-user invalidation would
+        only help the admin who made the change and leave everyone else with
+        stale ``<available_*>`` blocks until their per-entry TTL expires.
+
+        ``tenant_id`` is required explicitly: the CRUD endpoints that need
+        this don't set the ``tool_context.current_tenant_id`` contextvar
+        (that's only populated on the chat / tool-execution path), so
+        reading it from context would silently miss every cached entry.
+        """
+        prefix = f"{tenant_id}:"
+        stale = [k for k in self._cache if k.startswith(prefix)]
+        for k in stale:
+            self._cache.pop(k, None)
+
     def _evict_expired(self) -> None:
         now = time.monotonic()
         expired = [k for k, (_, write_ts, _) in self._cache.items() if now - write_ts > self.MAX_TTL_SEC]
@@ -364,6 +382,16 @@ def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
 
 def invalidate_user_prompt_block_cache() -> None:
     prompt_block_registry.invalidate_user_cache()
+
+
+def invalidate_tenant_prompt_block_cache(tenant_id: str) -> None:
+    """Evict every cached prompt block for ``tenant_id`` across all users.
+
+    Use after catalog mutations (skill / artifact-type / KB assignments).
+    See ``PromptBlockRegistry.invalidate_tenant_cache`` for rationale on why
+    ``tenant_id`` is required (vs. reading from a contextvar).
+    """
+    prompt_block_registry.invalidate_tenant_cache(tenant_id)
 
 
 def static_block(

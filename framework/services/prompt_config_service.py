@@ -4,6 +4,7 @@ Service for persisted per-agent prompt assembly config.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from framework.database.base import PromptConfigData
@@ -30,11 +31,15 @@ class PromptConfigService:
     async def list_effective_prompt_configs(self, *, user_id: str) -> dict[str, dict[str, Any]]:
         db = await get_database()
 
-        resolved: dict[str, dict[str, Any]] = {
-            config.agent_id: self._to_runtime_config(config) for config in await db.list_prompt_default_configs()
-        }
+        # Tenant defaults and the user's overrides are independent reads — fetch
+        # them in parallel so the pre-LLM gather sees one DB round-trip, not two.
+        defaults, user_overrides = await asyncio.gather(
+            db.list_prompt_default_configs(),
+            db.list_prompt_configs_for_user(user_id),
+        )
 
-        for config in await db.list_prompt_configs_for_user(user_id):
+        resolved: dict[str, dict[str, Any]] = {config.agent_id: self._to_runtime_config(config) for config in defaults}
+        for config in user_overrides:
             resolved[config.agent_id] = self._to_runtime_config(config)
 
         return resolved

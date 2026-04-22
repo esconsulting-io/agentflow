@@ -16,9 +16,7 @@ Registering a type via `@artifact` also adds its name to `_STRICT_TYPES` so
 a missing-summarizer lookup raises instead of silently falling back to
 passthrough — matching the fail-loud behavior skills picked up in #288.
 
-Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``. The
-``@register_summarizer`` decorator remains available as a low-level escape
-hatch for tests and other edge cases.
+Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``.
 """
 
 from __future__ import annotations

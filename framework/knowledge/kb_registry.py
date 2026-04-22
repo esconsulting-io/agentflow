@@ -30,25 +30,41 @@ def _tenant_key() -> str:
 # Tenant-scoped storage
 _knowledge_bases: dict[str, dict[str, KnowledgeBase]] = {}
 _name_to_id: dict[str, dict[str, str]] = {}
-_lock: asyncio.Lock | None = None
+
+
+_INITIALIZE_TIMEOUT_SEC = 30.0
 
 
 async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) -> None:
-    """Register a knowledge base in the tenant-scoped registry."""
-    global _lock
-    if _lock is None:
-        _lock = asyncio.Lock()
+    """Register a knowledge base in the tenant-scoped registry.
 
-    async with _lock:
-        tenant = _tenant_key()
-        kb_id = knowledge_base.id
-        kb_name = knowledge_base.name
+    No cross-register lock: the post-init dict writes are ``setdefault`` on
+    tenant-scoped sub-dicts which are atomic under CPython's GIL, and two
+    concurrent ``initialize()`` calls on distinct KB instances have no
+    shared state to race on. The timeout only wraps ``initialize()`` itself
+    — a slow-but-progressing download on one KB can't exhaust other KBs'
+    registration budgets.
 
-        _knowledge_bases.setdefault(tenant, {})[kb_id] = knowledge_base
-        _name_to_id.setdefault(tenant, {})[kb_name] = kb_id
+    Initialize BEFORE inserting into the registry so any init failure
+    (timeout or exception) leaves the registry empty for this KB instead
+    of half-initialized. Lookups must only ever return KBs that finished
+    ``initialize()`` successfully.
+    """
+    if auto_initialize and hasattr(knowledge_base, "initialize"):
+        try:
+            async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
+                await knowledge_base.initialize()
+        except TimeoutError:
+            logger.error(
+                f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
+                f"(kb_id={knowledge_base.id}, name={knowledge_base.name}). "
+                "KB not added to registry."
+            )
+            raise
 
-        if auto_initialize and hasattr(knowledge_base, "initialize"):
-            await knowledge_base.initialize()
+    tenant = _tenant_key()
+    _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
+    _name_to_id.setdefault(tenant, {})[knowledge_base.name] = knowledge_base.id
 
 
 def unregister(kb_id: str, kb_name: str) -> None:

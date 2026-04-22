@@ -173,6 +173,9 @@ async def create_kb_from_url(
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
         await assign_kb_to_main_agent(kb.id)
+        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
 
         logger.info(f"Created KB '{name}' from website: {website_url}")
 

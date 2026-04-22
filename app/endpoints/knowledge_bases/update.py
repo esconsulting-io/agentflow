@@ -5,6 +5,7 @@ from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -59,6 +60,9 @@ async def update_knowledge_base(
         # Save changes to database (critical - this was missing!)
         if updated_fields:
             await kb.save_to_database()
+            # Catalog-visible fields (description, icon, ...) may have changed,
+            # so the rendered `<available_knowledge_bases>` block is stale.
+            invalidate_tenant_prompt_block_cache(current_user.tenant_name)
             logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
 
         # No manifest persistence (database is the source of truth)

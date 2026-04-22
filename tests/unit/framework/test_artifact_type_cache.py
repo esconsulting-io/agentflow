@@ -1,0 +1,94 @@
+"""Regression tests for the consolidated artifact-type cache.
+
+The cache in ``framework.streaming.artifact_parsers`` was split into two
+parallel ``set[str]`` maps (full names, streaming subset) joined via union.
+The single-dict refactor (name → supports_streaming) changed one corner-case
+behavior on purpose: a tenant row with ``supports_streaming=False`` now
+overrides a code-default's ``supports_streaming=True``. The old union kept
+the default's ``True`` regardless of the tenant's flip.
+
+Lock the new semantics in so a future revert can't silently reintroduce the
+old overlay behavior.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from framework.streaming import artifact_parsers
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def isolated_cache(monkeypatch) -> Iterator[None]:
+    """Stub tenant context + freeze defaults so tests don't leak into each other."""
+    # Pin a tenant so _merged_types uses the tenant cache path.
+    monkeypatch.setattr(artifact_parsers, "get_tenant_context", lambda: ("t1", "u1"))
+
+    # Reset caches around each test.
+    artifact_parsers._default_artifact_types_cache = None
+    artifact_parsers._tenant_artifact_types_cache.clear()
+    artifact_parsers._tenant_refresh_locks.clear()
+
+    yield
+
+    artifact_parsers._default_artifact_types_cache = None
+    artifact_parsers._tenant_artifact_types_cache.clear()
+    artifact_parsers._tenant_refresh_locks.clear()
+
+
+def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
+    monkeypatch.setattr(artifact_parsers, "_load_defaults", lambda: defaults)
+
+
+def test_tenant_supports_streaming_false_overrides_default_true(isolated_cache, monkeypatch):
+    """Regression: the single-dict cache MUST let a tenant row flip a default
+    artifact's ``supports_streaming`` from True to False. The old set-union
+    code could not express this override.
+    """
+    _set_defaults(monkeypatch, {"draft_email": True})
+    # Tenant overrides the default to disable streaming.
+    artifact_parsers._tenant_artifact_types_cache["t1"] = {"draft_email": False}
+
+    assert artifact_parsers.get_artifact_types() == {"draft_email"}
+    assert artifact_parsers.get_streaming_artifact_types() == set()
+
+
+def test_tenant_supports_streaming_true_overrides_default_false(isolated_cache, monkeypatch):
+    """Symmetric: a tenant can also enable streaming on an artifact whose
+    code default is non-streaming."""
+    _set_defaults(monkeypatch, {"plan": False})
+    artifact_parsers._tenant_artifact_types_cache["t1"] = {"plan": True}
+
+    assert artifact_parsers.get_artifact_types() == {"plan"}
+    assert artifact_parsers.get_streaming_artifact_types() == {"plan"}
+
+
+def test_tenant_adds_new_type(isolated_cache, monkeypatch):
+    _set_defaults(monkeypatch, {"draft_email": True})
+    artifact_parsers._tenant_artifact_types_cache["t1"] = {"custom_report": True}
+
+    assert artifact_parsers.get_artifact_types() == {"draft_email", "custom_report"}
+    assert artifact_parsers.get_streaming_artifact_types() == {"draft_email", "custom_report"}
+
+
+def test_no_tenant_cache_returns_defaults_only(isolated_cache, monkeypatch):
+    _set_defaults(monkeypatch, {"draft_email": True, "plan": False})
+    # No tenant entry primed.
+
+    assert artifact_parsers.get_artifact_types() == {"draft_email", "plan"}
+    assert artifact_parsers.get_streaming_artifact_types() == {"draft_email"}
+
+
+def test_invalidate_tenant_drops_entry_next_call_returns_defaults(isolated_cache, monkeypatch):
+    _set_defaults(monkeypatch, {"draft_email": True})
+    artifact_parsers._tenant_artifact_types_cache["t1"] = {"draft_email": False, "tenant_only": True}
+
+    artifact_parsers.invalidate_tenant_artifact_type_cache("t1")
+
+    # Tenant override gone → default's True resurfaces; tenant-only vanishes.
+    assert artifact_parsers.get_artifact_types() == {"draft_email"}
+    assert artifact_parsers.get_streaming_artifact_types() == {"draft_email"}

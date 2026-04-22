@@ -263,22 +263,12 @@ class TestGetSummarizerStrict:
 
 
 # ---------------------------------------------------------------------------
-# Strict-on-register contract for the legacy @register_summarizer decorator
-# and the cache-ref tool registration helper.
+# Strict-on-register contract for the cache-ref tool registration helper.
+# (@artifact's strict behavior is covered by test_artifact_specs.py.)
 # ---------------------------------------------------------------------------
 
 
 class TestRegisterSummarizerStrict:
-    def test_register_summarizer_also_marks_strict(self, isolated_registries):
-        from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, register_summarizer
-
-        @register_summarizer("legacy_style")
-        def summarize(content, _type):
-            return {}
-
-        assert "legacy_style" in _SUMMARIZERS
-        assert "legacy_style" in _STRICT_TYPES
-
     def test_cache_ref_registration_marks_strict(self, isolated_registries):
         # _register_cache_ref_artifact writes summarizer + default + strict
         # atomically; verify the strict side-effect.

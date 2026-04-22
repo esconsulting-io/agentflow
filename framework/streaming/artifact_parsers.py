@@ -26,22 +26,23 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-# Code-default cache (no tenant context needed — same across tenants).
-_default_artifact_types_cache: set[str] | None = None
-_default_streaming_artifact_types_cache: set[str] | None = None
+# Code-default cache — a single ``{name: supports_streaming}`` map rebuilt
+# lazily on first read. Same across tenants, so no tenant key.
+_default_artifact_types_cache: dict[str, bool] | None = None
 
 # Per-tenant overlay, populated asynchronously by ``refresh_tenant_artifact_types``
-# at request start. Sync callers (streaming middleware) read whichever entry
-# matches ``get_tenant_context()``; if the tenant isn't primed yet, they fall
-# back to the defaults-only set. That's safe: tenant artifact XML just won't
-# buffer until the first request warms the cache.
+# at request start. Value is ``{type_name: supports_streaming}`` so the full
+# set and the streaming subset can both be computed on read from a single
+# entry — one source of truth, one eviction path, one invalidation path.
 #
-# Bounded LRU — caps memory growth at MAX_TENANT_CACHE_ENTRIES distinct tenants.
-# Eviction drops both the artifact-type sets AND the corresponding middleware
-# tag caches so a re-warm rebuilds them.
+# Sync callers (streaming middleware) read whichever entry matches
+# ``get_tenant_context()``; if the tenant isn't primed yet, they fall back to
+# the defaults. Tenant artifact XML just won't buffer until the first request
+# warms the cache.
+#
+# Bounded LRU caps memory growth at MAX_TENANT_CACHE_ENTRIES distinct tenants.
 MAX_TENANT_CACHE_ENTRIES = 512
-_tenant_artifact_types_cache: OrderedDict[str, set[str]] = OrderedDict()
-_tenant_streaming_artifact_types_cache: OrderedDict[str, set[str]] = OrderedDict()
+_tenant_artifact_types_cache: OrderedDict[str, dict[str, bool]] = OrderedDict()
 
 # Per-tenant locks so concurrent ``refresh_tenant_artifact_types`` calls for
 # the same tenant don't race each other (last-write-wins is benign but the
@@ -49,43 +50,36 @@ _tenant_streaming_artifact_types_cache: OrderedDict[str, set[str]] = OrderedDict
 _tenant_refresh_locks: dict[str, asyncio.Lock] = {}
 
 
-def _load_defaults() -> tuple[set[str], set[str]]:
-    global _default_artifact_types_cache, _default_streaming_artifact_types_cache
-    if _default_artifact_types_cache is None or _default_streaming_artifact_types_cache is None:
-        defaults = load_artifact_defaults()
-        _default_artifact_types_cache = {d.name for d in defaults}
-        _default_streaming_artifact_types_cache = {d.name for d in defaults if d.supports_streaming}
-    return _default_artifact_types_cache, _default_streaming_artifact_types_cache
+def _load_defaults() -> dict[str, bool]:
+    global _default_artifact_types_cache
+    if _default_artifact_types_cache is None:
+        _default_artifact_types_cache = {d.name: d.supports_streaming for d in load_artifact_defaults()}
+    return _default_artifact_types_cache
+
+
+def _merged_types(streaming_only: bool) -> set[str]:
+    """Return default + current-tenant artifact names, filtered by streaming flag."""
+    defaults = _load_defaults()
+    tenant_id, _ = get_tenant_context()
+    tenant_types = _tenant_artifact_types_cache.get(tenant_id) if tenant_id else None
+    merged = {**defaults, **tenant_types} if tenant_types else defaults
+    if streaming_only:
+        return {name for name, streaming in merged.items() if streaming}
+    return set(merged.keys())
 
 
 def get_artifact_types() -> set[str]:
-    """All artifact type names known to the framework + current tenant.
-
-    Uses ``.get()`` instead of ``in/[]`` so a concurrent eviction (LRU pop or
-    invalidation) between the membership check and access can't raise KeyError.
-    """
-    defaults, _ = _load_defaults()
-    tenant_id, _ = get_tenant_context()
-    if tenant_id:
-        tenant_set = _tenant_artifact_types_cache.get(tenant_id)
-        if tenant_set is not None:
-            return defaults | tenant_set
-    return defaults
+    """All artifact type names known to the framework + current tenant."""
+    return _merged_types(streaming_only=False)
 
 
 def get_streaming_artifact_types() -> set[str]:
     """Artifact types that emit partial markers during streaming."""
-    _, streaming_defaults = _load_defaults()
-    tenant_id, _ = get_tenant_context()
-    if tenant_id:
-        tenant_set = _tenant_streaming_artifact_types_cache.get(tenant_id)
-        if tenant_set is not None:
-            return streaming_defaults | tenant_set
-    return streaming_defaults
+    return _merged_types(streaming_only=True)
 
 
 async def refresh_tenant_artifact_types(tenant_id: str) -> None:
-    """Query the DB for ``tenant_id``'s artifact rows and prime both caches.
+    """Query the DB for ``tenant_id``'s artifact rows and prime the cache.
 
     Per-tenant lock guards against concurrent siblings double-querying the DB.
     Bounded LRU caps memory growth at ``MAX_TENANT_CACHE_ENTRIES``. Defaults
@@ -100,35 +94,27 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
             )
             rows = result.all()
 
-        _set_lru(_tenant_artifact_types_cache, tenant_id, {row.name for row in rows})
-        _set_lru(
-            _tenant_streaming_artifact_types_cache,
-            tenant_id,
-            {row.name for row in rows if bool(row.supports_streaming)},
-        )
+        _set_lru(_tenant_artifact_types_cache, tenant_id, {row.name: bool(row.supports_streaming) for row in rows})
         _invalidate_middleware_tag_caches_for(tenant_id)
 
 
 def invalidate_tenant_artifact_type_cache(tenant_id: str) -> None:
-    """Drop a tenant's cached sets. Call from /artifact-types CRUD so the
-    next request re-primes from DB."""
+    """Drop a tenant's cache. Call from /artifact-types CRUD so the next
+    request re-primes from DB."""
     _tenant_artifact_types_cache.pop(tenant_id, None)
-    _tenant_streaming_artifact_types_cache.pop(tenant_id, None)
     _invalidate_middleware_tag_caches_for(tenant_id)
 
 
 def invalidate_artifact_type_caches() -> None:
     """Clear EVERY cache (defaults + all tenants). For dynamic registration + tests."""
-    global _default_artifact_types_cache, _default_streaming_artifact_types_cache
+    global _default_artifact_types_cache
     _default_artifact_types_cache = None
-    _default_streaming_artifact_types_cache = None
     _tenant_artifact_types_cache.clear()
-    _tenant_streaming_artifact_types_cache.clear()
     _tenant_refresh_locks.clear()
     _invalidate_all_middleware_tag_caches()
 
 
-def _set_lru(cache: OrderedDict[str, set[str]], key: str, value: set[str]) -> None:
+def _set_lru(cache: OrderedDict[str, dict[str, bool]], key: str, value: dict[str, bool]) -> None:
     """Insert/refresh an entry in an LRU OrderedDict, evicting the oldest
     when capacity is exceeded. Evicted tenants also lose their middleware
     tag caches so a re-warm rebuilds cleanly."""

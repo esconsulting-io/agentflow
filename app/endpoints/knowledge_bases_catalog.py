@@ -25,6 +25,7 @@ from framework.database.connection import get_database
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 router = APIRouter(tags=["knowledge-bases"])
 
@@ -71,17 +72,18 @@ async def get_agent_knowledge_bases(id: str = Path(..., description="The agent I
     "/agents/{id}/knowledge-bases/{knowledge_base_id}",
     summary="Attach Knowledge Base to Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def attach_knowledge_base_to_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
     if await get_knowledge_base(db, knowledge_base_id) is None:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
     await db.assign_knowledge_base(id, knowledge_base_id)
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' attached to agent '{id}'")
 
 
@@ -89,11 +91,11 @@ async def attach_knowledge_base_to_agent(
     "/agents/{id}/knowledge-bases/{knowledge_base_id}",
     summary="Detach Knowledge Base from Agent",
     response_model=MessageResponse,
-    dependencies=[Depends(get_current_user)],
 )
 async def detach_knowledge_base_from_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     await get_agent_by_id(id)
     db = await get_database()
@@ -103,6 +105,7 @@ async def detach_knowledge_base_from_agent(
             status_code=404,
             detail=f"Knowledge base '{knowledge_base_id}' not assigned to agent '{id}'",
         )
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' detached from agent '{id}'")
 
 
