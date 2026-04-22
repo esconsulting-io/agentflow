@@ -24,6 +24,7 @@ from pathlib import Path
 import sys
 import uuid
 
+from framework.content_paths import customer_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -110,58 +111,99 @@ def load_artifact_defaults(
     *,
     strict: bool = False,
 ) -> list[ArtifactDefault]:
-    """Return all framework-shipped artifact defaults.
+    """Return all artifact defaults available to the running process.
 
-    Walks ``<root>/<type>/ARTIFACT.py`` and imports each file (whose
-    ``@artifact`` decorator registers into ``_DEFAULTS`` and ``_SUMMARIZERS``),
-    then returns ``_DEFAULTS.values()`` — which also includes any cache-ref
-    tool registrations that fired at import time. Underscore-prefixed folders
-    are treated as templates and skipped.
+    When ``root`` is provided, scan only that directory — used by tests and
+    callers who want a deterministic single-root walk.
 
-    Mirrors ``framework.skills.defaults.load_skill_defaults``. ``strict=True``
-    raises on invalid entries (for non-prod startup); the default logs and
-    skips so a single broken file can't take down the tenant bootstrap.
+    When ``root`` is ``None`` (the common path, e.g. tenant bootstrap), scan
+    the framework root *and* every directory returned by
+    ``customer_artifact_roots()``. ``register_default`` uses setdefault, so
+    a customer artifact whose name matches a framework artifact is silently
+    ignored — the framework version wins. (Same semantics as
+    ``load_skill_defaults`` but enforced via the ``_DEFAULTS`` dict rather
+    than a seen-set.)
+
+    ``strict=True`` raises on invalid entries (for non-prod startup); the
+    default logs and skips so a single broken file can't take down the
+    tenant bootstrap.
     """
-    base = root or _default_artifacts_root()
-    if base.is_dir():
-        for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
-            artifact_py = type_dir / "ARTIFACT.py"
-            if not artifact_py.is_file():
-                # Empty folder — surface only under strict validation. This is
-                # benign for work-in-progress types being scaffolded before
-                # their ARTIFACT.py lands.
-                if strict:
-                    raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
-                continue
-            try:
-                _import_artifact_module(type_dir.name, artifact_py)
-            except Exception as exc:
-                if strict:
-                    raise
-                logger.warning(
-                    f"Skipping invalid artifact at {type_dir}: {exc}",
-                    event="artifact.discovery.import_failed",
-                    data={"dir": str(type_dir), "error": str(exc)},
-                )
-                continue
-            # Folder-name ↔ ``@artifact(type=...)`` kwarg must match. Catches
-            # the common copy-the-template-and-forget-to-rename-type bug where
-            # the decorator registers under the template's placeholder name.
-            if type_dir.name not in _DEFAULTS:
-                msg = (
-                    f"Artifact folder {type_dir.name!r} imported but no entry "
-                    f"matching that name appeared in _DEFAULTS. Ensure "
-                    f"ARTIFACT.py declares @artifact(type={type_dir.name!r}, ...)."
-                )
-                if strict:
-                    raise ValueError(msg)
-                logger.warning(
-                    msg,
-                    event="artifact.discovery.name_mismatch",
-                    data={"dir": str(type_dir)},
-                )
+    if root is not None:
+        _scan_artifact_root(root, strict=strict, is_customer_root=False)
+        return list(_DEFAULTS.values())
 
+    _scan_artifact_root(_default_artifacts_root(), strict=strict, is_customer_root=False)
+    for customer_root in customer_artifact_roots():
+        _scan_artifact_root(customer_root, strict=strict, is_customer_root=True)
     return list(_DEFAULTS.values())
+
+
+def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = False) -> None:
+    """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
+
+    Underscore-prefixed folders are treated as templates and skipped. This
+    only mutates ``_DEFAULTS`` + ``_SUMMARIZERS`` via the imports' side
+    effects — callers read ``_DEFAULTS`` afterwards to get the current set.
+
+    When ``is_customer_root=True``, emit a WARN for any folder whose name
+    already exists in ``_DEFAULTS`` before attempting the import. Without
+    this, a customer artifact that collides with a framework one is
+    silently dropped twice over: ``sys.modules`` short-circuits
+    ``_import_artifact_module`` (same canonical module name), and
+    ``register_default`` uses setdefault if the import ever did run. The
+    documented behaviour in AGENTS.md / ``docs/extending.md`` promises a
+    WARN on collision; this path makes reality match.
+    """
+    if not base.is_dir():
+        return
+    for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
+        artifact_py = type_dir / "ARTIFACT.py"
+        if not artifact_py.is_file():
+            # Empty folder — surface only under strict validation. This is
+            # benign for work-in-progress types being scaffolded before
+            # their ARTIFACT.py lands.
+            if strict:
+                raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
+            continue
+        if is_customer_root and type_dir.name in _DEFAULTS:
+            # Collision with an earlier-scanned entry (framework or a
+            # prior customer root). ``register_default`` would setdefault
+            # away the new registration anyway; log loudly so the customer
+            # can rename rather than silently dropping their work.
+            logger.warning(
+                f"Customer artifact {type_dir.name!r} at {type_dir} shadows an existing "
+                f"registration; keeping the earlier one. Rename to include the customer version.",
+                event="artifact.discovery.shadowed",
+                data={"name": type_dir.name, "customer_root": str(base)},
+            )
+            continue
+        try:
+            _import_artifact_module(type_dir.name, artifact_py)
+        except Exception as exc:
+            if strict:
+                raise
+            logger.warning(
+                f"Skipping invalid artifact at {type_dir}: {exc}",
+                event="artifact.discovery.import_failed",
+                data={"dir": str(type_dir), "error": str(exc)},
+            )
+            continue
+        # Folder-name ↔ ``@artifact(type=...)`` kwarg must match. Catches
+        # the common copy-the-template-and-forget-to-rename-type bug where
+        # the decorator registers under the template's placeholder name.
+        if type_dir.name not in _DEFAULTS:
+            msg = (
+                f"Artifact folder {type_dir.name!r} imported but no entry "
+                f"matching that name appeared in _DEFAULTS. Ensure "
+                f"ARTIFACT.py declares @artifact(type={type_dir.name!r}, ...)."
+            )
+            if strict:
+                raise ValueError(msg)
+            logger.warning(
+                msg,
+                event="artifact.discovery.name_mismatch",
+                data={"dir": str(type_dir)},
+            )
 
 
 def register_default(default: ArtifactDefault) -> None:

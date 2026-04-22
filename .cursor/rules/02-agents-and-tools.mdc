@@ -194,7 +194,7 @@ async def render() -> str:           # name taken from folder (crm_context)
 
 **Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents."
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Prompt folder discovery supports customer paths. Artifact/skill customer-path loading is not implemented in current startup flow; keep those in framework defaults until discovery is added.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; a customer entry whose name matches a framework entry is skipped with a WARN log (first-wins semantics). Rename to include the customer version alongside.
 
 **Introspection**: `GET /agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 

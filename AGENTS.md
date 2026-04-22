@@ -65,7 +65,7 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Prompt folder discovery supports these paths. Artifact/skill customer-path loading is not implemented in the current startup flow; keep those in framework defaults until discovery is added.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
 

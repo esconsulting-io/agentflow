@@ -146,7 +146,7 @@ Set the env var:
 export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
 ```
 
-(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log — last registration wins.
+(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log and the customer entry is skipped — use a distinct name to include the customer version alongside the framework one.
 
 ---
 

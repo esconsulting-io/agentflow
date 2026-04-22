@@ -453,3 +453,155 @@ def summarize(content, _type):
         # return whatever's already in _DEFAULTS without raising.
         defaults = load_artifact_defaults(root=tmp_path / "does_not_exist")
         assert isinstance(defaults, list)
+
+
+# ---------------------------------------------------------------------------
+# Customer content roots: the default (no-root) call unions framework +
+# any directories returned by ``customer_artifact_roots()``.
+# ---------------------------------------------------------------------------
+
+
+class TestCustomerRootsUnion:
+    def test_default_call_imports_customer_roots(self, isolated_registries, monkeypatch, tmp_path: Path):
+        customer_root = tmp_path / "customer" / "artifacts"
+        _write_artifact_py(
+            customer_root / "customer_only_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="customer_only_type", label="Customer")
+def summarize(content, _type):
+    """Customer-shipped artifact."""
+    return {}
+''',
+        )
+
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+
+        names = {d.name for d in load_artifact_defaults()}
+        assert "customer_only_type" in names, (
+            "Customer artifact should appear when load_artifact_defaults() is called without root"
+        )
+
+    def test_framework_wins_on_name_collision(self, isolated_registries, monkeypatch, tmp_path: Path):
+        # ``register_default`` uses setdefault, so whichever ARTIFACT.py registers
+        # first keeps the slot. Framework scans before customer in the default
+        # path, so a customer artifact with a colliding name is silently dropped.
+        customer_root = tmp_path / "customer" / "artifacts"
+        _write_artifact_py(
+            customer_root / "shadowed_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="shadowed_type", label="Customer Version")
+def summarize(content, _type):
+    """Customer attempt to shadow a framework artifact."""
+    return {"customer": True}
+''',
+        )
+
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
+
+        # Pretend the framework root already registered ``shadowed_type``.
+        _DEFAULTS["shadowed_type"] = ArtifactDefault(
+            name="shadowed_type",
+            description="Framework version.",
+            body="Framework body.",
+            label="Framework",
+            icon="",
+        )
+        # The customer-shadow branch now logs a WARN before short-circuiting;
+        # we don't assert on log output here (covered by a dedicated test
+        # below) — just make sure the customer scan is treated as such so
+        # the shadow path fires.
+        # Block the real framework scan so only the customer root runs during
+        # this test — otherwise the real framework directory pollutes _DEFAULTS.
+        monkeypatch.setattr(
+            artifact_defaults_module,
+            "_scan_artifact_root",
+            lambda base, *, strict, is_customer_root=False: (
+                None
+                if base == artifact_defaults_module._default_artifacts_root()
+                else _real_scan(base, strict=strict, is_customer_root=is_customer_root)
+            ),
+        )
+        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+
+        load_artifact_defaults()
+
+        assert _DEFAULTS["shadowed_type"].label == "Framework", (
+            "Framework default must win over customer @artifact for the same type"
+        )
+
+    def test_customer_shadow_emits_warn(self, isolated_registries, monkeypatch, tmp_path: Path):
+        """Bugbot regression: artifacts must log a WARN on customer-root collisions.
+
+        Before this fix the shadow was silent — ``_import_artifact_module``
+        short-circuited on ``sys.modules`` cache and ``register_default``
+        short-circuited on ``setdefault``, so customers whose artifact names
+        happened to collide with a framework entry had their code dropped
+        with zero log trail. AGENTS.md / ``docs/extending.md`` promised a
+        WARN; this test locks in that promise.
+        """
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
+
+        # Seed ``shadowed_type`` as if framework already registered it.
+        _DEFAULTS["shadowed_type"] = ArtifactDefault(
+            name="shadowed_type",
+            description="Framework",
+            body="",
+            label="FW",
+            icon="",
+        )
+
+        # Customer root declares the same type name. Its ARTIFACT.py body
+        # doesn't matter — we never import it on the shadow path.
+        customer_root = tmp_path / "customer" / "artifacts"
+        _write_artifact_py(
+            customer_root / "shadowed_type",
+            '"""placeholder; shadow branch should short-circuit before import."""',
+        )
+
+        # Block the real framework scan so we only exercise the customer branch.
+        monkeypatch.setattr(
+            artifact_defaults_module,
+            "_scan_artifact_root",
+            lambda base, *, strict, is_customer_root=False: (
+                None
+                if base == artifact_defaults_module._default_artifacts_root()
+                else _real_scan(base, strict=strict, is_customer_root=is_customer_root)
+            ),
+        )
+        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+
+        warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
+        load_artifact_defaults()
+
+        assert any("shadowed_type" in m and "shadows" in m for m in warnings), (
+            f"Expected a shadow WARN for the customer artifact; got: {warnings}"
+        )
+
+    def test_no_customer_roots_yields_framework_only(self, isolated_registries, monkeypatch):
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", list)
+
+        framework_only = {
+            d.name for d in load_artifact_defaults(root=artifact_defaults_module._default_artifacts_root())
+        }
+        default_call = {d.name for d in load_artifact_defaults()}
+
+        assert framework_only == default_call
+
+
+# Bound at test-collection time so the monkeypatched lambda can still reach the
+# real scanner without recursing into itself.
+from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # noqa: E402

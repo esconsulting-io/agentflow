@@ -15,6 +15,7 @@ import unicodedata
 import uuid
 
 from framework.content_frontmatter import parse_frontmatter
+from framework.content_paths import customer_skill_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -48,8 +49,56 @@ def _default_skills_root() -> Path:
 
 
 def load_skill_defaults(root: Path | None = None) -> list[SkillDefault]:
-    """Parse every ``<root>/<name>/SKILL.md`` (and support files) into SkillDefaults."""
-    base = root or _default_skills_root()
+    """Parse SKILL.md entries into SkillDefaults.
+
+    When ``root`` is provided, scan only that directory — used by tests and
+    callers who want a deterministic single-root walk.
+
+    When ``root`` is ``None`` (the common path, e.g. tenant bootstrap), scan
+    the framework root *and* every directory returned by
+    ``customer_skill_roots()``. Framework defaults load first; a customer
+    skill whose name matches a framework skill is logged and skipped —
+    the framework version wins. This mirrors ``register_default``'s
+    setdefault-based first-wins semantics for artifacts.
+    """
+    if root is not None:
+        return _scan_skill_root(root)
+
+    out = _scan_skill_root(_default_skills_root())
+    framework_names = {s.name for s in out}
+    seen = set(framework_names)
+    for customer_root in customer_skill_roots():
+        for skill in _scan_skill_root(customer_root):
+            if skill.name in seen:
+                # Distinguish framework-shadow (most common) from
+                # customer-shadow (two customer roots with the same
+                # skill name). The second is unusual but not impossible —
+                # the previous log incorrectly blamed "framework" in
+                # both cases.
+                source = "framework skill" if skill.name in framework_names else "earlier customer skill"
+                logger.warning(
+                    f"Customer skill {skill.name!r} at {customer_root} shadows a {source}; "
+                    "keeping the earlier version. Rename the customer skill to include it.",
+                    event="skill.discovery.shadowed",
+                    data={
+                        "name": skill.name,
+                        "customer_root": str(customer_root),
+                        "shadowed": "framework" if skill.name in framework_names else "customer",
+                    },
+                )
+                continue
+            out.append(skill)
+            seen.add(skill.name)
+    return out
+
+
+def _scan_skill_root(base: Path) -> list[SkillDefault]:
+    """Walk ``<base>/<name>/SKILL.md`` and return parsed SkillDefaults.
+
+    Directories starting with ``_`` (template copy-starting-points) or ``.``
+    (dotfiles) are skipped. Invalid SKILL.md content logs a warning and is
+    skipped — a single broken skill can't take down tenant bootstrap.
+    """
     if not base.is_dir():
         return []
 
