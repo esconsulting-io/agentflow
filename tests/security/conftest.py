@@ -1,0 +1,272 @@
+"""Fixtures for multi-tenant security tests.
+
+Provisions two disposable tenant databases via ``TenantProvisioner`` so the
+isolation tests can authenticate as tenant A, create a resource, re-auth
+as tenant B, and verify the REST API refuses to serve it. Both tenants
+are dropped at session teardown regardless of test outcome.
+
+Skipped when ``DATABASE_URL`` isn't configured — these tests are
+meaningless without a real Postgres. Local dev inherits the shared dev
+DB the rest of the integration tests use; CI spins up its own.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import contextlib
+from contextvars import ContextVar
+import os
+from urllib.parse import urlparse
+import uuid
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+import pytest_asyncio
+
+
+def _sync_postgres_env_from_database_url() -> None:
+    """Populate ``POSTGRES_*`` env vars from ``DATABASE_URL`` when missing.
+
+    ``TenantProvisioner`` reads ``POSTGRES_USER`` / ``POSTGRES_PASSWORD`` /
+    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and most
+    local dev) only ``DATABASE_URL`` is set; the provisioner then falls back
+    to the built-in defaults (``postgres`` / empty password) and auth fails
+    against the ``agentflow`` service user. This helper derives the missing
+    env vars from ``DATABASE_URL`` once, at test-module import time, so the
+    fixture doesn't need to teach every call site about connection strings.
+    """
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        return
+    parsed = urlparse(url.replace("postgresql+asyncpg://", "postgresql://"))
+    if parsed.username and "POSTGRES_USER" not in os.environ:
+        os.environ["POSTGRES_USER"] = parsed.username
+    if parsed.password and "POSTGRES_PASSWORD" not in os.environ:
+        os.environ["POSTGRES_PASSWORD"] = parsed.password
+    if parsed.hostname and "POSTGRES_HOST" not in os.environ:
+        os.environ["POSTGRES_HOST"] = parsed.hostname
+    if parsed.port and "POSTGRES_PORT" not in os.environ:
+        os.environ["POSTGRES_PORT"] = str(parsed.port)
+
+
+_sync_postgres_env_from_database_url()
+
+
+# A stable random prefix per test run keeps the two provisioned tenants
+# distinct from the dev tenant and from any parallel CI shard. The UUID
+# suffix is short because Postgres database names have a 63-char cap.
+def _unique_tenant_name(role: str) -> str:
+    return f"isolation_{role}_{uuid.uuid4().hex[:8]}"
+
+
+def _pg_available() -> bool:
+    return bool(os.getenv("DATABASE_URL"))
+
+
+async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
+    """Evict the SQLAlchemy engine cache for the given tenants.
+
+    ``framework.database.connection`` caches one engine per tenant so HTTP
+    workers don't pay setup on every request. Engines are asyncio-loop-bound;
+    when they cross a loop boundary (session fixture → function test) they
+    raise ``Future attached to a different loop``. Clearing the entry lets
+    the next ``get_database(tenant)`` call rebuild on the current loop.
+    """
+    from framework.database.connection import _tenant_database_instances
+
+    for name in tenants:
+        entry = _tenant_database_instances.pop(name, None)
+        if entry is not None:
+            # ``DatabaseInterface.close()`` disposes the engine + clears
+            # the session factory; that's exactly what we need here.
+            with contextlib.suppress(Exception):
+                await entry.close()
+
+
+async def _drop_tenant_database(tenant: str) -> None:
+    """Drop a tenant database using ``TenantProvisioner.deprovision_tenant``.
+
+    ``force=True`` evicts lingering pool connections before the drop so
+    the teardown isn't blocked by pooled sessions that haven't returned.
+    Best-effort: any exception is swallowed so teardown continues for
+    sibling tenants.
+    """
+    from framework.database.tenant_provisioning import TenantProvisioner
+
+    with contextlib.suppress(Exception):
+        await TenantProvisioner().deprovision_tenant(tenant, force=True)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
+    """Provision two disposable tenants and yield ``(tenant_a, tenant_b)``.
+
+    Each tenant gets its own Postgres database (via ``CREATE DATABASE``),
+    has every migration applied, and is seeded with the default resource
+    catalog. Both databases are dropped at session teardown.
+
+    A failed provision still triggers the teardown branch so a half-set-up
+    tenant doesn't leak state between sessions.
+    """
+    if not _pg_available():
+        pytest.skip("DATABASE_URL not configured")
+
+    from framework.database.tenant_provisioning import TenantProvisioner
+
+    tenant_a = _unique_tenant_name("a")
+    tenant_b = _unique_tenant_name("b")
+    provisioner = TenantProvisioner()
+
+    # Track every name we *intended* to provision, not just the ones that
+    # completed cleanly. ``provision_tenant`` creates the Postgres database
+    # before running migrations/seeding — so a migration failure leaves a
+    # real database on disk even though we raise. Teardown must still drop
+    # it, otherwise the next run collides on the same UUID prefix (low-
+    # probability but possible) and the docstring's "a half-set-up tenant
+    # doesn't leak state between sessions" claim silently regresses.
+    all_names: list[str] = [tenant_a, tenant_b]
+    try:
+        for name in all_names:
+            result = await provisioner.provision_tenant(name, run_migrations=True, seed_data=True)
+            # Provisioner returns a dict with ``errors`` populated on failure; we
+            # fail the whole fixture (so tests skip) rather than teach each test
+            # to cope with a half-initialised tenant.
+            if result["errors"]:
+                raise RuntimeError(f"Failed to provision tenant {name!r}: {result['errors']}")
+
+        # Provisioning touched ``get_database()`` during the seed step, which
+        # cached SQLAlchemy engines bound to *this* session's event loop.
+        # Function-scoped tests run on a different loop, so the cached
+        # engines would raise "attached to a different loop" on first use.
+        # Drop them here — subsequent tests will create fresh engines on
+        # whichever loop they run under.
+        await _drop_tenant_engine_cache(all_names)
+
+        yield tenant_a, tenant_b
+    finally:
+        # Tear down in reverse order. ``_drop_tenant_database`` uses
+        # ``DROP DATABASE IF EXISTS`` so this is safe to call for every
+        # name we attempted, even if provisioning never reached that row.
+        for name in reversed(all_names):
+            await _drop_tenant_database(name)
+
+
+# Per-request test identity carried on a ContextVar. An earlier version
+# stored identity via ``app.dependency_overrides`` on every factory call;
+# that was a process-wide overwrite, so creating client B silently
+# re-identified every later request from client A as tenant B. A
+# header-based attempt ran into a FastAPI DI quirk where ``Request`` in
+# a dependency-override signature gets mis-read as a query parameter
+# (returning 422 with ``loc=["query","request"]``). ContextVar avoids
+# both: each client wraps its request methods to set the ContextVar,
+# overrides read it, and Python's per-task context-copy semantics
+# keep clients independent even under asyncio.gather.
+_test_identity_var: ContextVar[tuple[str, str] | None] = ContextVar("test_identity", default=None)
+
+
+@pytest_asyncio.fixture
+async def asgi_client_as():
+    """Return a factory that builds an ASGI client authenticated as a given tenant.
+
+    Usage::
+
+        client_a = await asgi_client_as(tenant_a, user_id="user-a1")
+        client_b = await asgi_client_as(tenant_b, user_id="user-b1")
+
+        # Each client's requests authenticate as its own tenant — header-based,
+        # so the clients don't share a global override.
+        await client_a.get("/api/conversations")
+        await client_b.get("/api/conversations")
+
+    Under the hood, this fixture installs three dependency overrides once
+    (for ``get_current_user``, ``get_optional_user``, and
+    ``get_current_principal``). All three read the caller's identity from
+    request headers — so two clients with different headers can interleave
+    without stomping on each other.
+    """
+    from fastapi import HTTPException
+
+    from app.asgi import app
+    from framework.database.connection import set_current_tenant
+    from framework.middleware.auth0_middleware import (
+        Auth0User,
+        get_current_principal,
+        get_current_user,
+        get_optional_user,
+    )
+
+    clients: list[AsyncClient] = []
+    previous = {
+        dep: app.dependency_overrides.get(dep) for dep in (get_current_user, get_optional_user, get_current_principal)
+    }
+
+    def _build_user(tenant_name: str, user_id: str) -> Auth0User:
+        # Mirror production: after JWT validation, the real
+        # ``get_current_user`` calls ``set_current_tenant`` so
+        # downstream ``get_database()`` resolves the right engine.
+        set_current_tenant(tenant_name)
+        return Auth0User(
+            auth0_user_id=f"auth0|{user_id}",
+            email=f"{user_id}@{tenant_name}.test",
+            tenant_name=tenant_name,
+        )
+
+    async def _fake_current_user() -> Auth0User:
+        identity = _test_identity_var.get()
+        if identity is None:
+            raise HTTPException(status_code=401, detail="Missing test identity contextvar")
+        return _build_user(*identity)
+
+    async def _fake_optional_user() -> Auth0User | None:
+        identity = _test_identity_var.get()
+        return _build_user(*identity) if identity else None
+
+    app.dependency_overrides[get_current_user] = _fake_current_user
+    app.dependency_overrides[get_optional_user] = _fake_optional_user
+    # ``get_current_principal`` returns either a user or a machine principal;
+    # for isolation tests we only authenticate users, so delegate to the
+    # same path as ``get_current_user``.
+    app.dependency_overrides[get_current_principal] = _fake_current_user
+
+    class _IdentifiedClient(AsyncClient):
+        """An httpx client that pins a tenant/user identity on every request.
+
+        Each outbound request sets the ``_test_identity_var`` ContextVar
+        just before ``super().request()`` awaits the ASGI call. Because
+        the ASGI transport runs in the caller's coroutine context, the
+        ContextVar is visible inside the FastAPI dependency chain. Two
+        clients for different tenants can interleave freely without
+        stomping on each other — each request sets its own identity.
+        """
+
+        def __init__(self, *, tenant: str, user_id: str, **kwargs):
+            super().__init__(**kwargs)
+            self._identity = (tenant, user_id)
+
+        async def send(self, request, **kwargs):
+            token = _test_identity_var.set(self._identity)
+            try:
+                return await super().send(request, **kwargs)
+            finally:
+                _test_identity_var.reset(token)
+
+    async def _factory(tenant_name: str, user_id: str = "user-auto") -> AsyncClient:
+        client = _IdentifiedClient(
+            tenant=tenant_name,
+            user_id=user_id,
+            transport=ASGITransport(app=app),
+            base_url="http://testserver",
+        )
+        clients.append(client)
+        return client
+
+    try:
+        yield _factory
+    finally:
+        for client in clients:
+            await client.aclose()
+        for dep, prior in previous.items():
+            if prior is not None:
+                app.dependency_overrides[dep] = prior
+            else:
+                app.dependency_overrides.pop(dep, None)
