@@ -1547,7 +1547,16 @@ class Agent(PromptMixin, Executable):
                             reflection_result = event.content["result"]
 
                     if isinstance(reflection_result, dict) and not reflection_result.get("adequate", True):
-                        # Reflection rejected — discard buffered deltas (client never sees them).
+                        # Notify client before discarding the preamble so the UI can show a refining hint.
+                        yield Event(
+                            type=EventType.REFLECTION_REFINING,
+                            call_id=context.call_id,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            content={"conversation_id": context.conversation_id},
+                            metadata=EventMetadata(content_type="json", show_in_timeline=False),
+                            seq=context.next_seq(),
+                        )
                         critique = reflection_result.get("critique", "")
                         if critique:
                             refinement_message = REFINEMENT_PROMPT.format(critique=critique)

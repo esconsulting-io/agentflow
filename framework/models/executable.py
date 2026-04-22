@@ -53,6 +53,8 @@ class EventType(str, Enum):
     QUESTION_ANSWERED = "question_answered"
     QUESTION_TIMEOUT = "question_timeout"
 
+    REFLECTION_REFINING = "reflection_refining"
+
 
 USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
     {
