@@ -168,6 +168,7 @@ jobs:
           IMAGE_TAG_LATEST: ${{ steps.image-meta.outputs.tag-latest }}
         run: |
           docker build \
+            --target production \
             --cache-from $REGISTRY/$IMAGE_TAG_LATEST \
             --tag $REGISTRY/$IMAGE_TAG \
             --tag $REGISTRY/$IMAGE_TAG_LATEST \
