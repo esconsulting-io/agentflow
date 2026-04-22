@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from pydantic import BaseModel  # type: ignore
+from pydantic import BaseModel, Field
 
 # NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
 # Import directly from framework.knowledge.chunking instead
@@ -42,8 +42,8 @@ class ChunkingResult(BaseModel):  # minimal fallback for type stability
     boundary_quality_score: float | None = None
     strategy_used: Any  # ChunkingStrategy - imported locally to avoid circular deps
     processing_time_ms: float
-    warnings: list[str] = []  # type: ignore
-    errors: list[str] = []  # type: ignore
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
 
 
 class BaseKnowledgeSource(ABC):

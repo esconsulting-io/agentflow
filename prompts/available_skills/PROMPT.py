@@ -12,7 +12,7 @@ from html import escape
 
 from framework.context.tool_context import get_skills
 from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import render_catalog_block
+from framework.prompts.catalog_block import make_scope_key, render_catalog_block
 from framework.skills import Skill, list_skills
 
 
@@ -32,7 +32,7 @@ def _render_xml(skills: Sequence[Skill]) -> str:
     agent=[],
     tier="session",
     category="capabilities",
-    no_cache=True,
+    scope_key=make_scope_key(get_skills),
     configurable=True,
 )
 async def render() -> str:

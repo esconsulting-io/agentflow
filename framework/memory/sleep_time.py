@@ -12,6 +12,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import BLOCK_SIZE_LIMITS
+from framework.observability.metrics import safe_increment
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -201,6 +202,14 @@ def schedule_memory_creation(
         extra = " ".join(f"{k}={v}" for k, v in fields.items())
         msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
         logger.log(level, msg)
+        # Operators alert on failure outcomes (skipped_malformed,
+        # skipped_oversize, skipped_cas_conflict, error). Only tag with
+        # tenant when it's set — a literal "tenant:None" string is noisy
+        # data in the metric pipeline.
+        tags = [f"outcome:{name}"]
+        if tenant_id:
+            tags.append(f"tenant:{tenant_id}")
+        safe_increment("sleep_time_memory", tags=tags)
 
     async def _create():
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)

@@ -30,7 +30,6 @@ class PromptMixin:
 
         result = build_prompt(
             agent_name=self.name,
-            context=self.config.additional_context,
             custom_instructions=self.config.custom_instructions,
         )
         return result.prompt
@@ -50,19 +49,29 @@ class PromptMixin:
         config = prompt_configs.get(self._db_agent_id)
         return config if isinstance(config, dict) else None
 
+    _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
+
     def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
         block_ids = prompt_config.get("block_ids")
         if not isinstance(block_ids, list) or not block_ids:
             return None
 
-        # Cache keyed on config hash — prompt_config is stable within a conversation.
+        # Cache keyed on config hash. prompt_config is stable within a
+        # conversation; but a dynamic @prompt_block builder's output can
+        # evolve without the config hash changing, so entries carry a TTL
+        # and stale renders get rebuilt.
         cache_key = hashlib.md5(json.dumps(prompt_config, sort_keys=True).encode()).hexdigest()
+        now = time.monotonic()
         cached = self._configured_prompt_cache.get(cache_key)
         if cached is not None:
-            # LRU touch: move to end so eviction targets least-recently-used
-            self._configured_prompt_cache.move_to_end(cache_key)
-            return cached
+            content, write_ts = cached
+            if now - write_ts < self._CONFIGURED_PROMPT_CACHE_TTL_SEC:
+                # LRU touch so eviction targets least-recently-used
+                self._configured_prompt_cache.move_to_end(cache_key)
+                return content
+            # Expired — drop and rebuild.
+            self._configured_prompt_cache.pop(cache_key, None)
 
         try:
             builder = PromptBuilder(self.name)
@@ -74,10 +83,10 @@ class PromptMixin:
             elif isinstance(self.config.custom_instructions, str):
                 builder.set_custom_instructions(self.config.custom_instructions)
 
-            result = builder.build(additional_context=self.config.additional_context)
+            result = builder.build()
             if len(self._configured_prompt_cache) >= 100:
-                self._configured_prompt_cache.popitem(last=False)  # Evict LRU (oldest access)
-            self._configured_prompt_cache[cache_key] = result.prompt
+                self._configured_prompt_cache.popitem(last=False)  # Evict LRU
+            self._configured_prompt_cache[cache_key] = (result.prompt, now)
             return result.prompt
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
@@ -211,7 +220,10 @@ class PromptMixin:
     # ``_build_runtime_system_reminders`` so the content is injected as a
     # per-turn reminder on the latest user message instead, leaving the
     # system prefix stable across navigation.
-    _RUNTIME_REMINDER_ONLY_BLOCK_KEYS: frozenset[str] = frozenset({"page"})
+    # Tuple (not set) — iteration order is the rendered reminder order, and
+    # a stable order keeps provider prompt-cache behaviour deterministic
+    # across turns. Extend by appending; don't reorder without a reason.
+    _RUNTIME_REMINDER_ONLY_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
 
     def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
         """Build tier-2 (session static) content: user identity, personalization, runtime blocks.
@@ -284,43 +296,44 @@ class PromptMixin:
         Returns a list so new reminder types can be appended here without changing
         the injection contract in _inject_system_reminders_into_messages.
 
+        Per-turn ephemeral context (page, selection) is produced upstream by
+        ``_build_request_context`` / ``_render_*`` helpers and lives in
+        ``runtime_prompt_blocks[<key>]``. We route it to the reminder layer
+        rather than the session-context block so user navigation does not
+        invalidate the stable system-message prefix used by provider prompt
+        caches. Extend by adding the key to ``_RUNTIME_REMINDER_ONLY_BLOCK_KEYS``
+        and rendering it via the renderer registry in request_preparation.
+
         ``include_datetime=False`` lets the caller skip the datetime slot when
-        the latest user message already has one from history rebuild.
+        the latest user message already carries one from history rebuild.
         """
         reminders: list[str] = []
 
         if include_datetime and self._should_include_datetime(request_context):
-            reminder = self._try_build_reminder("datetime", self._build_datetime_context_block, request_context)
+            datetime_reminder = self._try_build_reminder(
+                "datetime", self._build_datetime_context_block, request_context
+            )
+            if datetime_reminder:
+                reminders.append(datetime_reminder)
+
+        for key in self._RUNTIME_REMINDER_ONLY_BLOCK_KEYS:
+            reminder = self._extract_runtime_block(request_context, key)
             if reminder:
                 reminders.append(reminder)
-
-        page_reminder = self._try_build_reminder("page", self._build_page_reminder_block, request_context)
-        if page_reminder:
-            reminders.append(page_reminder)
 
         return reminders
 
     @staticmethod
-    def _build_page_reminder_block(request_context: dict[str, Any] | None) -> str | None:
-        """Extract the per-request page_context block from runtime_prompt_blocks.
-
-        The page block is produced upstream by ``_build_request_context`` /
-        ``_render_page_context`` and lives in ``runtime_prompt_blocks["page"]``
-        so ``_prepare_request_context`` can still propagate it through the
-        existing merge path. We route it to the reminder layer here rather
-        than the session-context block so that user navigation does not
-        invalidate the stable system-message prefix used by provider prompt
-        caches.
-        """
+    def _extract_runtime_block(request_context: dict[str, Any] | None, key: str) -> str | None:
         if not isinstance(request_context, dict):
             return None
         runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
         if not isinstance(runtime_prompt_blocks, dict):
             return None
-        page_block = runtime_prompt_blocks.get("page")
-        if not isinstance(page_block, str):
+        block = runtime_prompt_blocks.get(key)
+        if not isinstance(block, str):
             return None
-        stripped = page_block.strip()
+        stripped = block.strip()
         return stripped or None
 
     @staticmethod

@@ -70,9 +70,11 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                             "file_type": file_type,
                         }
                     )
+            except HTTPException:
+                raise
             except Exception as e:
-                logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
-                raise HTTPException(status_code=500, detail=f"Error retrieving files from database: {str(e)}") from e
+                logger.error(f"Error getting files from PGVector for KB '{id}': {e}", exc_info=True)
+                raise HTTPException(status_code=500, detail="Error retrieving files from database") from e
         else:
             # Fallback to source_paths for FAISS/other KBs
             for file_path in kb.source_paths:
@@ -115,4 +117,4 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
         raise
     except Exception as e:
         logger.error(f"Error listing files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error listing files") from e

@@ -285,4 +285,4 @@ async def create_kb_from_files(
         except OSError as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
 
-        raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error creating knowledge base") from e

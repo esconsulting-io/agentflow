@@ -193,8 +193,8 @@ async def get_agent_info(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting agent info: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/", response_model=list[AgentInfo])
@@ -214,9 +214,11 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
         ]
         logger.info(f"Returning {len(agents_info)} agents via /agents endpoint")
         return agents_info
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error listing agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error listing agents: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.delete("/{id}")
@@ -251,9 +253,11 @@ async def remove_agent(id: str = Path(..., description="The agent ID")):
 
         return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": id}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting agent: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/{id}/config", response_model=AgentConfigResponse)
@@ -285,7 +289,7 @@ async def patch_agent_config(
         raise
     except Exception as e:
         logger.error(f"Error updating agent config: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # =============================================================================
@@ -308,8 +312,8 @@ async def list_tools(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error listing tools for agent {id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error listing tools for agent {id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/{id}/tools/{tool_identifier}", response_model=ToolInfo)
@@ -329,8 +333,8 @@ async def get_tool_info(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting tool info: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting tool info: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 class ToolApprovalUpdate(BaseModel):
@@ -376,8 +380,8 @@ async def update_tool_approval(id: str, tool_identifier: str, update: ToolApprov
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to update tool approval: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to update tool approval: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # =============================================================================
@@ -512,9 +516,11 @@ async def register_tool(
             "persisted_tool_id": tool_data.tool_id,
             "persisted": True,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error registering tool: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # -----------------------------------------------------------------------------
@@ -709,8 +715,8 @@ async def generate_tool_code(
     except ToolError as e:
         raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
     except Exception as e:
-        logger.error(f"Error generating tool code: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error generating tool code: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # -----------------------------------------------------------------------------
@@ -749,9 +755,11 @@ async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., descripti
         raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
     except ToolError as e:
         raise HTTPException(status_code=400, detail=_tool_error_http_detail(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error during tool dry-run: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error during tool dry-run: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # -----------------------------------------------------------------------------
@@ -785,9 +793,11 @@ async def persist_tool(
         with open(path, "w", encoding="utf-8") as f:
             f.write(contents)
         return {"message": "Tool persisted", "path": path}
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error persisting tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error persisting tool: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.delete("/{id}/tools/{tool_identifier}", response_model=MessageResponse)
@@ -816,5 +826,5 @@ async def unregister_tool(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error unregistering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error unregistering tool: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e

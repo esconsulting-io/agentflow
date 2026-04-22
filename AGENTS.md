@@ -97,15 +97,15 @@ make db-shell     # psql shell
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `agents/__init__.py` | Agent factory registration (7 agents) |
-| `framework/agents/agent.py` | Base Agent class (~1493 lines) |
+| `framework/agents/agent.py` | Base Agent class (~2040 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
-| `framework/knowledge/knowledge_base.py` | Core KB implementation |
-| `framework/database/postgresql.py` | PostgreSQL layer (~1966 lines) |
+| `framework/knowledge/knowledge_base.py` | Core KB implementation (~1640 lines) |
+| `framework/database/postgresql.py` | PostgreSQL layer (~2770 lines) |
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
-| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction |
+| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2490 lines) |
 | `config/settings.py` | Centralized configuration |
 | `app/endpoints/__init__.py` | Router registration |
 | `pyproject.toml` | Ruff + pytest configuration |
@@ -115,11 +115,22 @@ make db-shell     # psql shell
 ## Large Files (Consider Refactoring)
 | File | Lines |
 |------|-------|
-| `tools/records/records_tools.py` | ~2543 |
-| `framework/database/postgresql.py` | ~1966 |
-| `framework/knowledge/knowledge_base.py` | ~1748 |
-| `framework/knowledge/vectordb/pgvector_db.py` | ~1525 |
-| `app/endpoints/emails.py` | ~1530 |
+| `framework/database/postgresql.py` | ~2770 |
+| `framework/llm/litellm_service.py` | ~2490 |
+| `tools/records/records_tools.py` | ~2440 |
+| `framework/agents/agent.py` | ~2040 |
+| `framework/knowledge/knowledge_base.py` | ~1640 |
+| `app/endpoints/execution.py` | ~1540 |
+| `app/endpoints/emails.py` | ~1520 |
+| `framework/knowledge/vectordb/pgvector_db.py` | ~1410 |
+| `app/endpoints/artifacts.py` | ~1220 |
+
+These files have grown organically and are the main candidates for refactoring
+when adding new features in their neighborhood. The general splitting
+heuristic: extract cohesive method groups into `_<area>_mixin.py` files
+(see `framework/agents/_prompt_mixin.py` as a pattern) or move domain-specific
+concerns into sibling modules — avoid cross-cutting abstractions without
+≥3 real call sites.
 
 ## Environment
 - Copy `.env.sample` to `.env` and fill in credentials

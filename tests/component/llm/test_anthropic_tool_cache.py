@@ -22,6 +22,15 @@ from framework.models.executable import ExecutionContext
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _short_ttl(monkeypatch):
+    """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
+    deterministic regardless of the project-wide default flipping.
+    """
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    yield
+
+
 # ---------------------------------------------------------------------------
 # _apply_anthropic_tool_cache
 # ---------------------------------------------------------------------------

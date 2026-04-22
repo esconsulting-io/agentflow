@@ -33,7 +33,6 @@ app/endpoints/
   batches.py             # Batch job endpoints
   completions.py         # OpenAI-compatible completions
   files.py               # File management
-  tool_cache.py          # Tool result caching
   manifests.py           # Agent content catalog endpoint
   memory.py              # User memory block endpoints
   skills.py              # Skill catalog + agent skill assignment
@@ -71,7 +70,6 @@ Three prefix groups:
 - **Completions**: `/api/completions/*`
 - **Batches**: `/api/batches/*`
 - **Files**: `/api/files/*`
-- **Tool cache**: `/api/agents/{agent_id}/warm-tools`, `/api/agents/{agent_id}/invalidate-cache`
 - **VAPI webhook**: `/api/vapi/webhook`, `/api/calls/*`
 - **Journey webhook**: `/internal/journey/*`
 

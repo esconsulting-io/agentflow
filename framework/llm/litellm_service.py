@@ -473,25 +473,30 @@ def _cache_control_marker() -> dict[str, Any]:
     tests can monkeypatch the environment between cases. The cost is a
     single ``os.environ.get`` — negligible on the LLM hot path.
 
-    Unknown values fall back to the 5-minute default (omitting the ``ttl``
-    field entirely, which is Anthropic's documented default behaviour).
+    Default is ``1h`` — the extended TTL — because interactive chat
+    sessions frequently pause 10-30 minutes (user context-switches, gets
+    interrupted), and the 5m TTL misses cache on return. The 25% write-
+    premium for 1h is offset after ~4 cache hits per entry, which is
+    trivial for any multi-turn session. Set ``ANTHROPIC_CACHE_TTL=5m`` to
+    revert to the short-TTL default. Unknown values fall back to 1h and
+    log a one-shot warning.
     """
     raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
-    if raw == "1h":
-        return {"type": "ephemeral", "ttl": "1h"}
-    if raw and raw != "5m" and raw not in _VALID_ANTHROPIC_CACHE_TTLS:
+    if raw == "5m":
+        return {"type": "ephemeral"}
+    if raw and raw != "1h" and raw not in _VALID_ANTHROPIC_CACHE_TTLS:
         # Log once per process at warn level so misconfigs are visible
         # without spamming the hot path; subsequent invalid reads fall
         # through to the default silently.
         global _LOGGED_INVALID_CACHE_TTL
         if not _LOGGED_INVALID_CACHE_TTL:
             logger.warning(
-                "ANTHROPIC_CACHE_TTL=%r is not supported (valid: %s); defaulting to 5m",
+                "ANTHROPIC_CACHE_TTL=%r is not supported (valid: %s); defaulting to 1h",
                 raw,
                 sorted(_VALID_ANTHROPIC_CACHE_TTLS),
             )
             _LOGGED_INVALID_CACHE_TTL = True
-    return {"type": "ephemeral"}
+    return {"type": "ephemeral", "ttl": "1h"}
 
 
 _LOGGED_INVALID_CACHE_TTL: bool = False
@@ -611,7 +616,7 @@ def _apply_anthropic_tool_cache(
     last = updated[-1]
     if not isinstance(last, dict):
         return tools
-    updated[-1] = {**last, "cache_control": {"type": "ephemeral"}}
+    updated[-1] = {**last, "cache_control": _cache_control_marker()}
     return updated
 
 
@@ -694,16 +699,17 @@ def _is_message_user_role(msg: dict[str, Any]) -> bool:
 
 
 def _prior_turn_cache_enabled() -> bool:
-    """Return True when the opt-in prior-turn cache breakpoint is turned on.
+    """Return True when the prior-turn cache breakpoint is turned on.
 
-    Gated by ``ANTHROPIC_PRIOR_TURN_CACHE=1`` (accepts ``1``, ``true``,
-    ``yes``, ``on``, case-insensitive). Defaults to off so deployments can
-    review cache-hit metrics from the system + tools breakpoints first, then
-    opt into the prior-turn breakpoint once metrics confirm the other two
-    are actually landing.
+    Defaults to **on** because multi-turn chat is the dominant workload and
+    each additional turn re-sends the entire conversation history; without
+    this breakpoint the prior turns pay full input cost every time past
+    the tools/system prefix. Set ``ANTHROPIC_PRIOR_TURN_CACHE=0`` (or
+    ``false``/``no``/``off``) to disable for workloads where single-turn
+    requests dominate and the per-turn write cost outweighs cache hits.
     """
     raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return raw not in {"0", "false", "no", "off"}
 
 
 def _content_already_cache_marked(content: Any) -> bool:
@@ -756,11 +762,10 @@ def _apply_anthropic_prior_turn_cache(
       — Anthropic treats it as one — so we'd be wasting the prior-turn
       breakpoint on a no-op.
 
-    Feature-flagged behind ``ANTHROPIC_PRIOR_TURN_CACHE`` since each turn
-    creates a new cache entry (higher write cost). Break-even depends on
-    conversation length × cache TTL; worth enabling only once cache-hit
-    metrics from the system+tools breakpoints confirm Anthropic is
-    actually honouring our markers in production.
+    Enabled by default (see ``_prior_turn_cache_enabled``). Set
+    ``ANTHROPIC_PRIOR_TURN_CACHE=0`` to opt out on workloads where
+    single-turn traffic dominates and the per-turn cache-write cost
+    outweighs the hit rate.
 
     Coexists with ``_apply_anthropic_prompt_cache`` and
     ``_apply_anthropic_tool_cache`` — Anthropic supports up to 4 cache

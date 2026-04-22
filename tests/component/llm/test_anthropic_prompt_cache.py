@@ -15,6 +15,15 @@ from framework.llm.litellm_service import (
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _short_ttl(monkeypatch):
+    """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
+    deterministic regardless of the project-wide default flipping.
+    """
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    yield
+
+
 def test_is_anthropic_model_matches_provider_prefix():
     assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
     assert _is_anthropic_model("anthropic/claude-haiku-4-5-20251101") is True

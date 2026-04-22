@@ -13,7 +13,7 @@ from html import escape
 from framework.context.tool_context import get_knowledge_bases
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import render_catalog_block
+from framework.prompts.catalog_block import make_scope_key, render_catalog_block
 
 
 def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
@@ -33,7 +33,7 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
     agent=[],
     tier="session",
     category="capabilities",
-    no_cache=True,
+    scope_key=make_scope_key(get_knowledge_bases),
     configurable=True,
 )
 async def render() -> str:

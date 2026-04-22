@@ -238,4 +238,4 @@ async def browse_kb_content(
         raise
     except Exception as e:
         logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error browsing content") from e

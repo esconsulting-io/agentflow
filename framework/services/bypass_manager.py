@@ -2,6 +2,7 @@
 Bypass manager for approval bypass logic with environment detection.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import os
 import sys
@@ -15,13 +16,18 @@ from framework.models.approval_models import (
 
 logger = get_logger()
 
+# Single named type so the dataclass field and the ``add_rule`` parameter
+# can't drift apart. A bypass condition inspects the current environment +
+# the approval request and returns True iff approval should be skipped.
+BypassCondition = Callable[[BypassContext, ApprovalRequest], bool]
+
 
 @dataclass
 class BypassRule:
     """Rule for determining when to bypass approval."""
 
     name: str
-    condition: callable  # type: ignore[reportGeneralTypeIssues]
+    condition: BypassCondition
     reason: str
     priority: int = 100
 
@@ -77,7 +83,7 @@ class BypassManager:
             priority=20,
         )
 
-    def add_rule(self, name: str, condition: callable, reason: str, priority: int = 100):  # type: ignore[reportGeneralTypeIssues]
+    def add_rule(self, name: str, condition: BypassCondition, reason: str, priority: int = 100):
         """
         Add a custom bypass rule.
 

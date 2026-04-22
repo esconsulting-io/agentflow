@@ -11,6 +11,7 @@ XML — are passed in as callables.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import hashlib
 from typing import Any
 
 from framework.context.tool_context import get_agent_id
@@ -18,6 +19,31 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[], str]:
+    """Return a ``scope_key`` callable for ``@prompt_block(scope_key=...)``.
+
+    Hashes the current scope contextvar value so the block's cache key
+    separates calls that pass different per-request allowlists. Returns
+    ``""`` when scope is unset (meaning "all agent-assigned resources"),
+    which keeps the unscoped cache entry shared across callers.
+
+    The hash is 16 hex chars (64-bit) — per-tenant collision risk is
+    effectively zero; adding the extra bytes over 32-bit costs nothing on
+    a cache key that already includes tenant/user/agent/block.
+    """
+
+    def _key() -> str:
+        scope = scope_getter()
+        if scope is None:
+            return ""
+        # Stable order so the same scope-set always maps to the same key
+        # regardless of ordering on the way in.
+        token = "|".join(sorted(str(s) for s in scope))
+        return hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
+
+    return _key
 
 
 async def render_catalog_block(

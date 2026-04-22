@@ -10,6 +10,7 @@ This module provides REST API endpoints for email operations:
 
 import asyncio
 import base64
+import hashlib
 import html as html_mod
 import logging
 import mimetypes
@@ -893,7 +894,12 @@ async def _gather_recipient_context(
 
         return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
     except (ConnectionError, TimeoutError, ValueError):
-        logger.warning(f"Failed to gather recipient context for {recipient_email}", exc_info=True)
+        # Hash the recipient to preserve PII while still correlating retries.
+        _recipient_hash = hashlib.sha256(recipient_email.encode()).hexdigest()[:10]
+        logger.warning(
+            f"Failed to gather recipient context for recipient_hash={_recipient_hash}",
+            exc_info=True,
+        )
         return ""
 
 

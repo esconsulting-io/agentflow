@@ -72,7 +72,7 @@ async def get_s3_status(current_user: Auth0User = Depends(get_current_user)):
         }
 
     except (ConnectionError, TimeoutError, OSError) as e:
-        logger.error(f"S3 status check failed for tenant {current_user.tenant_name}: {e}")
+        logger.error(f"S3 status check failed for tenant {current_user.tenant_name}: {e}", exc_info=True)
         return {
             "s3_available": False,
             "message": f"S3 connection failed: {str(e)}",
@@ -129,9 +129,11 @@ async def list_s3_files(
         logger.info(f"Listed {len(s3_files)} S3 files with prefix: {search_prefix}")
         return s3_files
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error listing S3 files: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error listing S3 files: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/stats", response_model=S3BucketStats)
@@ -163,9 +165,11 @@ async def get_s3_bucket_stats(current_user: Auth0User = Depends(get_current_user
         logger.info(f"S3 bucket stats: {stats.total_files} files, {stats.total_size_mb} MB")
         return stats
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error getting S3 stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting S3 stats: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/upload")
@@ -225,9 +229,11 @@ async def upload_file_to_s3(
             if os.path.exists(temp_file_path):
                 os.remove(temp_file_path)
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error uploading file to S3: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error uploading file to S3: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.delete("/file/{file_key:path}", response_model=MessageResponse)
@@ -253,9 +259,11 @@ async def delete_s3_file(
         else:
             raise HTTPException(status_code=500, detail="Failed to delete file")
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error deleting S3 file: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error deleting S3 file: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/download/{file_key:path}")
@@ -283,9 +291,11 @@ async def get_s3_download_url(
             "file_key": file_key,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error generating download URL: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error generating download URL: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/cleanup-temp")
@@ -325,6 +335,8 @@ async def cleanup_temp_files(
             "total_temp_files": len(temp_files),
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error during temp file cleanup: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error during temp file cleanup: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e

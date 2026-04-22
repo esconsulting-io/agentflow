@@ -169,6 +169,8 @@ async def preview_knowledge_base(
         try:
             if kb_metadata:
                 default_metadata = json.loads(kb_metadata)
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}") from e
 
@@ -553,6 +555,8 @@ async def preview_knowledge_base(
             },
             "suggestions": suggestions,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error generating KB preview: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error generating preview: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error generating preview") from e

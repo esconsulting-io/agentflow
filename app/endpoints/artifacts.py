@@ -10,7 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
 
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -182,12 +183,14 @@ class ArtifactContentUpdate(BaseModel):
 class ScheduleMeetingRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact."""
 
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     name: str
-    startDateTime: str
-    endDateTime: str
+    start_date_time: str
+    end_date_time: str
     timezone: str | None = None
     description: str | None = None
-    attendeeEmails: list[str] | None = None
+    attendee_emails: list[str] | None = None
 
 
 class ScheduleMeetingResponse(BaseModel):
@@ -203,7 +206,9 @@ class ScheduleMeetingResponse(BaseModel):
 class TaskAssigneeInput(BaseModel):
     """Task assignee payload."""
 
-    userId: str
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    user_id: str
     email: str | None = None
 
 
@@ -218,9 +223,11 @@ class TaskRecordInput(BaseModel):
 class CreateTaskFromArtifactRequest(BaseModel):
     """Request body for creating a task from a draft_task artifact."""
 
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     name: str
     description: str | None = None
-    dueAt: str | None = None
+    due_at: str | None = None
     assignees: list[TaskAssigneeInput] | None = None
     record: TaskRecordInput | None = None
 
@@ -237,10 +244,12 @@ class CreateTaskFromArtifactResponse(BaseModel):
 class UpsertScheduledTaskFromArtifactRequest(BaseModel):
     """Request body for creating or updating a scheduled task artifact."""
 
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     name: str
     instructions: str
-    scheduleKind: str
-    runAt: str | None = None
+    schedule_kind: str
+    run_at: str | None = None
     schedule: str | None = None
     timezone: str | None = None
     active: bool | None = None
@@ -248,6 +257,8 @@ class UpsertScheduledTaskFromArtifactRequest(BaseModel):
 
 class ToggleScheduledTaskActiveRequest(BaseModel):
     """Request body for toggling scheduled task active state."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     active: bool
 
@@ -404,7 +415,7 @@ def _build_scheduled_task_input(
         "conversationId": artifact.conversation_id,
         "name": _normalize_required_text(body.name, "name"),
         "instructions": _normalize_required_text(body.instructions, "instructions"),
-        "scheduleKind": _normalize_schedule_kind(body.scheduleKind),
+        "scheduleKind": _normalize_schedule_kind(body.schedule_kind),
     }
 
     existing_uuid = _artifact_scheduled_task_uuid(artifact)
@@ -414,9 +425,9 @@ def _build_scheduled_task_input(
         input_payload["active"] = body.active
 
     if input_payload["scheduleKind"] == "ONCE":
-        if body.runAt is None or not body.runAt.strip():
+        if body.run_at is None or not body.run_at.strip():
             raise HTTPException(status_code=400, detail="runAt is required")
-        input_payload["runAt"] = body.runAt.strip()
+        input_payload["runAt"] = body.run_at.strip()
         if body.timezone and body.timezone.strip():
             input_payload["timezone"] = body.timezone.strip()
         return input_payload
@@ -577,7 +588,7 @@ async def download_artifact(
 
         docx_bytes = markdown_to_docx(markdown, title=title)
     except Exception as e:  # noqa: BLE001
-        logger.error(f"Failed to convert report {artifact_id} to DOCX: {e}")
+        logger.error(f"Failed to convert report {artifact_id} to DOCX: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to convert report to DOCX") from e
 
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
@@ -710,12 +721,12 @@ async def create_task_from_artifact(
                 }
                 if body.description and body.description.strip():
                     input_payload["description"] = body.description.strip()
-                if body.dueAt and body.dueAt.strip():
-                    input_payload["dueAt"] = body.dueAt.strip()
+                if body.due_at and body.due_at.strip():
+                    input_payload["dueAt"] = body.due_at.strip()
                 if body.assignees:
                     assignees_payload: list[str] = []
                     for assignee in body.assignees:
-                        assignee_user_id = assignee.userId.strip()
+                        assignee_user_id = assignee.user_id.strip()
                         if not assignee_user_id:
                             raise HTTPException(status_code=400, detail="Assignee userId is required")
                         assignees_payload.append(assignee_user_id)
@@ -1135,8 +1146,8 @@ async def schedule_meeting_from_artifact(
         # Build the GraphQL input
         meeting_payload: dict[str, Any] = {
             "name": body.name,
-            "startDateTime": body.startDateTime,
-            "endDateTime": body.endDateTime,
+            "startDateTime": body.start_date_time,
+            "endDateTime": body.end_date_time,
         }
         if body.timezone:
             meeting_payload["timezone"] = body.timezone
@@ -1148,8 +1159,8 @@ async def schedule_meeting_from_artifact(
             "overwriteExisting": False,
             "meeting": meeting_payload,
         }
-        if body.attendeeEmails:
-            input_payload["attendeeEmails"] = body.attendeeEmails
+        if body.attendee_emails:
+            input_payload["attendeeEmails"] = body.attendee_emails
 
         # Execute the GraphQL mutation
         result = await execute_graphql(

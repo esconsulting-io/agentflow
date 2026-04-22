@@ -71,9 +71,11 @@ async def update_knowledge_base(
         }
         logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error updating knowledge base") from e
 
 
 @router.post("/{id}/update-files")
@@ -158,7 +160,7 @@ async def update_kb_files(
         raise
     except Exception as e:
         logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error updating KB files") from e
 
 
 @router.post("/{id}/update-files-json")
@@ -269,4 +271,4 @@ async def update_kb_files_json(
         raise
     except Exception as e:
         logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error updating KB files") from e

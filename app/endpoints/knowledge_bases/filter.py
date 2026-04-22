@@ -188,7 +188,7 @@ async def filter_kb_documents(
         raise
     except Exception as e:
         logger.error(f"Error filtering documents for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error filtering documents: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error filtering documents") from e
 
 
 @router.get(
@@ -339,4 +339,4 @@ async def get_kb_metadata_schema(
         raise
     except Exception as e:
         logger.error(f"Error analyzing KB metadata schema for '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error analyzing metadata schema: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error analyzing metadata schema") from e

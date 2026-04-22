@@ -265,7 +265,7 @@ async def process_and_index_kb(
             s3_keys.append(s3_key)
             logger.info(f"Uploaded {Path(file_path).name} → {s3_key}")
         except OSError as e:
-            logger.error(f"Failed to upload {file_path} to S3: {e}")
+            logger.error(f"Failed to upload {file_path} to S3: {e}", exc_info=True)
 
     # Save KB metadata to database
     await kb.save_to_database()

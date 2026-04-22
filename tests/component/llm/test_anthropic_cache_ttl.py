@@ -1,10 +1,11 @@
 """Unit tests for the Anthropic extended cache TTL config.
 
-The ``ANTHROPIC_CACHE_TTL`` environment variable opts deployments into
-Anthropic's 1-hour ephemeral cache (the default is 5 minutes). These
-tests exercise the marker-building helper and its integration with
+The ``ANTHROPIC_CACHE_TTL`` environment variable controls which
+ephemeral-cache TTL the Anthropic breakpoints use. Default is 1h; set
+``ANTHROPIC_CACHE_TTL=5m`` to revert to the short TTL. These tests
+exercise the marker-building helper and its integration with
 ``_mark_content_parts_for_cache`` and ``_apply_anthropic_prompt_cache``
-so the opt-in can't accidentally regress the default.
+so the opt-out can't accidentally regress the default.
 """
 
 from __future__ import annotations
@@ -42,10 +43,12 @@ def _clear_ttl_env(monkeypatch):
 
 
 def test_cache_control_marker_default_when_unset(_clear_ttl_env):
-    assert _cache_control_marker() == {"type": "ephemeral"}
+    # Default now 1h (previously 5m). Operators opt into 5m via
+    # ANTHROPIC_CACHE_TTL=5m — see test below.
+    assert _cache_control_marker() == {"type": "ephemeral", "ttl": "1h"}
 
 
-def test_cache_control_marker_default_when_explicit_5m(monkeypatch):
+def test_cache_control_marker_short_ttl_opt_out(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
     # 5m is Anthropic's default when ttl is omitted — no field needed.
     assert _cache_control_marker() == {"type": "ephemeral"}
@@ -69,7 +72,8 @@ def test_cache_control_marker_strips_whitespace(monkeypatch):
 def test_cache_control_marker_invalid_falls_back_to_default(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1d")
     marker = _cache_control_marker()
-    assert marker == {"type": "ephemeral"}  # default
+    # Invalid values fall back to the 1h default (not 5m).
+    assert marker == {"type": "ephemeral", "ttl": "1h"}
 
 
 def test_cache_control_marker_logs_invalid_only_once(monkeypatch):
@@ -102,7 +106,7 @@ def test_cache_control_marker_logs_invalid_only_once(monkeypatch):
 
 def test_mark_content_parts_default_ttl(_clear_ttl_env):
     marked = _mark_content_parts_for_cache("hello system prompt")
-    assert marked[0]["cache_control"] == {"type": "ephemeral"}
+    assert marked[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
 def test_mark_content_parts_extended_ttl(monkeypatch):
@@ -127,7 +131,7 @@ def test_apply_prompt_cache_default_ttl(_clear_ttl_env):
     messages = [{"role": "system", "content": "stable system prompt"}]
     result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
     cache_ctrl = result[0]["content"][0]["cache_control"]
-    assert cache_ctrl == {"type": "ephemeral"}
+    assert cache_ctrl == {"type": "ephemeral", "ttl": "1h"}
 
 
 def test_apply_prompt_cache_extended_ttl(monkeypatch):
@@ -145,13 +149,13 @@ def test_apply_prompt_cache_env_change_picked_up_between_calls(monkeypatch):
     """
     messages = [{"role": "system", "content": "stable"}]
 
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
-    result_a = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
-    assert result_a[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
-
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    result_a = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    assert result_a[0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
     result_b = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
-    assert result_b[0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert result_b[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_apply_prompt_cache_noop_for_openai_regardless_of_ttl(monkeypatch):

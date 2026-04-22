@@ -2,10 +2,10 @@
 
 The prior-turn cache breakpoint adds a second ``cache_control`` marker on
 the last stable non-user message so Anthropic caches the full conversation
-history up to turn N-1, not just the system+tools prefix. Feature-flagged
-via ``ANTHROPIC_PRIOR_TURN_CACHE`` since it increases cache-write volume
-and should be enabled after cache-hit metrics confirm the other two
-breakpoints are landing.
+history up to turn N-1, not just the system+tools prefix. Enabled by
+default; set ``ANTHROPIC_PRIOR_TURN_CACHE=0`` to disable for workloads
+where single-turn traffic dominates and the extra write cost outweighs
+cache hits.
 """
 
 from __future__ import annotations
@@ -23,37 +23,49 @@ from framework.llm.litellm_service import (
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _short_ttl(monkeypatch):
+    """Force short TTL for cache-control assertions so these tests stay
+    deterministic even if the project-wide default flips. The prior-turn
+    tests assert the marker shape (``{"type": "ephemeral"}``) — they don't
+    care about TTL, so pinning 5m keeps the assertions stable.
+    """
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    yield
+
+
 @pytest.fixture()
 def _enable_prior_turn(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", "1")
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
     yield
 
 
 @pytest.fixture()
 def _disable_prior_turn(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", "0")
     yield
 
 
 # ---------------------------------------------------------------------------
-# Feature flag parsing
+# Feature flag parsing — prior-turn cache defaults to ON; explicit off-values
+# turn it off.
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "YES", "on", "  on  "])
-def test_prior_turn_cache_enabled_truthy_values(monkeypatch, value):
+@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "  off  "])
+def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    assert _prior_turn_cache_enabled() is False
+
+
+@pytest.mark.parametrize("value", ["", "1", "true", "yes", "on", "maybe"])
+def test_prior_turn_cache_enabled_for_non_off_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is True
 
 
-@pytest.mark.parametrize("value", ["", "0", "false", "no", "off", "maybe"])
-def test_prior_turn_cache_enabled_falsy_values(monkeypatch, value):
-    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
-    assert _prior_turn_cache_enabled() is False
-
-
-def test_prior_turn_cache_disabled_when_env_unset(_disable_prior_turn):
-    assert _prior_turn_cache_enabled() is False
+def test_prior_turn_cache_enabled_when_env_unset(_enable_prior_turn):
+    assert _prior_turn_cache_enabled() is True
 
 
 # ---------------------------------------------------------------------------

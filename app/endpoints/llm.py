@@ -148,8 +148,8 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     handler_start = time.perf_counter()
     try:
         llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
 
     # Defaults
     model = request.model or DEFAULT_AGENT_LLM_MODEL
@@ -233,9 +233,11 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     "X-Handler-Total-ms": f"{total_ms:.1f}",
                 },
             )
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error(f"LLM non-stream call failed: {e}")
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            logger.error(f"LLM non-stream call failed: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="Internal error") from e
 
     # Streaming path
     try:
@@ -333,9 +335,11 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"LLM stream failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"LLM stream failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # =========================
@@ -365,8 +369,8 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
 
     # Defaults
     model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
@@ -415,8 +419,10 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
     try:
         content = result.choices[0].message.content
@@ -462,8 +468,10 @@ async def get_cache_stats(current_user: Auth0User = Depends(get_current_user)):
         else:
             return JSONResponse(content={"error": "LLM service does not support caching"})
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get cache stats: {e}") from e
+        raise HTTPException(status_code=500, detail="Failed to get cache stats") from e
 
 
 @router.post("/cache/clear")
@@ -478,8 +486,10 @@ async def clear_cache(current_user: Auth0User = Depends(get_current_user)):
         else:
             return JSONResponse(content={"message": "Response caching not enabled"})
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to clear cache: {e}") from e
+        raise HTTPException(status_code=500, detail="Failed to clear cache") from e
 
 
 @router.post("/autocomplete", response_model=AutocompleteResponse)
@@ -504,8 +514,8 @@ async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0U
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
 
     # Use requested model, fallback to default autocomplete model
     model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
@@ -553,8 +563,10 @@ Rules:
                 if choices:
                     message = choices[0].get("message", {})
                     completion = message.get("content", "")
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error(f"Failed to extract completion content: {e}")
+            logger.error(f"Failed to extract completion content: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to parse completion response") from e
 
         # Clean up the completion (remove leading/trailing whitespace)
@@ -568,9 +580,11 @@ Rules:
 
         return AutocompleteResponse(completion=completion, model=model)
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Autocomplete error: {e}")
-        raise HTTPException(status_code=500, detail=f"Autocomplete failed: {e}") from e
+        logger.error(f"Autocomplete error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Autocomplete failed") from e
 
 
 # =========================
@@ -667,9 +681,11 @@ async def save_llm_configuration(
             model_preferences=config.model_preferences,
             is_active=config.is_active,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to save LLM configuration: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to save configuration: {e}") from e
+        raise HTTPException(status_code=500, detail="Failed to save configuration") from e
 
 
 @router.get("/config")
@@ -696,9 +712,11 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
             }
             for c in configs
         ]
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to get LLM configurations: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get configurations: {e}") from e
+        logger.error(f"Failed to get LLM configurations: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get configurations") from e
 
 
 @router.post("/config/test-key")
@@ -766,9 +784,11 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
             raise HTTPException(status_code=404, detail="Configuration not found")
 
         return SuccessResponse(success=True)
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to delete LLM configuration: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete configuration: {e}") from e
+        logger.error(f"Failed to delete LLM configuration: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete configuration") from e
 
 
 @internal_router.get("/config/resolve-key/{provider}")
@@ -780,6 +800,16 @@ async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(g
     try:
         api_key = await tenant_service.get_api_key(current_user.tenant_name, provider.lower())
         return {"api_key": api_key}
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to resolve API key for tenant={current_user.tenant_name} provider={provider}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to resolve API key: {e}") from e
+        # Do NOT interpolate `{e}` here — provider error bodies can contain
+        # fragments of API-key material when the underlying service rejects a
+        # malformed key. Log the exception via exc_info, which is captured by
+        # a structured logger and shipped to the error-tracking backend where
+        # access is restricted.
+        logger.error(
+            f"Failed to resolve API key for tenant={current_user.tenant_name} provider={provider}",
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail="Failed to resolve API key") from e

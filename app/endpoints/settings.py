@@ -60,8 +60,10 @@ async def get_settings(
             settings=settings, user_id=current_user.auth0_user_id, tenant_id=current_user.tenant_name
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error getting settings: {e}")
+        logger.error(f"Error getting settings: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve settings"
         ) from e
@@ -96,8 +98,10 @@ async def update_settings(
             settings=updated_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error updating user settings: {e}")
+        logger.error(f"Error updating user settings: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update settings"
         ) from e
@@ -127,8 +131,10 @@ async def reset_settings(
             settings=reset_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error resetting user settings: {e}")
+        logger.error(f"Error resetting user settings: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reset settings") from e
 
 
@@ -149,8 +155,10 @@ async def get_default_settings() -> SettingsResponse:
         settings = settings_service.get_default_settings()
         return SettingsResponse(settings=settings)
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error getting default settings: {e}")
+        logger.error(f"Error getting default settings: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve default settings"
         ) from e

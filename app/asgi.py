@@ -34,7 +34,6 @@ from app.endpoints import (
     skills_router,
     subagents_router,
     tasks_router,
-    tool_cache_router,
     universal_attachments_router,
     vapi_webhook_router,
 )
@@ -156,7 +155,6 @@ app.include_router(completions_router)
 app.include_router(batches_router)
 app.include_router(files_router)
 app.include_router(journey_webhook_router)
-app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(artifacts_router)
 app.include_router(settings_router)

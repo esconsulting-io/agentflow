@@ -1,11 +1,10 @@
 """Unified prompt block registry and @prompt_block decorator.
 
-All prompt blocks — static strings, sync renderers, and async builders —
-are registered here. This is the single source of truth for block metadata.
+All prompt blocks — static strings and async builders — are registered
+here. This is the single source of truth for block metadata.
 
 Block types:
   - Static:    content stored directly, no builder needed (e.g. role, communication)
-  - Sync:      sync_renderer called at prompt-build time (e.g. datetime, custom)
   - Async:     async builder called at request time with TTL caching (e.g. crm_context, knowledge_bases)
 
 Configurable blocks (configurable=True) are shown in the prompt configuration
@@ -29,7 +28,7 @@ logger = get_logger()
 Tier = Literal["agent", "session"]
 Category = Literal["core", "capabilities", "context"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
-SyncRenderer = Callable[..., str]
+ScopeKeyGetter = Callable[[], str]
 
 _VALID_CATEGORIES: frozenset[str] = frozenset(get_args(Category))
 
@@ -42,17 +41,24 @@ class PromptBlockRegistration:
     agents: list[str] = field(default_factory=list)
     content: str | None = None
     builder: BlockBuilder | None = None
-    sync_renderer: SyncRenderer | None = None
     ttl: int | None = None
     category: Category = "context"
     configurable: bool = False
     order: int | None = None
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
-    and writes. Use for blocks whose content depends on per-call request state
-    (e.g. scoped allowlists in contextvars) where the standard
-    ``tenant:user:agent:block`` cache key would return stale narrowed content
-    to a subsequent call with different scope."""
+    and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
+    depends on stable per-request scope — the scope hash becomes part of the
+    cache key so the block caches correctly across calls that share the same
+    scope."""
+    scope_key: ScopeKeyGetter | None = None
+    """Optional callable returning a short string summarizing the per-call
+    scope that affects this block's rendered output (e.g. a hash of the
+    allowed-KB-ids contextvar). When set, its value is appended to the cache
+    key so blocks that vary with request-scoped allowlists can still be cached
+    without returning stale content for a differently-scoped call.
+    Mutually exclusive with ``no_cache=True`` — if both are set, ``no_cache``
+    wins."""
 
     def __post_init__(self) -> None:
         if self.category not in _VALID_CATEGORIES:
@@ -63,7 +69,20 @@ class PromptBlockRegistration:
 
 
 class PromptBlockRegistry:
-    """Global registry for all prompt blocks."""
+    """Global registry for all prompt blocks.
+
+    The block cache is **process-local**: it lives in ``self._cache`` as an
+    in-memory dict. This means warmth from ``POST /agent/context/warm`` only
+    benefits subsequent requests that land on the **same worker** — under a
+    round-robin load balancer, the first chat request on a different worker
+    pays the cold-build cost even if warm_context already ran elsewhere.
+
+    The trade-off is deliberate: backing this with Redis would cross-pollinate
+    tenants' contextvar state (scope allowlists, agent_id bindings) and
+    require structural changes to the builder contract. For deployments that
+    need cross-worker warmth, enable session affinity on the load balancer
+    (e.g. ALB ``stickiness.enabled=true`` with the ``lb_cookie`` strategy).
+    """
 
     DEFAULT_TTL_SEC = 300
     MAX_TTL_SEC = 3600
@@ -106,31 +125,6 @@ class PromptBlockRegistry:
             )
         )
 
-    def _register_sync_block(
-        self,
-        name: str,
-        renderer: SyncRenderer,
-        *,
-        description: str = "",
-        category: Category = "context",
-        agents: list[str] | None = None,
-        configurable: bool = True,
-        order: int | None = None,
-    ) -> None:
-        """Register a synchronous dynamic block (e.g. datetime, custom context)."""
-        self._register(
-            PromptBlockRegistration(
-                name=name,
-                description=description,
-                tier="agent",
-                agents=agents or [],
-                sync_renderer=renderer,
-                category=category,
-                configurable=configurable,
-                order=order,
-            )
-        )
-
     def list(
         self,
         agent_name: str | None = None,
@@ -145,10 +139,10 @@ class PromptBlockRegistry:
         filtering is skipped entirely — every block is returned (subject to
         the other filters).
 
-        If ``renderable_only`` is set, blocks with only a ``sync_renderer``
-        (no ``content`` or ``builder``) are excluded — those are called
-        on-demand by PromptBuilder (e.g. ``datetime``) rather than
-        auto-injected into the base prompt.
+        If ``renderable_only`` is set, blocks with no ``content`` and no
+        ``builder`` are excluded — after the sync-renderer retirement there
+        should be no such blocks, but the flag is kept for defence-in-depth
+        against partially-registered entries.
         """
         results = []
         for reg in self._blocks.values():
@@ -171,30 +165,20 @@ class PromptBlockRegistry:
         """Get blocks shown in the prompt configuration UI."""
         return [reg for reg in self._blocks.values() if reg.configurable]
 
-    def render_block_sync(self, name: str, context: dict[str, Any] | None = None) -> str:
-        """Render a block synchronously. Works for static and sync_renderer blocks.
+    def render_block_sync(self, name: str) -> str:
+        """Return a registered block's static content, or ``""``.
 
-        For static blocks, returns content directly.
-        For sync_renderer blocks, calls the renderer with context.
-        For async-only or missing blocks, returns empty string.
-
-        All sync renderers must accept an optional context dict parameter.
+        Async-builder blocks (@prompt_block) cannot be rendered through this
+        synchronous path — they're built via ``build_blocks`` in the
+        per-request gather. This method exists so ``PromptBuilder.build``
+        (which runs during sync prompt assembly) can safely ask for any
+        block's content and get the empty-string fallback for async blocks
+        instead of erroring.
         """
         reg = self._blocks.get(name)
-        if reg is None:
+        if reg is None or reg.content is None:
             return ""
-
-        if reg.content is not None and reg.sync_renderer is None:
-            return reg.content
-
-        if reg.sync_renderer is not None:
-            try:
-                return reg.sync_renderer(context or {}) or ""
-            except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning(f"Failed to render sync block '{name}': {e}")
-                return ""
-
-        return ""
+        return reg.content
 
     def get_block_category(self, name: str) -> str:
         """Get the category for a block, or ``"capabilities"`` if unknown."""
@@ -227,14 +211,39 @@ class PromptBlockRegistry:
                 self._cache.pop(k, None)
 
     @staticmethod
-    def _cache_key(agent_name: str, block_name: str) -> str | None:
+    def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> str | None:
         from framework.context.tool_context import get_tenant_id, get_user_id
 
         user_id = get_user_id()
         if not user_id:
             return None
         tenant_id = get_tenant_id() or "_"
-        return f"{tenant_id}:{user_id}:{agent_name}:{block_name}"
+        base = f"{tenant_id}:{user_id}:{agent_name}:{reg.name}"
+        if reg.scope_key is None:
+            return base
+        try:
+            extra = reg.scope_key()
+        except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
+            logger.warning(f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call")
+            return None
+        if not extra:
+            return base
+        return f"{base}:{extra}"
+
+    @staticmethod
+    def _emit_cache_metric(event: str, block_name: str) -> None:
+        """Emit a hit/miss metric for the per-block cache.
+
+        ``event`` is one of ``"hit"`` / ``"miss"`` / ``"skip_no_cache"`` /
+        ``"skip_no_user"``. Routes through the shared ``safe_increment``
+        helper so a telemetry outage never breaks prompt rendering.
+        """
+        from framework.observability.metrics import safe_increment
+
+        safe_increment(
+            "prompt_block_cache",
+            tags=[f"event:{event}", f"block:{block_name}"],
+        )
 
     async def build_blocks(
         self,
@@ -245,8 +254,8 @@ class PromptBlockRegistry:
     ) -> dict[str, str]:
         """Build async prompt blocks for an agent, running builders in parallel.
 
-        Static and sync_renderer blocks return content directly.
-        Async blocks are cached with per-block TTL.
+        Static blocks return content directly. Async blocks are cached with
+        per-block TTL.
         """
         candidates = self.list(agent_name, tier=tier)
         if names:
@@ -269,10 +278,11 @@ class PromptBlockRegistry:
                 continue
 
             if reg.no_cache:
+                self._emit_cache_metric("skip_no_cache", reg.name)
                 to_build.append(reg)
                 continue
 
-            cache_key = self._cache_key(agent_name, reg.name)
+            cache_key = self._cache_key(reg, agent_name)
             if cache_key:
                 cached = self._cache.get(cache_key)
                 if cached is not None:
@@ -280,9 +290,13 @@ class PromptBlockRegistry:
                     block_ttl = reg.ttl if reg.ttl is not None else self.DEFAULT_TTL_SEC
                     if now - write_ts < block_ttl:
                         self._cache[cache_key] = (content, write_ts, now)
+                        self._emit_cache_metric("hit", reg.name)
                         if content:
                             results[reg.name] = content
                         continue
+                self._emit_cache_metric("miss", reg.name)
+            else:
+                self._emit_cache_metric("skip_no_user", reg.name)
             to_build.append(reg)
 
         if not to_build:
@@ -302,7 +316,7 @@ class PromptBlockRegistry:
                 if isinstance(content, str) and content.strip():
                     results[reg.name] = content.strip()
                 continue
-            cache_key = self._cache_key(agent_name, reg.name)
+            cache_key = self._cache_key(reg, agent_name)
             if isinstance(content, str) and content.strip():
                 stripped = content.strip()
                 results[reg.name] = stripped
@@ -400,6 +414,7 @@ def prompt_block(
     category: Category = "context",
     order: int | None = None,
     no_cache: bool = False,
+    scope_key: ScopeKeyGetter | None = None,
     configurable: bool = False,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
@@ -444,6 +459,7 @@ def prompt_block(
             category=category,
             order=order,
             no_cache=no_cache,
+            scope_key=scope_key,
             configurable=configurable,
         )
         prompt_block_registry._register(registration)

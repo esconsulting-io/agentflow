@@ -9,7 +9,7 @@ from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
-_USER_PROFILE_CACHE_TTL_SEC = 300
+_USER_PROFILE_CACHE_TTL_SEC = 120
 _USER_PROFILE_CACHE_MAX_ENTRIES = 500
 
 
@@ -17,6 +17,10 @@ _USER_PROFILE_CACHE_MAX_ENTRIES = 500
 # Redis when ``REDIS_URL`` is configured so every replica pays one cold
 # GraphQL fetch per TTL window instead of one per worker per TTL window.
 # Falls back to in-process TTL+LRU when Redis is unavailable.
+#
+# TTL kept short (2 min) so profile changes (title, department, manager
+# status) propagate into the rendered system prompt without requiring an
+# explicit invalidation hook from the core API.
 _user_profile_cache = SharedCache(
     cache_name="user_profile",
     ttl_sec=_USER_PROFILE_CACHE_TTL_SEC,
@@ -46,7 +50,7 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
 async def _fetch_user_profile() -> dict[str, Any]:
     """Fetch title, department, and manager status from core API.
 
-    Cached for 5 minutes per ``(tenant, user)`` key via the shared cache —
+    Cached for 2 minutes per ``(tenant, user)`` key via the shared cache —
     Redis-backed when ``REDIS_URL`` is set so the cold GraphQL fetch runs
     once per TTL window per cluster instead of once per worker.
     """
@@ -139,11 +143,21 @@ def _build_request_context(
         request_context["prompt_configs"] = prompt_configs
 
     if isinstance(session_context, dict) and session_context:
-        page_data = session_context.get("page")
-        if isinstance(page_data, dict):
-            rendered = _render_page_context(page_data)
+        runtime_blocks = request_context.setdefault("runtime_prompt_blocks", {})
+        for namespace, raw in session_context.items():
+            if not isinstance(raw, dict):
+                continue
+            renderer = _SESSION_CONTEXT_RENDERERS.get(namespace)
+            if renderer is None:
+                # Unknown namespace from the SPA; skip but log once per key
+                # so operators notice new fields that aren't wired into a
+                # renderer yet. Can't raise — that would break rollout when
+                # the SPA ships a new key before agentflow knows about it.
+                logger.debug(f"session_context: no renderer for namespace '{namespace}'; skipping")
+                continue
+            rendered = renderer(raw)
             if rendered:
-                request_context.setdefault("runtime_prompt_blocks", {})["page"] = rendered
+                runtime_blocks[namespace] = rendered
 
     return request_context
 
@@ -190,3 +204,47 @@ def _render_page_context(data: dict[str, Any]) -> str | None:
 
     lines.append("</page_context>")
     return "\n".join(lines)
+
+
+def _render_selection_context(data: dict[str, Any]) -> str | None:
+    """Render a 'selection' session context key (e.g. selected record/row).
+
+    Expected shape (all fields optional except one identifier):
+        {
+            "type": "account" | "opportunity" | ...,
+            "id": "...",
+            "name": "...",
+            "fields": {extra key/values to surface},
+        }
+    """
+    type_ = data.get("type")
+    id_ = data.get("id")
+    if not isinstance(id_, str) or not id_.strip():
+        return None
+    lines = ["<selection_context>"]
+    if isinstance(type_, str) and type_.strip():
+        lines.append(f"  type: {type_.strip()}")
+    lines.append(f"  id: {id_.strip()}")
+    name = data.get("name")
+    if isinstance(name, str) and name.strip():
+        lines.append(f"  name: {name.strip()}")
+    fields = data.get("fields")
+    if isinstance(fields, dict) and fields:
+        lines.append("  <fields>")
+        for k, v in fields.items():
+            lines.append(f"    {k}: {v}")
+        lines.append("  </fields>")
+    lines.append("</selection_context>")
+    return "\n".join(lines)
+
+
+# Namespace → renderer registry for session_context. Frontends can attach
+# arbitrary dict-shaped context under a namespace key; the renderer here
+# decides how (and whether) it enters the prompt. Unknown namespaces are
+# silently skipped with a debug log so adding new fields on the SPA side
+# doesn't break agentflow — but operators see them in the logs when they
+# forget to register a renderer.
+_SESSION_CONTEXT_RENDERERS: dict[str, Any] = {
+    "page": _render_page_context,
+    "selection": _render_selection_context,
+}

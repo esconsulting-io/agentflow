@@ -104,7 +104,7 @@ async def create_kb_from_url(
                 exclude_list = json.loads(exclude_patterns)
                 if not isinstance(exclude_list, list):
                     raise ValueError("exclude_patterns must be a JSON array")
-            except Exception as e:
+            except (ValueError, json.JSONDecodeError) as e:
                 raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}") from e
 
         if include_patterns:
@@ -112,7 +112,7 @@ async def create_kb_from_url(
                 include_list = json.loads(include_patterns)
                 if not isinstance(include_list, list):
                     raise ValueError("include_patterns must be a JSON array")
-            except Exception as e:
+            except (ValueError, json.JSONDecodeError) as e:
                 raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}") from e
 
         # Parse JSON fields
@@ -190,6 +190,8 @@ async def create_kb_from_url(
             "source_type": "website",
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from URL: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error creating knowledge base from URL: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error creating knowledge base from URL") from e

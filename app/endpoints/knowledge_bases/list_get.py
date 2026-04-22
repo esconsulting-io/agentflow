@@ -79,7 +79,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
         raise
     except Exception as e:
         logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing knowledge bases: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error listing knowledge bases") from e
 
 
 @router.get("/{id}")
@@ -122,7 +122,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
                     )
                     total_size += doc.get("chunk_count", 0) * 500
             except (RuntimeError, OSError) as e:
-                logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
+                logger.error(f"Error getting files from PGVector for KB '{id}': {e}", exc_info=True)
         else:
             from framework.utils.file_utils import get_file_metadata
 
@@ -167,4 +167,4 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
         raise
     except Exception as e:
         logger.error(f"Error getting knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error getting knowledge base") from e

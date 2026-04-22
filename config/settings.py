@@ -7,10 +7,15 @@ from dataclasses import dataclass
 import os
 from typing import Annotated, Any
 
+from dotenv import load_dotenv
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from framework.logging.enhanced_logger import get_logger
+
+# Load .env before any module-level os.environ reads so required vars defined
+# in the .env file are visible to settings constants below.
+load_dotenv()
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -152,8 +157,36 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 # ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
 
-AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://syncly.us/")
-AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
+# Auth0 custom-claim namespace + key. Auth0 namespaces custom claims under a
+# URL-like prefix; ``AUTH0_CLAIM_KEY`` is the app-specific suffix the JWT
+# middleware uses to look up tenant assignment. Both must be set per
+# deployment — the defaults used to be Syncly-specific which silently broke
+# login for any other customer. In production we fail loud; in local/dev we
+# fall back to Syncly defaults with a warning so existing dev environments
+# keep booting while operators migrate their .env.
+AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE")
+AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY")
+_env = os.getenv("ENVIRONMENT", "dev").lower()
+_is_production = _env in {"prod", "production", "staging"}
+if not AUTH0_CLAIM_NAMESPACE or not AUTH0_CLAIM_KEY:
+    if _is_production:
+        raise RuntimeError(
+            "AUTH0_CLAIM_NAMESPACE and AUTH0_CLAIM_KEY must be set — see .env.sample. "
+            "These name the Auth0 custom-claim namespace and key the JWT middleware "
+            "uses to read tenant assignment from ID tokens."
+        )
+    # Dev fallback: keep historical Syncly defaults so local boots continue
+    # to work, but log a warning so operators notice.
+    AUTH0_CLAIM_NAMESPACE = AUTH0_CLAIM_NAMESPACE or "https://syncly.us/"
+    AUTH0_CLAIM_KEY = AUTH0_CLAIM_KEY or "syncly"
+    import warnings
+
+    warnings.warn(
+        "AUTH0_CLAIM_NAMESPACE/AUTH0_CLAIM_KEY not set; falling back to Syncly "
+        "defaults for ENVIRONMENT=" + _env + ". Set both in .env before deploying.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
 
 # ============ CUSTOMER CONTENT EXTENSION ============
 # Additional directories to scan for prompts/<name>/, artifacts/<type>/, and

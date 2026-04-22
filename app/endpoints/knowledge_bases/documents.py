@@ -41,9 +41,11 @@ async def list_kb_documents(
             "total_documents": len(documents),
             "documents": documents,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing documents for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.delete("/{id}/documents/{document_id}")

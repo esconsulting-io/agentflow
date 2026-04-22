@@ -2,8 +2,9 @@ from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.memory.memory_service import (
     BLOCK_SIZE_LIMITS,
+    MemoryBlockConflict,
     recall_archival,
-    update_memory_block,
+    update_memory_block_with_cas,
 )
 from framework.memory.sleep_time import suppress_memory_creation
 
@@ -34,9 +35,16 @@ async def update_memory(content: str, block_type: str = "core", **kwargs) -> str
         return f"Invalid block_type '{block_type}'. Use 'core' or 'archival'."
     user_id = get_user_id()
     try:
-        await update_memory_block(user_id, content, block_type)
+        await update_memory_block_with_cas(user_id, content, block_type)
     except ValueError as e:
         return f"Memory rejected: {e}. Be more concise."
+    except MemoryBlockConflict:
+        # Another writer (another tab, the sleep-time path, a parallel
+        # agent turn) updated the same block between our read and write.
+        # The write was NOT applied. No retry guidance — the agent will
+        # see the current state on the next turn (core memory refreshes
+        # into the system prompt; archival via recall_memory).
+        return "Memory update conflicted with a concurrent write and was not applied."
     conversation_id = kwargs.get("conversation_id")
     if conversation_id:
         suppress_memory_creation(conversation_id)

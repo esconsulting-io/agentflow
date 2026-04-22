@@ -71,4 +71,4 @@ async def get_document(
         raise
     except Exception as e:
         logger.error(f"Error fetching document '{filename}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error fetching document: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Error fetching document") from e

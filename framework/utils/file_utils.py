@@ -5,35 +5,14 @@ Extracted from KnowledgeBaseService to follow .cursorrules principle of
 simplicity over extensibility - removing unnecessary service layer abstraction.
 """
 
+import contextlib
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 from typing import Any
 import uuid
 
-try:
-    from fastapi import HTTPException, UploadFile  # type: ignore
-except ImportError:
-    # Graceful fallback for environments without FastAPI
-    class UploadFile:
-        def __init__(self, filename: str = "", content_type: str = ""):
-            self.filename = filename
-            self.content_type = content_type
-
-        async def read(self) -> bytes:
-            return b""
-
-        async def seek(self, position: int) -> None:
-            pass
-
-    class HTTPException(Exception):
-        def __init__(self, status_code: int, detail: str):
-            self.status_code = status_code
-            self.detail = detail
-            super().__init__(detail)
-
-
-import contextlib
+from fastapi import HTTPException, UploadFile
 
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger

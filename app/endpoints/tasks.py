@@ -160,13 +160,15 @@ async def list_tasks(
         return {"data": [], "pagination": {"offset": offset, "limit": limit, "total": 0}}
 
     except ToolError as e:
-        logger.error(f"GraphQL error listing tasks: {e}")
+        logger.error(f"GraphQL error listing tasks: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch tasks from GraphQL API: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error listing tasks: {e}")
+        logger.error(f"Unexpected error listing tasks: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list tasks",
@@ -242,13 +244,15 @@ async def create_task(
         return response
 
     except ToolError as e:
-        logger.error(f"GraphQL error creating task: {e}")
+        logger.error(f"GraphQL error creating task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to create task: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error creating task: {e}")
+        logger.error(f"Unexpected error creating task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create task",
@@ -299,13 +303,15 @@ async def get_task(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
     except ToolError as e:
-        logger.error(f"GraphQL error fetching task: {e}")
+        logger.error(f"GraphQL error fetching task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch task: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error fetching task: {e}")
+        logger.error(f"Unexpected error fetching task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to fetch task",
@@ -414,13 +420,15 @@ async def update_task(
         return {"updates": results}
 
     except ToolError as e:
-        logger.error(f"GraphQL error updating task: {e}")
+        logger.error(f"GraphQL error updating task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update task: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error updating task: {e}")
+        logger.error(f"Unexpected error updating task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update task",
@@ -471,13 +479,15 @@ async def toggle_task(
         return response
 
     except ToolError as e:
-        logger.error(f"GraphQL error toggling task: {e}")
+        logger.error(f"GraphQL error toggling task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to toggle task: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error toggling task: {e}")
+        logger.error(f"Unexpected error toggling task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to toggle task",
@@ -525,13 +535,15 @@ async def delete_task(
         return {"success": True, "uuid": task_uuid, "response": response}
 
     except ToolError as e:
-        logger.error(f"GraphQL error deleting task: {e}")
+        logger.error(f"GraphQL error deleting task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to delete task: {e.message}",
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Unexpected error deleting task: {e}")
+        logger.error(f"Unexpected error deleting task: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete task",

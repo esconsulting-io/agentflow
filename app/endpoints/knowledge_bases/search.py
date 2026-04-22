@@ -74,9 +74,11 @@ async def search_knowledge_base(
     if not kb._initialized:
         try:
             await kb.initialize()
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to initialize knowledge base: {str(e)}") from e
+            logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="Failed to initialize knowledge base") from e
 
     # Search using SearchParams
     from framework.knowledge.search_models import SearchParams
@@ -111,9 +113,11 @@ async def search_knowledge_base(
         search_results = await kb.search(query=search_request.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Search failed") from e
 
     documents = search_documents_payload(search_results)
     return {
@@ -198,9 +202,11 @@ async def search_multiple_knowledge_bases(
         )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Multi-KB search failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}") from e
+        raise HTTPException(status_code=500, detail="Search failed") from e
 
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"

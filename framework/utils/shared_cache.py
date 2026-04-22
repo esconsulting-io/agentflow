@@ -75,6 +75,9 @@ class _InProcessTTLLRU:
             self._store.popitem(last=False)
         self._store[key] = (value, time.monotonic())
 
+    def delete(self, key: str) -> None:
+        self._store.pop(key, None)
+
 
 class SharedCache:
     """A shared cache with Redis-first, in-process fallback.
@@ -142,17 +145,9 @@ class SharedCache:
             import redis.asyncio as aioredis  # type: ignore[import-not-found]
 
             self._redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            logger.info(
-                "SharedCache[%s]: Redis backend initialized (%s)",
-                self._cache_name,
-                REDIS_URL.split("@")[-1],
-            )
+            logger.info(f"SharedCache[{self._cache_name}]: Redis backend initialized ({REDIS_URL.split('@')[-1]})")
         except Exception as e:  # noqa: BLE001 — redis is optional
-            logger.warning(
-                "SharedCache[%s]: Redis unavailable, using in-process fallback: %s",
-                self._cache_name,
-                e,
-            )
+            logger.warning(f"SharedCache[{self._cache_name}]: Redis unavailable, using in-process fallback: {e}")
             self._redis = None
         return self._redis
 
@@ -201,19 +196,9 @@ class SharedCache:
                         _emit_metric(self._cache_name, hit=True, backend="redis")
                         return value
                     except (TypeError, ValueError) as e:
-                        logger.warning(
-                            "SharedCache[%s]: Redis value for %s is not valid JSON: %s",
-                            self._cache_name,
-                            key,
-                            e,
-                        )
+                        logger.warning(f"SharedCache[{self._cache_name}]: Redis value for {key} is not valid JSON: {e}")
             except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-                logger.warning(
-                    "SharedCache[%s]: Redis read failed for %s: %s",
-                    self._cache_name,
-                    key,
-                    e,
-                )
+                logger.warning(f"SharedCache[{self._cache_name}]: Redis read failed for {key}: {e}")
 
         _emit_metric(self._cache_name, hit=False, backend="none")
         return None
@@ -235,21 +220,29 @@ class SharedCache:
             payload = json.dumps(value, default=str)
         except (TypeError, ValueError) as e:
             logger.warning(
-                "SharedCache[%s]: value for %s is not JSON-serializable, Redis write skipped: %s",
-                self._cache_name,
-                key,
-                e,
+                f"SharedCache[{self._cache_name}]: value for {key} is not JSON-serializable, Redis write skipped: {e}"
             )
             return
         try:
             await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.warning(
-                "SharedCache[%s]: Redis write failed for %s: %s",
-                self._cache_name,
-                key,
-                e,
-            )
+            logger.warning(f"SharedCache[{self._cache_name}]: Redis write failed for {key}: {e}")
+
+    async def delete(self, key: str) -> None:
+        """Evict ``key`` from both backends.
+
+        Used by write-through invalidation paths so a stored value never
+        outlives the underlying source after an explicit mutation.
+        Tolerates Redis hiccups; the local eviction is unconditional.
+        """
+        self._local.delete(key)
+        redis_client = await self._get_redis()
+        if redis_client is None:
+            return
+        try:
+            await redis_client.delete(self._redis_key(key))
+        except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
+            logger.warning(f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}")
 
 
 def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:
@@ -260,16 +253,11 @@ def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:
     - ``outcome:{hit|miss}``
     - ``backend:{redis|local|none}`` — where the hit came from, or
       ``none`` for a full miss across all backends
-
-    Fire-and-forget so a broken metrics client cannot break the cache path.
     """
-    try:
-        from framework.observability.metrics import MetricsClient
+    from framework.observability.metrics import safe_increment
 
-        outcome = "hit" if hit else "miss"
-        MetricsClient.get().increment(
-            "shared_cache",
-            tags=[f"cache:{cache_name}", f"outcome:{outcome}", f"backend:{backend}"],
-        )
-    except Exception:  # noqa: BLE001 — fire-and-forget: a broken metrics client must never break the cache path
-        pass
+    outcome = "hit" if hit else "miss"
+    safe_increment(
+        "shared_cache",
+        tags=[f"cache:{cache_name}", f"outcome:{outcome}", f"backend:{backend}"],
+    )

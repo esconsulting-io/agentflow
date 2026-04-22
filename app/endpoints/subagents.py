@@ -154,9 +154,7 @@ async def list_sub_agents(
         raise
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to list sub-agents: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to list sub-agents") from e
 
 
 @router.post("", response_model=SubAgentResponse, status_code=status.HTTP_201_CREATED)
@@ -203,11 +201,11 @@ async def create_sub_agent(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e),
         ) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to create sub-agent: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to create sub-agent") from e
 
 
 @router.get("/{subagent_id}", response_model=SubAgentResponse)
@@ -228,11 +226,11 @@ async def get_sub_agent(
 
         kb_ids = await db.get_knowledge_bases(agent.agent_id)
         return _build_sub_agent_response(agent, kb_ids)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to get sub-agent: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to get sub-agent") from e
 
 
 @router.get("/{subagent_id}/config")
@@ -276,11 +274,11 @@ async def get_sub_agent_config(
             "tool_count": len(sub_agent.list_tools()),
             "sub_agent_count": len(sub_agent.list_sub_agents()),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting sub-agent config: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to get sub-agent config: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to get sub-agent config") from e
 
 
 @router.patch("/{subagent_id}", response_model=SubAgentResponse)
@@ -316,11 +314,11 @@ async def update_sub_agent(
         return _build_sub_agent_response(updated, kb_ids)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to update sub-agent: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to update sub-agent") from e
 
 
 @router.delete("/{subagent_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -352,11 +350,11 @@ async def delete_sub_agent(
         return None
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to delete sub-agent: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to delete sub-agent") from e
 
 
 @router.get("/{subagent_id}/tools")
@@ -380,11 +378,11 @@ async def list_subagent_tools(
 
         return sub_agent.tool_manager.list_tools(format="api")
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing sub-agent tools: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to list sub-agent tools: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to list sub-agent tools") from e
 
 
 class ToolAssignmentRequest(BaseModel):
@@ -456,11 +454,11 @@ async def assign_tool_to_subagent(
         logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
         return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error assigning tool to sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to assign tool: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to assign tool") from e
 
 
 @router.delete("/{subagent_id}/tools/{tool_identifier}")
@@ -523,11 +521,11 @@ async def remove_tool_from_subagent(
         logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
         return None
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error removing tool from sub-agent: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to remove tool: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to remove tool") from e
 
 
 @router.get("/{subagent_id}/available-tools")
@@ -561,8 +559,8 @@ async def get_available_tools(
             "total": len(tools),
             "assigned_count": len(current_assignments),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting available tools: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to get available tools: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to get available tools") from e

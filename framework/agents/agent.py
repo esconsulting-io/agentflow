@@ -225,9 +225,12 @@ class Agent(PromptMixin, Executable):
         self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
         self._sub_agent_load_locks: dict[str, asyncio.Lock] = {}
         self._registered_knowledge_bases: list[str] = []
-        # LRU cache for _build_configured_system_prompt keyed on prompt config hash.
-        # OrderedDict so .move_to_end() and .popitem(last=False) give LRU eviction.
-        self._configured_prompt_cache: OrderedDict[str, str] = OrderedDict()
+        # LRU+TTL cache for _build_configured_system_prompt keyed on prompt config hash.
+        # OrderedDict so .move_to_end() and .popitem(last=False) give LRU eviction;
+        # each entry carries its insertion timestamp so stale renders get evicted
+        # after TTL (prevents indefinite staleness when a @prompt_block builder
+        # output evolves without the stored prompt_config dict changing).
+        self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
         # Cached JSON serialization of agent config (stable per process).
         self._config_json_cache: dict[str, Any] | None = None
 

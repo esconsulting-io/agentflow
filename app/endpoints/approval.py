@@ -140,9 +140,11 @@ async def get_pending_approvals(
             page_size=page_size,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to get pending approvals: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to get pending approvals: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/{approval_id}", response_model=ApprovalRequest)
@@ -181,8 +183,8 @@ async def get_approval_request(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get approval request {approval_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to get approval request {approval_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/{approval_id}/respond")
@@ -237,8 +239,8 @@ async def respond_to_approval(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to respond to approval {approval_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to respond to approval {approval_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.delete("/{approval_id}")
@@ -280,8 +282,8 @@ async def cancel_approval(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to cancel approval {approval_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to cancel approval {approval_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/tools/{tool_id}/stats", response_model=ApprovalStatsResponse)
@@ -323,8 +325,8 @@ async def get_tool_approval_stats(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get approval stats for tool {tool_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to get approval stats for tool {tool_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
@@ -384,9 +386,11 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
             avg_response_time=avg_response_time,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to get approval dashboard summary: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to get approval dashboard summary: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/bulk-respond")
@@ -440,9 +444,11 @@ async def bulk_respond_to_approvals(
             "processed_by": current_user.auth0_user_id,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to process bulk approval responses: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to process bulk approval responses: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/cleanup-expired")
@@ -481,6 +487,8 @@ async def cleanup_expired_approvals(current_user: Auth0User = Depends(get_curren
             "performed_by": current_user.auth0_user_id,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to cleanup expired approvals: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Failed to cleanup expired approvals: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e

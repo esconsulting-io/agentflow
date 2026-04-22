@@ -31,9 +31,7 @@ logger = get_logger()
 def build_prompt(
     blocks: list[str] | None = None,
     agent_name: str = "default",
-    context: dict[str, Any] | None = None,
     custom_instructions: str | None = None,
-    include_datetime: bool = False,
     block_overrides: dict[str, dict[str, Any]] | None = None,
     token_count_model: str | None = None,
 ) -> PromptResult:
@@ -42,12 +40,7 @@ def build_prompt(
     Args:
         blocks: List of block IDs to include. If None, uses agent defaults.
         agent_name: Agent name for getting default blocks.
-        context: Context data for dynamic blocks.
         custom_instructions: Custom instructions to append.
-        include_datetime: Whether to include datetime block in the static prompt.
-            Defaults to False -- datetime is turn-ephemeral and should
-            be injected per-turn as a system reminder, not baked into the cached
-            system prompt.
         block_overrides: Override content for specific blocks.
 
     Returns:
@@ -56,7 +49,6 @@ def build_prompt(
     builder = PromptBuilder(agent_name)
     if blocks is not None:
         builder.set_enabled_blocks(blocks, allow_missing_known_blocks=True)
-    builder.set_datetime(include_datetime)
     builder.set_custom_instructions(custom_instructions)
 
     if block_overrides:
@@ -68,10 +60,7 @@ def build_prompt(
             }
         )
 
-    return builder.build(
-        additional_context=context,
-        token_count_model=token_count_model,
-    )
+    return builder.build(token_count_model=token_count_model)
 
 
 def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
@@ -85,7 +74,7 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
 
 def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
     """Convert a registry registration to a PromptBlock model."""
-    is_dynamic = reg.builder is not None or reg.sync_renderer is not None
+    is_dynamic = reg.builder is not None
     return PromptBlock(
         id=reg.name,
         name=reg.name.replace("_", " ").title(),
@@ -139,7 +128,7 @@ def build_prompt_preview(
     static_sections = {}
     for bid in result.blocks_used:
         reg = prompt_block_registry.get_block(bid)
-        if reg and (reg.sync_renderer or reg.builder):
+        if reg and reg.builder:
             dynamic_sections[bid] = {"type": "dynamic"}
         else:
             static_sections[bid] = {"type": "static"}
@@ -187,7 +176,7 @@ def get_block_details(block_id: str, _agent_name: str = "default") -> dict[str, 
         return None
 
     details = block_metadata.model_dump()
-    details["content"] = prompt_block_registry.render_block_sync(block_id, {"agent_name": _agent_name}) or ""
+    details["content"] = prompt_block_registry.render_block_sync(block_id) or ""
     details["is_dynamic"] = block_metadata.is_dynamic
     return details
 
@@ -202,7 +191,6 @@ class PromptBuilder:
     def __init__(self, agent_name: str = "default"):
         self.agent_name = agent_name
         self.blocks: dict[str, PromptBlock] = {}
-        self.include_datetime = False
         self.custom_instructions: str | None = None
         self._load_default_blocks()
 
@@ -220,10 +208,6 @@ class PromptBuilder:
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
         self.blocks = dict(sorted(self.blocks.items(), key=self._canonical_sort_key))
-
-    def set_datetime(self, include: bool) -> "PromptBuilder":
-        self.include_datetime = include
-        return self
 
     def set_custom_instructions(self, instructions: str | None) -> "PromptBuilder":
         self.custom_instructions = instructions
@@ -295,38 +279,19 @@ class PromptBuilder:
 
     def build(
         self,
-        examples: list[dict[str, Any]] | None = None,
-        additional_context: dict[str, Any] | None = None,
         token_count_model: str | None = None,
     ) -> PromptResult:
         """Build the final prompt."""
-        context: dict[str, Any] = dict(additional_context) if additional_context else {}
-        context["agent_name"] = self.agent_name  # Builder's agent_name always wins
-
         enabled_blocks = [b for b in self.blocks.values() if b.enabled]
 
         prompt = Prompt()
         blocks_used: list[str] = []
 
         for block in enabled_blocks:
-            content = self._render_block_content(block, context)
+            content = self._render_block_content(block)
             if content:
                 prompt.add_block(block.id, content)
                 blocks_used.append(block.id)
-
-        if self.include_datetime and "datetime" not in blocks_used:
-            dt_content = prompt_block_registry.render_block_sync("datetime", context)
-            if dt_content:
-                prompt.add_block("datetime", dt_content)
-                blocks_used.append("datetime")
-
-        if examples:
-            from framework.prompts.blocks import get_examples_context
-
-            examples_content = get_examples_context(examples)
-            if examples_content:
-                prompt.add(examples_content)
-                blocks_used.append("examples_context")
 
         if self.custom_instructions:
             prompt.add_block("custom_instructions", self.custom_instructions)
@@ -345,11 +310,16 @@ class PromptBuilder:
             },
         )
 
-    def _render_block_content(self, block: PromptBlock, context: dict[str, Any]) -> str:
-        """Render a single block's content."""
+    def _render_block_content(self, block: PromptBlock) -> str:
+        """Render a single block's content.
+
+        Async-builder (@prompt_block) blocks cannot render in this sync
+        path; they get built per-request via ``build_blocks`` and merged
+        separately. For them, ``render_block_sync`` returns ``""``.
+        """
         if block.block_type == "static" and block.content:
             return block.content
-        return prompt_block_registry.render_block_sync(block.id, context)
+        return prompt_block_registry.render_block_sync(block.id)
 
 
 __all__ = [

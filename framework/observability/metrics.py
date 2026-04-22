@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import Any
 
@@ -45,3 +46,19 @@ class MetricsClient:
     def gauge(self, metric: str, value: float, tags: list[str] | None = None) -> None:
         if self._enabled and self._statsd is not None:
             self._statsd.gauge(metric, value, tags=tags)
+
+
+def safe_increment(metric: str, tags: list[str] | None = None) -> None:
+    """Fire-and-forget counter increment.
+
+    Wraps the full ``MetricsClient`` lifecycle (import, singleton lookup,
+    statsd call) in one try/except so hot-path callers can emit metrics
+    without guarding against DogStatsD or ddtrace outages themselves.
+
+    Use this at call sites where the metric is one line of telemetry in
+    a critical request path. For bulk instrumentation inside a tight
+    loop, import ``MetricsClient`` directly and amortize the singleton
+    lookup.
+    """
+    with contextlib.suppress(Exception):
+        MetricsClient.get().increment(metric, tags=tags)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.endpoints.shared import get_agent_by_id
+from app.endpoints.shared import get_agent_registry
 from framework.artifacts import list_artifacts
 from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import get_current_principal
@@ -22,8 +22,8 @@ router = APIRouter(tags=["manifests"])
 @router.get("/agents/{name}/manifest", dependencies=[Depends(get_current_principal)])
 async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
     """Return the content catalog assigned to ``name`` via the junction tables."""
+    agent_id = await _resolve_agent_id(name)
     db = await get_database()
-    agent_id = await _resolve_agent_id(db, name)
     return {
         "agent": name,
         "prompts": prompts(name),
@@ -32,8 +32,11 @@ async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g.
     }
 
 
-async def _resolve_agent_id(db, name: str) -> str:
-    agent = await get_agent_by_id(name)  # accepts name or id
+async def _resolve_agent_id(name: str) -> str:
+    registry = get_agent_registry()
+    agent = await registry.get_agent_by_name(name)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
     agent_id = getattr(agent, "_db_agent_id", None)
     if not agent_id:
         raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")

@@ -16,6 +16,11 @@ logger = get_logger()
 VALID_PROVIDERS = {"openai", "anthropic", "google", "xai"}
 
 _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing secrets
+_POSITIVE_CACHE_TTL = int(os.getenv("SECRETS_CACHE_TTL_SEC", "3600"))
+"""Positive cache TTL for platform API keys. Defaults to 1 hour so that
+rotating a secret in AWS Secrets Manager propagates without a redeploy.
+Previously this was process-lifetime which meant key rotation required
+a rolling restart of every agentflow worker."""
 
 
 class SecretsManagerService:
@@ -31,7 +36,7 @@ class SecretsManagerService:
         self.environment = os.getenv("ENVIRONMENT", "dev")
         self.client = None
         self._client_lock = threading.Lock()
-        self._cache: dict[str, str] = {}
+        self._cache: dict[str, tuple[str, float]] = {}
         self._negative_cache: dict[str, float] = {}
 
     def _get_client(self):
@@ -49,26 +54,35 @@ class SecretsManagerService:
         Secret format: syncly/{environment}/llm/{provider}
         Secret value: {"api_key": "sk-..."}
 
-        Caches successful results permanently (per process lifetime) and
-        failed lookups for _NEGATIVE_CACHE_TTL seconds. Uses a thread pool
-        for the blocking boto3 call to avoid stalling the event loop.
+        Caches successful results for ``_POSITIVE_CACHE_TTL`` seconds (1 hour
+        default, tunable via SECRETS_CACHE_TTL_SEC env var) and failed
+        lookups for ``_NEGATIVE_CACHE_TTL`` seconds. TTL on positive
+        entries means rotating a secret propagates without a redeploy.
+        Uses a thread pool for the blocking boto3 call to avoid stalling
+        the event loop.
         """
         if provider not in VALID_PROVIDERS:
             raise ValueError(f"Invalid provider: {provider}. Must be one of {VALID_PROVIDERS}")
 
-        if provider in self._cache:
-            return self._cache[provider]
+        now = time.monotonic()
+        cached = self._cache.get(provider)
+        if cached is not None:
+            value, expiry = cached
+            if now < expiry:
+                return value
+            # Expired — fall through to re-fetch.
+            self._cache.pop(provider, None)
 
         neg_expiry = self._negative_cache.get(provider)
-        if neg_expiry is not None and time.monotonic() < neg_expiry:
+        if neg_expiry is not None and now < neg_expiry:
             return None
 
         result = await asyncio.to_thread(self._fetch_secret, provider)
 
         if result is not None:
-            self._cache[provider] = result
+            self._cache[provider] = (result, now + _POSITIVE_CACHE_TTL)
         else:
-            self._negative_cache[provider] = time.monotonic() + _NEGATIVE_CACHE_TTL
+            self._negative_cache[provider] = now + _NEGATIVE_CACHE_TTL
 
         return result
 

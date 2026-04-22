@@ -44,7 +44,7 @@ async def render() -> str:
         return ""
 
     lines: list[str] = [
-        "<user_editable_context>",
+        "<personalization>",
         (
             "The user provided the following information about themselves. "
             "This profile is shown in all conversations, but is usually not relevant."
@@ -76,5 +76,5 @@ async def render() -> str:
     if base_style != "default":
         lines.extend(["", f"Base style and tone: {base_style}"])
 
-    lines.append("</user_editable_context>")
+    lines.append("</personalization>")
     return "\n".join(lines).strip()
