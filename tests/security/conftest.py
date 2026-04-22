@@ -187,6 +187,8 @@ async def asgi_client_as():
     from fastapi import HTTPException
 
     from app.asgi import app
+    from app.endpoints import shared as _shared_module
+    from app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
     from framework.database.connection import set_current_tenant
     from framework.middleware.auth0_middleware import (
         Auth0User,
@@ -194,6 +196,24 @@ async def asgi_client_as():
         get_current_user,
         get_optional_user,
     )
+
+    # Endpoints that route through ``get_agent_by_id`` (prompts, management,
+    # etc.) rely on a module-level agent registry that ``lifespan`` normally
+    # installs during startup. ``ASGITransport(app=app)`` bypasses lifespan,
+    # so the registry is missing and those endpoints 500 on first access.
+    # Install a database-backed registry for the duration of this fixture,
+    # restoring the prior value on teardown so we don't leak into suites
+    # that rely on the registry being unset.
+    registry_was_set = True
+    try:
+        _peek_registry()
+    except RuntimeError:
+        registry_was_set = False
+
+    if not registry_was_set:
+        from framework.agents.database_registry import DatabaseBackedRegistry
+
+        set_agent_registry(DatabaseBackedRegistry(cache_ttl=0))
 
     clients: list[AsyncClient] = []
     previous = {
@@ -270,3 +290,5 @@ async def asgi_client_as():
                 app.dependency_overrides[dep] = prior
             else:
                 app.dependency_overrides.pop(dep, None)
+        if not registry_was_set:
+            _shared_module._agent_registry = None
