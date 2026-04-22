@@ -105,6 +105,9 @@ Update rules for BOTH sections:
 - MOVE entries between sections when appropriate (e.g. a finished project \
 leaves archival; a new preference goes to core).
 - Aim for the smallest set that captures everything durable and useful.
+- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
+user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
+entry so future turns can still reason about "when" after this compaction.
 
 If nothing should change in either section, set `unchanged` to true."""
 

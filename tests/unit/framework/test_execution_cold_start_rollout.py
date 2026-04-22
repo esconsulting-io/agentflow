@@ -164,7 +164,13 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     # call. Without stubbing it the test reaches the real PostgreSQL session and
     # picks up cross-event-loop asyncpg connections leaked by earlier tests in
     # the suite, manifesting as a flaky "attached to a different loop" failure.
-    async def _fake_rebuild_history(conversation_id, parent_call_id=None, include_seq_map=False, min_seq=None):  # noqa: ARG001
+    async def _fake_rebuild_history(  # noqa: ARG001
+        conversation_id,
+        parent_call_id=None,
+        include_seq_map=False,
+        min_seq=None,
+        user_timezone=None,
+    ):
         return ([], []) if include_seq_map else []
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))

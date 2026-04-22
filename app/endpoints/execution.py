@@ -617,6 +617,7 @@ async def chat_with_agent(
                         parent_call_id=None,
                         include_seq_map=True,
                         min_seq=checkpoint_min_seq,
+                        user_timezone=getattr(request, "client_timezone", None),
                     )
                     if summary_text and history is not None:
                         summary_msg = {

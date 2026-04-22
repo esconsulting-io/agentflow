@@ -7,12 +7,12 @@ import hashlib
 import json
 import time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.prompts import PromptBuilder, build_prompt
+from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
 
@@ -272,16 +272,24 @@ class PromptMixin:
             return reminder_block
         return f"{str(content).rstrip()}\n\n{reminder_block}"
 
-    def _build_runtime_system_reminders(self, request_context: dict[str, Any] | None) -> list[str]:
+    def _build_runtime_system_reminders(
+        self,
+        request_context: dict[str, Any] | None,
+        *,
+        include_datetime: bool = True,
+    ) -> list[str]:
         """
         Build composable LLM-only reminder blocks injected into the active user turn.
 
         Returns a list so new reminder types can be appended here without changing
         the injection contract in _inject_system_reminders_into_messages.
+
+        ``include_datetime=False`` lets the caller skip the datetime slot when
+        the latest user message already has one from history rebuild.
         """
         reminders: list[str] = []
 
-        if self._should_include_datetime(request_context):
+        if include_datetime and self._should_include_datetime(request_context):
             reminder = self._try_build_reminder("datetime", self._build_datetime_context_block, request_context)
             if reminder:
                 reminders.append(reminder)
@@ -335,19 +343,27 @@ class PromptMixin:
         """
         Inject runtime reminders into the latest user message for the active turn.
 
-        This modifies only the outbound LLM message copy (not persisted conversation
-        history), so reminders remain invisible in the user-facing timeline.
+        Reminders are injected on the LLM-bound message copy; the persisted
+        timeline is unchanged. The history rebuilder also wraps prior user
+        turns with a ``<datetime>`` block derived from ``started_at`` — if
+        the latest user message already carries one (rebuilder prepended it
+        before the active turn ran) the datetime slot is dropped here to
+        avoid a double-wrap. Page / selection reminders still apply.
         """
-        reminders = self._build_runtime_system_reminders(request_context)
-        if not reminders:
-            return messages
-
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
             if normalize_role(messages[index].get("role")) == "user":
                 latest_user_idx = index
                 break
         if latest_user_idx is None:
+            return messages
+
+        already_has_datetime = self._content_has_datetime(messages[latest_user_idx].get("content"))
+        reminders = self._build_runtime_system_reminders(
+            request_context,
+            include_datetime=not already_has_datetime,
+        )
+        if not reminders:
             return messages
 
         reminder_block = "<system_reminders>\n" + "\n\n".join(reminders) + "\n</system_reminders>"
@@ -362,36 +378,31 @@ class PromptMixin:
         updated_messages[latest_user_idx] = updated
         return updated_messages
 
-    def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
-        """
-        Per-request datetime block so "now" is always current.
+    # Prefix the rebuilder always emits when it wraps a prior user turn. We
+    # match the ANCHORED form (not just "<datetime>") so a user message that
+    # legitimately contains the bare tag — pasted XML, a debug snippet —
+    # doesn't trick us into skipping the active-turn datetime reminder.
+    _REBUILDER_DATETIME_PREFIX = "<system_reminders>\n<datetime>"
 
-        Includes UTC time always and, when available, the user's timezone-local time.
+    @staticmethod
+    def _content_has_datetime(content: Any) -> bool:
+        """True when a message's content already carries the rebuilder's wrap.
+
+        Supports the multipart (vision) shape by scanning ``text`` parts —
+        that's the only place the rebuilder prepends its reminder.
         """
-        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        prefix = PromptMixin._REBUILDER_DATETIME_PREFIX
+        if isinstance(content, str):
+            return prefix in content
+        if isinstance(content, list):
+            return any(isinstance(p, dict) and prefix in str(p.get("text", "")) for p in content)
+        return False
+
+    def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
+        """Per-request datetime block so "now" is always current."""
         user_tz = None
         if isinstance(request_context, dict):
             tz = request_context.get("user_timezone")
             if isinstance(tz, str) and tz.strip():
                 user_tz = tz.strip()
-
-        lines: list[str] = ["<datetime>"]
-        lines.append(f"  utc_iso: {now_utc.isoformat()}")
-        lines.append(f"  utc_date: {now_utc.strftime('%Y-%m-%d')}")
-        lines.append(f"  utc_time: {now_utc.strftime('%H:%M:%S')}")
-        lines.append(f"  utc_day_of_week: {now_utc.strftime('%A')}")
-
-        if user_tz:
-            try:
-                now_local = now_utc.astimezone(ZoneInfo(user_tz))
-                lines.append(f"  user_timezone: {user_tz}")
-                lines.append(f"  user_iso: {now_local.isoformat()}")
-                lines.append(f"  user_date: {now_local.strftime('%Y-%m-%d')}")
-                lines.append(f"  user_time: {now_local.strftime('%H:%M:%S')}")
-                lines.append(f"  user_day_of_week: {now_local.strftime('%A')}")
-            except (KeyError, ValueError) as e:
-                # If timezone parsing fails, omit local fields (UTC is still present).
-                logger.debug(f"Skipping invalid user timezone '{user_tz}': {e}")
-
-        lines.append("</datetime>")
-        return "\n".join(lines).strip()
+        return format_datetime_block(datetime.now(timezone.utc), user_tz=user_tz)

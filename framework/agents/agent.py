@@ -1158,6 +1158,7 @@ class Agent(PromptMixin, Executable):
                     context.conversation_id,
                     parent_call_id=None,
                     include_seq_map=True,
+                    user_timezone=request_context.get("user_timezone") if isinstance(request_context, dict) else None,
                 )
                 context.conversation_history, history_seq_map = result
             except (ConnectionError, RuntimeError, OSError) as e:
@@ -1745,13 +1746,22 @@ class Agent(PromptMixin, Executable):
         parent_call_id: str | None = None,
         include_seq_map: bool = False,
         min_seq: int | None = None,
+        user_timezone: str | None = None,
     ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages.
+        ``user_timezone`` localizes the per-user-turn datetime reminder so
+        historical dates render in the user's local time.
         """
-        return await _rebuild_conversation_history(conversation_id, parent_call_id, include_seq_map, min_seq=min_seq)
+        return await _rebuild_conversation_history(
+            conversation_id,
+            parent_call_id,
+            include_seq_map,
+            min_seq=min_seq,
+            user_timezone=user_timezone,
+        )
 
     async def _record_text_segment_safe(
         self,

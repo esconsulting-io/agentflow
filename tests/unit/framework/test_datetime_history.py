@@ -1,0 +1,296 @@
+"""Tests for per-user-message datetime reminders across LLM history.
+
+Prior user turns are wrapped at history-rebuild time with a
+``<system_reminders><datetime/></system_reminders>`` block derived from
+``conversation_parts.started_at``. The active-turn injector detects the
+pre-existing wrap and skips the datetime slot to avoid a double.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from framework.agents._prompt_mixin import PromptMixin
+from framework.agents.history_rebuilder import _wrap_with_datetime_reminder
+from framework.utils.datetime_utils import format_datetime_block
+
+pytestmark = pytest.mark.unit
+
+
+# ---------------------------------------------------------------------------
+# format_datetime_block — pure helper
+# ---------------------------------------------------------------------------
+
+
+def test_format_datetime_block_utc_only_when_no_tz():
+    moment = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
+    block = format_datetime_block(moment)
+    assert "<datetime>" in block
+    assert "utc_iso: 2026-04-20T14:30:00+00:00" in block
+    assert "utc_date: 2026-04-20" in block
+    assert "utc_day_of_week: Monday" in block
+    # No user-tz block when no tz passed
+    assert "user_timezone" not in block
+
+
+def test_format_datetime_block_adds_user_local_when_tz_given():
+    moment = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
+    block = format_datetime_block(moment, user_tz="America/New_York")
+    assert "utc_iso: 2026-04-20T14:30:00+00:00" in block
+    assert "user_timezone: America/New_York" in block
+    assert "user_iso: 2026-04-20T10:30:00-04:00" in block
+    assert "user_day_of_week: Monday" in block
+
+
+def test_format_datetime_block_treats_naive_as_utc():
+    """``conversation_parts.started_at`` is naive UTC per
+    ``utc_now_naive``. The helper must not treat it as local time.
+    """
+    naive = datetime(2026, 4, 20, 14, 30, 0)
+    aware = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
+    assert format_datetime_block(naive) == format_datetime_block(aware)
+
+
+def test_format_datetime_block_invalid_tz_falls_back_to_utc_only():
+    moment = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
+    block = format_datetime_block(moment, user_tz="Not/A/Zone")
+    assert "utc_iso:" in block
+    assert "user_timezone" not in block
+
+
+# ---------------------------------------------------------------------------
+# _wrap_with_datetime_reminder — history rebuilder helper
+# ---------------------------------------------------------------------------
+
+
+def test_wrap_prepends_reminder_to_string_content():
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    wrapped = _wrap_with_datetime_reminder("Check my calendar", started)
+    assert wrapped.startswith("<system_reminders>")
+    assert "<datetime>" in wrapped
+    assert "utc_date: 2026-04-20" in wrapped
+    # Original content preserved after the reminder
+    assert wrapped.endswith("Check my calendar")
+
+
+def test_wrap_localizes_when_user_tz_given():
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    wrapped = _wrap_with_datetime_reminder("ping", started, user_tz="America/Los_Angeles")
+    assert "utc_iso: 2026-04-20T14:30:00+00:00" in wrapped
+    assert "user_timezone: America/Los_Angeles" in wrapped
+    # 14:30 UTC = 07:30 Pacific (PDT in April)
+    assert "user_iso: 2026-04-20T07:30:00-07:00" in wrapped
+
+
+def test_wrap_returns_content_unchanged_when_started_at_missing():
+    assert _wrap_with_datetime_reminder("hi", None) == "hi"
+    assert _wrap_with_datetime_reminder("hi", "not-a-datetime") == "hi"
+
+
+def test_wrap_handles_empty_string():
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    wrapped = _wrap_with_datetime_reminder("", started)
+    assert wrapped.startswith("<system_reminders>")
+    assert wrapped.endswith("</system_reminders>")
+
+
+def test_wrap_handles_multipart_vision_content():
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    content = [
+        {"type": "text", "text": "describe this image"},
+        {"type": "image_url", "image_url": {"url": "data:..."}},
+    ]
+    wrapped = _wrap_with_datetime_reminder(content, started)
+    assert isinstance(wrapped, list)
+    assert len(wrapped) == 3
+    assert wrapped[0]["type"] == "text"
+    assert "<datetime>" in wrapped[0]["text"]
+    # Original parts preserved in order.
+    assert wrapped[1] == content[0]
+    assert wrapped[2] == content[1]
+
+
+# ---------------------------------------------------------------------------
+# Double-wrap guard in _inject_system_reminders_into_messages
+# ---------------------------------------------------------------------------
+
+
+class _MixinHost(PromptMixin):
+    """Minimal stub surfacing PromptMixin methods without pulling in Agent."""
+
+    def __init__(self):
+        self._include_datetime: bool | None = None
+
+
+def test_content_has_datetime_detects_string_form():
+    host = _MixinHost()
+    assert host._content_has_datetime("<system_reminders>\n<datetime>\n</datetime>\n</system_reminders>\nhi") is True
+    assert host._content_has_datetime("no reminders here") is False
+    assert host._content_has_datetime("") is False
+    assert host._content_has_datetime(None) is False
+
+
+def test_content_has_datetime_detects_multipart_form():
+    host = _MixinHost()
+    content = [
+        {"type": "text", "text": "<system_reminders>\n<datetime>\n</datetime>\n</system_reminders>\n\nask"},
+        {"type": "image_url", "image_url": {"url": "..."}},
+    ]
+    assert host._content_has_datetime(content) is True
+
+    content_clean = [{"type": "text", "text": "just text"}]
+    assert host._content_has_datetime(content_clean) is False
+
+
+def test_content_has_datetime_ignores_bare_tag_in_user_content():
+    """A user message that happens to contain a bare <datetime> tag (pasted
+    XML, a debug snippet) must NOT trick the guard into skipping the
+    active-turn reminder. The guard matches only the rebuilder's anchored
+    wrap."""
+    host = _MixinHost()
+    assert host._content_has_datetime("here is a <datetime> tag I pasted") is False
+    multipart = [{"type": "text", "text": "pasted <datetime> from docs"}]
+    assert host._content_has_datetime(multipart) is False
+
+
+def test_inject_skips_datetime_when_latest_user_already_has_one():
+    host = _MixinHost()
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    # Simulate the rebuilder having already wrapped the latest user
+    # message with a datetime block.
+    pre_wrapped = _wrap_with_datetime_reminder("Follow up?", started)
+    messages = [
+        {"role": "system", "content": "stable prefix"},
+        {"role": "user", "content": "initial question"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": pre_wrapped},
+    ]
+    result = host._inject_system_reminders_into_messages(
+        messages=messages,
+        request_context={"user_timezone": "America/New_York", "include_datetime": True},
+    )
+    # The rebuilder's datetime is still there.
+    assert "<datetime>" in result[-1]["content"]
+    # But no SECOND <datetime> was appended (count stays at 1).
+    assert result[-1]["content"].count("<datetime>") == 1
+
+
+def test_inject_still_adds_page_when_latest_has_datetime_already():
+    """Datetime is skipped; page reminder (different slot) still applies."""
+    host = _MixinHost()
+    started = datetime(2026, 4, 20, 14, 30, 0)
+    pre_wrapped = _wrap_with_datetime_reminder("Follow up?", started)
+    messages = [
+        {"role": "system", "content": "stable prefix"},
+        {"role": "user", "content": pre_wrapped},
+    ]
+    result = host._inject_system_reminders_into_messages(
+        messages=messages,
+        request_context={
+            "include_datetime": True,
+            "runtime_prompt_blocks": {"page": "<page_context>home</page_context>"},
+        },
+    )
+    # Datetime still exactly once (from the rebuilder)
+    assert result[-1]["content"].count("<datetime>") == 1
+    # Page reminder was appended for the active turn
+    assert "<page_context>home</page_context>" in result[-1]["content"]
+
+
+def test_inject_adds_datetime_when_latest_has_none():
+    host = _MixinHost()
+    messages = [
+        {"role": "system", "content": "stable prefix"},
+        {"role": "user", "content": "raw question, no prewrap"},
+    ]
+    result = host._inject_system_reminders_into_messages(
+        messages=messages,
+        request_context={"include_datetime": True},
+    )
+    assert result[-1]["content"].count("<datetime>") == 1
+
+
+# ---------------------------------------------------------------------------
+# History rebuilder integration — wrap applied to user parts
+# ---------------------------------------------------------------------------
+
+
+def _make_rebuilder_instance(parts):
+    """Import here to avoid triggering DB imports at module load."""
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    return _HistoryRebuilder(conversation_id="conv_test", parent_call_id=None, all_parts=parts)
+
+
+def test_rebuilder_threads_user_tz_into_wrap_when_provided():
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    part = SimpleNamespace(
+        part_id="p1",
+        part_type="user",
+        seq=0,
+        content="hello",
+        enrichment_data=None,
+        started_at=datetime(2026, 4, 20, 14, 30, 0),
+        parent_call_id=None,
+    )
+    rb = _HistoryRebuilder(
+        conversation_id="conv",
+        parent_call_id=None,
+        all_parts=[part],
+        user_timezone="America/New_York",
+    )
+    rb._append_user_message(part)
+    (msg,) = rb._history
+    assert "user_timezone: America/New_York" in msg["content"]
+    assert "user_iso:" in msg["content"]
+
+
+def test_rebuilder_wraps_each_user_part_with_its_started_at():
+    user_part_a = SimpleNamespace(
+        part_id="p1",
+        part_type="user",
+        seq=0,
+        content="first question",
+        enrichment_data=None,
+        started_at=datetime(2026, 4, 20, 9, 0, 0),
+        parent_call_id=None,
+    )
+    user_part_b = SimpleNamespace(
+        part_id="p2",
+        part_type="user",
+        seq=2,
+        content="followup",
+        enrichment_data=None,
+        started_at=datetime(2026, 4, 21, 10, 0, 0),
+        parent_call_id=None,
+    )
+    rb = _make_rebuilder_instance([user_part_a, user_part_b])
+    rb._append_user_message(user_part_a)
+    rb._append_user_message(user_part_b)
+
+    msg_a, msg_b = rb._history
+    assert "utc_date: 2026-04-20" in msg_a["content"]
+    assert "first question" in msg_a["content"]
+    assert "utc_date: 2026-04-21" in msg_b["content"]
+    assert "followup" in msg_b["content"]
+
+
+def test_rebuilder_falls_through_when_started_at_missing():
+    part = SimpleNamespace(
+        part_id="p1",
+        part_type="user",
+        seq=0,
+        content="anchor",
+        enrichment_data=None,
+        started_at=None,
+        parent_call_id=None,
+    )
+    rb = _make_rebuilder_instance([part])
+    rb._append_user_message(part)
+    (msg,) = rb._history
+    # No reminder wrap, raw content preserved.
+    assert msg["content"] == "anchor"

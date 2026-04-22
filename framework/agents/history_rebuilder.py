@@ -8,6 +8,7 @@ and readability.  The public interface is the module-level ``rebuild()``
 coroutine which Agent delegates to.
 """
 
+from datetime import datetime
 import json
 from typing import Any
 
@@ -26,6 +27,7 @@ from framework.prompts.context_aggregation import (
     extract_turn_input_content,
 )
 from framework.services.conversation_service import ConversationService
+from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.serialization import serialize_tool_result
 from framework.utils.shared_cache import SharedCache
 
@@ -69,6 +71,30 @@ def _cache_key(conversation_id: str) -> str:
     return f"{tenant}:{conversation_id}"
 
 
+def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
+    """Prepend a ``<system_reminders><datetime/></system_reminders>`` block
+    to a historical user message using the part's persisted ``started_at``.
+
+    Gives the LLM a temporal anchor on every prior user turn so it can
+    answer "when did I ask X" without relying only on the current-turn
+    reminder. Localized in the user's timezone when provided; UTC fields
+    are always present as a fallback.
+
+    Returns ``content`` unchanged when ``started_at`` is missing so the
+    call site stays a one-liner.
+    """
+    if not isinstance(started_at, datetime):
+        return content
+    reminder = f"<system_reminders>\n{format_datetime_block(started_at, user_tz=user_tz)}\n</system_reminders>"
+    if isinstance(content, list):
+        # Multipart content (vision messages) — prepend a text part so the
+        # reminder renders inline with image parts.
+        return [{"type": "text", "text": reminder}, *content]
+    # String / None / anything else — coerce to str and prepend.
+    body = content or ""
+    return f"{reminder}\n\n{body}" if body else reminder
+
+
 def _compute_max_seq(parts: list[Any]) -> int | None:
     max_val = None
     for p in parts:
@@ -88,6 +114,7 @@ async def rebuild(
     parent_call_id: str | None = None,
     include_seq_map: bool = False,
     min_seq: int | None = None,
+    user_timezone: str | None = None,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
 
@@ -138,7 +165,9 @@ async def rebuild(
                 cached_parts = _deserialize_cached_parts(snapshot.get("parts"))
                 if cached_parts is not None:
                     merged_parts = cached_parts + list(new_parts)
-                    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, merged_parts)
+                    rebuilder = _HistoryRebuilder(
+                        conversation_id, parent_call_id, merged_parts, user_timezone=user_timezone
+                    )
                     history, seq_map = rebuilder.run()
                     if use_cache and history:
                         await _write_cache_snapshot(conversation_id, merged_parts, history, seq_map)
@@ -155,7 +184,7 @@ async def rebuild(
     if not all_parts:
         return ([], []) if include_seq_map else []
 
-    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts)
+    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
     history, seq_map = rebuilder.run()
 
     if use_cache and history:
@@ -233,9 +262,21 @@ def _min_seq(values: list[int | None]) -> int | None:
 class _HistoryRebuilder:
     """Stateful builder that converts scoped conversation parts into LLM messages."""
 
-    def __init__(self, conversation_id: str, parent_call_id: str | None, all_parts: list[Any]):
+    def __init__(
+        self,
+        conversation_id: str,
+        parent_call_id: str | None,
+        all_parts: list[Any],
+        *,
+        user_timezone: str | None = None,
+    ):
         self._conversation_id = conversation_id
         self._parent_call_id = parent_call_id
+        # Used to localize the per-user-turn datetime reminder. Left unset
+        # by sub-agent / replay paths that rebuild without a request
+        # context — those fall back to UTC-only, which is still correct
+        # for the LLM's temporal reasoning.
+        self._user_timezone = user_timezone
 
         self._history: list[dict[str, Any]] = []
         self._seq_map: list[int | None] = []
@@ -551,6 +592,11 @@ class _HistoryRebuilder:
             )
             replay_content = None
         user_content = replay_content if replay_content is not None else (part.content or "")
+        user_content = _wrap_with_datetime_reminder(
+            user_content,
+            getattr(part, "started_at", None),
+            user_tz=self._user_timezone,
+        )
         self._append(
             {"role": MessageRole.USER, "content": user_content},
             part.seq if isinstance(part.seq, int) else None,
