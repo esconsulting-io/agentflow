@@ -40,6 +40,93 @@ namespaces = false
 [tool.setuptools.package-data]
 agentflow = ["py.typed"]
 
+[tool.uv]
+default-groups = ["server", "dev"]
+required-version = "==0.11.3"
+
+[dependency-groups]
+server = [
+    "aiohttp",
+    "alembic>=1.13.0",
+    "asyncpg>=0.29.0",
+    "beautifulsoup4>=4.0.0",
+    "boto3>=1.28.0",
+    "botocore",
+    "brotli",
+    "croniter>=1.3.0",
+    "cryptography",
+    "datadog>=0.49.0",
+    "ddtrace>=3.17.0",
+    "docstring-parser>=0.15",
+    "duckdb>=0.10.0",
+    "fastapi>=0.109.0",
+    "greenlet>=3.0.0",
+    "langchain-community>=0.2.0",
+    "langchain-experimental>=0.0.57",
+    "langchain_text_splitters",
+    "litellm==1.82.6",
+    "markdown>=3.5",
+    "numpy<2.0",
+    "openai>=2.24.0",
+    "openpyxl>=3.0.10",
+    "pandas>=2.0.0",
+    "pillow>=9.0.0",
+    "psutil>=5.9.0",
+    "psycopg[binary]>=3.1",
+    "pydantic-settings>=2.0.0",
+    "pyjwt>=2.8.0",
+    "pymupdf>=1.23.0",
+    "pyyaml",
+    "python-docx",
+    "python-dotenv>=1.0.0",
+    "python-multipart",
+    "python-pptx>=0.6.21",
+    "redis[hiredis]>=5.0.0",
+    "requests",
+    "restrictedpython>=8.0",
+    "sqlalchemy[asyncio]>=2.0.0",
+    "starlette",
+    "tabulate>=0.9.0",
+    "tenacity>=8.2.3",
+    "tiktoken",
+    "trafilatura>=2.0.0",
+    "typing-extensions>=4.0.0",
+    "uvicorn[standard]>=0.27.0",
+    "wasm_exec>=0.1.9",
+    "xlrd>=2.0.1",
+    "xmltodict>=0.13.0",
+]
+cli = [
+    "rich>=13",
+    "typer>=0.12",
+]
+dev = [
+    { include-group = "cli" },
+    { include-group = "lint" },
+    { include-group = "security" },
+    { include-group = "test" },
+    { include-group = "typecheck" },
+    "pre-commit>=3.0.0",
+]
+lint = [
+    "ruff>=0.6.0",
+]
+security = [
+    "bandit>=1.7.0",
+    "safety>=3.0.0",
+]
+test = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=1.2.0",
+    "pytest-cov>=4.0.0",
+    "pytest-timeout>=2.3.0",
+    "pytest-xdist>=3.0.0",
+]
+typecheck = [
+    "mypy>=1.0.0",
+    "pyright>=1.1.0",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py311"
@@ -73,38 +160,32 @@ exclude = [
 
 [tool.ruff.lint]
 select = [
-    "E",   # pycodestyle errors
-    "W",   # pycodestyle warnings
-    "F",   # Pyflakes
-    "I",   # isort (import sorting)
-    "UP",  # pyupgrade
-    "B",   # flake8-bugbear
-    "BLE", # flake8-blind-except
-    "C4",  # flake8-comprehensions
-    "SIM", # flake8-simplify
-    "TID", # flake8-tidy-imports
-    "ARG", # flake8-unused-arguments
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "BLE",
+    "C4",
+    "SIM",
+    "TID",
+    "ARG",
 ]
 ignore = [
-    "B008",  # FastAPI uses Depends() in default arguments by design
-    # Temporarily relaxed while Python 3.11 target is rolled out; follow-up cleanup will
-    # address these pyupgrade migrations incrementally.
-    "UP017",  # datetime.timezone.utc -> datetime.UTC
-    "UP035",  # typing imports migration
-    "UP041",  # asyncio.TimeoutError alias replacement
-    "UP042",  # str+Enum -> StrEnum
+    "B008",
+    "UP017",
+    "UP035",
+    "UP041",
+    "UP042",
 ]
 dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 [tool.ruff.lint.per-file-ignores]
-# FastAPI endpoints use Depends() for auth injection — params are used by the
-# framework even when not referenced in the function body.
 "app/endpoints/**/*.py" = ["ARG001"]
 "app/asgi.py" = ["ARG001"]
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
-# Artifact teaching prompts are docstrings — line breaks in LLM-facing content
-# are visible, so we prefer readable wrapping even when it runs past 120 chars.
 "artifacts/**/ARTIFACT.py" = ["E501"]
 
 [tool.ruff.lint.isort]
@@ -113,7 +194,6 @@ force-sort-within-sections = true
 combine-as-imports = true
 
 [tool.ruff.lint.flake8-tidy-imports]
-# Ban all relative imports
 ban-relative-imports = "all"
 
 [tool.pytest.ini_options]
@@ -122,7 +202,6 @@ testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short --strict-markers --cov=framework --cov=app --cov=tools --cov-report=term-missing"
 markers = [
-    # Test Categories - Primary classification by scope and complexity
     "unit: marks tests as unit tests (fast, isolated, single component)",
     "component: marks tests as component tests (single subsystem with controlled dependencies)",
     "core: marks tests as core framework functionality tests",
@@ -135,25 +214,17 @@ markers = [
     "database: marks tests that require database integration setup",
     "live: marks tests that require a running live server",
     "llm_integration: marks tests focused on LLM provider integration behavior",
-
-    # Speed Categories - Execution time classification
     "fast: marks tests as fast (< 10 seconds, parallel-safe)",
     "medium: marks tests as medium speed (10-60 seconds)",
     "slow: marks tests as slow (60-300 seconds)",
     "very_slow: marks tests as very slow (> 300 seconds)",
-
-    # Functional Categories - Feature-specific classification
     "streaming: marks streaming-related tests (events, SSE, real-time)",
     "sub_agents: marks sub-agent delegation and coordination tests",
     "smoke: marks smoke tests for quick validation",
     "critical: marks tests that must pass for deployment",
-
-    # Test Environment - Dependency requirements
     "mock_only: marks tests that only use mocks/stubs (no external deps)",
     "flaky: marks tests that are known to be flaky or timing-sensitive",
     "requires_llm: marks tests that require a configured LLM service",
-
-    # Special Categories - Testing methodology
     "security: marks security-focused tests (auth, permissions, vulnerabilities)",
     "performance: marks performance and benchmark tests",
     "regression: marks regression tests for specific bug fixes",

@@ -127,7 +127,7 @@ parameter schemas, return types. These are core implementation, not configuratio
 | Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
 
 To introspect the current tool-agent mapping programmatically, run:
-`python -m scripts.eval.tool_map`
+`uv run python -m scripts.eval.tool_map`
 
 ### 2.5 LLM Configuration
 
@@ -214,8 +214,9 @@ circumstances. They represent the stable infrastructure that agents run on.
 |------|--------|
 | `docker-compose.yml` | Service definitions |
 | `Makefile` | Build targets |
-| `requirements.txt` | Production dependencies |
-| `pyproject.toml` | Formatter/linter config |
+| `.python-version` | Canonical Python runtime version |
+| `pyproject.toml` | Project metadata, dependency groups, and tool config |
+| `uv.lock` | Canonical dependency lockfile |
 | `.pre-commit-config.yaml` | Pre-commit hooks |
 | `.env` / `.env.sample` | Environment variables |
 
@@ -259,7 +260,7 @@ modifications. Examples of one logical change:
 ### Step 3: Run Eval
 
 ```bash
-python -m scripts.eval.run \
+uv run python -m scripts.eval.run \
     --dataset core_workflows \
     --tag experiment_N \
     --output tmp/evals/results_experiment_N.tsv
@@ -272,7 +273,7 @@ OpenAI before proceeding.
 ### Step 4: Score
 
 ```bash
-python -m scripts.eval.judge \
+uv run python -m scripts.eval.judge \
     --dataset core_workflows \
     --results tmp/evals/results_experiment_N.tsv \
     --output tmp/evals/scored_experiment_N.tsv
@@ -285,7 +286,7 @@ programmatic tool F1.
 ### Step 5: Compare
 
 ```bash
-python -m scripts.eval.report \
+uv run python -m scripts.eval.report \
     --results tmp/evals/scored_experiment_N.tsv \
     --compare baseline experiment_N \
     --quality-gate 0.6 \

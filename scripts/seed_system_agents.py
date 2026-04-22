@@ -7,7 +7,7 @@ This is a convenience script for deployment and local development —
 the same function runs automatically on server startup.
 
 Usage:
-    python scripts/seed_system_agents.py
+    uv run python scripts/seed_system_agents.py
 """
 
 from pathlib import Path

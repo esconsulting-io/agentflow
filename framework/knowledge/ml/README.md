@@ -18,7 +18,7 @@ This module provides lightweight document element extraction without heavy ML mo
 
 ## Installation
 
-Add these dependencies to your requirements.txt:
+Add these dependencies to the `server` dependency group in `pyproject.toml`:
 
 ```txt
 unstructured>=0.10.0
@@ -28,7 +28,7 @@ pdfplumber>=0.9.0
 
 Install with:
 ```bash
-pip install unstructured[pdf] pdfplumber
+uv sync --locked
 ```
 
 ## Usage
@@ -120,7 +120,7 @@ print(f"  Available: {manager.is_available()}")
 ## Performance & Resource Usage
 
 ### ✅ **Lightweight Benefits**
-- **No model downloads**: Works immediately after pip install
+- **No model downloads**: Works immediately after `uv sync --locked`
 - **Low memory usage**: No GPU or heavy tensor operations required  
 - **Fast startup**: No model loading time
 - **Cross-platform**: Works on CPU-only environments
@@ -161,7 +161,7 @@ This implementation provides similar functionality to RAGFlow's ML pipeline but 
 
 | Feature | RAGFlow | Our Implementation |
 |---------|---------|-------------------|
-| Setup Complexity | High (ONNX models) | Low (pip install) |
+| Setup Complexity | High (ONNX models) | Low (`uv sync --locked`) |
 | Resource Usage | High (GPU preferred) | Low (CPU only) |
 | Accuracy | Very High | High |
 | Table Extraction | TSR models | pdfplumber + unstructured |

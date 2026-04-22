@@ -6,16 +6,17 @@ This script validates that conversations are being saved and reconstructed corre
 It checks for common issues like missing messages, incorrect ordering, and broken relationships.
 
 Usage:
-    python scripts/validate_conversation.py <conversation_id>
-    python scripts/validate_conversation.py --latest
+    uv run python scripts/validate_conversation.py <conversation_id>
+    uv run python scripts/validate_conversation.py --latest
 """
 
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 import sys
 
 # Add parent directory to path for imports
-sys.path.insert(0, "/Users/justinswansburg/Syncly/Agents/agentflow")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
@@ -143,8 +144,8 @@ async def main():
     """Main entry point."""
     if len(sys.argv) < 2:
         print("Usage:")
-        print("  python scripts/validate_conversation.py <conversation_id>")
-        print("  python scripts/validate_conversation.py --latest")
+        print("  uv run python scripts/validate_conversation.py <conversation_id>")
+        print("  uv run python scripts/validate_conversation.py --latest")
         sys.exit(1)
 
     conversation_id = sys.argv[1]

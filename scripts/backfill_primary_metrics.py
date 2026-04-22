@@ -3,18 +3,19 @@
 Backfill missing primary_* custom metrics for historical agent execution rows.
 
 Usage:
-  TENANT=syncly python3 scripts/backfill_primary_metrics.py --apply
+  TENANT=syncly uv run python scripts/backfill_primary_metrics.py --apply
 """
 
 import argparse
 import asyncio
 import json
+from pathlib import Path
 import sys
 from typing import Any
 
 from sqlalchemy import text
 
-sys.path.insert(0, "/Users/justinswansburg/Syncly/Agents/agentflow")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import get_database
 from framework.llm.model_registry import get_model_context_window

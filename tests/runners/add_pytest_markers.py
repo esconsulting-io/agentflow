@@ -10,7 +10,7 @@ This script analyzes each test file and adds appropriate markers based on:
 - Performance characteristics
 
 Usage:
-    python tests/add_pytest_markers.py [--dry-run] [--verbose]
+    uv run python tests/runners/add_pytest_markers.py [--dry-run] [--verbose]
 """
 
 import argparse

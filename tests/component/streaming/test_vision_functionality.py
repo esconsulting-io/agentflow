@@ -467,5 +467,5 @@ class TestVisionEndpointIntegration:
 
 
 if __name__ == "__main__":
-    # Run tests with: python -m pytest tests/core/test_vision_functionality.py -v
+    # Run tests with: uv run python -m pytest tests/core/test_vision_functionality.py -v
     pytest.main([__file__, "-v"])

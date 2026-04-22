@@ -5,8 +5,8 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 
 ## Quick Start
 ```bash
-source venv/bin/activate
-uvicorn main:app --reload --port 8000   # Local dev
+uv sync --locked
+uv run python -m uvicorn main:app --reload --port 8000   # Local dev
 make dev                                 # Docker dev
 make start                               # Docker prod
 ```
@@ -67,22 +67,22 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Prompt folder discovery supports these paths. Artifact/skill customer-path loading is not implemented in the current startup flow; keep those in framework defaults until discovery is added.
 
-**Inspect an agent's full catalog**: `python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
+**Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
 
 ## Common Commands
 ```bash
 # Format & lint
-ruff check . --fix && ruff format .
+uv run ruff check . --fix && uv run ruff format .
 
 # Test
-python tests/runners/unified_test_runner.py --profile quick   # Fast feedback
-python tests/runners/unified_test_runner.py --profile ci      # Before merge
-pytest tests/unit/ -v                                          # Direct pytest
+uv run python tests/runners/unified_test_runner.py --profile quick   # Fast feedback
+uv run python tests/runners/unified_test_runner.py --profile ci      # Before merge
+uv run pytest tests/unit/ -v                                         # Direct pytest
 
 # Database
 make db-migrate                    # Run migrations
-scripts/migrate_all_databases.sh   # All tenants
-alembic heads                      # Check for conflicts
+bash scripts/migrate_all_databases.sh   # All tenants
+uv run alembic heads                   # Check for conflicts
 
 # Docker
 make dev          # Development
@@ -123,6 +123,7 @@ make db-shell     # psql shell
 
 ## Environment
 - Copy `.env.sample` to `.env` and fill in credentials
-- `requirements.txt` — production deps; `requirements-dev.txt` — dev deps
+- `.python-version` — canonical Python version
+- `uv.lock` — canonical dependency lockfile
 - `pyrightconfig.json` — type checking (basic mode)
 - Database: set `DATABASE_URL` for PostgreSQL or leave unset for in-memory mode

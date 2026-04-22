@@ -4,9 +4,9 @@ Objective: minimize latency conditional on quality >= threshold.
 Runs that fail the quality gate are rejected regardless of speed.
 
 Usage:
-    python -m scripts.eval.report --results scored_results.tsv --compare baseline prompt_v2
-    python -m scripts.eval.report --results scored_results.tsv --compare baseline prompt_v2 --quality-gate 0.7
-    python -m scripts.eval.report --results scored_results.tsv --history tmp/evals/history.tsv --commit a1b2c3d
+    uv run python -m scripts.eval.report --results scored_results.tsv --compare baseline prompt_v2
+    uv run python -m scripts.eval.report --results scored_results.tsv --compare baseline prompt_v2 --quality-gate 0.7
+    uv run python -m scripts.eval.report --results scored_results.tsv --history tmp/evals/history.tsv --commit a1b2c3d
 """
 
 import argparse

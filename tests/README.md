@@ -110,45 +110,45 @@ performance/
 ### Quick Development Feedback
 ```bash
 # Run unit tests only (fastest)
-pytest tests/unit/ -v
+uv run pytest tests/unit/ -v
 
 # Run component tests for specific area
-pytest tests/component/agents/ -v
+uv run pytest tests/component/agents/ -v
 ```
 
 ### Feature Validation
 ```bash
 # Run unit + component tests
-pytest tests/unit/ tests/component/ -v
+uv run pytest tests/unit/ tests/component/ -v
 
 # Run integration tests for specific workflow
-pytest tests/integration/agent_workflows/ -v
+uv run pytest tests/integration/agent_workflows/ -v
 ```
 
 ### Release Validation
 ```bash
 # Run all tests except performance
-pytest tests/ --ignore=tests/performance/ -v
+uv run pytest tests/ --ignore=tests/performance/ -v
 
 # Run contract tests to validate API compatibility
-pytest tests/contract/ -v
+uv run pytest tests/contract/ -v
 ```
 
 ### Performance Analysis
 ```bash
 # Run performance benchmarks
-pytest tests/performance/benchmarks/ -v
+uv run pytest tests/performance/benchmarks/ -v
 
 # Run load tests
-pytest tests/performance/load_tests/ -v
+uv run pytest tests/performance/load_tests/ -v
 ```
 
 ### Using Test Runners
 ```bash
 # Use the unified test runner with profiles
-python tests/runners/unified_test_runner.py --profile quick
-python tests/runners/unified_test_runner.py --profile ci
-python tests/runners/unified_test_runner.py --profile full
+uv run python tests/runners/unified_test_runner.py --profile quick
+uv run python tests/runners/unified_test_runner.py --profile ci
+uv run python tests/runners/unified_test_runner.py --profile full
 ```
 
 ## Test Configuration

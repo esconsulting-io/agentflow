@@ -1,7 +1,7 @@
 """Score eval results using a multi-dimensional LLM judge + programmatic tool accuracy.
 
 Usage:
-    python -m scripts.eval.judge \
+    uv run python -m scripts.eval.judge \
         --dataset meta_benchmark \
         --results results.tsv \
         --output scored_results.tsv

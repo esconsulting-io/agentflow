@@ -4,14 +4,14 @@ Orchestrates the eval pipeline end-to-end. Exits 0 for KEEP, 1 for DISCARD
 so CI or a meta-agent can act on the result.
 
 Usage:
-    python -m scripts.eval.experiment \
+    uv run python -m scripts.eval.experiment \
         --dataset core_workflows \
         --baseline-tag baseline \
         --experiment-tag prompt_v2 \
         --description "Simplified MainAgent system prompt"
 
     # With --simpler flag to keep when complexity is reduced at same quality:
-    python -m scripts.eval.experiment \
+    uv run python -m scripts.eval.experiment \
         --dataset core_workflows \
         --baseline-tag baseline \
         --experiment-tag prompt_v2 \

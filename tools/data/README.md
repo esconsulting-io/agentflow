@@ -20,7 +20,7 @@ The data analysis tools provide **3 core new capabilities**:
 ```python
 # Load uploaded files into DuckDB tables
 load_data(
-    file_ids=["file-123", "file-456"], 
+    file_ids=["file-123", "file-456"],
     table_prefix="sales"
 )
 # Creates: sales_1, sales_2 tables in memory
@@ -66,7 +66,7 @@ read_file("550e8400-e29b-41d4-a716-446655440000")
 - **Agent flexibility** - summary for quick answers, full data for deep analysis
 - **UI displays complete results** regardless of what agent receives
 
-### 3. **`python_analysis`** - Secure Python Execution  
+### 3. **`python_analysis`** - Secure Python Execution
 ```python
 # Run Python analysis in existing WASM sandbox
 python_analysis(
@@ -97,7 +97,7 @@ list_tables()
 # 1. Load uploaded CSV file
 load_data(file_ids=["uploaded-sales-file"], table_prefix="sales")
 
-# 2. Explore the data structure  
+# 2. Explore the data structure
 schema = list_tables()
 
 # 3. Run SQL analysis - GETS SUMMARY + UUID (saves massive tokens!)
@@ -107,7 +107,7 @@ analysis = sql_query("SELECT product_category, AVG(price) as avg_price FROM sale
 {
     "summary": {
         "row_count": 1000,
-        "columns": ["product_category", "avg_price"], 
+        "columns": ["product_category", "avg_price"],
         "sample_data": [{"product_category": "Electronics", "avg_price": 299.99}]
     },
     "file_uuid": "550e8400-e29b-41d4-a716-446655440000"
@@ -122,7 +122,7 @@ full_data = read_file("550e8400-e29b-41d4-a716-446655440000")
 # 6. Frontend UI automatically shows complete table regardless
 # 7. Export results using existing write_file tool
 write_file(
-    path="analysis_results.csv", 
+    path="analysis_results.csv",
     operation="write",
     content=analysis_results
 )
@@ -140,9 +140,9 @@ sql_query("SELECT * FROM large_table")
 
 ### **After (Smart):**
 ```python
-sql_query("SELECT * FROM large_table") 
+sql_query("SELECT * FROM large_table")
 # Agent receives: 500 tokens (summary)
-# Agent uses: 200 tokens to answer "How many customers?"  
+# Agent uses: 200 tokens to answer "How many customers?"
 # Efficiency: 40% 🎉
 # Token savings: 99%!
 ```
@@ -165,7 +165,7 @@ DATA ANALYSIS WORKFLOW:
 When working with data analysis tools:
 
 1. SQL queries return SUMMARIES + file UUIDs to save tokens
-2. Use the summary to answer user questions when possible  
+2. Use the summary to answer user questions when possible
 3. Only call read_file(uuid) if you need the complete dataset
 4. The UI will show full results to users regardless
 
@@ -176,7 +176,7 @@ File UUID Pattern:
 
 Example efficient workflow:
 1. sql_query() -> get summary + UUID
-2. Answer user with summary info  
+2. Answer user with summary info
 3. If more detail needed -> read_file(uuid)
 ```
 
@@ -193,7 +193,7 @@ Example efficient workflow:
 
 # Frontend renders sophisticated ApexCharts automatically:
 # - Interactive tooltips and animations
-# - Responsive design and theming  
+# - Responsive design and theming
 # - Download/zoom capabilities
 # - Consistent with existing UI design system
 ```
@@ -201,14 +201,14 @@ Example efficient workflow:
 **Supported Chart Types:**
 - `<BarChart>` - Categorical data analysis
 - `<LineChart>` - Time series and trends
-- `<DonutChart>` - Distribution analysis  
+- `<DonutChart>` - Distribution analysis
 - `<Sparkline>` - Inline micro-charts
 
 ## 🔄 **Tool Consolidation**
 
 **Removed Duplicates:**
 - ❌ `export_results` → Use existing `write_file` tool
-- ❌ `create_visualization` → Use existing frontend XML chart tags  
+- ❌ `create_visualization` → Use existing frontend XML chart tags
 - ❌ `create_dashboard` → Frontend supports multiple charts naturally
 
 **Why This is Better:**
@@ -227,10 +227,10 @@ Example efficient workflow:
 
 ### **Data Flow**
 ```
-📁 File Upload (existing) 
+📁 File Upload (existing)
     ↓
 🔄 load_data (NEW: DuckDB tables)
-    ↓  
+    ↓
 📊 sql_query (NEW: Analysis + Chart XML)
     ↓
 🎨 Frontend XML Tags (existing: Rich charts)
@@ -278,10 +278,10 @@ duckdb>=0.10.0          # Fast analytical database
 
 ```bash
 # Test the 3 core tools
-python -m pytest tests/tools/test_data_core.py -v
+uv run python -m pytest tests/tools/test_data_core.py -v
 
-# Integration test with existing systems  
-python -m pytest tests/integration/test_data_integration.py -v
+# Integration test with existing systems
+uv run python -m pytest tests/integration/test_data_integration.py -v
 ```
 
 ## 🤝 **Integration Benefits**
@@ -303,4 +303,4 @@ python -m pytest tests/integration/test_data_integration.py -v
 
 ---
 
-This implementation follows your preference for **clean, tight codebases** by removing bloat and integrating with existing systems rather than duplicating functionality. 
+This implementation follows your preference for **clean, tight codebases** by removing bloat and integrating with existing systems rather than duplicating functionality.

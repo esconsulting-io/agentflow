@@ -4,14 +4,14 @@ Parses a scored TSV file and POSTs a run with scores to the dashboard API.
 Called automatically by experiment.py after judge scoring.
 
 Usage:
-    python -m scripts.eval.upload \
+    uv run python -m scripts.eval.upload \
         --scored tmp/evals/scored_baseline.tsv \
         --dataset-id meta_benchmark \
         --tag baseline \
         --commit abc123
 
     # Override dashboard URL:
-    EVALS_DASHBOARD_URL=https://evals.example.com/api python -m scripts.eval.upload ...
+    EVALS_DASHBOARD_URL=https://evals.example.com/api uv run python -m scripts.eval.upload ...
 """
 
 import argparse

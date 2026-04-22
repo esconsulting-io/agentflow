@@ -6,9 +6,9 @@ descriptions. Used by the meta-loop to give the autonomous agent
 context about tool-level levers.
 
 Usage:
-    python -m scripts.eval.tool_map
-    python -m scripts.eval.tool_map --format json --output tool_map.json
-    python -m scripts.eval.tool_map --agent MeetingsAgent
+    uv run python -m scripts.eval.tool_map
+    uv run python -m scripts.eval.tool_map --format json --output tool_map.json
+    uv run python -m scripts.eval.tool_map --agent MeetingsAgent
 """
 
 import argparse

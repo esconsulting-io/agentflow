@@ -10,7 +10,7 @@ Alembic does not auto-increment that format by itself, so this helper:
 - Creates the next revision using `alembic revision --rev-id NNN_<slug> -m "<message>"`
 
 Usage:
-  python3 scripts/new_migration.py "rename artifact types"
+  uv run python scripts/new_migration.py "rename artifact types"
 """
 
 from __future__ import annotations

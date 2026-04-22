@@ -6,13 +6,13 @@ and persistence all behave identically to production:
 - m2m mode: /internal/evals/{id}/chat
 
 Usage:
-    python -m scripts.eval.run \
+    uv run python -m scripts.eval.run \
         --dataset core_workflows \
         --auth-mode m2m \
         --tag baseline \
         --output tmp/evals/results.tsv
 
-    python -m scripts.eval.run \
+    uv run python -m scripts.eval.run \
         --dataset meta_benchmark \
         --scenario-id eval_records_lookup \
         --tag smoke \

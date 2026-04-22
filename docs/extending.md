@@ -35,7 +35,7 @@ Our fiscal year starts February 1.
 Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
 ```
 
-That's it. At startup, discovery registers the block. `python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), prefix the folder with a number: `prompts/15-fiscal_year/`. The number is stripped from the name but sets the `order` field.
+That's it. At startup, discovery registers the block. `uv run python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), prefix the folder with a number: `prompts/15-fiscal_year/`. The number is stripped from the name but sets the `order` field.
 
 ## Adding a dynamic prompt block
 
@@ -154,13 +154,13 @@ export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
 
 ```bash
 # Text table of everything MainAgent sees
-python scripts/inspect_agent.py MainAgent
+uv run python scripts/inspect_agent.py MainAgent
 
 # Same data as JSON (same shape as GET /agents/MainAgent/manifest)
-python scripts/inspect_agent.py MainAgent --json
+uv run python scripts/inspect_agent.py MainAgent --json
 
 # Full test + snapshot suite
-python tests/runners/unified_test_runner.py --profile quick
+uv run python tests/runners/unified_test_runner.py --profile quick
 ```
 
 Startup emits a one-line summary log:

@@ -1,11 +1,11 @@
 """Fetch eval datasets from the Cloudflare evals worker and emit replay JSON.
 
 Usage:
-    python -m scripts.eval.fetch_dataset \
+    uv run python -m scripts.eval.fetch_dataset \
       --dataset-id automated_evals \
       --output eval_datasets/scheduled/dataset_automated_evals.json
 
-    python -m scripts.eval.fetch_dataset \
+    uv run python -m scripts.eval.fetch_dataset \
       --dataset-id automated_evals \
       --scenario-id eval_records_lookup \
       --output eval_datasets/scheduled/dataset_eval_records_lookup.json

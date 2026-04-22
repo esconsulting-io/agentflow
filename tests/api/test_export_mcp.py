@@ -60,7 +60,8 @@ def test_export_mcp_bundle_smoke():
     # Basic content checks
     names = set(zf.namelist())
     assert "mcp_server.py" in names
-    assert "requirements.txt" in names
+    assert "pyproject.toml" in names
+    assert "uv.lock" in names
     assert "README.md" in names
     assert "config/sub_agent.json" in names
 

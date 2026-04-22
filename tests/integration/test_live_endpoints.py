@@ -12,7 +12,7 @@ Requirements:
 - DEV_AUTH_BYPASS=true in .env
 - Server running on localhost:8000
 
-Run with: pytest tests/integration/test_live_endpoints.py -v
+Run with: uv run pytest tests/integration/test_live_endpoints.py -v
 """
 
 import os
@@ -662,5 +662,6 @@ def test_server_is_running():
         assert resp.status_code == 200, "Server returned non-200 status"
     except requests.exceptions.ConnectionError:
         pytest.fail(
-            "Cannot connect to server at localhost:8000. Start the server with: uvicorn main:app --reload --port 8000"
+            "Cannot connect to server at localhost:8000. "
+            "Start the server with: uv run python -m uvicorn main:app --reload --port 8000"
         )

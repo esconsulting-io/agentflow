@@ -5,14 +5,14 @@ turn that scored below the quality gate. Outputs a structured JSON report
 that a meta-agent can consume to decide what to fix.
 
 Usage:
-    python -m scripts.eval.trajectory \
+    uv run python -m scripts.eval.trajectory \
         --scored scored_results.tsv \
         --run-log results.log \
         --quality-gate 0.6 \
         --output trajectory_report.json
 
     # With a remote dataset id for richer context (reference responses):
-    python -m scripts.eval.trajectory \
+    uv run python -m scripts.eval.trajectory \
         --scored scored_results.tsv \
         --run-log results.log \
         --dataset core_workflows \

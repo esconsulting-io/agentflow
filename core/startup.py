@@ -161,7 +161,7 @@ class Application:
             from framework.llm.batch_service import BatchLLMService
             from framework.llm.litellm_service import LiteLLMService
         except ImportError as e:
-            raise ValueError("LiteLLM not installed. Please install with: pip install litellm") from e
+            raise ValueError("LiteLLM not installed. Sync dependencies with `uv sync --locked`.") from e
 
         from config.settings import DEFAULT_AGENT_LLM_MODEL
 

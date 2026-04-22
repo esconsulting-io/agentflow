@@ -2,7 +2,7 @@
 Scheduled wake worker for durable agent sleep/wake execution.
 
 Can be run as:
-    TENANT=acme-corp python -m framework.workers.scheduled_wake_worker
+    TENANT=acme-corp uv run python -m framework.workers.scheduled_wake_worker
 """
 
 from __future__ import annotations

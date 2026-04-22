@@ -139,21 +139,23 @@ if [ ! -f "scripts/db_migrate.py" ]; then
     exit 1
 fi
 
-# Resolve Python interpreter from project virtualenv when available.
-if [ -x ".venv/bin/python" ]; then
-    PYTHON_BIN=".venv/bin/python"
+# Resolve Python interpreter from the uv-managed environment when available.
+if command -v uv &> /dev/null; then
+    PYTHON_CMD=(uv run --locked python)
+elif [ -x ".venv/bin/python" ]; then
+    PYTHON_CMD=(".venv/bin/python")
 elif [ -x "venv/bin/python" ]; then
-    PYTHON_BIN="venv/bin/python"
+    PYTHON_CMD=("venv/bin/python")
 else
-    PYTHON_BIN="python"
+    PYTHON_CMD=("python")
 fi
-echo "   Using Python interpreter: $PYTHON_BIN"
+echo "   Using Python interpreter: ${PYTHON_CMD[*]}"
 
 # Set DATABASE_URL for this script execution
 export DATABASE_URL="$DATABASE_URL"
 
 # Run migrations
-"$PYTHON_BIN" scripts/db_migrate.py || {
+"${PYTHON_CMD[@]}" scripts/db_migrate.py || {
     echo "❌ Database migration failed"
     echo "   Please check the error messages above"
     exit 1
@@ -163,7 +165,7 @@ echo "✅ Database migrations completed"
 # Step 7: Verify setup
 echo ""
 echo "Step 7: Verifying database setup..."
-"$PYTHON_BIN" scripts/check_database.py || {
+"${PYTHON_CMD[@]}" scripts/check_database.py || {
     echo "❌ Database verification failed"
     echo "   Please check the error messages above"
     exit 1
@@ -181,7 +183,7 @@ echo "  Host: $DB_HOST:$DB_PORT"
 echo ""
 echo "Next Steps:"
 echo "  1. Start the application:"
-echo "     ${PYTHON_BIN} -m uvicorn main:app --reload"
+echo "     uv run python -m uvicorn main:app --reload"
 echo ""
 echo "  2. Access the API:"
 echo "     http://localhost:8000/docs"
@@ -192,5 +194,5 @@ echo ""
 echo "Useful Commands:"
 echo "  - Reset database: bash scripts/reset-local-db.sh"
 echo "  - Database shell: psql $DATABASE_URL"
-echo "  - Check status:   ${PYTHON_BIN} scripts/check_database.py"
+echo "  - Check status:   uv run python scripts/check_database.py"
 echo ""

@@ -9,14 +9,16 @@ set -e
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-if [ -z "${PYTHON_BIN:-}" ]; then
-    if [ -x ".venv/bin/python" ]; then
-        PYTHON_BIN=".venv/bin/python"
-    elif [ -x "venv/bin/python" ]; then
-        PYTHON_BIN="venv/bin/python"
-    else
-        PYTHON_BIN="python"
-    fi
+if [ -n "${PYTHON_BIN:-}" ]; then
+    PYTHON_CMD=("${PYTHON_BIN}")
+elif command -v uv >/dev/null 2>&1; then
+    PYTHON_CMD=(uv run --locked python)
+elif [ -x ".venv/bin/python" ]; then
+    PYTHON_CMD=(".venv/bin/python")
+elif [ -x "venv/bin/python" ]; then
+    PYTHON_CMD=("venv/bin/python")
+else
+    PYTHON_CMD=("python")
 fi
 
 # Configuration from environment
@@ -47,7 +49,7 @@ run_migration() {
     
     export DATABASE_URL="postgresql://${AURORA_USERNAME}:${AURORA_PASSWORD}@${AURORA_ENDPOINT}:${AURORA_PORT}/${db_name}"
     
-    "$PYTHON_BIN" scripts/db_migrate.py
+    "${PYTHON_CMD[@]}" scripts/db_migrate.py
     
     if [ $? -eq 0 ]; then
         echo ">>> SUCCESS: $db_name migrated"

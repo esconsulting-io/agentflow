@@ -167,7 +167,7 @@ async def seed_database():
         print(f"  - {len(sample_conversations) * 4} conversation parts")
         print()
         print("You can now:")
-        print("  - Start the application: python -m uvicorn main:app --reload")
+        print("  - Start the application: uv run python -m uvicorn main:app --reload")
         print("  - View agents: curl http://localhost:8000/agents")
         print("  - Access database: make db-shell-local")
         print()

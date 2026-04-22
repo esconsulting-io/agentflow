@@ -1,8 +1,8 @@
 # =============================================================================
-# AgentFlow Makefile - Convenient shortcuts for Docker operations
+# AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test test-ci-local test-skip-policy format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell monitor health debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -17,21 +17,34 @@ NC := \033[0m
 # Variables
 DOCKER_COMPOSE := docker-compose
 SCRIPT_DIR := ./docker
-# When running scripts in Docker, force DB host to the compose service name
 DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
-# Prefer project virtualenv python, then fallback to system python.
-PYTHON_BIN := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x venv/bin/python ]; then echo venv/bin/python; else echo python; fi)
-ALEMBIC_CMD := $(PYTHON_BIN) -m alembic
+UV := uv
+UV_RUN := $(UV) run --locked
+UV_SYNC := $(UV) sync --locked
+PYTHON_BIN := $(UV_RUN) python
+ALEMBIC_CMD := $(UV_RUN) alembic
 
 help: ## Show this help message
-	@echo -e "$(BLUE)AgentFlow Docker Commands$(NC)\n"
+	@echo -e "$(BLUE)AgentFlow Commands$(NC)\n"
 	@echo -e "$(YELLOW)Quick Start:$(NC)"
-	@echo -e "  make start          - Start production environment"
-	@echo -e "  make dev            - Start development environment"
-	@echo -e "  make stop           - Stop all services"
+	@echo -e "  make sync           - Create or update the local uv environment"
+	@echo -e "  make dev            - Start development containers"
+	@echo -e "  make test-quick     - Run quick tests locally in the uv environment"
 	@echo ""
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+sync: ## Create or update the local uv-managed environment
+	@echo -e "$(BLUE)Syncing local environment...$(NC)"
+	@$(UV_SYNC)
+
+lock: ## Refresh uv.lock from pyproject.toml
+	@echo -e "$(BLUE)Updating uv.lock...$(NC)"
+	@$(UV) lock
+
+check-lock: ## Verify uv.lock is up to date
+	@echo -e "$(BLUE)Checking uv.lock freshness...$(NC)"
+	@$(UV) lock --check
 
 start: ## Start production environment
 	@echo -e "$(BLUE)Starting AgentFlow production environment...$(NC)"
@@ -89,19 +102,19 @@ shell-root: ## Access shell as root user
 
 test: ## Run core tests using unified runner
 	@echo -e "$(BLUE)Running core tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile core
 
 test-quick: ## Run quick tests for development feedback
 	@echo -e "$(BLUE)Running quick tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile quick || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile quick
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev bash -lc "./scripts/run_ci_tests.sh" || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(UV_RUN) bash scripts/run_ci_tests.sh
 
-test-ci-local: ## Run the same CI test command locally (requires venv + local services)
+test-ci-local: ## Run the same CI test command locally (requires local services)
 	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
-	@PYTHON_BIN=$(PYTHON_BIN) ./scripts/run_ci_tests.sh
+	@./scripts/run_ci_tests.sh
 
 test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
@@ -109,19 +122,24 @@ test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile core --verbose
 
 format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"
-	@ruff format .
+	@$(UV_RUN) ruff format .
 
 lint: ## Run linter (local)
 	@echo -e "$(BLUE)Running linter...$(NC)"
-	@ruff check . --fix
+	@$(UV_RUN) ruff check . --fix
 
 type-check: ## Run type checker (local)
 	@echo -e "$(BLUE)Running type checker...$(NC)"
-	@pyright
+	@$(UV_RUN) pyright
+
+security: ## Run security tooling locally via uv
+	@echo -e "$(BLUE)Running security checks...$(NC)"
+	@$(UV_RUN) safety check --json || true
+	@$(UV_RUN) bandit -r . -f json -o bandit-report.json || true
 
 # Database commands
 db-setup: ## Set up local PostgreSQL database (non-Docker)
@@ -134,7 +152,7 @@ db-migrate: ## Run database migrations (main database)
 
 db-migrate-all: ## Run migrations on main and all tenant databases
 	@echo -e "$(BLUE)Running migrations on all databases...$(NC)"
-	@PYTHON_BIN=$(PYTHON_BIN) bash scripts/migrate_all_databases.sh
+	@bash scripts/migrate_all_databases.sh
 
 db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
@@ -145,7 +163,7 @@ db-migrate-docker: ## Run database migrations inside Docker (all databases)
 db-migrate-main-docker: ## Run migrations on main database only (Docker)
 	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/db_migrate.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/db_migrate.py
 
 db-check: ## Verify database setup and health
 	@echo -e "$(BLUE)Checking database setup...$(NC)"
@@ -178,7 +196,7 @@ db-heads: ## Show migration heads (detect conflicts)
 	@HEAD_COUNT=$$($(ALEMBIC_CMD) heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
 	if [ "$$HEAD_COUNT" -gt 1 ]; then \
 		echo -e "$(RED)❌ Multiple heads detected! Migration conflict exists.$(NC)"; \
-		echo -e "$(YELLOW)Run: alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
+		echo -e "$(YELLOW)Run: uv run alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
 	elif [ "$$HEAD_COUNT" -eq 1 ]; then \
 		echo -e "$(GREEN)✓ Single head - no conflicts$(NC)"; \
 	fi
@@ -208,7 +226,7 @@ seed-agents: ## Seed system agents from decorated classes to database
 seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py --sync-relationships
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/seed_system_agents.py --sync-relationships
 
 seed-tools: ## Validate and report on system tools
 	@echo -e "$(BLUE)Validating system tools...$(NC)"
@@ -217,7 +235,7 @@ seed-tools: ## Validate and report on system tools
 seed-tools-docker: ## Seed system tools inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system tools in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_tools.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/seed_system_tools.py
 
 seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
 	@echo -e "$(GREEN)✅ System seeding complete!$(NC)"

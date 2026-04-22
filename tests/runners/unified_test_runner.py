@@ -15,14 +15,14 @@ Features:
 - Automatic test discovery and categorization
 
 Usage Examples:
-    python tests/unified_test_runner.py                    # Run default profile
-    python tests/unified_test_runner.py --profile quick    # Fast tests only
-    python tests/unified_test_runner.py --profile ci       # CI-suitable tests
-    python tests/unified_test_runner.py --profile full     # All tests
-    python tests/unified_test_runner.py --unit --core      # Specific categories
-    python tests/unified_test_runner.py --parallel 4       # Custom parallel workers
-    python tests/unified_test_runner.py --failed-only      # Rerun failed tests
-    python tests/unified_test_runner.py --save-baseline    # Save performance baseline
+    uv run python tests/runners/unified_test_runner.py                    # Run default profile
+    uv run python tests/runners/unified_test_runner.py --profile quick    # Fast tests only
+    uv run python tests/runners/unified_test_runner.py --profile ci       # CI-suitable tests
+    uv run python tests/runners/unified_test_runner.py --profile full     # All tests
+    uv run python tests/runners/unified_test_runner.py --unit --core      # Specific categories
+    uv run python tests/runners/unified_test_runner.py --parallel 4       # Custom parallel workers
+    uv run python tests/runners/unified_test_runner.py --failed-only      # Rerun failed tests
+    uv run python tests/runners/unified_test_runner.py --save-baseline    # Save performance baseline
 """
 
 import argparse
@@ -345,7 +345,7 @@ class UnifiedTestRunner:
                 "Agent Core",
                 TestCategory.UNIT,
                 TestSpeed.FAST,
-                "python -m pytest tests/unit/framework/test_agent_core.py -v",
+                "uv run python -m pytest tests/unit/framework/test_agent_core.py -v",
                 60,
                 description="Core agent functionality and tool management",
             ),
@@ -354,7 +354,7 @@ class UnifiedTestRunner:
                 "Tool Registration",
                 TestCategory.UNIT,
                 TestSpeed.FAST,
-                "python -m pytest tests/unit/framework/test_tool_registration.py -v",
+                "uv run python -m pytest tests/unit/framework/test_tool_registration.py -v",
                 45,
                 description="Tool decorator and registry system",
             ),
@@ -363,7 +363,7 @@ class UnifiedTestRunner:
                 "Endpoint Coverage",
                 TestCategory.UNIT,
                 TestSpeed.FAST,
-                "python -m pytest tests/unit/framework/test_endpoint_coverage.py -v",
+                "uv run python -m pytest tests/unit/framework/test_endpoint_coverage.py -v",
                 30,
                 description="API endpoint model validation",
             ),
@@ -373,7 +373,7 @@ class UnifiedTestRunner:
                 "JSON Serialization",
                 TestCategory.CORE,
                 TestSpeed.FAST,
-                "python -m pytest tests/component/streaming/test_json_serialization.py -v",
+                "uv run python -m pytest tests/component/streaming/test_json_serialization.py -v",
                 40,
                 description="Event and model serialization",
             ),
@@ -382,7 +382,7 @@ class UnifiedTestRunner:
                 "Async Tool Stream",
                 TestCategory.CORE,
                 TestSpeed.FAST,
-                "python -m pytest tests/component/tools/test_async_tool_stream.py -v",
+                "uv run python -m pytest tests/component/tools/test_async_tool_stream.py -v",
                 30,
                 description="Async tool execution and streaming",
             ),
@@ -391,7 +391,7 @@ class UnifiedTestRunner:
                 "Nested Tool Events",
                 TestCategory.CORE,
                 TestSpeed.MEDIUM,
-                "python -m pytest tests/component/tools/test_nested_tool_events.py -v",
+                "uv run python -m pytest tests/component/tools/test_nested_tool_events.py -v",
                 45,
                 description="Complex nested tool execution flows",
             ),
@@ -400,7 +400,7 @@ class UnifiedTestRunner:
                 "Model Validation",
                 TestCategory.CORE,
                 TestSpeed.MEDIUM,
-                "python -m pytest tests/component/streaming/test_model_validation.py -v",
+                "uv run python -m pytest tests/component/streaming/test_model_validation.py -v",
                 45,
                 description="Pydantic model validation and error handling",
             ),
@@ -409,7 +409,7 @@ class UnifiedTestRunner:
                 "Cancellation Core",
                 TestCategory.CORE,
                 TestSpeed.SLOW,
-                "python -m pytest tests/component/streaming/test_cancellation_core.py -v",
+                "uv run python -m pytest tests/component/streaming/test_cancellation_core.py -v",
                 60,
                 description="Task cancellation mechanisms",
             ),
@@ -418,7 +418,7 @@ class UnifiedTestRunner:
                 "Vision Processing",
                 TestCategory.CORE,
                 TestSpeed.SLOW,
-                "python -m pytest tests/component/streaming/test_vision_functionality.py -v",
+                "uv run python -m pytest tests/component/streaming/test_vision_functionality.py -v",
                 90,
                 description="Image processing and vision capabilities",
             ),
@@ -428,7 +428,7 @@ class UnifiedTestRunner:
                 "Search Features",
                 TestCategory.KNOWLEDGE,
                 TestSpeed.SLOW,
-                "python -m pytest tests/integration/knowledge_integration/test_advanced_search_features.py -v",
+                "uv run python -m pytest tests/integration/knowledge_integration/test_advanced_search_features.py -v",
                 150,
                 description="Advanced search functionality",
             ),
@@ -437,7 +437,10 @@ class UnifiedTestRunner:
                 "Multi-KB Retrieval",
                 TestCategory.KNOWLEDGE,
                 TestSpeed.SLOW,
-                "python -m pytest tests/integration/knowledge_integration/test_knowledge_base_search_integration.py -v",
+                (
+                    "uv run python -m pytest "
+                    "tests/integration/knowledge_integration/test_knowledge_base_search_integration.py -v"
+                ),
                 150,
                 description="Multi-knowledge base retrieval",
             ),
@@ -447,7 +450,7 @@ class UnifiedTestRunner:
                 "Mock Integration",
                 TestCategory.E2E,
                 TestSpeed.SLOW,
-                "python tests/e2e/system_scenarios/test_integration_mock.py",
+                "uv run python tests/e2e/system_scenarios/test_integration_mock.py",
                 90,
                 parallel_safe=False,
                 description="Complete framework integration with mocks",
@@ -457,7 +460,7 @@ class UnifiedTestRunner:
                 "Salesforce Integration",
                 TestCategory.INTEGRATION,
                 TestSpeed.MEDIUM,
-                "python -m pytest tests/integration/agent_workflows/test_crm_context_integration.py -v",
+                "uv run python -m pytest tests/integration/agent_workflows/test_crm_context_integration.py -v",
                 90,
                 description="CRM/Salesforce integration workflows",
             ),
@@ -466,7 +469,7 @@ class UnifiedTestRunner:
                 "KB Search Integration",
                 TestCategory.KNOWLEDGE,
                 TestSpeed.MEDIUM,
-                "python tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
+                "uv run python tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
                 60,
                 description="End-to-end KB search flows",
             ),
@@ -1004,7 +1007,7 @@ class UnifiedTestRunner:
             print("=" * 50)
             categories = {r.test_file.category.value for r in failed_results}
             for category in sorted(categories):
-                print(f"   python tests/runners/unified_test_runner.py --{category}")
+                print(f"   uv run python tests/runners/unified_test_runner.py --{category}")
 
         # Performance warnings
         thresholds = self.config.get("performance_thresholds", {})
@@ -1158,14 +1161,14 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python tests/unified_test_runner.py                         # Default profile
-  python tests/unified_test_runner.py --profile quick         # Fast tests only
-  python tests/unified_test_runner.py --profile ci            # CI-suitable tests
-  python tests/unified_test_runner.py --profile full          # Comprehensive suite
-  python tests/unified_test_runner.py --unit --core           # Specific categories
-  python tests/unified_test_runner.py --parallel 4            # Custom parallelism
-  python tests/unified_test_runner.py --save-baseline         # Save performance baseline
-  python tests/unified_test_runner.py --compare-baseline      # Compare with baseline
+  uv run python tests/runners/unified_test_runner.py                         # Default profile
+  uv run python tests/runners/unified_test_runner.py --profile quick         # Fast tests only
+  uv run python tests/runners/unified_test_runner.py --profile ci            # CI-suitable tests
+  uv run python tests/runners/unified_test_runner.py --profile full          # Comprehensive suite
+  uv run python tests/runners/unified_test_runner.py --unit --core           # Specific categories
+  uv run python tests/runners/unified_test_runner.py --parallel 4            # Custom parallelism
+  uv run python tests/runners/unified_test_runner.py --save-baseline         # Save performance baseline
+  uv run python tests/runners/unified_test_runner.py --compare-baseline      # Compare with baseline
         """,
     )
 

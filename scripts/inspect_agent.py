@@ -4,9 +4,9 @@ targeted at the named agent.
 
 Usage::
 
-    python -m scripts.inspect_agent MainAgent
-    python scripts/inspect_agent.py MainAgent
-    python scripts/inspect_agent.py MainAgent --json
+    uv run python -m scripts.inspect_agent MainAgent
+    uv run python scripts/inspect_agent.py MainAgent
+    uv run python scripts/inspect_agent.py MainAgent --json
 
 Prints a human-readable table by default. Pass ``--json`` for the same
 data structure returned by the ``/agents/<name>/manifest`` HTTP endpoint.
@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 import sys
 
-# Allow ``python scripts/inspect_agent.py`` without needing ``-m``.
+# Allow ``uv run python scripts/inspect_agent.py`` without needing ``-m``.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 

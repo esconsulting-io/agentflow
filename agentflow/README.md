@@ -9,8 +9,12 @@ namespaced resource hierarchy (`client.agents`, `client.conversations`,
 ## Install
 
 ```bash
-pip install agentflow            # core SDK
-pip install "agentflow[cli]"     # plus the `agentflow` CLI
+uv add agentflow
+uv add "agentflow[cli]"
+
+# Or, with pip:
+pip install agentflow
+pip install "agentflow[cli]"
 ```
 
 ## Authenticate

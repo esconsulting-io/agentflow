@@ -6,7 +6,7 @@ This script scans the tools/ directory for functions decorated with @tool,
 extracts their configuration, and upserts them to the database as system tools.
 
 Usage:
-    python scripts/seed_system_tools.py
+    uv run python scripts/seed_system_tools.py
 
 This should be run during deployment, after database migrations and agent seeding.
 """

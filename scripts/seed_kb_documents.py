@@ -7,8 +7,8 @@ and inserts directly into kb_documents via the KnowledgeBase.add_content() path.
 
 Usage:
     cd Agents/agentflow
-    source .venv/bin/activate
-    python scripts/seed_kb_documents.py
+    uv sync --locked
+    uv run python scripts/seed_kb_documents.py
 """
 
 import asyncio

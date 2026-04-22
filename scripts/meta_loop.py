@@ -5,16 +5,16 @@ generates improvement proposals, and manages the keep/discard cycle.
 
 Usage:
     # Interactive mode (prints proposals, waits for human/meta-agent):
-    python -m scripts.meta_loop --dataset meta_benchmark
+    uv run python -m scripts.meta_loop --dataset meta_benchmark
 
     # Autonomous mode (invokes claude-code CLI for each iteration):
-    python -m scripts.meta_loop \
+    uv run python -m scripts.meta_loop \
         --dataset meta_benchmark \
         --autonomous \
         --max-iterations 10
 
     # Resume from existing baseline:
-    python -m scripts.meta_loop \
+    uv run python -m scripts.meta_loop \
         --dataset meta_benchmark \
         --baseline-results tmp/evals/scored_baseline.tsv
 """
@@ -992,15 +992,15 @@ def main() -> int:
         epilog=textwrap.dedent("""\
             Examples:
               # Interactive mode:
-              python -m scripts.meta_loop --dataset meta_benchmark
+              uv run python -m scripts.meta_loop --dataset meta_benchmark
 
               # Autonomous with claude-code:
-              python -m scripts.meta_loop \\
+              uv run python -m scripts.meta_loop \\
                   --dataset meta_benchmark \\
                   --autonomous --max-iterations 10
 
               # Resume from existing baseline:
-              python -m scripts.meta_loop \\
+              uv run python -m scripts.meta_loop \\
                   --dataset meta_benchmark \\
                   --baseline-results tmp/evals/scored_baseline.tsv
         """),

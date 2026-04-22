@@ -5,7 +5,7 @@ All providers now go through litellm.aresponses(). LiteLLM bridges
 non-native providers to chat-completions internally.
 
 Requires OPENAI_API_KEY (and optionally ANTHROPIC_API_KEY, GEMINI_API_KEY) env vars.
-Run with: pytest tests/integration/llm_integration/test_responses_api_integration.py -v
+Run with: uv run pytest tests/integration/llm_integration/test_responses_api_integration.py -v
 """
 
 import os

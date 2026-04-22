@@ -150,7 +150,7 @@ def main():
         print("✅ All validation tests passed!")
         print("=" * 60)
         print("\nTo test live endpoints:")
-        print("1. Start the server: uvicorn main:app --reload")
+        print("1. Start the server: uv run python -m uvicorn main:app --reload")
         print("2. Get an Auth0 token")
         print("3. Use curl or httpx to call endpoints")
         print("4. Use /docs or /openapi.json for endpoint schemas and payload shapes")

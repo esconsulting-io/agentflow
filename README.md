@@ -46,39 +46,32 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 ### Setup
 
-1. **Create and activate virtual environment:**
+1. **Sync the project environment:**
    ```bash
-   uv venv --python 3.11
-   source .venv/bin/activate  # Windows: .venv\Scripts\activate
+   uv sync --locked
    ```
 
-2. **Install dependencies:**
-   ```bash
-   uv pip sync requirements.lock
-   ```
-
-3. **Set up environment variables:**
+2. **Set up environment variables:**
    ```bash
    cp .env.sample .env
    # Edit .env and add your OPENAI_API_KEY and other required keys
    ```
 
-4. **Run the backend server:**
+3. **Run the backend server:**
    ```bash
-   python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+   uv run python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
 **Backend runs on** `http://localhost:8000`
 
 **API Documentation:** `http://localhost:8000/docs`
 
-### Refresh lockfiles
+### Refresh the lockfile
 
-When changing `requirements.txt` or `requirements-dev.txt`, regenerate lockfiles:
+When changing dependencies in `pyproject.toml`, regenerate `uv.lock`:
 
 ```bash
-uv pip compile requirements.txt -o requirements.lock --python-version 3.11 --generate-hashes --quiet
-uv pip compile requirements-dev.txt -c requirements.lock -o requirements-dev.lock --python-version 3.11 --generate-hashes --quiet
+uv lock
 ```
 
 CI and Docker pin `uv==0.11.3`; keep local `uv` on the same version to avoid lockfile drift.
@@ -162,10 +155,10 @@ psql agentflow -c "CREATE EXTENSION IF NOT EXISTS vector;"
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow
 
 # 4. Run migrations
-python scripts/db_migrate.py
+uv run python scripts/db_migrate.py
 
 # 5. Verify setup
-python scripts/check_database.py
+uv run python scripts/check_database.py
 ```
 
 ### Database Commands
@@ -242,11 +235,9 @@ agentflow/ (Backend)
 ├── README.md                    # This file
 ├── CLAUDE.md                   # LLM context guide for AI assistants
 ├── main.py                     # FastAPI application entry point (1200+ lines)
-├── requirements.txt            # Python dependencies
-├── requirements-dev.txt        # Development dependencies
-├── requirements.lock           # Locked dependencies for reproducible builds
-├── requirements-dev.lock       # Locked development dependencies
-├── pyproject.toml              # Python project & tool configuration
+├── .python-version             # Canonical Python version pin
+├── pyproject.toml              # Project metadata, uv groups, and tool configuration
+├── uv.lock                     # Canonical dependency lockfile
 ├── .env.sample                 # Environment variables template
 ├── Dockerfile                  # Production Docker configuration
 ├── docker-compose.yml          # Multi-service Docker setup
@@ -663,48 +654,48 @@ tests/
 ### **Quick Start - Common Testing Scenarios**
 ```bash
 # 🚀 Default - Core functionality tests (~2-3 min)
-python tests/runners/unified_test_runner.py
+uv run python tests/runners/unified_test_runner.py
 
 # ⚡ Quick development feedback (~30 sec)
-python tests/runners/unified_test_runner.py --profile quick
+uv run python tests/runners/unified_test_runner.py --profile quick
 
 # 🏗️ Before commits - CI-safe tests (~10-15 min)
-python tests/runners/unified_test_runner.py --profile ci
+uv run python tests/runners/unified_test_runner.py --profile ci
 
 # 🔍 Full validation - All tests except real APIs (~20-30 min)
-python tests/runners/unified_test_runner.py --profile full
+uv run python tests/runners/unified_test_runner.py --profile full
 
 # 🌐 Production validation - Real API tests (~10-20 min, requires API keys)
-python tests/runners/unified_test_runner.py --profile real
+uv run python tests/runners/unified_test_runner.py --profile real
 ```
 
 ### **Category-Based Testing**
 ```bash
 # Test specific functionality areas
-python tests/runners/unified_test_runner.py --unit              # Unit tests only
-python tests/runners/unified_test_runner.py --core              # Core framework tests
-python tests/runners/unified_test_runner.py --integration       # Integration tests
-python tests/runners/unified_test_runner.py --api               # HTTP API tests
-python tests/runners/unified_test_runner.py --knowledge         # Knowledge base tests
-python tests/runners/unified_test_runner.py --evaluation        # Performance benchmarks
+uv run python tests/runners/unified_test_runner.py --unit              # Unit tests only
+uv run python tests/runners/unified_test_runner.py --core              # Core framework tests
+uv run python tests/runners/unified_test_runner.py --integration       # Integration tests
+uv run python tests/runners/unified_test_runner.py --api               # HTTP API tests
+uv run python tests/runners/unified_test_runner.py --knowledge         # Knowledge base tests
+uv run python tests/runners/unified_test_runner.py --evaluation        # Performance benchmarks
 ```
 
 ### **Direct Pytest Usage**
 ```bash
 # Test by category
-python -m pytest tests/unit/              # All unit tests
-python -m pytest tests/component/         # All component tests
-python -m pytest tests/integration/       # All integration tests
-python -m pytest tests/contract/          # All contract tests
-python -m pytest tests/e2e/              # All end-to-end tests
+uv run python -m pytest tests/unit/              # All unit tests
+uv run python -m pytest tests/component/         # All component tests
+uv run python -m pytest tests/integration/       # All integration tests
+uv run python -m pytest tests/contract/          # All contract tests
+uv run python -m pytest tests/e2e/              # All end-to-end tests
 
 # Test specific areas
-python -m pytest tests/unit/framework/    # Framework unit tests
-python -m pytest tests/component/agents/  # Agent component tests
-python -m pytest tests/integration/api_integration/  # API integration tests
+uv run python -m pytest tests/unit/framework/    # Framework unit tests
+uv run python -m pytest tests/component/agents/  # Agent component tests
+uv run python -m pytest tests/integration/api_integration/  # API integration tests
 
 # With coverage
-python -m pytest --cov=framework tests/
+uv run python -m pytest --cov=framework tests/
 ```
 
 ## 📋 **Development Commands**
@@ -712,25 +703,25 @@ python -m pytest --cov=framework tests/
 ### **Linting & Formatting**
 ```bash
 # Format with ruff
-ruff format .
+uv run ruff format .
 
 # Lint with ruff (includes import checking)
-ruff check . --fix
+uv run ruff check . --fix
 
 # Type checking
-pyright
+uv run pyright
 ```
 
 ### **Common Development Tasks**
 ```bash
 # Start development server
-python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uv run python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 # Run quick tests during development
-python tests/runners/unified_test_runner.py --profile quick
+uv run python tests/runners/unified_test_runner.py --profile quick
 
 # Run all tests before committing
-python tests/runners/unified_test_runner.py --profile ci
+uv run python tests/runners/unified_test_runner.py --profile ci
 ```
 
 ## 📚 **API Reference**

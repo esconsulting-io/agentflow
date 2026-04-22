@@ -52,7 +52,8 @@ class PDFParser:
         except ImportError:
             filename = os.path.basename(file_path)
             message = (
-                f"PDF file '{filename}' detected, but PyMuPDF is not installed. Install it with: pip install PyMuPDF"
+                f"PDF file '{filename}' detected, but PyMuPDF is not installed. "
+                "Sync dependencies with `uv sync --locked`."
             )
             return {
                 "text": message,

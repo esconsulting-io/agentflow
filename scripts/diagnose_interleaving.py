@@ -6,8 +6,8 @@ _build_timeline_from_parts and orderedSubAgentItems to show exactly
 what the frontend would render.
 
 Usage:
-    cd agentflow && source .venv/bin/activate
-    python3 scripts/diagnose_interleaving.py [conversation_id]
+    cd agentflow
+    uv run python scripts/diagnose_interleaving.py [conversation_id]
 """
 
 import asyncio

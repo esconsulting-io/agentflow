@@ -1,66 +1,54 @@
 # Pre-commit hooks for AgentFlow
-# Install with: pip install pre-commit && pre-commit install
+# Install with: uv run pre-commit install
 
 repos:
-  # Python linting with Ruff (fast replacement for flake8, isort, etc.)
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: 0.11.3
+    hooks:
+      - id: uv-lock
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.6.9
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/)
       - id: ruff-format
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/)
 
-  # Check for trailing whitespace
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
       - id: trailing-whitespace
-        exclude: ^(\.venv/|venv/|.*\.md$)
+        exclude: ^(\.venv/|venv/|migrations/|.*\.md$)
       - id: end-of-file-fixer
-        exclude: ^(\.venv/|venv/)
+        exclude: ^(\.venv/|venv/|migrations/)
       - id: check-yaml
-        exclude: ^(\.venv/|venv/|docker-compose\.yml$)
+        exclude: ^(\.venv/|venv/|migrations/|docker-compose\.yml$)
       - id: check-json
-        exclude: ^(\.venv/|venv/)
+        exclude: ^(\.venv/|venv/|migrations/)
       - id: check-added-large-files
         args: [--maxkb=1000]
-        exclude: ^(\.venv/|venv/|datasets/|knowledge_bases/)
+        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/)
       - id: check-case-conflict
+        exclude: ^(\.venv/|venv/|migrations/)
       - id: check-merge-conflict
+        exclude: ^(\.venv/|venv/|migrations/)
       - id: detect-private-key
-        exclude: ^(\.venv/|venv/|\.env\.sample$)
+        exclude: ^(\.venv/|venv/|migrations/|\.env\.sample$)
       - id: mixed-line-ending
         args: [--fix=lf]
+        exclude: ^(\.venv/|venv/|migrations/)
       - id: check-ast
-        exclude: ^(\.venv/|venv/)
+        exclude: ^(\.venv/|venv/|migrations/)
 
-  # Check for common Python security issues
   - repo: https://github.com/PyCQA/bandit
     rev: 1.7.9
     hooks:
       - id: bandit
         args: [-ll, --skip, B101,B601,B602,B607]
-        exclude: ^(\.venv/|venv/|tests/|test_.*\.py$)
+        exclude: ^(\.venv/|venv/|migrations/|tests/|test_.*\.py$)
 
-  # Type checking with mypy (optional - uncomment if you want strict typing)
-  # - repo: https://github.com/pre-commit/mirrors-mypy
-  #   rev: v1.11.2
-  #   hooks:
-  #     - id: mypy
-  #       additional_dependencies: [types-requests, types-pyyaml]
-  #       args: [--ignore-missing-imports, --no-strict-optional]
-  #       exclude: ^(\.venv/|venv/|tests/|migrations/)
-
-  # Check requirements.txt for security vulnerabilities
-  - repo: https://github.com/Lucas-C/pre-commit-hooks-safety
-    rev: v1.3.3
-    hooks:
-      - id: python-safety-dependencies-check
-        files: ^requirements\.txt$
-
-  # Markdown linting (optional but recommended)
   - repo: https://github.com/igorshubovych/markdownlint-cli
     rev: v0.41.0
     hooks:
@@ -68,7 +56,6 @@ repos:
         args: [--fix, --disable, MD013, MD024, MD033, MD041]
         exclude: ^(\.venv/|venv/|CHANGELOG\.md$)
 
-  # Database migration validation (local hook)
   - repo: local
     hooks:
       - id: check-migration-conflicts
@@ -77,26 +64,26 @@ repos:
         args:
           - -c
           - |
-            if command -v alembic &> /dev/null; then
-              HEAD_COUNT=$(alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0")
+            if command -v uv > /dev/null; then
+              HEAD_COUNT=$(uv run alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0")
               if [ "$HEAD_COUNT" -gt 1 ]; then
-                echo "❌ Multiple migration heads detected! Run: make db-heads"
+                echo "❌ Multiple migration heads detected. Run: make db-heads"
                 exit 1
               fi
             fi
         language: system
         pass_filenames: false
         files: ^migrations/versions/.*\.py$
-        stages: [commit]
+        stages: [pre-commit]
 
       - id: validate-migration-syntax
         name: Validate migration file syntax
-        entry: python -m py_compile
-        language: system
+        entry: python
+        args: [-m, py_compile]
+        language: python
         files: ^migrations/versions/.*\.py$
-        stages: [commit]
+        stages: [pre-commit]
 
-# Global excludes
 exclude: |
   (?x)^(
     \.venv/|
@@ -111,19 +98,16 @@ exclude: |
     \.mypy_cache/|
     \.ruff_cache/|
     node_modules/|
-    migrations/|
     static/|
     media/|
     \.DS_Store|
     Thumbs\.db
   )
 
-# Configuration for specific hooks
 default_language_version:
   python: python3
 
 ci:
-  skip: []
   autofix_commit_msg: |
     [pre-commit.ci] auto fixes from pre-commit hooks
   autofix_prs: true

@@ -4,7 +4,7 @@ Batch Job Worker for AgentFlow.
 Processes batch jobs for a specific tenant
 
 Can be run as:
-    TENANT=acme-corp python -m framework.workers.batch_worker
+    TENANT=acme-corp uv run python -m framework.workers.batch_worker
 
 Or deployed as an ECS task with TENANT environment override.
 """
@@ -45,7 +45,7 @@ class BatchJobWorker(PollingWorker):
     Usage:
         # Set environment and run
         export TENANT=acme-corp
-        python -m framework.workers.batch_worker
+        uv run python -m framework.workers.batch_worker
 
         # Or in code:
         worker = BatchJobWorker()
@@ -196,7 +196,7 @@ class SingleBatchJobWorker(TenantWorker):
     Usage:
         export TENANT=acme-corp
         export JOB_ID=job-12345
-        python -m framework.workers.batch_worker --single
+        uv run python -m framework.workers.batch_worker --single
     """
 
     def __init__(self, tenant: str | None = None, job_id: str | None = None):

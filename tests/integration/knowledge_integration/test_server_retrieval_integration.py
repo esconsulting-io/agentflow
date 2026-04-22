@@ -153,13 +153,12 @@ class ServerIntegrationTest:
                     timeout=5,
                 )
 
-            # Start server with venv activation
+            # Start server through the uv-managed environment
             cmd = [
                 "bash",
                 "-c",
                 f"cd {self.agentflow_dir} && "
-                f". venv/bin/activate && "
-                f"python3 -m uvicorn main:app --host 0.0.0.0 --port {self.server_port}",
+                f"uv run python -m uvicorn main:app --host 0.0.0.0 --port {self.server_port}",
             ]
 
             self.server_process = subprocess.Popen(

@@ -1,11 +1,11 @@
 """Quickstart: single-turn agent run with the sync client.
 
 Prereqs:
-    pip install -e ".[cli]"
-    agentflow login --endpoint http://localhost:8000 --method dev
+    uv sync --locked
+    uv run agentflow login --endpoint http://localhost:8000 --method dev
 
 Run:
-    python examples/01_quickstart.py
+    uv run python examples/01_quickstart.py
 """
 
 from agentflow import AgentFlow

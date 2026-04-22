@@ -13,8 +13,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PYTHON_VERSION: "3.11"
-  UV_VERSION: "0.11.3"
   AGENTFLOW_URL: ${{ vars.AGENTFLOW_URL }}
   EVAL_M2M_TENANT: ${{ vars.EVAL_M2M_TENANT }}
   EVAL_M2M_USER_ID: ${{ vars.EVAL_M2M_USER_ID }}
@@ -39,20 +37,21 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version-file: ".python-version"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
-      - name: Install dependencies
-        run: uv pip sync --system requirements.lock requirements-dev.lock
+      - name: Sync project environment
+        run: uv sync --locked
 
       - name: Prepare run metadata
         id: prep
@@ -109,7 +108,7 @@ jobs:
             SCORED_PATH="${{ steps.prep.outputs.results_dir }}/scored_${{ steps.prep.outputs.tag }}_${DATASET_ID}.tsv"
 
             RUN_CMD=(
-              python -m scripts.eval.run
+              uv run python -m scripts.eval.run
               --dataset "$DATASET_ID"
               --tag "${{ steps.prep.outputs.tag }}_${DATASET_ID}"
               --output "$RESULTS_PATH"
@@ -129,7 +128,7 @@ jobs:
               continue
             fi
 
-            if ! python -m scripts.eval.judge \
+            if ! uv run python -m scripts.eval.judge \
               --dataset "$DATASET_ID" \
               --results "$RESULTS_PATH" \
               --output "$SCORED_PATH"; then
@@ -138,7 +137,7 @@ jobs:
               continue
             fi
 
-            if ! python -m scripts.eval.upload \
+            if ! uv run python -m scripts.eval.upload \
               --scored "$SCORED_PATH" \
               --dataset-id "$DATASET_ID" \
               --tag "${{ steps.prep.outputs.tag }}" \
@@ -147,7 +146,7 @@ jobs:
               OVERALL_EXIT=1
             fi
 
-            if ! python -m scripts.eval.report \
+            if ! uv run python -m scripts.eval.report \
               --results "$SCORED_PATH" \
               --quality-gate '${{ env.EVAL_QUALITY_GATE }}' \
               --history '${{ steps.prep.outputs.results_dir }}/history.tsv' \

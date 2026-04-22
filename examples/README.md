@@ -6,8 +6,8 @@ docs live at [docs.useagentflow.co](https://docs.useagentflow.co).
 ## Setup
 
 ```bash
-pip install -e ".[cli]"
-agentflow login --endpoint http://localhost:8000 --method dev   # or device/m2m
+uv sync --locked
+uv run agentflow login --endpoint http://localhost:8000 --method dev   # or device/m2m
 ```
 
 `from_profile("default")` reads `~/.agentflow/credentials.toml`; the CLI writes
@@ -27,5 +27,5 @@ that file for you.
 ## Run
 
 ```bash
-python examples/01_quickstart.py
+uv run python examples/01_quickstart.py
 ```
