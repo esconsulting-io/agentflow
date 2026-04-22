@@ -86,6 +86,13 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Starting application shutdown cleanup...")
 
+        # Reject new SSE streams immediately so the load balancer routes
+        # them to a healthy replica. In-flight streams continue through the
+        # drain window below — this flag only gates ``try_acquire_sse_slot``.
+        from framework.utils.sse import mark_sse_shutting_down
+
+        mark_sse_shutting_down()
+
         SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
         for task in reversed(app.state.worker_tasks):
             if not task.done():
@@ -106,7 +113,13 @@ async def lifespan(app: FastAPI):
         # deploy can lose persistence writes (assistant text segments,
         # tool-result rows, attachment links, conversation titles) that
         # were scheduled while the worker was still draining requests.
-        await drain_background_tasks(timeout=10.0)
+        # 20s (up from 10s) gives those tasks enough headroom when the
+        # DB is slow; in-flight SSE stream generators are closed by
+        # uvicorn's graceful-shutdown path separately — the new
+        # ``mark_sse_shutting_down`` gate rejects *new* stream acquires
+        # so nothing fresh lands in ``_background_tasks`` past this
+        # point.
+        await drain_background_tasks(timeout=20.0)
 
         try:
             await application.shutdown()
@@ -208,7 +221,7 @@ _WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
 
 async def _run_batch_worker() -> None:
     """Poll queued background tasks across all known tenants concurrently."""
-    from framework.database.connection import set_current_tenant
+    from framework.database.connection import tenant_context
     from framework.workers.batch_worker import BatchJobWorker
 
     POLL_INTERVAL = 10
@@ -227,9 +240,16 @@ async def _run_batch_worker() -> None:
             else:
                 warned_missing_tenants = False
 
+                # Each ``_poll_tenant`` runs in its own ``asyncio.Task`` (via
+                # ``gather``), which inherits a fresh copy of the caller's
+                # ``contextvars.Context`` at task creation. Sibling tasks
+                # cannot see each other's ``set_current_tenant`` calls, and
+                # the outer worker task never sets the contextvar — so the
+                # per-iteration leak assertion we'd otherwise add here would
+                # be dead code. ``tenant_context`` guarantees reset within
+                # the task even if ``worker.poll`` raises.
                 async def _poll_tenant(name: str) -> None:
-                    async with sem:
-                        set_current_tenant(name)
+                    async with sem, tenant_context(name):
                         try:
                             worker = workers.get(name)
                             if worker is None:
@@ -238,8 +258,6 @@ async def _run_batch_worker() -> None:
                             await worker.poll()
                         except Exception:
                             logger.error(f"Batch worker poll failed for tenant {name}", exc_info=True)
-                        finally:
-                            set_current_tenant(None)
 
                 await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
         except asyncio.CancelledError:
@@ -268,7 +286,7 @@ async def _run_stale_calls_cleanup() -> None:
 
 async def _run_expired_cache_cleanup() -> None:
     """Periodically delete expired entries from the result cache."""
-    from framework.database.connection import set_current_tenant
+    from framework.database.connection import get_current_tenant, tenant_context
     from framework.tools.result_cache import get_result_cache
 
     CLEANUP_INTERVAL = 3600  # 1 hour
@@ -282,13 +300,17 @@ async def _run_expired_cache_cleanup() -> None:
                 logger.debug("Expired cache cleanup: no tenants to process")
                 continue
             for tenant_name in sorted(tenant_names):
-                set_current_tenant(tenant_name)
-                try:
-                    await cache.cleanup_expired()
-                except Exception:
-                    logger.error(f"Expired cache cleanup error for tenant {tenant_name}", exc_info=True)
-                finally:
-                    set_current_tenant(None)
+                # Sequential loop — the assert fires if a prior iteration
+                # failed to reset. ``tenant_context`` enforces the reset
+                # even on exception, so the assert is defense-in-depth.
+                assert get_current_tenant() is None, (
+                    f"tenant context leaked between cleanup iterations: got {get_current_tenant()!r}, expected None"
+                )
+                async with tenant_context(tenant_name):
+                    try:
+                        await cache.cleanup_expired()
+                    except Exception:
+                        logger.error(f"Expired cache cleanup error for tenant {tenant_name}", exc_info=True)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -297,7 +319,7 @@ async def _run_expired_cache_cleanup() -> None:
 
 async def _run_scheduled_job_worker() -> None:
     """Poll for due scheduled jobs across all known tenants concurrently."""
-    from framework.database.connection import set_current_tenant
+    from framework.database.connection import tenant_context
     from framework.workers.scheduled_job_handlers import register_all_handlers
     from framework.workers.scheduled_job_worker import poll_tenant
 
@@ -309,17 +331,18 @@ async def _run_scheduled_job_worker() -> None:
         try:
             tenant_names = _get_all_tenant_names()
 
+            # See ``_run_batch_worker`` — each gather task gets its own
+            # context copy, so cross-sibling tenant leakage is structurally
+            # impossible and a ``get_current_tenant() is None`` assert here
+            # would be dead code.
             async def _poll_tenant(name: str) -> None:
-                async with sem:
-                    set_current_tenant(name)
+                async with sem, tenant_context(name):
                     try:
                         await asyncio.wait_for(poll_tenant(name), timeout=120)
                     except asyncio.TimeoutError:
                         logger.warning(f"Scheduled job worker poll timed out for tenant {name}")
                     except Exception:
                         logger.error(f"Scheduled job worker poll failed for tenant {name}", exc_info=True)
-                    finally:
-                        set_current_tenant(None)
 
             await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
         except asyncio.CancelledError:

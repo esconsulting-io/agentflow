@@ -92,3 +92,68 @@ def test_module_level_wrapper_threads_tenant_id_through():
         assert "probe-tenant:probe-user:Agent:block" not in prompt_block_registry._cache
     finally:
         prompt_block_registry._cache.pop("probe-tenant:probe-user:Agent:block", None)
+
+
+def test_oversized_eviction_is_per_tenant_fair_share():
+    """A noisy tenant's cache growth must not evict another tenant's hot entries.
+
+    Prior behavior sorted the entire cache by last-access and evicted the
+    bottom 20%, which let one tenant push every other tenant's entries out.
+    The new behavior computes a per-tenant fair share and evicts within the
+    offender only — under-share tenants are never touched.
+    """
+    reg = _fresh_registry()
+    reg.MAX_CACHE_SIZE = 10
+
+    # Quiet tenant with 2 hot entries. Use the smallest (oldest) timestamps
+    # so that, under the old global-LRU policy, these would be evicted first.
+    reg._cache["quiet:u:A:block_old_1"] = ("v", 0.0, 1.0)
+    reg._cache["quiet:u:A:block_old_2"] = ("v", 0.0, 2.0)
+
+    # Noisy tenant with 20 entries, all with larger timestamps than the
+    # quiet tenant's entries.
+    for i in range(20):
+        reg._cache[f"noisy:u:A:block_{i}"] = ("v", 0.0, float(100 + i))
+
+    reg._evict_if_oversized()
+
+    # Quiet tenant's entries must survive even though they are globally
+    # oldest — they're within the quiet tenant's fair share.
+    assert "quiet:u:A:block_old_1" in reg._cache
+    assert "quiet:u:A:block_old_2" in reg._cache
+
+    # Noisy tenant must be trimmed. With MAX_CACHE_SIZE=10 and 2 tenants,
+    # fair share = 5; excess = 15. The 15 oldest noisy entries (indices 0-14)
+    # must be gone, and the 5 newest (indices 15-19) must remain.
+    for i in range(15):
+        assert f"noisy:u:A:block_{i}" not in reg._cache, f"noisy block_{i} should have been evicted"
+    for i in range(15, 20):
+        assert f"noisy:u:A:block_{i}" in reg._cache, f"noisy block_{i} should have survived"
+
+
+def test_oversized_eviction_bounds_cache_when_tenants_outnumber_cap():
+    """More distinct tenants than ``MAX_CACHE_SIZE`` ⇒ fair-share=1 floor
+    prevents any per-tenant eviction, so cache must still shrink via a
+    global LRU fallback. Without it the cache grows without bound as new
+    tenants arrive.
+    """
+    reg = _fresh_registry()
+    reg.MAX_CACHE_SIZE = 5
+
+    # 10 tenants, one entry each — each tenant is already at the fair_share
+    # floor of 1, so per-tenant eviction leaves every entry in place.
+    # The global LRU overflow pass must drop 5 oldest to bring cache to cap.
+    for i in range(10):
+        reg._cache[f"tenant_{i}:u:A:block"] = ("v", 0.0, float(i))
+
+    reg._evict_if_oversized()
+
+    # Exactly MAX_CACHE_SIZE entries remain.
+    assert len(reg._cache) == reg.MAX_CACHE_SIZE, (
+        f"expected cache bounded at {reg.MAX_CACHE_SIZE}, got {len(reg._cache)}"
+    )
+    # The 5 oldest tenants (0-4) were evicted; the 5 newest (5-9) survive.
+    for i in range(5):
+        assert f"tenant_{i}:u:A:block" not in reg._cache, f"tenant_{i} should have been evicted"
+    for i in range(5, 10):
+        assert f"tenant_{i}:u:A:block" in reg._cache, f"tenant_{i} should have survived"

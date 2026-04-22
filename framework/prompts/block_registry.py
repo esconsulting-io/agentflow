@@ -222,11 +222,44 @@ class PromptBlockRegistry:
             self._cache.pop(k, None)
 
     def _evict_if_oversized(self) -> None:
+        """Evict oldest entries when the cache exceeds ``MAX_CACHE_SIZE``.
+
+        Per-tenant fair share: sort within each tenant by last-access, then
+        evict the oldest entries only from tenants that exceed their fair
+        share (``MAX_CACHE_SIZE // num_tenants``). A noisy tenant cannot push
+        another tenant's hot entries out — each tenant's working set is
+        isolated from every other tenant's churn.
+        """
+        if len(self._cache) <= self.MAX_CACHE_SIZE:
+            return
+
+        by_tenant: dict[str, list[tuple[str, tuple[str, float, float]]]] = {}
+        for key, value in self._cache.items():
+            tenant_id = key.split(":", 1)[0]
+            by_tenant.setdefault(tenant_id, []).append((key, value))
+
+        # Floor of 1 keeps the degenerate case (num_tenants >= MAX_CACHE_SIZE)
+        # from collapsing fair_share to 0 and wiping the cache entirely. Every
+        # tenant retains at least one entry even under pathological scale.
+        fair_share = max(1, self.MAX_CACHE_SIZE // max(1, len(by_tenant)))
+        for entries in by_tenant.values():
+            if len(entries) <= fair_share:
+                continue
+            entries.sort(key=lambda item: item[1][2])
+            excess = len(entries) - fair_share
+            for key, _ in entries[:excess]:
+                self._cache.pop(key, None)
+
+        # Fair-share can leave the cache above MAX_CACHE_SIZE when tenants
+        # outnumber the cap (each already at their floor of 1). We can't
+        # continue to keep everyone, so fall back to global LRU for the
+        # overflow — least-bad option given we're structurally unable to
+        # honour both "fair share" and "bounded memory" in that regime.
         if len(self._cache) > self.MAX_CACHE_SIZE:
-            sorted_items = sorted(self._cache.items(), key=lambda x: x[1][2])
-            to_remove = max(1, len(sorted_items) // 5)
-            for k, _ in sorted_items[:to_remove]:
-                self._cache.pop(k, None)
+            overflow = len(self._cache) - self.MAX_CACHE_SIZE
+            by_age = sorted(self._cache.items(), key=lambda item: item[1][2])
+            for key, _ in by_age[:overflow]:
+                self._cache.pop(key, None)
 
     @staticmethod
     def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> str | None:

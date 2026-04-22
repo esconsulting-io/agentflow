@@ -2,7 +2,21 @@
 """
 LiteLLM Service Implementation
 
-Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
+Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers.
+
+Public-contract exceptions
+--------------------------
+Downstream callers may catch these typed exceptions to distinguish specific
+failure modes from generic upstream errors. Do not rename or relocate them
+without a migration — other modules (and customer extensions) catch by type.
+
+- :class:`InvalidPreviousResponseIdError` — the stored Responses API
+  ``previous_response_id`` is no longer valid upstream. Callers should retry
+  the request without the continuation pointer rather than surfacing a
+  generic provider error.
+- :class:`framework.cancellation.OperationCancelled` — the request was
+  cancelled mid-flight (client disconnect, admin cancel). Callers should
+  treat this as a benign termination, not a failure.
 """
 
 from __future__ import annotations
@@ -244,7 +258,24 @@ def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
 
 
 class InvalidPreviousResponseIdError(RuntimeError):
-    """Raised when a stored Responses API continuation pointer is no longer valid."""
+    """Raised when a stored Responses API continuation pointer is no longer valid.
+
+    **Public contract.** Callers catch this exception type specifically to
+    distinguish "retry without ``previous_response_id``" from generic
+    upstream failures — a bare ``RuntimeError`` would force them to string-
+    match the error message to decide whether the pointer is the culprit.
+
+    The typical recovery path is: drop the cached ``previous_response_id``,
+    rebuild the request with full message history, and retry once. Falling
+    back to a full-history request is safe because the Responses API accepts
+    either shape; only the token accounting and latency change.
+
+    Exposed alongside :class:`framework.cancellation.OperationCancelled` as
+    the two typed exceptions callers may rely on when integrating with the
+    LLM service — see the module docstring for the full public-contract
+    list. Attributes ``model``, ``previous_response_id``, and ``cause`` are
+    surfaced for logging and metrics.
+    """
 
     def __init__(self, *, model: str, previous_response_id: str, cause: Exception):
         self.model = model

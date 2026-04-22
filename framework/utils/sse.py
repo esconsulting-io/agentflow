@@ -197,6 +197,23 @@ DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
 _MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
 
+# Shutdown flag: flipped by ``mark_sse_shutting_down`` at the top of the
+# lifespan teardown so new SSE requests get an immediate 503 instead of
+# acquiring a slot that would be yanked out from under them.
+_shutting_down = False
+
+
+def mark_sse_shutting_down() -> None:
+    """Flip the SSE shutdown flag so ``try_acquire_sse_slot`` rejects new streams.
+
+    Call at the top of the application shutdown path (before worker tasks
+    are cancelled and before ``drain_background_tasks``) so in-flight
+    streams get the full drain window while new requests fail fast.
+    """
+    global _shutting_down
+    _shutting_down = True
+
+
 # Reuse a single JSONEncoder for SSE frame serialization. ``json.dumps`` builds
 # a fresh encoder on every call, which is wasted work on a per-event hot path —
 # a long stream emits hundreds of frames. Payloads are pre-sanitized by
@@ -217,8 +234,12 @@ async def try_acquire_sse_slot() -> bool:
     """Non-blocking attempt to reserve an SSE connection slot.
 
     Returns True if a slot was acquired (caller MUST ensure the stream
-    generator eventually releases it). Returns False when at capacity.
+    generator eventually releases it). Returns False when at capacity, or
+    immediately if the process is shutting down so new requests get a 503
+    instead of racing the drain window.
     """
+    if _shutting_down:
+        return False
     try:
         await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
         return True
@@ -386,15 +407,24 @@ def create_sse_response(
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
             _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
             # Release BEFORE re-raise: CancelledError propagation during task
-            # teardown can prevent the finally block from executing.
-            _release_slot_once()
+            # teardown can prevent the finally block from executing. Swallow
+            # any release failure so the primary CancelledError propagates —
+            # a slot leak is recoverable; a masked cancel is not.
+            try:
+                _release_slot_once()
+            except Exception as release_exc:  # noqa: BLE001
+                logger.warning(f"SSE slot release failed during cancel: {release_exc}")
             await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
             logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
             _sse_metrics.increment("sse.disconnects", tags=["reason:generator_exit"])
             # Release BEFORE re-raise: GeneratorExit during GC can skip finally.
-            _release_slot_once()
+            # Same swallow-on-release pattern: never mask GeneratorExit.
+            try:
+                _release_slot_once()
+            except Exception as release_exc:  # noqa: BLE001
+                logger.warning(f"SSE slot release failed during generator exit: {release_exc}")
             if last_root_call_id:
                 with contextlib.suppress(RuntimeError):
                     asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())

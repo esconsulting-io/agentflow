@@ -6,6 +6,7 @@ connections across different database backends. Database is required for all ope
 """
 
 import asyncio
+import contextlib
 from contextvars import ContextVar
 import os
 import re
@@ -57,6 +58,25 @@ def set_current_tenant(tenant_name: str | None) -> None:
 def get_current_tenant() -> str | None:
     """Get the current tenant name for this request/task context."""
     return _current_tenant.get()
+
+
+@contextlib.asynccontextmanager
+async def tenant_context(tenant_name: str):
+    """Scope a block to a tenant — set the contextvar on enter, clear on exit.
+
+    ``finally`` guarantees the reset fires even if the block raises, so a
+    caller can never accidentally leave the contextvar set after an error.
+    Worker loops that poll every known tenant use this to keep per-iteration
+    context isolation without hand-rolling try/finally at every site.
+
+    Safe under ``asyncio.gather``: contextvars are copied per task at task-
+    creation time, so sibling tasks each see their own set/reset.
+    """
+    set_current_tenant(tenant_name)
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
 
 
 def get_initialized_tenants() -> list[str]:
