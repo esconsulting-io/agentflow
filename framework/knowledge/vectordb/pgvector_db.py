@@ -22,7 +22,7 @@ import asyncpg
 
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import BaseVectorDB, Document
-from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
@@ -94,6 +94,17 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
         self.additional_vector_fields = resolved_fields
+        # Cached dim observed in this KB's rows. Populated lazily on first
+        # search so we can validate a query's embedding against the stored
+        # dim and fail loudly with actionable guidance instead of letting
+        # pgvector surface a cryptic "expected N dimensions, not M" error.
+        self._cached_kb_dim: int | None = None
+        # Sticky flag set when the ``embedding_dim`` column is missing on a
+        # pre-migration DB. ``_check_query_dim`` consults this to short-
+        # circuit without re-running the same failing SELECT on every search.
+        # Cleared implicitly via ``add_document_chunks`` writing a fresh
+        # ``_cached_kb_dim`` after ``_bootstrap`` lands the column.
+        self._dim_check_disabled: bool = False
 
         # Register with resource manager
         from framework.knowledge.internals.resource_utils import resource_manager
@@ -196,6 +207,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     content TEXT,
                     chunk_metadata JSONB,
                     embedding VECTOR{vec_dim_clause},
+                    embedding_dim INTEGER,
                     created_at TIMESTAMPTZ DEFAULT NOW(),
                     updated_at TIMESTAMPTZ DEFAULT NOW(),
                     file_modified_at TIMESTAMPTZ,
@@ -204,6 +216,22 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 );
                 """
             )
+
+            # ``CREATE TABLE IF NOT EXISTS`` is a no-op on pre-existing tables,
+            # so the ``embedding_dim`` column added to the schema above never
+            # lands on tables created before this change. Migration 0026 covers
+            # prod via Alembic, but tenants provisioned before the migration
+            # ran (or test DBs that bypass Alembic) still need the column —
+            # ``add_document_chunks``, ``add_documents``, and ``_check_query_dim``
+            # all reference it and would crash with an "undefined column"
+            # error without this catch-up ALTER.
+            #
+            # Safe to delete once every live tenant has migration 0026 applied
+            # AND no test harness provisions ``kb_documents`` without running
+            # Alembic. The no-op path still costs one ACCESS EXCLUSIVE lock
+            # check per bootstrap — free on a mature tenant, but dead code
+            # by then.
+            await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;")
 
             await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
             await conn.execute(
@@ -394,6 +422,17 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 details={},
             )
 
+        # Every embedding for this batch must be the same length — pgvector
+        # rejects mixed-dim batches and a divergent row would silently break
+        # search. Matches the guard in add_document_chunks.
+        embedding_dim = len(embeddings[0])
+        if any(len(emb) != embedding_dim for emb in embeddings):
+            raise IndexingError(
+                message="Inconsistent embedding dimensions within a single ingestion batch",
+                document_count=len(embeddings),
+                details={"first_dim": embedding_dim},
+            )
+
         await self._bootstrap()
 
         # Build canonical ID mapping for all documents
@@ -433,20 +472,34 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
             canonical_id = f"{self.kb_id}:{doc_uuid}:{int(chunk_idx)}"
             canonical_ids.append(canonical_id)
-            records.append((canonical_id, self.kb_id, doc.content, json.dumps(md, default=_json_default), emb_vec))
+            records.append(
+                (
+                    canonical_id,
+                    self.kb_id,
+                    doc.content,
+                    json.dumps(md, default=_json_default),
+                    emb_vec,
+                    embedding_dim,
+                )
+            )
 
-        async with self._pool.acquire() as conn:
-            # Prepare statement with parameterized embedding
-            # Upsert by id
+        # Upsert + per-field UPDATEs share one transaction. ON CONFLICT
+        # refreshes the primary embedding but not the title/field columns,
+        # so a mid-ingest failure between INSERT commit and those UPDATEs
+        # would leave the row's main embedding aligned with new content
+        # but title/field embeddings pointing at the old content. Wrapping
+        # makes the write all-or-nothing, matching ``add_document_chunks``.
+        async with self._pool.acquire() as conn, conn.transaction():
             await conn.executemany(
                 f"""
-                INSERT INTO {self.table_name} (id, kb_id, content, chunk_metadata, embedding)
-                VALUES ($1, $2, $3, $4::jsonb, $5::vector)
+                INSERT INTO {self.table_name} (id, kb_id, content, chunk_metadata, embedding, embedding_dim)
+                VALUES ($1, $2, $3, $4::jsonb, $5::vector, $6)
                 ON CONFLICT (id) DO UPDATE SET
                     kb_id = EXCLUDED.kb_id,
                     content = EXCLUDED.content,
                     chunk_metadata = EXCLUDED.chunk_metadata,
-                    embedding = EXCLUDED.embedding
+                    embedding = EXCLUDED.embedding,
+                    embedding_dim = EXCLUDED.embedding_dim
                 ;
                 """,
                 records,
@@ -486,6 +539,16 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         updates_vec,
                     )
 
+        # Refresh the cache so ``_check_query_dim`` sees the dim we just wrote.
+        # Matches the parity update at the end of ``add_document_chunks`` — a KB
+        # that swaps its embedding model between ingests would otherwise keep
+        # consulting the stale cache and reject legitimate queries.
+        # Re-enable dim validation: ``_bootstrap()`` above just landed the
+        # ``embedding_dim`` column, so the sticky skip from a prior pre-
+        # migration search no longer applies.
+        self._cached_kb_dim = embedding_dim
+        self._dim_check_disabled = False
+
     # Incremental update methods for document-level operations
     async def add_document_chunks(
         self,
@@ -517,6 +580,31 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if len(chunks) != len(embeddings):
             raise ValueError(f"Chunks ({len(chunks)}) and embeddings ({len(embeddings)}) count mismatch")
 
+        # Validate required parameters before any DB work.
+        if not document_id:
+            raise ValueError("document_id is required")
+        if not source_file:
+            raise ValueError("source_file is required")
+        # Without ``kb_id`` the snapshot SELECT + DELETE below both evaluate
+        # ``WHERE kb_id = NULL`` → no rows matched, silently no-op. Callers
+        # that reach here with ``kb_id=None`` are misusing the instance
+        # (they've constructed an admin-scoped DB and called a per-KB
+        # ingestion method); fail loudly instead of quietly leaving stale
+        # rows in place.
+        if not self.kb_id:
+            raise ValueError("kb_id is required for add_document_chunks (got None)")
+
+        # Every embedding for this batch must be the same length — pgvector
+        # will reject a mixed-dim batch, and a divergent row would silently
+        # break search. Fail early with a clear message.
+        embedding_dim = len(embeddings[0])
+        if any(len(emb) != embedding_dim for emb in embeddings):
+            raise IndexingError(
+                message="Inconsistent embedding dimensions within a single ingestion batch",
+                document_count=len(embeddings),
+                details={"first_dim": embedding_dim, "document_id": document_id},
+            )
+
         await self._bootstrap()
 
         # Compute canonical document_uuid for all chunks
@@ -526,12 +614,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         canonical_key = f"{self.kb_id}/{canonical_filename}"
         document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
         kb_id = self.kb_id  # Store for use in update loops
-
-        # Validate required parameters
-        if not document_id:
-            raise ValueError("document_id is required")
-        if not source_file:
-            raise ValueError("source_file is required")
 
         normalized_document_id = document_id
         normalized_source_file = source_file
@@ -568,6 +650,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     s3_key,
                     file_hash,
                     emb_vec,
+                    embedding_dim,
                 )
             )
 
@@ -583,22 +666,49 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if len(records) != len(unique_records):
             logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
 
-        async with self._pool.acquire() as conn:
+        # DELETE + INSERT + per-field UPDATEs all share one transaction so
+        # re-ingesting can't leave stale rows, and so a mid-ingest failure
+        # can't commit new chunks without their title/field embeddings.
+        # Pre-PR, ``ON CONFLICT DO UPDATE`` preserved old title embeddings
+        # on conflicting rows; the DELETE path removes them, so the
+        # UPDATEs are now mandatory to restore the columns. Running them
+        # outside the transaction would regress to data loss on a dropped
+        # connection after the INSERT commits.
+        async with self._pool.acquire() as conn, conn.transaction():
+            # Snapshot existing chunks' ``created_at`` by canonical id so the
+            # DELETE-then-INSERT round-trip preserves the original timestamp
+            # on chunks that survive re-ingest (same kb + document + chunk
+            # index). Without this, ``apply_freshness_boost`` would rank
+            # every re-ingested document as brand-new and ``get_document_info``
+            # would report wrong first-seen dates. Matches the ``ON CONFLICT
+            # DO UPDATE`` semantics this path replaced, which left
+            # ``created_at`` out of the SET clause.
+            existing_created_at: dict[str, Any] = {}
+            existing_rows = await conn.fetch(
+                f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                self.kb_id,
+                normalized_document_id or document_id,
+            )
+            for row in existing_rows:
+                existing_created_at[row["id"]] = row["created_at"]
+
+            await conn.execute(
+                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                self.kb_id,
+                normalized_document_id or document_id,
+            )
+            # Tack the preserved ``created_at`` (or None → DEFAULT NOW()) onto
+            # each record so INSERT can pass it through COALESCE.
+            records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in unique_records]
             await conn.executemany(
                 f"""
                 INSERT INTO {self.table_name}
                 (id, kb_id, document_id, chunk_index, content, chunk_metadata,
-                 source_file, s3_key, file_hash, embedding)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector)
-                ON CONFLICT (id) DO UPDATE SET
-                    content = EXCLUDED.content,
-                    chunk_metadata = EXCLUDED.chunk_metadata,
-                    embedding = EXCLUDED.embedding,
-                    file_hash = EXCLUDED.file_hash,
-                    s3_key = EXCLUDED.s3_key,
-                    updated_at = CURRENT_TIMESTAMP
+                 source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
+                        COALESCE($12, NOW()))
                 """,
-                unique_records,
+                records_with_timestamp,
             )
 
             # Update optional title embedding column if present/configured
@@ -634,6 +744,17 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                         updates,
                     )
+
+        # Update the cached dim to match what we just wrote. If a KB swaps
+        # its embedding model between re-ingests, the DB holds the new dim
+        # per-row but ``_check_query_dim`` would otherwise keep consulting
+        # the stale value from the first search and reject legitimate
+        # queries with a spurious mismatch error. Refreshing here keeps
+        # the cache coherent with the authoritative dim in the rows.
+        # ``_bootstrap`` above just landed the ``embedding_dim`` column, so
+        # clear any sticky pre-migration skip flag set by a prior search.
+        self._cached_kb_dim = embedding_dim
+        self._dim_check_disabled = False
 
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
 
@@ -1197,6 +1318,84 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             except Exception:  # noqa: BLE001 — called in loops; one failed fetch shouldn't crash context expansion
                 return None  # type: ignore
 
+    async def _check_query_dim(self, query_embedding: list[float]) -> None:
+        """Raise a typed error if ``query_embedding`` doesn't match the KB's dim.
+
+        Semantic/hybrid searches need the query vector to match the stored
+        vector dim. pgvector will eventually reject a mismatch with a
+        low-level message, but by then the SQL has built and the error
+        surfaces deep in the stack. Catching it here gives the caller an
+        actionable message naming the KB and the expected dim.
+
+        Falls back silently when the KB has no rows yet (nothing to check
+        against) and when the embedding column is empty, matching the
+        freshly-created-KB path.
+        """
+        if not query_embedding:
+            return
+        # Admin-scoped PGVectorDB instances (e.g. diagnostics scripts) are
+        # constructed without a ``kb_id``. The validation SELECT would silently
+        # match every row in every KB if we let ``WHERE kb_id = NULL``
+        # evaluate, and NULL = NULL is false in SQL anyway — result: no rows,
+        # no cache populated, validation silently skipped on every call. Bail
+        # early and skip the check explicitly instead.
+        if not self.kb_id:
+            return
+        query_dim = len(query_embedding)
+
+        if self._cached_kb_dim is None and not self._dim_check_disabled:
+            await self._ensure_pool()
+            try:
+                async with self._pool.acquire() as conn:
+                    row = await conn.fetchrow(
+                        f"SELECT embedding_dim FROM {self.table_name} "
+                        f"WHERE kb_id = $1 AND embedding_dim IS NOT NULL LIMIT 1",
+                        self.kb_id,
+                    )
+            except asyncpg.exceptions.UndefinedColumnError:
+                # Pre-migration DB: migration 0026 hasn't been applied yet and
+                # ``_bootstrap()`` — which carries the catch-up ``ALTER TABLE
+                # ADD COLUMN IF NOT EXISTS`` — hasn't run on this KB instance
+                # either. That only happens for DB-backed KBs with no
+                # ``source_paths`` (``knowledge_base.py`` init path that
+                # skips ``build_or_load``). Skip validation rather than
+                # regress search on existing KBs. Sticky-flag the skip so
+                # every subsequent search on this instance doesn't re-run
+                # the same failing SELECT — the next ingest runs
+                # ``_bootstrap()`` which recreates the column, at which
+                # point ``add_document_chunks`` refreshes ``_cached_kb_dim``
+                # directly and re-enables the check.
+                self._dim_check_disabled = True
+                logger.warning(
+                    "embedding_dim column missing on kb_documents — dim validation skipped",
+                    extra={"kb_id": self.kb_id},
+                )
+                return
+            # ``is not None`` rather than truthy: an embedder that returns a
+            # zero-length vector is an upstream bug, but if it ever happens
+            # we still want the validator to surface the mismatch instead of
+            # silently skipping because ``row["embedding_dim"]`` was 0.
+            if row is not None and row["embedding_dim"] is not None:
+                self._cached_kb_dim = int(row["embedding_dim"])
+
+        if self._dim_check_disabled:
+            return
+
+        expected = self._cached_kb_dim
+        if expected is not None and expected != query_dim:
+            raise VectorDBError(
+                message=(
+                    f"Embedding dimension mismatch: KB {self.kb_id!r} stores "
+                    f"{expected}-dim vectors but the query is {query_dim}-dim. "
+                    "Re-initialize the KB with a matching embedder, or use a "
+                    "query embedder whose dimension matches the existing index."
+                ),
+                db_type="pgvector",
+                operation="search",
+                details={"kb_id": self.kb_id, "expected_dim": expected, "got_dim": query_dim},
+                retryable=False,
+            )
+
     async def search(
         self,
         query_embedding: list[float],
@@ -1215,6 +1414,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
     ) -> list[tuple[Document, float]]:
         logger.debug(f"PGVector.search called with search_type='{search_type}', top_k={top_k}")
+        if search_type != "keyword":
+            await self._check_query_dim(query_embedding)
         return await self.hybrid_search(
             query_embedding=query_embedding,
             query=query,
