@@ -169,40 +169,30 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
 
             handler = _handlers.get(handler_name)
             if handler is None:
-                # Use exponential backoff (same schedule as handler failures)
-                # so a rolling deploy — old replica sees rows enqueued by new
-                # replica with a newly-registered handler name — doesn't
-                # stall every such row for a full hour after the deploy
-                # completes. First miss retries in ~2s; the 1-hour cap still
-                # kicks in for persistent rename/rollback scenarios.
-                attempts = int(row["attempts"]) + 1
-                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
-                await _park_row_with_error(
+                # Unknown handler — rolling-deploy window where an older
+                # replica sees rows enqueued by a newer replica. Exponential
+                # backoff tracks the deploy wall-clock instead of parking
+                # every row for the full hour cap; persistent unknowns
+                # (name rolled back) still hit the cap after ~11 retries.
+                await _park_and_commit(
                     session,
                     row_id=row["id"],
-                    attempts=attempts,
+                    prev_attempts=int(row["attempts"]),
                     error=f"unknown handler {handler_name!r}",
-                    backoff_seconds=backoff,
                 )
-                await session.commit()
                 return
 
             try:
                 await handler(payload)
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
-                attempts = int(row["attempts"]) + 1
-                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
-                await _park_row_with_error(
+                attempts = await _park_and_commit(
                     session,
                     row_id=row["id"],
-                    attempts=attempts,
+                    prev_attempts=int(row["attempts"]),
                     error=str(exc),
-                    backoff_seconds=backoff,
                 )
-                await session.commit()
                 logger.warning(
-                    f"Outbox inline-apply for {handler_name!r} failed on attempt {attempts}; "
-                    f"worker will retry in {backoff}s: {exc}"
+                    f"Outbox inline-apply for {handler_name!r} failed on attempt {attempts}; worker will retry: {exc}"
                 )
                 return
 
@@ -269,58 +259,44 @@ async def drain_outbox(limit: int = 50) -> int:
             handler_name = row["handler"]
             handler = _handlers.get(handler_name)
             if handler is None:
-                # Unknown handler — typically a rolling deploy where an
-                # older replica hasn't yet imported the new handler name.
-                # Use the same exponential schedule as handler failures so
-                # recovery tracks the deploy wall-clock instead of parking
-                # every row for a full hour. Persistent unknown names
-                # (rename left behind, code rolled back) hit the cap after
-                # ~11 retries and an operator sees them via ``last_error``.
-                attempts = int(row["attempts"]) + 1
-                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
-                await _park_row_with_error(
+                # Rolling-deploy case: older replica sees a newer handler's
+                # rows. Exponential schedule covers normal deploys in a
+                # few cycles while still capping at 1h for persistent
+                # rename/rollback (operator sees via ``ORDER BY attempts``).
+                await _park_and_commit(
                     session,
                     row_id=row["id"],
-                    attempts=attempts,
+                    prev_attempts=int(row["attempts"]),
                     error=f"unknown handler {handler_name!r}",
-                    backoff_seconds=backoff,
                 )
-                await session.commit()
                 continue
 
             try:
                 payload = _coerce_payload(row["payload"])
             except Exception as exc:  # noqa: BLE001 — bad payload shape is a poison pill
-                # Park with the max backoff so the bad row doesn't block
-                # the queue on every poll. ``attempts`` keeps climbing so
-                # an operator can find it via ``ORDER BY attempts DESC``.
-                await _park_row_with_error(
+                # No retry will help a malformed payload — park at cap so it
+                # doesn't block every poll cycle. ``exponential=False`` keeps
+                # the backoff at the ceiling regardless of attempts.
+                await _park_and_commit(
                     session,
                     row_id=row["id"],
-                    attempts=int(row["attempts"]) + 1,
+                    prev_attempts=int(row["attempts"]),
                     error=f"payload decode failed: {exc}",
-                    backoff_seconds=_BACKOFF_CAP_SECONDS,
+                    exponential=False,
                 )
-                await session.commit()
                 logger.warning(f"Outbox payload for {handler_name!r} row {row['id']} is malformed; parked: {exc}")
                 continue
 
             try:
                 await handler(payload)
             except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
-                attempts = int(row["attempts"]) + 1
-                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
-                await _park_row_with_error(
+                attempts = await _park_and_commit(
                     session,
                     row_id=row["id"],
-                    attempts=attempts,
+                    prev_attempts=int(row["attempts"]),
                     error=str(exc),
-                    backoff_seconds=backoff,
                 )
-                await session.commit()
-                logger.warning(
-                    f"Outbox handler {handler_name!r} failed on attempt {attempts}; retrying in {backoff}s: {exc}"
-                )
+                logger.warning(f"Outbox handler {handler_name!r} failed on attempt {attempts}; will retry: {exc}")
                 continue
 
             # Success — delete the row so the table stays bounded.
@@ -344,6 +320,41 @@ def _coerce_payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         return json.loads(raw)
     raise ValueError(f"Unexpected outbox payload type: {type(raw).__name__}")
+
+
+async def _park_and_commit(
+    session: Any,
+    *,
+    row_id: Any,
+    prev_attempts: int,
+    error: str,
+    exponential: bool = True,
+) -> int:
+    """Park a row with error + commit. Returns the new ``attempts`` value.
+
+    Two backoff schedules:
+    - ``exponential=True`` (default): ``min(2**attempts, cap)`` — used for
+      transient failures (handler raised, unknown-handler during rolling
+      deploy). Fast initial retry, eventual hour-long cap.
+    - ``exponential=False``: always the cap. Used for poison-pill states
+      (malformed payload) where no amount of retry will help — we park at
+      the ceiling so it doesn't churn the queue on every poll.
+
+    Centralises the ``attempts+1`` / backoff formula / park + commit
+    boilerplate that the ``_apply_with_claim`` and ``drain_outbox`` error
+    branches all repeat.
+    """
+    attempts = prev_attempts + 1
+    backoff = min(2**attempts, _BACKOFF_CAP_SECONDS) if exponential else _BACKOFF_CAP_SECONDS
+    await _park_row_with_error(
+        session,
+        row_id=row_id,
+        attempts=attempts,
+        error=error,
+        backoff_seconds=backoff,
+    )
+    await session.commit()
+    return attempts
 
 
 async def _park_row_with_error(
