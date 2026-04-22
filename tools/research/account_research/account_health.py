@@ -38,16 +38,6 @@ query AccountHealth($accountId: ID!) {
 }"""
 
 
-def _summarize_account_health(result: dict, _tool_name: str) -> dict:
-    return {
-        "account_id": result.get("account_id"),
-        "risk_level": result.get("risk_level"),
-        "health_score": result.get("health_score"),
-        "signal_count": len(result.get("signals", [])),
-        "risk_factor_count": len(result.get("risk_factors", [])),
-    }
-
-
 @depends_on_client("graphql")
 @tool(
     agent=MAIN_AGENT_NAME,
@@ -55,8 +45,6 @@ def _summarize_account_health(result: dict, _tool_name: str) -> dict:
     tags=["account", "health", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="presentation_chart_bar",
-    cache_ref=True,
-    summarizer=_summarize_account_health,
 )
 async def get_account_health(
     account_id: str,

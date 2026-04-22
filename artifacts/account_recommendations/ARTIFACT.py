@@ -1,0 +1,39 @@
+from typing import Any
+
+from framework.artifacts import artifact
+from framework.tools.result_summarizers import register_cached_tool
+
+
+@artifact(
+    type="account_recommendations",
+    label="Account Recommendations",
+    icon="sparkles",
+    default_status="Done",
+    streaming_status="Analyzing",
+    supports_streaming=False,
+    display_mode="panel",
+    description="Cached account recommendations produced by the get_account_recommendations tool.",
+    agent=["MainAgent"],
+)
+def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+    """**Account Recommendations:**
+    `<account_recommendations ref="CACHE_ID" />` — emit after `get_account_recommendations` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
+    To revise: add `id="art_xxx"` attribute.
+    """
+    recs = result.get("recommendations", [])
+    summary: dict[str, Any] = {
+        "account_id": result.get("account_id"),
+        "total": len(recs),
+        "preview": [
+            {"title": r.get("title"), "type": r.get("type"), "description": r.get("description")}
+            for r in recs[:2]
+            if isinstance(r, dict)
+        ],
+    }
+    hint = result.get("hint")
+    if hint:
+        summary["hint"] = hint
+    return summary
+
+
+register_cached_tool(tool_name="get_account_recommendations", summarizer=summarize)

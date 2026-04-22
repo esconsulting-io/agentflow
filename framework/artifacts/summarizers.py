@@ -6,17 +6,11 @@ preview fields for the context writer, streaming middleware, and cache-ref
 expansion. Summarizers are registered by name; the ``artifacts.summarizer_name``
 column on each row points to the function to invoke.
 
-Two registration paths write into ``_SUMMARIZERS`` and ``_STRICT_TYPES``:
-
-  - ``@artifact`` in ``framework.artifacts.specs`` — the primary path. Each
-    ``artifacts/<type>/ARTIFACT.py`` file bundles metadata + teaching prompt
-    + summarizer in one declaration.
-  - ``_register_cache_ref_artifact`` in ``framework.decorators.tool`` — fires
-    from ``@tool(cache_ref=True, summarizer=fn)`` to auto-register the
-    tool's cache-ref artifact.
-
-Both add to ``_STRICT_TYPES`` so a missing lookup raises instead of silently
-falling back to passthrough.
+``@artifact`` in ``framework.artifacts.specs`` is the sole registration path.
+Each ``artifacts/<type>/ARTIFACT.py`` file bundles metadata + teaching prompt
++ summarizer in one declaration and writes into ``_SUMMARIZERS`` and
+``_STRICT_TYPES`` atomically. ``_STRICT_TYPES`` makes a missing lookup raise
+instead of silently falling back to passthrough.
 """
 
 from __future__ import annotations

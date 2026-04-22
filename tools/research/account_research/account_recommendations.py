@@ -34,23 +34,6 @@ query AccountRecommendations($accountId: ID!) {
 }"""
 
 
-def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
-    recs = result.get("recommendations", [])
-    summary: dict[str, Any] = {
-        "account_id": result.get("account_id"),
-        "total": len(recs),
-        "preview": [
-            {"title": r.get("title"), "type": r.get("type"), "description": r.get("description")}
-            for r in recs[:2]
-            if isinstance(r, dict)
-        ],
-    }
-    hint = result.get("hint")
-    if hint:
-        summary["hint"] = hint
-    return summary
-
-
 @depends_on_client("graphql")
 @tool(
     agent=MAIN_AGENT_NAME,
@@ -58,8 +41,6 @@ def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
     tags=["account", "recommendations", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="sparkles",
-    cache_ref=True,
-    summarizer=_summarize_account_recommendations,
 )
 async def get_account_recommendations(
     account_id: str,

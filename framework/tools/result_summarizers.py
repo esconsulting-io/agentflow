@@ -178,8 +178,11 @@ def _summarize_opportunity_info(result: dict, _tool_name: str) -> dict:
 # ---------------------------------------------------------------------------
 # Registry: tool_name → (summarizer, items_key, ttl_seconds)
 #
-# Cache-ref artifact tools auto-register via @tool(cache_ref=True,
-# summarizer=...) — their summarizers live next to the tool, not here.
+# Static entries below cover cross-cutting summarizers for generic tools that
+# don't emit artifacts (list_records, emails, etc.). Artifact-emitting tools
+# register themselves via ``register_cached_tool(...)`` from the sibling
+# ``artifacts/<type>/ARTIFACT.py`` so the artifact preview summarizer and the
+# tool-result cache summarizer are the same function declared once.
 # ---------------------------------------------------------------------------
 
 
@@ -210,6 +213,39 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "get_contact_information": _CacheConfig(_summarize_contact_info, "contact", TTL_CRM),
     "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
 }
+
+
+def register_cached_tool(
+    *,
+    tool_name: str,
+    summarizer: Callable,
+    ttl_seconds: int = TTL_CRM,
+    cache_threshold: int | None = ALWAYS_CACHE,
+    items_key: str = "",
+) -> None:
+    """Wire a tool into the result-cache registry.
+
+    Called from ``artifacts/<type>/ARTIFACT.py`` alongside ``@artifact(...)``
+    so the same summarizer is used for both the artifact preview dict and
+    the tool-result cache summary. Defaults (``cache_threshold=ALWAYS_CACHE``
+    and ``ttl_seconds=TTL_CRM``) match the old ``@tool(cache_ref=True)``
+    behaviour: every call is cached regardless of result size; the LLM sees
+    the preview; expansion reads the cached full payload.
+
+    Raises on duplicate registration — two sources of truth for one tool's
+    caching behaviour is a bug.
+    """
+    if tool_name in _REGISTRY:
+        raise ValueError(
+            f"register_cached_tool({tool_name!r}) collides with an existing _REGISTRY entry. "
+            "Remove the static _REGISTRY entry above or rename the tool."
+        )
+    _REGISTRY[tool_name] = _CacheConfig(
+        summarizer=summarizer,
+        items_key=items_key,
+        ttl_seconds=ttl_seconds,
+        cache_threshold=cache_threshold,
+    )
 
 
 # ---------------------------------------------------------------------------

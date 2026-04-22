@@ -115,7 +115,9 @@ async def search_records(query: str, limit: int = 10) -> dict:
 ```
 
 Supports bare usage (`@tool` with no args) for simple cases.
-Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`, `cache_ref`, `summarizer`.
+Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`.
+
+For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
 
 ## @prompt_block Decorator
 
@@ -171,7 +173,7 @@ Artifact type metadata is loaded from defaults and stored in tenant tables:
 - `core/tenant_bootstrap.py` — upserts artifacts and agent assignments (`agent_artifacts`)
 - `framework/artifacts/artifact.py` — DB-backed artifact type lookup/listing
 
-Tool cache-ref artifacts are auto-registered via `@tool(cache_ref=True, summarizer=...)`, which calls `register_default(...)` in `framework/decorators/tool.py`.
+Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
 
 ## Prompt Blocks (folder-per-item)
 Prompt blocks live in per-folder directories at the repo root:

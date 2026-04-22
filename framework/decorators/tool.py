@@ -285,8 +285,6 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
-    cache_ref: bool = False,
-    summarizer: Callable | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
@@ -309,8 +307,6 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
-    cache_ref: bool = False,
-    summarizer: Callable | None = None,
 ) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
@@ -501,14 +497,6 @@ def tool(
                 f"(ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
             )
 
-        if cache_ref:
-            if summarizer is None:
-                raise ValueError(
-                    f"@tool(name={func_name!r}, cache_ref=True) requires a summarizer= "
-                    "callable; without one the cache-ref artifact has no way to render."
-                )
-            _register_cache_ref_artifact(func_name, label or func_name, icon, summarizer, target_agents)
-
         # Create the enhanced decorated function with method binding support
         decorated_func = DecoratedToolFunction(
             func=func,
@@ -552,76 +540,6 @@ def _process_approval_config(require_approval: bool, _tool_name: str) -> Optiona
         auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
     )
-
-
-def _register_cache_ref_artifact(
-    tool_name: str,
-    tool_label: str,
-    tool_icon: str | None,
-    summarizer_fn: Callable,
-    target_agents: list[str] | None,
-) -> None:
-    """Auto-register a cache-ref artifact: summarizer + default for bootstrap.
-
-    Derives the artifact name from the tool name (strip ``get_`` prefix) and
-    the label from the tool label (strip ``Get `` prefix). Uses panel display
-    mode, non-streaming, and standard ``Done``/``Analyzing`` status labels.
-
-    ``target_agents`` mirrors the producing tool's ``agent=`` targeting onto
-    the artifact's ``default_agents`` so bootstrap grants the artifact in
-    ``agent_artifacts`` for the same agents that can call the tool. Without
-    this, the agent's ``available_artifacts`` catalog never lists the
-    cache-ref tag and the LLM never emits it.
-
-    For custom display/actions, declare the type via ``@artifact`` in
-    ``artifacts/<type>/ARTIFACT.py`` and omit ``cache_ref`` here.
-    """
-    from framework.artifacts.defaults import ArtifactDefault, register_default
-    from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
-    from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig
-
-    artifact_name = tool_name.removeprefix("get_")
-    artifact_label = tool_label.removeprefix("Get ").strip()
-
-    if tool_name not in _REGISTRY:
-        _REGISTRY[tool_name] = _CacheConfig(
-            summarizer=summarizer_fn,
-            items_key="",
-            ttl_seconds=TTL_CRM,
-            cache_threshold=ALWAYS_CACHE,
-        )
-
-    if artifact_name in _SUMMARIZERS and _SUMMARIZERS[artifact_name] is not summarizer_fn:
-        logger.warning(
-            f"Cache-ref artifact {artifact_name!r} from tool {tool_name!r} collides with "
-            "an existing summarizer; keeping the original. Rename the tool to avoid this."
-        )
-    else:
-        _SUMMARIZERS[artifact_name] = summarizer_fn
-    # Strict: every cache-ref artifact has a summarizer registered atomically
-    # above, so a later missing-summarizer lookup indicates a bug, not a
-    # legacy code path that never registered.
-    _STRICT_TYPES.add(artifact_name)
-
-    register_default(
-        ArtifactDefault(
-            name=artifact_name,
-            description=f"Cache-ref artifact derived from the {tool_name!r} tool.",
-            body="",
-            label=artifact_label,
-            icon=tool_icon or "article",
-            default_status="Done",
-            streaming_status="Analyzing",
-            supports_streaming=False,
-            display_mode="panel",
-            summarizer_name=artifact_name,
-            default_agents=list(target_agents or []),
-        )
-    )
-
-    from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
-
-    invalidate_artifact_type_caches()
 
 
 # === Convenience Functions ===

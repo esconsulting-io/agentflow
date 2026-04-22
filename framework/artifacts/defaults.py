@@ -2,14 +2,16 @@
 Framework-shipped artifact defaults — read at bootstrap time and upserted
 into each tenant's ``artifacts`` table.
 
-``_DEFAULTS`` is populated from two registration paths:
+``_DEFAULTS`` is populated from ``artifacts/<type>/ARTIFACT.py`` files at
+the repo root, discovered by ``load_artifact_defaults()``. The ``@artifact``
+decorator in ``framework.artifacts.specs`` populates ``_DEFAULTS`` (via
+``register_default``) and ``_SUMMARIZERS`` atomically for each file.
 
-1. **``artifacts/<type>/ARTIFACT.py`` files** at the repo root, discovered by
-   ``load_artifact_defaults()``. The ``@artifact`` decorator in
-   ``framework.artifacts.specs`` populates ``_DEFAULTS`` (via
-   ``register_default``) and ``_SUMMARIZERS`` atomically for each file.
-2. **Cache-ref tools** via ``@tool(cache_ref=True, summarizer=fn)`` — see
-   ``_register_cache_ref_artifact`` in ``framework.decorators.tool``.
+Tool-result-backed artifacts additionally invoke ``register_cached_tool``
+from the same ``ARTIFACT.py`` — see ``framework.tools.result_summarizers``.
+The artifact summarizer doubles as the tool-result cache summarizer, so the
+preview dict the LLM sees on a cached call matches the artifact preview at
+render time.
 
 Each entry carries metadata + the ``summarizer_name`` key into the
 ``framework.artifacts.summarizers`` registry. Bootstrap also reads
@@ -65,12 +67,10 @@ class ArtifactDefault:
         return artifact_id_for(self.name)
 
 
-# Populated by:
-#   - ``load_artifact_defaults()`` importing ``artifacts/<type>/ARTIFACT.py`` files
-#     (each triggers the ``@artifact`` decorator in ``framework.artifacts.specs``)
-#   - ``_register_cache_ref_artifact`` in ``framework.decorators.tool`` via
-#     ``@tool(cache_ref=True)``
-# Keyed by name for O(1) dedup and lookup.
+# Populated by ``load_artifact_defaults()`` importing
+# ``artifacts/<type>/ARTIFACT.py`` files — each triggers the ``@artifact``
+# decorator in ``framework.artifacts.specs``. Keyed by name for O(1) dedup
+# and lookup.
 _DEFAULTS: dict[str, ArtifactDefault] = {}
 
 
@@ -207,10 +207,9 @@ def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = Fa
 
 
 def register_default(default: ArtifactDefault) -> None:
-    """Add a default at import time (used by ``@tool(cache_ref=True)`` and
-    by the ``@artifact`` decorator via ``framework.artifacts.specs``). Skips
-    if a default with the same name is already registered — the first
-    registration wins."""
+    """Add a default at import time (used by the ``@artifact`` decorator via
+    ``framework.artifacts.specs``). Skips if a default with the same name is
+    already registered — the first registration wins."""
     _DEFAULTS.setdefault(default.name, default)
 
 

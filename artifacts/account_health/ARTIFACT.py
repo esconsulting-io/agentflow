@@ -1,0 +1,32 @@
+from typing import Any
+
+from framework.artifacts import artifact
+from framework.tools.result_summarizers import register_cached_tool
+
+
+@artifact(
+    type="account_health",
+    label="Account Health",
+    icon="presentation_chart_bar",
+    default_status="Done",
+    streaming_status="Analyzing",
+    supports_streaming=False,
+    display_mode="panel",
+    description="Account health assessment produced by the get_account_health tool.",
+    agent=["MainAgent"],
+)
+def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+    """**Account Health:**
+    `<account_health ref="CACHE_ID" />` — emit after `get_account_health` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
+    To revise: add `id="art_xxx"` attribute.
+    """
+    return {
+        "account_id": result.get("account_id"),
+        "risk_level": result.get("risk_level"),
+        "health_score": result.get("health_score"),
+        "signal_count": len(result.get("signals", [])),
+        "risk_factor_count": len(result.get("risk_factors", [])),
+    }
+
+
+register_cached_tool(tool_name="get_account_health", summarizer=summarize)

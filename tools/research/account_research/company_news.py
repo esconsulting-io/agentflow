@@ -103,16 +103,6 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 # ---------------------------------------------------------------------------
 
 
-def _summarize_company_news(result: dict, _tool_name: str) -> dict:
-    summary_text = result.get("summary", "")
-    return {
-        "account_id": result.get("account_id"),
-        "company_name": result.get("company_name"),
-        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
-        "source_count": len(result.get("sources", [])),
-    }
-
-
 @depends_on_client("graphql")
 @tool(
     agent=MAIN_AGENT_NAME,
@@ -120,8 +110,6 @@ def _summarize_company_news(result: dict, _tool_name: str) -> dict:
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="newspaper",
-    cache_ref=True,
-    summarizer=_summarize_company_news,
 )
 async def company_news(
     account_id: str,

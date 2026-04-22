@@ -263,32 +263,49 @@ class TestGetSummarizerStrict:
 
 
 # ---------------------------------------------------------------------------
-# Strict-on-register contract for the cache-ref tool registration helper.
-# (@artifact's strict behavior is covered by test_artifact_specs.py.)
+# Strict-on-register contract for tool-sourced artifacts: @artifact declares
+# the type and the sibling register_cached_tool() call wires the _REGISTRY
+# entry so the artifact summarizer doubles as the tool-result summarizer.
 # ---------------------------------------------------------------------------
 
 
-class TestRegisterSummarizerStrict:
-    def test_cache_ref_registration_marks_strict(self, isolated_registries):
-        # _register_cache_ref_artifact writes summarizer + default + strict
-        # atomically; verify the strict side-effect.
+class TestRegisterCachedToolArtifact:
+    def test_register_cached_tool_writes_registry(self, isolated_registries):
+        # register_cached_tool wires the tool name to the same summarizer
+        # used by @artifact, so one ARTIFACT.py declares both concerns.
+        from framework.artifacts import artifact
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
-        from framework.decorators.tool import _register_cache_ref_artifact
+        from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, register_cached_tool
+
+        @artifact(type="cache_ref_fixture", label="Cache Ref Fixture")
+        def summarize(content, _type):
+            """Stub teaching prompt."""
+            return {}
+
+        register_cached_tool(tool_name="get_cache_ref_fixture", summarizer=summarize)
+
+        try:
+            assert "cache_ref_fixture" in _SUMMARIZERS
+            assert "cache_ref_fixture" in _STRICT_TYPES
+            config = _REGISTRY["get_cache_ref_fixture"]
+            assert config.summarizer is summarize
+            assert config.ttl_seconds == TTL_CRM
+            assert config.cache_threshold == ALWAYS_CACHE
+        finally:
+            _REGISTRY.pop("get_cache_ref_fixture", None)
+
+    def test_register_cached_tool_rejects_duplicate(self, isolated_registries):
+        from framework.tools.result_summarizers import _REGISTRY, register_cached_tool
 
         def summarize(content, _type):
             return {}
 
-        _register_cache_ref_artifact(
-            tool_name="get_cache_ref_fixture",
-            tool_label="Get Cache Ref Fixture",
-            tool_icon="sparkles",
-            summarizer_fn=summarize,
-            target_agents=None,
-        )
-
-        # tool name "get_cache_ref_fixture" → artifact name "cache_ref_fixture".
-        assert "cache_ref_fixture" in _SUMMARIZERS
-        assert "cache_ref_fixture" in _STRICT_TYPES
+        register_cached_tool(tool_name="dup_fixture", summarizer=summarize)
+        try:
+            with pytest.raises(ValueError, match="dup_fixture"):
+                register_cached_tool(tool_name="dup_fixture", summarizer=summarize)
+        finally:
+            _REGISTRY.pop("dup_fixture", None)
 
 
 # ---------------------------------------------------------------------------

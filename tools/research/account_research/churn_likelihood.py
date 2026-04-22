@@ -115,23 +115,12 @@ def _band_for(score: int) -> str:
     return "low"
 
 
-def _summarize_churn_likelihood(result: dict, _tool_name: str) -> dict:
-    return {
-        "account_id": result.get("account_id"),
-        "churn_score": result.get("churn_score"),
-        "risk_band": result.get("risk_band"),
-        "factor_count": len(result.get("factors", [])),
-    }
-
-
 @tool(
     agent=MAIN_AGENT_NAME,
     label="Get Churn Likelihood",
     tags=["account", "churn", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="presentation_chart_bar",
-    cache_ref=True,
-    summarizer=_summarize_churn_likelihood,
 )
 async def get_churn_likelihood(
     account_id: str,

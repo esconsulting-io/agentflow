@@ -147,21 +147,6 @@ async def _fetch_timeline(
     }
 
 
-def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
-    items = result.get("items", [])
-    return {
-        "scope": result.get("scope"),
-        "scope_id": result.get("scope_id"),
-        "total": result.get("total", len(items)),
-        "types": result.get("types", []),
-        "preview": [
-            {"type": it.get("type"), "title": it.get("title"), "timestamp": it.get("timestamp")}
-            for it in items[:3]
-            if isinstance(it, dict)
-        ],
-    }
-
-
 @depends_on_client("graphql")
 @tool(
     agent=MAIN_AGENT_NAME,
@@ -169,8 +154,6 @@ def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
-    cache_ref=True,
-    summarizer=_summarize_activity_timeline,
 )
 async def get_account_activity_timeline(
     account_id: str,
@@ -205,8 +188,6 @@ async def get_account_activity_timeline(
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
-    cache_ref=True,
-    summarizer=_summarize_activity_timeline,
 )
 async def get_contact_activity_timeline(
     contact_id: str,
@@ -274,8 +255,6 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
     tags=["opportunity", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
-    cache_ref=True,
-    summarizer=_summarize_activity_timeline,
 )
 async def get_opportunity_activity_timeline(
     opportunity_id: str,

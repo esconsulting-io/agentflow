@@ -45,12 +45,13 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., agent=MAIN_AGENT_NAME)` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
 | `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `tool_registry` | Import of `tools/**.py` |
-| `@tool(..., cache_ref=True, summarizer=fn)` | Tool whose result is cached + auto-registered as an artifact | `ARTIFACTS` + `_REGISTRY` | Same as `@tool` |
+| `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
+| `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
 | `@prompt_block(name, agent=...)` | Register a lazy prompt-block builder (sync/async) | `global_prompt_block_registry` | Import of `framework/context/blocks/*.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `core/seed_kbs.py` |
-| `load_artifact_defaults()` / `register_default(...)` | Register artifact type defaults (framework + cache-ref tool artifacts) | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` / `framework/decorators/tool.py` |
+| `load_artifact_defaults()` / `register_default(...)` | Scan `artifacts/<type>/ARTIFACT.py` and upsert into the tenant `artifacts` table during bootstrap | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` |
 
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → context modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `framework/context/blocks/` is auto-discovered — no manual import needed.
 
