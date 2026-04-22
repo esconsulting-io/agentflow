@@ -17,6 +17,7 @@ from framework.agents.tool_executor import (
     _emit_non_blocking_start,
     _llm_facing_result,
     _normalize_background_status,
+    _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
     _ToolCallBatch,
@@ -54,6 +55,32 @@ def capture_framework_logs():
     finally:
         target.removeHandler(handler)
         target.setLevel(prior_level)
+
+
+# ---------------------------------------------------------------------------
+# _read_max_concurrent_tools_from_env
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("10", 10),
+        ("1", 1),
+        ("-5", 1),
+        ("0", 1),
+        ("not-an-int", 10),
+        ("", 10),
+    ],
+)
+def test_read_max_concurrent_tools_from_env(monkeypatch, raw_value, expected):
+    monkeypatch.setenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", raw_value)
+    assert _read_max_concurrent_tools_from_env() == expected
+
+
+def test_read_max_concurrent_tools_from_env_uses_default_when_missing(monkeypatch):
+    monkeypatch.delenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", raising=False)
+    assert _read_max_concurrent_tools_from_env() == 10
 
 
 # ---------------------------------------------------------------------------

@@ -47,6 +47,26 @@ logger = get_logger()
 
 MAX_SUB_AGENT_DEPTH = 4
 
+
+def _read_max_concurrent_tools_from_env() -> int:
+    """Read and validate the tool-concurrency cap from env.
+
+    Invalid values should not crash module import, because ``tool_executor`` is
+    imported during core app startup.
+    """
+    raw_value = os.getenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", "10")
+    try:
+        parsed_value = int(raw_value)
+    except (TypeError, ValueError):
+        logger.warning(f"Invalid AGENTFLOW_MAX_CONCURRENT_TOOLS={raw_value!r}; defaulting to 10")
+        return 10
+
+    if parsed_value < 1:
+        logger.warning(f"AGENTFLOW_MAX_CONCURRENT_TOOLS must be >= 1; got {parsed_value}. Using 1.")
+        return 1
+    return parsed_value
+
+
 # Cap on tools that actually run concurrently within a single LLM turn.
 # A well-behaved agent emits 1-5 parallel tool_calls; capping prevents a
 # hallucinated response with hundreds of tool_use blocks (or a pathological
@@ -55,7 +75,7 @@ MAX_SUB_AGENT_DEPTH = 4
 # Floored at 1: a zero or negative value would deadlock the executor
 # (every task blocked on ``async with semaphore``), so that misconfig
 # gets silently corrected to serial execution.
-MAX_CONCURRENT_TOOLS = max(1, int(os.getenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", "10")))
+MAX_CONCURRENT_TOOLS = _read_max_concurrent_tools_from_env()
 
 # Tools whose output carries UI-only routing fields (``artifact_id``,
 # ``artifact_type``) that the frontend needs for inline cards + sidebar
