@@ -15,7 +15,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_parsers import parse_upload_file
 
 router = APIRouter(
-    prefix="/api/files",
+    prefix="/files",
     tags=["files"],
 )
 logger = get_logger()

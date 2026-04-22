@@ -107,7 +107,7 @@ def _build_timeline_from_parts(
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/api/conversations",
+    prefix="/conversations",
     tags=["conversations"],
 )
 

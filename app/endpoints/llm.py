@@ -36,7 +36,7 @@ from framework.utils.sse import create_sse_response
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/api/llm",
+    prefix="/llm",
     tags=["llm"],
 )
 internal_router = APIRouter(

@@ -17,7 +17,7 @@ from framework.services.question_manager import get_question_manager
 logger = get_logger()
 
 router = APIRouter(
-    prefix="/api/questions",
+    prefix="/questions",
     tags=["questions"],
 )
 

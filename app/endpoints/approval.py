@@ -24,7 +24,7 @@ logger = get_logger()
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/api/approvals",
+    prefix="/approvals",
     tags=["approvals"],
 )
 

@@ -29,6 +29,33 @@ _MAX_BACKOFF = 8.0
 _RETRY_STATUSES = frozenset({408, 429})
 
 
+# Endpoints that bypass the ``/api/v1`` prefix: root / liveness / readiness
+# probes, and machine-to-machine ``/internal/*`` paths. Everything else the
+# SDK calls migrates to the versioned customer-facing surface introduced
+# by the AgentFlow URL-alias rollout.
+_UNVERSIONED_EXACT: frozenset[str] = frozenset({"/", "/health", "/ready"})
+
+
+def _normalize_path(path: str) -> str:
+    """Rewrite an SDK-internal path onto the ``/api/v1`` surface.
+
+    The transport owns this rewrite so each resource can keep its legacy
+    path strings in-source (e.g. ``"/skills"``, ``"/api/approvals/…"``)
+    while every outbound request reaches the customer-facing versioned
+    endpoints. When the SDK deprecates unversioned routes entirely, this
+    helper becomes the single place to flip defaults.
+    """
+    if not path.startswith("/"):
+        path = "/" + path
+    if path.startswith("/api/v1/") or path == "/api/v1":
+        return path
+    if path in _UNVERSIONED_EXACT or path.startswith("/internal/"):
+        return path
+    if path.startswith("/api/"):
+        return "/api/v1/" + path[len("/api/") :]
+    return "/api/v1" + path
+
+
 class AsyncTransport:
     """Async HTTP transport bound to a single tenant principal."""
 
@@ -78,6 +105,7 @@ class AsyncTransport:
         max_retries: int | None = None,
     ) -> httpx.Response:
         budget = self.max_retries if max_retries is None else max_retries
+        path = _normalize_path(path)
         attempt = 0
         while True:
             attempt += 1
@@ -201,6 +229,7 @@ class AsyncTransport:
         generically, so retrying would silently upload zero bytes.
         """
         client = await self._client_handle()
+        path = _normalize_path(path)
         headers = await self._build_headers()
         headers.pop("Content-Type", None)
         response = await client.post(path, files=files, data=data, headers=headers)
@@ -227,6 +256,7 @@ class AsyncTransport:
         Mid-stream failures bubble up; SSE resumption is undefined.
         """
         client = await self._client_handle()
+        path = _normalize_path(path)
         refreshed = False
         while True:
             async with client.stream(

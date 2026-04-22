@@ -16,7 +16,7 @@ from tools.meetings.transcript_summary import (
     summarize_transcript,
 )
 
-router = APIRouter(prefix="/api/meetings", tags=["meetings"])
+router = APIRouter(prefix="/meetings", tags=["meetings"])
 logger = get_logger()
 
 

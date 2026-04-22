@@ -131,41 +131,123 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": detail})
 
 
-# Include API routers
-app.include_router(knowledge_bases_router)
-app.include_router(doc_router)
-app.include_router(management_router)
-app.include_router(manifests_router)
-app.include_router(execution_router)
-app.include_router(internal_execution_router)
-app.include_router(capabilities_router)
-app.include_router(knowledge_bases_catalog_router)
-app.include_router(cancellation_router)
-app.include_router(attachments_router)
-app.include_router(universal_attachments_router)
-app.include_router(activity_router)
-app.include_router(emails_router)
-app.include_router(prompts_router)
-app.include_router(s3_management_router)
-app.include_router(approval_router)
-app.include_router(questions_router)
-app.include_router(llm_router)
-app.include_router(llm_internal_router)
-app.include_router(completions_router)
-app.include_router(batches_router)
-app.include_router(files_router)
-app.include_router(journey_webhook_router)
-app.include_router(conversations_router)
-app.include_router(artifacts_router)
-app.include_router(settings_router)
-app.include_router(memory_router)
-app.include_router(subagents_router)
-app.include_router(tasks_router)
-app.include_router(meetings_router)
-app.include_router(vapi_webhook_router)
-app.include_router(skills_router)
-app.include_router(artifact_types_router)
-app.include_router(context_blocks_router)
+# ---------------------------------------------------------------------------
+# Router mounts.
+#
+# Every customer-facing router is mounted twice:
+#   1. Under its legacy prefix (unversioned, e.g. ``/api/meetings`` or
+#      ``/artifacts``) — preserves backward compatibility for existing
+#      callers, including the Syncly SPA.
+#   2. Under ``/api/v1/...`` — the canonical prefix for external
+#      integrations (REST and the Python SDK). Wave 2 will deprecate the
+#      legacy paths with ``Deprecation`` + ``Sunset`` headers.
+#
+# Internal and webhook routers (``/internal/*``, the vapi webhook's fixed
+# third-party paths, the top-level system probes) keep their fixed paths
+# and are *not* aliased under ``/api/v1`` — they're not part of the
+# customer-facing contract.
+# ---------------------------------------------------------------------------
+
+# Routers whose prefix was normalised from ``/api/<name>`` to ``/<name>``
+# in this PR. Each gets mounted twice: once under ``/api`` (legacy) and
+# once under ``/api/v1``.
+_DUAL_MOUNT_API_ROUTERS = (
+    activity_router,
+    approval_router,
+    batches_router,
+    completions_router,
+    conversations_router,
+    emails_router,
+    files_router,
+    llm_router,
+    meetings_router,
+    questions_router,
+    s3_management_router,
+    universal_attachments_router,
+)
+
+# Routers with non-``/api`` prefixes that still want a ``/api/v1`` alias
+# added. Original mount is unchanged; the v1 alias is additive. Disjoint
+# from ``_DUAL_MOUNT_API_ROUTERS`` — anything that lives there should not
+# be repeated here.
+_V1_ALIAS_ROUTERS = (
+    artifacts_router,
+    attachments_router,
+    cancellation_router,
+    capabilities_router,
+    context_blocks_router,
+    doc_router,
+    execution_router,
+    knowledge_bases_router,
+    knowledge_bases_catalog_router,
+    management_router,
+    manifests_router,
+    memory_router,
+    prompts_router,
+    settings_router,
+    skills_router,
+    subagents_router,
+    tasks_router,
+    artifact_types_router,
+)
+
+
+def _mount_routers() -> None:
+    """Attach every router to the FastAPI app with legacy + v1 mounts.
+
+    Kept as a function purely to keep the module body readable; the
+    ordering below mirrors the legacy include order one-for-one so a reader
+    diffing against git history can still follow which mount corresponds
+    to which historical path.
+    """
+    # Legacy mounts — unchanged from before PR #318.
+    app.include_router(knowledge_bases_router)
+    app.include_router(doc_router)
+    app.include_router(management_router)
+    app.include_router(manifests_router)
+    app.include_router(execution_router)
+    app.include_router(internal_execution_router)
+    app.include_router(capabilities_router)
+    app.include_router(knowledge_bases_catalog_router)
+    app.include_router(cancellation_router)
+    app.include_router(attachments_router)
+    app.include_router(activity_router, prefix="/api")
+    app.include_router(universal_attachments_router, prefix="/api")
+    app.include_router(emails_router, prefix="/api")
+    app.include_router(prompts_router)
+    app.include_router(s3_management_router, prefix="/api")
+    app.include_router(approval_router, prefix="/api")
+    app.include_router(questions_router, prefix="/api")
+    app.include_router(llm_router, prefix="/api")
+    app.include_router(llm_internal_router)
+    app.include_router(completions_router, prefix="/api")
+    app.include_router(batches_router, prefix="/api")
+    app.include_router(files_router, prefix="/api")
+    app.include_router(journey_webhook_router)
+    app.include_router(conversations_router, prefix="/api")
+    app.include_router(artifacts_router)
+    app.include_router(settings_router)
+    app.include_router(memory_router)
+    app.include_router(subagents_router)
+    app.include_router(tasks_router)
+    app.include_router(meetings_router, prefix="/api")
+    app.include_router(vapi_webhook_router)
+    app.include_router(skills_router)
+    app.include_router(artifact_types_router)
+    app.include_router(context_blocks_router)
+
+    # ``/api/v1/*`` aliases — additive. The two tuples above are disjoint
+    # by construction; the ``seen`` set is a cheap belt-and-braces against
+    # a future editor adding a router to both without noticing.
+    v1_seen: set[int] = set()
+    for router in (*_DUAL_MOUNT_API_ROUTERS, *_V1_ALIAS_ROUTERS):
+        if id(router) in v1_seen:
+            continue
+        v1_seen.add(id(router))
+        app.include_router(router, prefix="/api/v1")
+
+
+_mount_routers()
 
 
 @app.get("/", tags=["system"], summary="Health Check")

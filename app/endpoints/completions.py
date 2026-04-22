@@ -40,7 +40,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 router = APIRouter(
-    prefix="/api/completions",
+    prefix="/completions",
     tags=["completions"],
 )
 logger = get_logger()

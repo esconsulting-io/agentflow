@@ -25,7 +25,7 @@ logger = get_logger()
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/api/s3",
+    prefix="/s3",
     tags=["s3-management"],
 )
 

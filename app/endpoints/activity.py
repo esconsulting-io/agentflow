@@ -29,7 +29,7 @@ SYNCLY_UUID_PATTERN = re.compile(
 SALESFORCE_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$")
 
 router = APIRouter(
-    prefix="/api/activity",
+    prefix="/activity",
     tags=["activity"],
 )
 

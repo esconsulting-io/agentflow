@@ -32,7 +32,7 @@ from framework.services.s3_service import get_s3_service
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
-    prefix="/api/emails",
+    prefix="/emails",
     tags=["emails"],
 )
 

@@ -507,7 +507,7 @@ async def download_attachment(
 
 # Universal router with authentication required for all routes
 universal_router = APIRouter(
-    prefix="/api/attachments",
+    prefix="/attachments",
     tags=["universal-attachments"],
 )
 
