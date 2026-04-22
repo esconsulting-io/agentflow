@@ -786,10 +786,32 @@ class Agent(PromptMixin, Executable):
                 if artifact_middleware:
                     try:
                         processed_content = await artifact_middleware.process_chunk(delta.content)
-                    except (ValueError, TypeError, RuntimeError):
+                    except (ValueError, TypeError, RuntimeError) as middleware_exc:
                         logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
+                        # Three rescue outcomes, each with a distinct fallback so the
+                        # user never loses visible tokens:
+                        #
+                        # 1. ``rescue_on_exception`` raises → no output built; fall back
+                        #    to the raw chunk so the client still sees the token.
+                        # 2. Rescue returns non-empty → ``process_chunk`` had already
+                        #    appended ``delta.content`` to the buffer before raising,
+                        #    so the rescue output already includes this chunk wrapped
+                        #    inside the synthesized close tag. Appending the raw chunk
+                        #    again would emit it twice (once inside the artifact, once
+                        #    as orphan raw text after ``</tag>``), breaking downstream
+                        #    XML/SSE parsers.
+                        # 3. Rescue returns "" → post-processing error fired after the
+                        #    middleware's buffer was already drained (e.g. an error in
+                        #    ``_resolve_magazine_data_refs`` with no tag still open).
+                        #    Nothing to hand back from the rescue, but the current
+                        #    chunk is legitimate raw content. Fall through to it.
+                        try:
+                            rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
+                        except (ValueError, TypeError, RuntimeError):
+                            logger.warning("Artifact middleware rescue failed", exc_info=True)
+                            rescue_output = delta.content
                         artifact_middleware = None
-                        processed_content = delta.content
+                        processed_content = rescue_output if rescue_output else delta.content
                     if processed_content:  # May be empty while buffering artifact
                         processed_buffer += processed_content
                         yield Event.delta(

@@ -453,14 +453,14 @@ class TestBufferSafeguards:
 
     @pytest.mark.asyncio
     async def test_flush_incomplete_tag_at_stream_end(self, middleware):
-        """Test that incomplete tags are flushed at stream end."""
+        """Test that incomplete tags are flushed with a synthesized close tag."""
         await middleware.process_chunk("<timeline>partial content")
         assert middleware.in_tag is True
 
-        # Flush at stream end — production strips the opening tag to avoid malformed XML
+        # Flush at stream end — the rescue helper appends </timeline> so the
+        # emitted XML block is well-formed instead of discarding the opening tag.
         result = await middleware.flush()
-        assert "partial content" in result
-        assert "<timeline>" not in result
+        assert result == "<timeline>partial content</timeline>"
         assert middleware.in_tag is False
 
 
@@ -920,9 +920,14 @@ class TestStreamingArtifacts:
                 renderable_unit_count=0,
                 renderable_unit_type="field",
             )
-            + "Half written"
+            + "<draft_email><subject>Half written</draft_email>"
         )
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
+        # Rescue path records the failure reason alongside the error state.
+        assert any(
+            state_update["state"].get("failure_reason", "").startswith("stream_end_with_incomplete_tag")
+            for state_update in updated_states
+        )
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_buffer_overflow_marks_error(
@@ -985,9 +990,15 @@ class TestStreamingArtifacts:
             )
             + "<draft_email>"
             + ("x" * 80)
+            + "</draft_email>"
         )
         assert middleware.in_tag is False
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
+        # Rescue path records the failure reason alongside the error state.
+        assert any(
+            state_update["state"].get("failure_reason", "").startswith("buffer_overflow")
+            for state_update in updated_states
+        )
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_close_fallback_creates_complete_after_init_failure(

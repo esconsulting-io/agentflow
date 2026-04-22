@@ -209,6 +209,33 @@ class ArtifactMiddleware:
             output = await self._resolve_magazine_data_refs(output)
         return output
 
+    async def rescue_on_exception(self, exc: BaseException) -> str:
+        """Rescue a partially-assembled artifact when the caller hits an error.
+
+        When the streaming pipeline raises mid-tag (network drop, LLM error,
+        cancellation), callers would otherwise have to discard the partial
+        artifact. This method:
+
+        1. Persists whatever partial content has already been buffered so the
+           draft survives the failure.
+        2. Synthesizes a closing tag so downstream consumers still see
+           well-formed XML.
+        3. Returns ``error_marker + buffer + synthetic_close`` so the caller
+           can emit a single well-formed fallback payload.
+
+        Returns an empty string when no partial tag is currently buffered.
+        """
+        if not self.in_tag:
+            # Nothing mid-tag to rescue; still return any buffered text so it
+            # isn't lost on the way out.
+            output = self.buffer
+            self.buffer = ""
+            self._advance_markdown_code_context(output)
+            return output
+
+        reason = f"stream_exception: {type(exc).__name__}: {exc}"
+        return await self._rescue_partial_artifact(reason)
+
     async def _expand_cache_refs(self) -> None:
         """Expand self-closing tags with ref="cr_..." into inline data.
 
@@ -540,12 +567,7 @@ class ArtifactMiddleware:
                 f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
                 f"Flushing incomplete tag as raw content."
             )
-            error_marker = await self._mark_incomplete_streaming_artifact_as_error("buffer_overflow")
-            output = error_marker + self.buffer
-            self.buffer = ""
-            self._advance_markdown_code_context(output)
-            self._reset_current_tag_state()
-            return output
+            return await self._rescue_partial_artifact("buffer_overflow")
 
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
@@ -945,13 +967,22 @@ class ArtifactMiddleware:
     def _is_streaming_artifact(self) -> bool:
         return bool(self.tag_type and self.tag_type in get_streaming_artifact_types())
 
-    async def _mark_incomplete_streaming_artifact_as_error(self, reason: str) -> str:
+    async def _mark_incomplete_streaming_artifact_as_error(
+        self,
+        reason: str,
+        *,
+        extra_state: dict[str, Any] | None = None,
+    ) -> str:
         """Mark the active streaming artifact as error and return its terminal marker.
 
         Callers must prepend the returned marker to their flushed output so the SPA
         transitions cleanly out of loading. Returns an empty string when there is
         no active streaming artifact or the transition is rejected (e.g. already
         complete/error).
+
+        ``extra_state`` is merged into the persisted state alongside
+        ``stream_status`` — use it to record a ``failure_reason`` so the draft
+        can be inspected later.
         """
         if not self._is_streaming_artifact() or not self.active_artifact_id:
             return ""
@@ -967,10 +998,14 @@ class ArtifactMiddleware:
             )
             return ""
 
+        state_update: dict[str, Any] = {"stream_status": "error"}
+        if extra_state:
+            state_update.update(extra_state)
+
         try:
             await ArtifactService.update_artifact_state(
                 artifact_id=artifact_id,
-                state={"stream_status": "error"},
+                state=state_update,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
@@ -986,6 +1021,77 @@ class ArtifactMiddleware:
             renderable_unit_count=0,
             renderable_unit_type="field",
         )
+
+    def _synthesize_close_tag(self) -> str:
+        """Return a synthetic closing tag for the currently buffered artifact.
+
+        Empty when the middleware isn't mid-tag. Used by the rescue path so
+        downstream consumers (SSE clients, XML parsers) always observe a
+        well-formed ``<tag>...</tag>`` block even when the LLM stream was
+        interrupted before the real close tag arrived.
+        """
+        if not self.in_tag or not self.tag_type:
+            return ""
+        return f"</{self.tag_type}>"
+
+    async def _persist_partial_artifact_content(self, failure_reason: str) -> None:
+        """Persist whatever partial content is currently buffered.
+
+        Called from the rescue path so the last observed draft state survives
+        beyond the most recent progress marker. Parses the buffer (with a
+        synthesized close tag so the partial XML is well-formed) and writes
+        the resulting content + ``failure_reason`` into the artifact record.
+
+        Best-effort: any persistence error is swallowed and logged — the rest
+        of the rescue path (error marker + raw fallback) still runs so the
+        client always exits the loading state cleanly.
+        """
+        if not self._is_streaming_artifact() or not self.active_artifact_id or not self.tag_type:
+            return
+        artifact_type = self.tag_type
+        artifact_id = self.active_artifact_id
+        synthetic_xml = self.buffer + self._synthesize_close_tag()
+        try:
+            partial_content = self._parse_partial_streaming_artifact_content(artifact_type, synthetic_xml)
+        except (ValueError, TypeError, RuntimeError) as e:
+            logger.warning(
+                f"Failed to parse partial {artifact_type}:{artifact_id} payload during rescue ({failure_reason}): {e}"
+            )
+            return
+        if not partial_content:
+            return
+        try:
+            await ArtifactService.update_artifact_content(
+                artifact_id=artifact_id,
+                content=partial_content,
+                updated_by_part_id=self.message_id,
+            )
+        except (ValueError, TypeError, RuntimeError) as e:
+            logger.warning(
+                f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason}): {e}"
+            )
+
+    async def _rescue_partial_artifact(self, failure_reason: str) -> str:
+        """Persist the partial artifact, drain the buffer, and return the fallback payload.
+
+        Shared rescue path for every mid-tag interrupt: buffer overflow, stream
+        end, and caller-visible exceptions. Returns
+        ``error_marker + buffer + synthetic_close`` so the stream remains
+        well-formed XML and the client's loading spinner transitions to error
+        via the marker. Also resets the middleware tag state so subsequent
+        chunks are treated as top-level text.
+        """
+        await self._persist_partial_artifact_content(failure_reason)
+        error_marker = await self._mark_incomplete_streaming_artifact_as_error(
+            failure_reason,
+            extra_state={"failure_reason": failure_reason},
+        )
+        synthetic_close = self._synthesize_close_tag()
+        output = error_marker + self.buffer + synthetic_close
+        self.buffer = ""
+        self._advance_markdown_code_context(output)
+        self._reset_current_tag_state()
+        return output
 
     def _extract_artifact_id(self, xml_fragment: str) -> str | None:
         id_match = ID_ATTR_PATTERN.search(xml_fragment)
@@ -1256,17 +1362,12 @@ class ArtifactMiddleware:
             Any remaining buffer content
         """
         if self.in_tag:
-            # Stream ended mid-tag: the buffer holds an incomplete opening tag plus
-            # any partial nested tags. Strip every tag and keep only plain text so
-            # the client never sees malformed XML; the error marker drives the UI.
+            # Stream ended mid-tag: rescue the partial artifact by persisting
+            # what we've buffered so far, then emit ``buffer + </tag>`` so the
+            # downstream consumer sees well-formed XML. The error marker drives
+            # the SPA out of the loading state.
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
-            error_marker = await self._mark_incomplete_streaming_artifact_as_error("stream_end_with_incomplete_tag")
-            stripped = re.sub(r"<[^>]*>?", "", self.buffer)
-            output = error_marker + stripped
-            self.buffer = ""
-            self._advance_markdown_code_context(output)
-            self._reset_current_tag_state()
-            return output
+            return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 
         output = self.buffer
         self.buffer = ""
