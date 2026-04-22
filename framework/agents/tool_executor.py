@@ -31,6 +31,8 @@ from framework.models.executable import (
 from framework.observability.llmobs import resolve_ml_app
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_service import enqueue_outbox
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.result_summarizers import cache_large_result
 from framework.utils.async_tasks import fire_and_forget
@@ -1149,21 +1151,35 @@ class ToolExecutor:
                         cached_meta = None
                         if cached_summary is not None:
                             cached_meta = {"cached_tool_result": cached_summary}
-                        fire_and_forget(
-                            ExecutionService.complete_execution_part(
-                                part_id=tool_call_id,
-                                output_data=output_data,
-                                error_info=exec_error,
-                                status=exec_status,
-                                seq=terminal_part_seq,
-                                extra_metadata=cached_meta,
-                            ),
-                            description="complete_execution_part",
-                            on_error=lambda exc: _record_context_error(
-                                context, "ExecutionService.complete_execution_part (background)", exc
-                            ),
+                        # Route through the persistence outbox so the write
+                        # survives a process kill between tool completion and
+                        # the actual DB write. Previously fire-and-forget —
+                        # see framework/services/outbox_service.py.
+                        await enqueue_outbox(
+                            HANDLER_COMPLETE_EXECUTION_PART,
+                            {
+                                "part_id": tool_call_id,
+                                "output_data": output_data,
+                                "error_info": exec_error,
+                                "status": exec_status,
+                                "seq": terminal_part_seq,
+                                "extra_metadata": cached_meta,
+                            },
                         )
-                except (ValueError, TypeError, RuntimeError) as e:
+                except Exception as e:  # noqa: BLE001 — enqueue must not stall the tool event-queue drain
+                    # Pre-outbox this was a fire-and-forget call that could
+                    # only fail with (ValueError, TypeError, RuntimeError)
+                    # at the wrapper layer — actual DB errors surfaced in
+                    # the background. Now ``enqueue_outbox`` does a synchronous
+                    # INSERT which can raise SQLAlchemy / asyncpg errors
+                    # (OperationalError, connection drops, etc.). Letting
+                    # those escape skips ``batch.completed_count += 1`` and
+                    # the sentinel ``put(None)`` below, which stalls
+                    # ``execute()``'s event-queue consumer until its outer
+                    # timeout fires. Record and continue — the outbox row
+                    # wasn't written, so the completion persistence is
+                    # lost for this tool, but that's strictly better than
+                    # wedging the whole turn.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
 
             batch.completed_count += 1

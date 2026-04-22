@@ -1,0 +1,383 @@
+"""Persistence outbox: durable retries for hot-path writes.
+
+Problem being solved
+--------------------
+
+Three streaming-path writes are dispatched via ``fire_and_forget`` today:
+``ExecutionService.complete_execution_part``, and the pre-tool
+``record_text_segment`` / ``record_reasoning_segment`` calls in
+``Agent._do``. They all queue through ``drain_background_tasks`` on
+graceful shutdown, but an OOM, SIGKILL, or ALB-timeout mid-stream drops
+them — leaving conversations with an in-memory "tool finished" view
+alongside a persistent "tool still running" row (or streamed text the
+user saw that never reached ``conversation_parts``).
+
+Contract
+--------
+
+Callers replace ``fire_and_forget(some_write(...))`` with
+``enqueue_outbox(handler_name, payload)``. The enqueue is synchronous:
+once it returns, the intent to write is durable. A background worker
+(``framework.workers.outbox_worker``) polls the table, applies each
+row's registered handler, and deletes the row on success. Handler
+failure bumps ``attempts`` and backs off exponentially.
+
+Handlers are registered at import time via
+``register_outbox_handler(name, fn)``. ``fn`` must be an async callable
+taking the stored payload dict and performing the write.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+import json
+from typing import Any
+
+import sqlalchemy as sa
+
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import fire_and_forget
+
+logger = get_logger()
+
+
+OutboxHandler = Callable[[dict[str, Any]], Awaitable[None]]
+
+# Registry populated at import time. Single-process — each worker / request
+# handler imports the handler modules at startup so every replica agrees on
+# which handler names are valid.
+_handlers: dict[str, OutboxHandler] = {}
+
+
+# Cap on backoff. One hour matches "if it's broken this long, an operator
+# should already be paging and investigating".
+_BACKOFF_CAP_SECONDS = 3600
+# Cap on last_error length so a pathological stack trace can't bloat the
+# row past sensible JSONB limits.
+_LAST_ERROR_MAX_CHARS = 1000
+
+
+def register_outbox_handler(name: str, handler: OutboxHandler) -> None:
+    """Register an async handler for outbox rows with ``handler_name == name``.
+
+    Idempotent for the same ``(name, handler)`` pair — re-registering the
+    same function is a no-op, which keeps test fixtures honest under
+    repeated imports. Registering a *different* function for an existing
+    name raises, because silent override would let a refactor regress
+    durability for already-enqueued rows.
+    """
+    existing = _handlers.get(name)
+    if existing is not None and existing is not handler:
+        raise ValueError(
+            f"Outbox handler {name!r} already registered with a different function. "
+            "Pick a distinct name or update the existing callers."
+        )
+    _handlers[name] = handler
+
+
+def get_registered_handlers() -> dict[str, OutboxHandler]:
+    """Expose the current registry — useful for tests and inspection."""
+    return dict(_handlers)
+
+
+async def enqueue_outbox(
+    handler_name: str,
+    payload: dict[str, Any],
+    *,
+    apply_inline: bool = True,
+) -> str:
+    """Persist the intent to run ``handler_name(payload)`` and return the row id.
+
+    Durability: the INSERT commits synchronously, so by the time this
+    returns the write is guaranteed to survive a process crash.
+
+    Happy-path latency: by default the caller also kicks off an inline
+    apply via ``fire_and_forget``. The inline apply takes a row-level
+    lock (``FOR UPDATE SKIP LOCKED``) before running the handler, which
+    means the background worker can't race and double-apply the same row.
+    On handler failure (or process death before apply), the row stays in
+    the table and the worker retries on its next tick with exponential
+    backoff.
+
+    Set ``apply_inline=False`` for tests or paths that want to defer
+    application to the worker (useful for failure-injection tests).
+
+    ``handler_name`` must already be registered; otherwise we fail loudly
+    at enqueue time rather than silently accumulate orphaned rows. The
+    payload must be JSON-serializable.
+    """
+    if handler_name not in _handlers:
+        raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
+
+    payload_json = json.dumps(payload)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await session.execute(
+            sa.text(
+                "INSERT INTO persistence_outbox (handler, payload) "
+                "VALUES (:handler, CAST(:payload AS jsonb)) "
+                "RETURNING id"
+            ),
+            {"handler": handler_name, "payload": payload_json},
+        )
+        outbox_id = row.scalar_one()
+        await session.commit()
+
+    outbox_id_str = str(outbox_id)
+
+    if apply_inline:
+        # Happy-path optimisation: apply the row immediately. The
+        # ``fire_and_forget`` task inherits the current tenant / request
+        # context (Python 3.11+ ``asyncio.create_task`` copies
+        # contextvars), so the apply runs under the right tenant DB.
+        fire_and_forget(
+            _apply_with_claim(outbox_id_str, handler_name, payload),
+            description=f"outbox.apply_inline[{handler_name}]",
+        )
+
+    return outbox_id_str
+
+
+async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
+    """Claim an outbox row, run its handler, delete on success.
+
+    Uses ``FOR UPDATE SKIP LOCKED`` to coordinate with the background
+    worker — whoever locks the row first wins; the other side sees no
+    row and skips. On handler failure, the row is parked with the same
+    exponential-backoff schedule the worker uses, so a transient error
+    doesn't permanently lose the write.
+
+    Exceptions here are swallowed: this runs inside ``fire_and_forget``
+    and raising would surface in the task-done logger without adding
+    information. The row is already durable; the worker will retry.
+    """
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            claim = await session.execute(
+                sa.text(
+                    "SELECT id, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid) FOR UPDATE SKIP LOCKED"
+                ),
+                {"id": outbox_id},
+            )
+            row = claim.mappings().first()
+            if row is None:
+                # Worker beat us to it or the row was already deleted.
+                return
+
+            handler = _handlers.get(handler_name)
+            if handler is None:
+                # Use exponential backoff (same schedule as handler failures)
+                # so a rolling deploy — old replica sees rows enqueued by new
+                # replica with a newly-registered handler name — doesn't
+                # stall every such row for a full hour after the deploy
+                # completes. First miss retries in ~2s; the 1-hour cap still
+                # kicks in for persistent rename/rollback scenarios.
+                attempts = int(row["attempts"]) + 1
+                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
+                await _park_row_with_error(
+                    session,
+                    row_id=row["id"],
+                    attempts=attempts,
+                    error=f"unknown handler {handler_name!r}",
+                    backoff_seconds=backoff,
+                )
+                await session.commit()
+                return
+
+            try:
+                await handler(payload)
+            except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
+                attempts = int(row["attempts"]) + 1
+                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
+                await _park_row_with_error(
+                    session,
+                    row_id=row["id"],
+                    attempts=attempts,
+                    error=str(exc),
+                    backoff_seconds=backoff,
+                )
+                await session.commit()
+                logger.warning(
+                    f"Outbox inline-apply for {handler_name!r} failed on attempt {attempts}; "
+                    f"worker will retry in {backoff}s: {exc}"
+                )
+                return
+
+            await session.execute(
+                sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
+                {"id": row["id"]},
+            )
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            f"Outbox inline-apply for {handler_name!r} errored out of band: {exc}",
+            exc_info=True,
+        )
+
+
+async def drain_outbox(limit: int = 50) -> int:
+    """Apply a batch of pending outbox rows in the current tenant context.
+
+    Returns the number of rows successfully applied. Rows whose handlers
+    raise stay in the table with ``attempts`` incremented and
+    ``next_retry_at`` pushed out via exponential backoff, so a transient
+    DB hiccup doesn't permanently lose the write.
+
+    Each row is claimed, applied, and deleted/parked in its own
+    transaction so a failure on row N can't roll back the DELETEs for
+    rows 1..N-1. Handlers persist their side effects in independent
+    sessions — batching the DELETEs would risk re-running a handler
+    whose write already committed, duplicating ``conversation_parts``
+    (each ``record_text_segment`` call mints a fresh ``seg_{uuid4}``).
+
+    ``FOR UPDATE SKIP LOCKED`` lets multiple workers drain concurrently
+    without double-processing; rows in flight on one worker are invisible
+    to the others for the transaction lifetime.
+    """
+    db = await get_database()
+    processed = 0
+    # Iterate up to ``limit`` rows total, not just successes. Unknown-handler,
+    # malformed-payload, and handler-failure rows all park + commit here and
+    # would otherwise let a queue full of failing rows churn thousands of
+    # DB round-trips in a single call (one per row) — defeating ``limit``'s
+    # purpose as a back-pressure knob. ``processed`` still reflects
+    # successful applies so callers can tell if any forward progress
+    # happened this tick.
+    iterations = 0
+    while iterations < limit:
+        iterations += 1
+        async with db.async_session_factory() as session:
+            claim_result = await session.execute(
+                sa.text(
+                    """
+                    SELECT id, handler, payload, attempts
+                    FROM persistence_outbox
+                    WHERE next_retry_at <= NOW()
+                    ORDER BY next_retry_at ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                    """
+                ),
+            )
+            row = claim_result.mappings().first()
+            if row is None:
+                break
+
+            handler_name = row["handler"]
+            handler = _handlers.get(handler_name)
+            if handler is None:
+                # Unknown handler — typically a rolling deploy where an
+                # older replica hasn't yet imported the new handler name.
+                # Use the same exponential schedule as handler failures so
+                # recovery tracks the deploy wall-clock instead of parking
+                # every row for a full hour. Persistent unknown names
+                # (rename left behind, code rolled back) hit the cap after
+                # ~11 retries and an operator sees them via ``last_error``.
+                attempts = int(row["attempts"]) + 1
+                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
+                await _park_row_with_error(
+                    session,
+                    row_id=row["id"],
+                    attempts=attempts,
+                    error=f"unknown handler {handler_name!r}",
+                    backoff_seconds=backoff,
+                )
+                await session.commit()
+                continue
+
+            try:
+                payload = _coerce_payload(row["payload"])
+            except Exception as exc:  # noqa: BLE001 — bad payload shape is a poison pill
+                # Park with the max backoff so the bad row doesn't block
+                # the queue on every poll. ``attempts`` keeps climbing so
+                # an operator can find it via ``ORDER BY attempts DESC``.
+                await _park_row_with_error(
+                    session,
+                    row_id=row["id"],
+                    attempts=int(row["attempts"]) + 1,
+                    error=f"payload decode failed: {exc}",
+                    backoff_seconds=_BACKOFF_CAP_SECONDS,
+                )
+                await session.commit()
+                logger.warning(f"Outbox payload for {handler_name!r} row {row['id']} is malformed; parked: {exc}")
+                continue
+
+            try:
+                await handler(payload)
+            except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
+                attempts = int(row["attempts"]) + 1
+                backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
+                await _park_row_with_error(
+                    session,
+                    row_id=row["id"],
+                    attempts=attempts,
+                    error=str(exc),
+                    backoff_seconds=backoff,
+                )
+                await session.commit()
+                logger.warning(
+                    f"Outbox handler {handler_name!r} failed on attempt {attempts}; retrying in {backoff}s: {exc}"
+                )
+                continue
+
+            # Success — delete the row so the table stays bounded.
+            # Commit per-row so a batch-level commit failure can't roll
+            # back DELETEs for rows whose handlers already persisted.
+            await session.execute(
+                sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
+                {"id": row["id"]},
+            )
+            await session.commit()
+            processed += 1
+
+    return processed
+
+
+def _coerce_payload(raw: Any) -> dict[str, Any]:
+    """SQLAlchemy returns JSONB as a dict already in most configs, but some
+    drivers/paths surface it as a string. Accept both."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        return json.loads(raw)
+    raise ValueError(f"Unexpected outbox payload type: {type(raw).__name__}")
+
+
+async def _park_row_with_error(
+    session: Any,
+    *,
+    row_id: Any,
+    attempts: int,
+    error: str,
+    backoff_seconds: int,
+) -> None:
+    """Bump attempts, record the error, and push next_retry_at out."""
+    await session.execute(
+        sa.text(
+            """
+            UPDATE persistence_outbox
+            SET attempts = :attempts,
+                last_error = :error,
+                next_retry_at = NOW() + make_interval(secs => :backoff)
+            WHERE id = :id
+            """
+        ),
+        {
+            "attempts": attempts,
+            "error": error[:_LAST_ERROR_MAX_CHARS],
+            "backoff": backoff_seconds,
+            "id": row_id,
+        },
+    )
+
+
+__all__ = [
+    "OutboxHandler",
+    "drain_outbox",
+    "enqueue_outbox",
+    "get_registered_handlers",
+    "register_outbox_handler",
+]

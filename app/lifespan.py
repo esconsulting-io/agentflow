@@ -73,6 +73,9 @@ async def lifespan(app: FastAPI):
 
         app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
+
+        app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
+        logger.info("Persistence outbox worker started")
     else:
         logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
@@ -323,6 +326,43 @@ async def _run_scheduled_job_worker() -> None:
             raise
         except Exception:
             logger.error("Scheduled job worker poll error", exc_info=True)
+
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _run_outbox_worker() -> None:
+    """Drain persistence_outbox rows across all known tenants concurrently.
+
+    Short poll interval (10s) because outbox rows represent writes a user
+    has already observed — leaving them pending too long means the next
+    LLM turn's history rebuild could see a gap. Tightly bounded per-tenant
+    time budget so one slow tenant can't starve the rest.
+    """
+    from framework.workers.outbox_worker import poll_tenant
+
+    POLL_INTERVAL = 10
+    PER_TENANT_TIMEOUT = 30
+    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
+
+    while True:
+        try:
+            tenant_names = _get_all_tenant_names()
+
+            async def _poll_one(name: str) -> None:
+                async with sem:
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"Outbox worker poll timed out for tenant {name}")
+                    except Exception:
+                        logger.error(f"Outbox worker poll failed for tenant {name}", exc_info=True)
+
+            if tenant_names:
+                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Outbox worker poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
 

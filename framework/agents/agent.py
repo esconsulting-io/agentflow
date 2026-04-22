@@ -13,6 +13,7 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any, ClassVar, Optional, cast
+import uuid
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -61,12 +62,16 @@ from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import (
+    HANDLER_RECORD_REASONING_SEGMENT,
+    HANDLER_RECORD_TEXT_SEGMENT,
+)
+from framework.services.outbox_service import enqueue_outbox
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 logger = get_logger()
@@ -1416,34 +1421,51 @@ class Agent(PromptMixin, Executable):
                     yield buffered
 
                 text_parent = context.call_id if context.parent_call_id else None
-                fire_and_forget(
-                    self._record_reasoning_segment_safe(
-                        context=context,
-                        parent_call_id=text_parent,
-                        content=turn_result.reasoning,
-                        seq=turn_result.reasoning_start_seq,
-                        fallback_content_seq=turn_result.content_start_seq,
-                        phase="pre-tool-reasoning",
-                    ),
-                    description="record pre-tool reasoning",
-                    on_error=lambda exc, _ctx=context: _record_context_error(
-                        _ctx, "Agent._record_reasoning_segment_safe (background)", exc
-                    ),
-                )
-                if turn_result.content:
-                    fire_and_forget(
-                        self._record_text_segment_safe(
-                            context=context,
-                            parent_call_id=text_parent,
-                            content=turn_result.content,
-                            seq=turn_result.content_start_seq,
-                            phase="pre-tool",
-                        ),
-                        description="record pre-tool text",
-                        on_error=lambda exc, _ctx=context: _record_context_error(
-                            _ctx, "Agent._record_text_segment_safe (background)", exc
-                        ),
-                    )
+                # Route both segment writes through the persistence outbox so
+                # they survive a process kill between stream completion and
+                # DB commit. Previously fire-and-forget — see
+                # framework/services/outbox_service.py.
+                #
+                # ``part_id`` is generated once here and carried in the
+                # payload so a handler retry (inline-apply crash, worker
+                # re-claim after SIGKILL) lands on the same primary key.
+                # The handler treats a unique-constraint collision on that
+                # ``part_id`` as "already applied" — that keeps the outbox
+                # at-least-once-delivery contract from ever producing
+                # duplicate ``conversation_parts`` rows.
+                if context.conversation_id and turn_result.reasoning:
+                    try:
+                        await enqueue_outbox(
+                            HANDLER_RECORD_REASONING_SEGMENT,
+                            {
+                                "conversation_id": context.conversation_id,
+                                "call_id": context.call_id,
+                                "parent_call_id": text_parent,
+                                "root_call_id": context.root_call_id,
+                                "content": turn_result.reasoning,
+                                "seq": turn_result.reasoning_start_seq,
+                                "fallback_content_seq": turn_result.content_start_seq,
+                                "part_id": f"seg_{uuid.uuid4().hex[:12]}",
+                            },
+                        )
+                    except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
+                        _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
+                if turn_result.content and context.conversation_id:
+                    try:
+                        await enqueue_outbox(
+                            HANDLER_RECORD_TEXT_SEGMENT,
+                            {
+                                "conversation_id": context.conversation_id,
+                                "call_id": context.call_id,
+                                "parent_call_id": text_parent,
+                                "root_call_id": context.root_call_id,
+                                "content": turn_result.content,
+                                "seq": turn_result.content_start_seq,
+                                "part_id": f"seg_{uuid.uuid4().hex[:12]}",
+                            },
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        _record_context_error(context, "Agent.enqueue pre-tool text", exc)
 
                 async for tool_event in executor.execute(
                     tool_calls=turn_result.tool_calls,
