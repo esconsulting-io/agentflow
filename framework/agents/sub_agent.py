@@ -4,6 +4,7 @@ SubAgent class - agents that can be called as tools by parent agents.
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import Any
@@ -123,6 +124,7 @@ class SubAgent(Agent):
         call_id: str | None = None,
         root_call_id: str | None = None,
         verbose: bool = False,
+        cancellation_token: asyncio.Event | None = None,
         **kwargs,  # noqa: ARG002 — forwarded by parent agent dispatch
     ) -> AsyncIterator[Event]:
         """Execute as a tool and yield events.
@@ -130,6 +132,13 @@ class SubAgent(Agent):
         Args:
             call_id: When called from a tool wrapper, use the wrapper's call_id
                      so nested tool calls have the correct parent.
+            cancellation_token: Parent's cancellation token. Forwarded so a
+                ``cancel_call`` on the root propagates into this sub-agent's
+                ``_do`` loop (between turns, LLM chunks, tool dispatches).
+                Without this, invoking a sub-agent from inside a tool (e.g.
+                the ``jedi_council`` tool dispatching ``JediAgent``) registers
+                a fresh token under the sub-agent's own ``call_id`` and the
+                parent's cancel signal never reaches it.
         """
         if model is not None:
             supported_models = set(get_supported_model_ids())
@@ -151,6 +160,7 @@ class SubAgent(Agent):
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             blocking=blocking,
+            cancellation_token=cancellation_token,
         ):
             yield event
 

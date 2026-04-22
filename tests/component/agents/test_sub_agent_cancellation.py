@@ -1,0 +1,164 @@
+"""
+Sub-agent cancellation propagation.
+
+Regression for the bug where a ``cancel_call(parent_call_id)`` reached the
+parent's loop but NOT a nested sub-agent dispatched via ``execute_as_tool``.
+Before the fix, the sub-agent kept running, burning tenant budget and emitting
+tool calls the client would never see.
+
+``execute_as_tool`` is the path used by tools that dispatch a ``SubAgent``
+directly (e.g. ``jedi_council`` → ``JediAgent``). The bug: the wrapper never
+forwarded ``cancellation_token`` into ``self.run()``, so ``Executable.run``
+would register a fresh token under the sub-agent's own ``call_id`` and the
+parent's cancel signal never reached it.
+
+Tests use the real agent loop and real cancellation machinery (no mocks on
+that path). LLM and DB calls aren't exercised because the sub-agent's
+``_do`` is overridden with a polling sleep loop — the test's only concern is
+whether cancellation reaches the child within a tight window.
+"""
+
+import asyncio
+import time
+
+import pytest
+
+from framework.agents.sub_agent import SubAgent
+from framework.cancellation import (
+    ACTIVE_CALLS,
+    OperationCancelled,
+    cancel_call,
+    deregister_call,
+    register_call,
+)
+from framework.models.executable import Event, ExecutionContext
+from framework.utils.kwargs_utils import build_call_id
+
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.sub_agents,
+    pytest.mark.streaming,
+]
+
+
+class _PollingSubAgent(SubAgent):
+    """Sub-agent whose ``_do`` polls the cancellation token on a tight loop.
+
+    Mirrors the real poll cadence in ``Agent._do`` / ``Agent.chat`` (between
+    turns, between LLM chunks, before tool dispatch) with a simple sleep so
+    the test runs deterministically without needing an LLM. The test only
+    cares whether the polled token flips, not what would have been emitted.
+    """
+
+    def __init__(self, name: str = "PollingSub", *, max_sleeps: int = 100):
+        super().__init__(name=name, description="polls cancellation token")
+        self._max_sleeps = max_sleeps
+        self.observed_cancelled = False
+        self.sleep_iterations = 0
+
+    async def _do(self, _input, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        try:
+            for _ in range(self._max_sleeps):
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    raise OperationCancelled(context.call_id)
+                self.sleep_iterations += 1
+                await asyncio.sleep(0.02)
+            # Never reached when cancellation works — but emit something so
+            # a bug ("loop finished before cancel arrived") surfaces as a
+            # clear completion rather than a hang.
+            yield Event.delta(
+                call_id=context.call_id,
+                content="completed-without-cancel",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+            )
+        except OperationCancelled:
+            self.observed_cancelled = True
+            raise
+
+
+@pytest.fixture(autouse=True)
+def _clean_active_calls():
+    """Ensure the global ACTIVE_CALLS registry is empty around each test."""
+    ACTIVE_CALLS.clear()
+    yield
+    ACTIVE_CALLS.clear()
+
+
+@pytest.mark.asyncio
+async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
+    """Cancelling the parent call must raise OperationCancelled inside the
+    sub-agent's ``_do`` loop within a small polling window, not after the
+    loop would otherwise run to completion.
+
+    ``Executable.run`` catches the OperationCancelled inside the sub-agent and
+    converts it to an ERROR event on the stream, so the outer consumer sees a
+    clean termination rather than a re-raised exception. The contract we verify
+    is that the *sub-agent's own loop* observed the cancel — that's the signal
+    that no further LLM calls or tool dispatches will be issued for this call.
+    """
+    sub = _PollingSubAgent()
+    parent_call_id = build_call_id("parent")
+    parent_token = await register_call(parent_call_id)
+
+    async def _consume():
+        async for _ in sub.execute_as_tool(
+            message="go",
+            parent_call_id=parent_call_id,
+            root_call_id=parent_call_id,
+            cancellation_token=parent_token,
+        ):
+            pass
+
+    started_at = time.monotonic()
+    task = asyncio.create_task(_consume())
+    # Give the sub-agent a few polling iterations so the race between
+    # "cancel arrives" and "loop hasn't started yet" is exercised.
+    await asyncio.sleep(0.1)
+    assert await cancel_call(parent_call_id) is True
+    await asyncio.wait_for(task, timeout=2.0)
+    elapsed = time.monotonic() - started_at
+
+    assert sub.observed_cancelled, "Sub-agent's _do must observe OperationCancelled"
+    # Sub would sleep for ~2s if the token didn't propagate. Cancellation
+    # should arrive well inside that budget (poll is 20ms, we cancel at
+    # 100ms; add a generous slack for event-loop scheduling).
+    assert elapsed < 0.5, f"Cancellation too slow: {elapsed:.3f}s (sub ran past cancel)"
+
+
+@pytest.mark.asyncio
+async def test_execute_as_tool_without_token_isolates_sub_agent():
+    """Opt-in guard: ``execute_as_tool`` without a ``cancellation_token`` kwarg
+    must NOT silently pick up some ambient token (e.g. a ContextVar). The
+    sub-agent's loop registers its own token and runs to natural completion.
+
+    Pins the contract that the cancellation_token is explicit per-call. If a
+    future change auto-threads it via a hidden channel, this test catches the
+    behavioural shift before it masks a different bug class.
+    """
+    sub = _PollingSubAgent(max_sleeps=5)  # short loop — completes quickly
+    parent_call_id = build_call_id("parent")
+    await register_call(parent_call_id)
+
+    async def _consume():
+        async for _ in sub.execute_as_tool(
+            message="go",
+            parent_call_id=parent_call_id,
+            root_call_id=parent_call_id,
+            # cancellation_token intentionally omitted
+        ):
+            pass
+
+    task = asyncio.create_task(_consume())
+    await asyncio.sleep(0.02)
+    assert await cancel_call(parent_call_id) is True
+    await asyncio.wait_for(task, timeout=2.0)
+
+    # Parent's token flipped, but it never reached the child.
+    assert sub.observed_cancelled is False
+    assert sub.sleep_iterations == 5
+    # Sub-agent self-registered a token during run(); drain the registry so
+    # the autouse fixture's post-test clear isn't racing against live state.
+    for call_id in list(ACTIVE_CALLS):
+        await deregister_call(call_id)

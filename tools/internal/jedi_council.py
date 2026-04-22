@@ -24,6 +24,7 @@ re-fetches the artifact and the canvas panel reflects live progress.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 import contextlib
 import json
@@ -309,12 +310,18 @@ async def _run_jedi_turn_with_model(
     conversation_id: str | None,
     message_id: str | None,
     parent_call_id: str | None,
+    cancellation_token: asyncio.Event | None,
 ) -> tuple[str, Exception | None]:
     """One attempt at a Jedi turn with a specific model.
 
     Returns ``(text, error)``. ``text`` is non-empty on success, empty on failure.
     ``error`` is set when the attempt failed (either via exception during
     iteration or via an ``EventType.ERROR`` event surfaced by the sub-agent).
+
+    ``cancellation_token`` is the parent's token (from the framework kwargs the
+    tool runner injects). Forwarding it into ``execute_as_tool`` ensures a root
+    ``cancel_call`` propagates into each Jedi sub-agent's ``_do`` loop instead
+    of letting the debate run to completion on a cancelled session.
     """
     debater = JediAgent()
     debater._ensure_initialized()
@@ -333,6 +340,7 @@ async def _run_jedi_turn_with_model(
             message_id=message_id,
             conversation_history=[],  # stateless; transcript is embedded in the message
             verbose=False,
+            cancellation_token=cancellation_token,
         ):
             if event.type == EventType.DELTA and isinstance(event.content, str):
                 if event.parent_call_id is None or event.parent_call_id == parent_call_id:
@@ -363,6 +371,7 @@ async def _run_jedi_turn(
     conversation_id: str | None,
     message_id: str | None,
     parent_call_id: str | None,
+    cancellation_token: asyncio.Event | None,
 ) -> str:
     """Invoke JediAgent for a single Jedi's turn, falling back across models on failure."""
     message = build_debater_user_prompt(
@@ -385,6 +394,7 @@ async def _run_jedi_turn(
             conversation_id=conversation_id,
             message_id=message_id,
             parent_call_id=parent_call_id,
+            cancellation_token=cancellation_token,
         )
         if text:
             if attempt_model != jedi["model"]:
@@ -552,6 +562,9 @@ async def jedi_council(
     message_id = kwargs.get("message_id")
     parent_call_id = kwargs.get("call_id")
     tenant_id = kwargs.get("tenant_id")
+    # Parent's cancellation token (injected by the framework's tool runner) so
+    # cancelling the root call propagates into each Jedi sub-agent's loop.
+    cancellation_token = kwargs.get("cancellation_token")
 
     if not conversation_id or not message_id:
         raise ValueError("jedi_council requires conversation_id and message_id to persist the artifact")
@@ -620,6 +633,7 @@ async def jedi_council(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     parent_call_id=parent_call_id,
+                    cancellation_token=cancellation_token,
                 )
 
                 content["turns"][-1]["argument"] = argument

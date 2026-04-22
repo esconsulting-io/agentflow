@@ -756,6 +756,13 @@ class Tool(Executable):
             }
         else:
             # Framework-injected context for tools that opt into hidden kwargs.
+            # ``cancellation_token`` is forwarded so tools that dispatch their
+            # own sub-agents (e.g. ``jedi_council`` invoking ``JediAgent`` via
+            # ``execute_as_tool``) can thread the parent's cancel signal into
+            # the child's ``run()``. Without this, a root cancel via
+            # ``cancel_call(parent_call_id)`` never reaches the nested sub-agent
+            # because ``execute_as_tool`` would register a fresh token under
+            # the sub-agent's own ``call_id``.
             framework_kwargs: dict[str, Any] = {
                 "conversation_id": context.conversation_id,
                 "message_id": context.message_id,
@@ -765,6 +772,7 @@ class Tool(Executable):
                 "root_call_id": context.root_call_id,
                 "user_id": context.user_id,
                 "verbose": context.verbose,
+                "cancellation_token": context.cancellation_token,
             }
 
             if self._accepts_var_kwargs:
