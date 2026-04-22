@@ -153,6 +153,64 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["conversations"][1]["title"] == "Second"
 
 
+def test_get_conversation_returns_metadata_only():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(
+        conversation_id="conv_meta",
+        title="Meta Conversation",
+        metadata={"source": "sidebar"},
+    )
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conv),
+        ),
+    ):
+        response = client.get("/api/conversations/conv_meta")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["conversation_id"] == "conv_meta"
+    assert body["title"] == "Meta Conversation"
+    assert body["user_id"] == "auth0|user_test"
+    assert body["is_active"] is True
+    assert body["metadata"] == {"source": "sidebar"}
+    assert "updated_at" in body
+    assert "created_at" in body
+    assert "messages" not in body
+
+
+def test_get_conversation_returns_404_for_nonexistent():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        response = client.get("/api/conversations/conv_missing")
+
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"]
+
+
 def test_get_conversation_timeline_returns_correct_structure():
     app = _build_test_app(_test_user)
     client = TestClient(app)

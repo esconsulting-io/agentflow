@@ -177,6 +177,43 @@ async def list_all_conversations(
         raise HTTPException(status_code=500, detail="Failed to list conversations") from e
 
 
+@router.get("/{conversation_id}")
+async def get_conversation(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Get conversation metadata only (no messages or timeline).
+
+    Cheap lookup for polling whether a conversation has been updated. For the
+    full message history use ``/timeline``.
+    """
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+        return {
+            "conversation_id": conversation.conversation_id,
+            "title": conversation.title,
+            "agent_id": conversation.agent_id,
+            "user_id": conversation.user_id,
+            "created_at": conversation.created_at.isoformat(),
+            "updated_at": conversation.updated_at.isoformat(),
+            "is_active": conversation.is_active,
+            "metadata": conversation.metadata or {},
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to retrieve conversation") from e
+
+
 @router.get("/{conversation_id}/timeline")
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),

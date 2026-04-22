@@ -451,7 +451,10 @@ async def warm_context(
 
     # Bind agent_id so the available_<r>s blocks can resolve their junction
     # grants — without it they short-circuit to "" and the warm cache is empty.
-    agent = await get_agent_by_id(MAIN_AGENT_NAME)
+    registry = get_agent_registry()
+    agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
+    if not agent:
+        raise HTTPException(status_code=503, detail="MainAgent not available")
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
 
