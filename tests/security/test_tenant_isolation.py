@@ -51,11 +51,10 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
-                    "INSERT INTO conversations (conversation_id, user_id, title, is_active) "
-                    "VALUES (:conversation_id, :user_id, :title, true)"
+                    "INSERT INTO conversations (id, user_id, title, is_active) VALUES (:id, :user_id, :title, true)"
                 ),
                 {
-                    "conversation_id": conversation_id,
+                    "id": conversation_id,
                     "user_id": user_id,
                     "title": f"seeded-for-{tenant}",
                 },
@@ -171,8 +170,8 @@ class TestConversationIsolation:
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
 
-        assert await _count_rows(tenant_a, "conversations", "conversation_id", conv_id) == 1
-        assert await _count_rows(tenant_b, "conversations", "conversation_id", conv_id) == 0, (
+        assert await _count_rows(tenant_a, "conversations", "id", conv_id) == 1
+        assert await _count_rows(tenant_b, "conversations", "id", conv_id) == 0, (
             "Seeding in tenant A must not touch tenant B's database — if this fires, "
             "the database-per-tenant contract is broken at the engine-resolution layer"
         )
@@ -201,7 +200,7 @@ class TestConversationIsolation:
         )
 
         # The row must still exist in tenant A's DB after the probe.
-        assert await _count_rows(tenant_a, "conversations", "conversation_id", conv_id) == 1, (
+        assert await _count_rows(tenant_a, "conversations", "id", conv_id) == 1, (
             "Tenant B's DELETE on a cross-tenant id must not reach tenant A's database"
         )
 
@@ -307,12 +306,12 @@ async def _seed_artifact_instance(tenant: str, *, artifact_id: str, conversation
             await session.execute(
                 sa.text(
                     "INSERT INTO artifact_instances "
-                    "(artifact_id, conversation_id, artifact_type, content, state) "
-                    "VALUES (:artifact_id, :conversation_id, :artifact_type, "
+                    "(id, conversation_id, artifact_type, content, state) "
+                    "VALUES (:id, :conversation_id, :artifact_type, "
                     "CAST(:content AS jsonb), CAST(:state AS jsonb))"
                 ),
                 {
-                    "artifact_id": artifact_id,
+                    "id": artifact_id,
                     "conversation_id": conversation_id,
                     "artifact_type": "draft_email",
                     "content": '{"subject": "seeded", "body": "isolation test"}',
