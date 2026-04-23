@@ -24,7 +24,7 @@ from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole
+from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -197,12 +197,10 @@ async def process_async_job(
             raise ValueError("request_context must be a dict when provided")
 
         if operation == "sub_agent_async":
-            sub_agents = getattr(parent_agent, "_sub_agents", None)
-            if not isinstance(sub_agents, dict):
-                raise ValueError("Parent agent is missing loaded sub-agents for async dispatch")
-            sub_agent = sub_agents.get(tool_name)
-            if sub_agent is None:
+            entry = parent_agent.tool_manager.get_tool(tool_name)
+            if entry is None or entry.role != ExecutionType.SUB_AGENT:
                 raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
+            sub_agent = entry
             scoped_history = request_payload.get("scoped_history")
             if scoped_history is None:
                 scoped_history = []
@@ -497,7 +495,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         )
 
     # Access by name after registration check above.
-    sub_agent = main_agent._sub_agents.get(sub_agent_name)
+    sub_agent = main_agent.sub_agents.get(sub_agent_name)
     if sub_agent is None:
         raise ValueError(
             f"Invariant violation: sub-agent '{sub_agent_name}' missing instance after registration check."

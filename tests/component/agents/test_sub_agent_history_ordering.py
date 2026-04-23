@@ -226,7 +226,6 @@ class TestInitialSeqPropagation:
 
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
-            sub_agents=master._sub_agents,
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
@@ -315,7 +314,6 @@ class TestInitialSeqPropagation:
 
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
-            sub_agents=master._sub_agents,
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )

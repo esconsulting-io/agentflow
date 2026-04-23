@@ -12,7 +12,7 @@ from functools import cached_property
 import json
 import time
 from types import SimpleNamespace
-from typing import Any, ClassVar, Optional, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
 import uuid
 
 from config.settings import (
@@ -73,6 +73,9 @@ from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+
+if TYPE_CHECKING:
+    from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
 
@@ -223,7 +226,10 @@ class Agent(PromptMixin, Executable):
         # Prompt-config driven toggle for runtime datetime injection.
         # Cached to avoid repeated prompt-config store reads.
         self._include_datetime: bool | None = None
-        self._sub_agents: dict[str, Agent] = {}
+        # Sub-agents live in the unified ``tool_manager`` registry alongside
+        # tools (discriminated by ``entry.role == ExecutionType.SUB_AGENT``).
+        # There is no parallel ``_sub_agents`` dict — ``sub_agents`` is a
+        # property view projected over the tool manager.
         self._capability_tool_names: set[str] = set()
         self._db_agent_id: str | None = None
         self._sub_agent_ids: list[str] = []
@@ -376,56 +382,41 @@ class Agent(PromptMixin, Executable):
             self.register_tool(tool)
 
     def register_sub_agent(self, agent: "Agent") -> None:
-        """
-        Register a sub-agent.
+        """Register a sub-agent as a first-class entry in the tool manager.
+
+        Sub-agents expose the same tool-protocol surface as ``Tool`` (``id``,
+        ``name``, ``role``, ``get_tool_definition``, ``input_schema_openai``,
+        ``run``) and are dispatched by ``ToolExecutor`` based on
+        ``entry.role == ExecutionType.SUB_AGENT`` — no fake-Tool wrapper and
+        no parallel ``sub_agents`` registry.
         """
         self._ensure_initialized()
         if not hasattr(agent, "name") or not agent.name:
             raise ValueError(f"Agent must have a name: {agent}")
-
-        if agent.name in self._sub_agents:
-            raise ValueError(f"Sub-agent '{agent.name}' is already registered for agent '{self.name}'")
-
-        self._sub_agents[agent.name] = agent
-
-        if getattr(agent, "role", None) == ExecutionType.SUB_AGENT:
-            # The Tool registered below exists only so tool_manager.get_openai_tools()
-            # can emit a function-calling schema that tells the LLM this sub-agent
-            # exists. At runtime, ToolExecutor intercepts sub-agent invocations via
-            # ``tool_name in self.sub_agents`` before dispatch ever reaches
-            # tool_manager, so this wrapper's body never runs on the happy path.
-            # If it ever does execute, something upstream regressed — fail loudly
-            # rather than silently returning an empty result.
-            sub_agent_name = agent.name
-
-            async def sub_agent_tool_wrapper(**_kwargs):
-                raise RuntimeError(
-                    f"sub_agent_tool_wrapper('{sub_agent_name}') was invoked directly. "
-                    "Sub-agent dispatch is handled by ToolExecutor; reaching this "
-                    "wrapper means the interception contract regressed."
-                )
-                yield  # pragma: no cover — unreachable; required to make this an async generator
-
-            tool_schema = cast(Any, getattr(agent, "tool_schema", None))
-            approval_config = getattr(agent.__class__, "_approval_config", None)
-
-            sub_agent_tool = Tool(
-                func=sub_agent_tool_wrapper,
-                name=agent.name,
-                description=agent.description or f"Sub-agent: {agent.name}",
-                label=getattr(agent, "label", None) or getattr(agent.__class__, "_agent_label", None),
-                callable_type=ExecutionType.SUB_AGENT,
-                args_schema=tool_schema,
-                icon=getattr(agent, "icon", None),
-                sub_agent_instance=agent,
-                approval_config=approval_config,
+        if agent.role != ExecutionType.SUB_AGENT:
+            raise ValueError(
+                f"register_sub_agent requires a SubAgent (role=SUB_AGENT); got '{agent.name}' with role={agent.role}"
             )
-            self.tool_manager.register_tool(sub_agent_tool)
+        if agent.name in self.tool_manager.tools:
+            raise ValueError(f"Name '{agent.name}' is already registered on '{self.name}' (as a tool or sub-agent)")
+
+        self.tool_manager.register_tool(agent)
 
     def register_sub_agents(self, agents: list[Any]) -> None:
         """Register multiple sub-agents."""
         for agent in agents:
             self.register_sub_agent(agent)
+
+    @property
+    def sub_agents(self) -> dict[str, "Agent"]:
+        """Name-keyed view of registered sub-agents, projected from ``tool_manager``.
+
+        There is no backing dict; this is the single source of truth for the
+        sub-agent roster. Callers that need stable iteration or lookup should
+        treat the returned dict as a snapshot (it is rebuilt on every access,
+        which is cheap — N sub-agents per agent is small).
+        """
+        return {entry.name: cast("Agent", entry) for entry in self.tool_manager.iter_sub_agents()}
 
     def list_tools(self) -> list[str]:
         """List all registered tool names."""
@@ -434,7 +425,7 @@ class Agent(PromptMixin, Executable):
 
     def list_sub_agents(self) -> list[str]:
         """List all registered sub-agent names."""
-        return list(self._sub_agents.keys())
+        return [entry.name for entry in self.tool_manager.iter_sub_agents()]
 
     def get_tools(self) -> list:
         """Return all registered tool objects."""
@@ -551,9 +542,10 @@ class Agent(PromptMixin, Executable):
         request_context: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Call a registered sub-agent and stream its events."""
-        if agent_name not in self._sub_agents:
+        entry = self.tool_manager.get_tool(agent_name)
+        if entry is None or entry.role != ExecutionType.SUB_AGENT:
             raise ValueError(f"Sub-agent '{agent_name}' not found")
-        sub_agent = self._sub_agents[agent_name]
+        sub_agent = cast("SubAgent", entry)
 
         # Build scoped sub-agent memory if no explicit history provided
         if conversation_history is None and context.conversation_id:
@@ -1328,9 +1320,10 @@ class Agent(PromptMixin, Executable):
 
         if not ts.completed:
             # Create ToolExecutor once for the entire _do() invocation.
+            # Sub-agents are resolved from ``self.tool_manager`` by role —
+            # no parallel ``sub_agents`` dict is threaded through.
             executor = ToolExecutor(
                 tool_manager=self.tool_manager,
-                sub_agents=self._sub_agents,
                 memory_manager=self.memory_manager,
                 agent_name=self.name,
                 agent_id=self._db_agent_id,

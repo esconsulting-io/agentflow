@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.tool_executor import ToolExecutor
+from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 
 
 class _FakeMemoryManager:
@@ -14,6 +16,7 @@ class _FakeMemoryManager:
 
 class _FakeTool:
     name = "search_web"
+    role = ExecutionType.TOOL
     icon = None
     icon_color = None
     animation_type = None
@@ -35,12 +38,33 @@ class _FakeToolManager:
             return _FakeTool()
         return None
 
+    def get_effective_approval_config(self, tool_name):
+        return None
+
+    def has_approval_override(self, tool_name):
+        return False
+
+    def get_approval_override(self, tool_name):
+        return None
+
+
+def _outbox_payload(enqueue_mock):
+    """Return the payload dict passed to the first ``enqueue_outbox`` await.
+
+    ``ToolExecutor._run_single_tool`` routes completion persistence through the
+    outbox (``enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, payload)``). Tests
+    assert against the stored payload directly since the handler itself is a
+    background fire-and-forget that needs a live tenant DB.
+    """
+    handler, payload = enqueue_mock.await_args.args
+    assert handler == HANDLER_COMPLETE_EXECUTION_PART
+    return payload
+
 
 @pytest.mark.asyncio
 async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
     )
@@ -71,26 +95,26 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()
-        ) as complete_part,
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_1"),
+        ) as enqueue_mock,
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass
 
     await asyncio.sleep(0)
 
-    complete_part.assert_awaited_once()
-    kwargs = complete_part.await_args.kwargs
-    assert kwargs["part_id"] == "tool_call_1"
-    assert kwargs["status"] == "cancelled"
-    assert kwargs["seq"] is not None
+    enqueue_mock.assert_awaited_once()
+    payload = _outbox_payload(enqueue_mock)
+    assert payload["part_id"] == "tool_call_1"
+    assert payload["status"] == "cancelled"
+    assert payload["seq"] is not None
 
 
 @pytest.mark.asyncio
 async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
         agent_id="agent_db_1",
@@ -120,9 +144,9 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
             new=AsyncMock(),
         ) as start_part,
         patch(
-            "framework.services.execution_service.ExecutionService.complete_execution_part",
-            new=AsyncMock(),
-        ) as complete_part,
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_2"),
+        ) as enqueue_mock,
     ):
         events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
@@ -136,7 +160,9 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     assert start_kwargs["call_id"] == "tool_call_2"
     assert start_kwargs["part_type"] == "tool_request"
     assert start_kwargs["status"] == "queued"
-    complete_part.assert_not_awaited()
+    # Queued non-blocking tools persist via the ``start_execution_part`` write;
+    # completion is the worker's responsibility, so no outbox enqueue happens here.
+    enqueue_mock.assert_not_awaited()
 
     background_tasks = context.get_custom_metrics().get("background_tasks") or []
     assert background_tasks == [
@@ -158,7 +184,6 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
 async def test_blocking_tool_preserves_cancelled_persisted_status():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
         agent_id="agent_db_1",
@@ -189,9 +214,9 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
             new=AsyncMock(),
         ),
         patch(
-            "framework.services.execution_service.ExecutionService.complete_execution_part",
-            new=AsyncMock(),
-        ) as complete_part,
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_3"),
+        ) as enqueue_mock,
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass
@@ -199,10 +224,10 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
         # Allow fire-and-forget background tasks to complete.
         await asyncio.sleep(0)
 
-    complete_kwargs = complete_part.await_args.kwargs
-    assert complete_kwargs["part_id"] == "tool_call_3"
-    assert complete_kwargs["status"] == "cancelled"
+    payload = _outbox_payload(enqueue_mock)
+    assert payload["part_id"] == "tool_call_3"
+    assert payload["status"] == "cancelled"
     # OperationCancelled is caught as an exception — the error result dict is persisted
     # as output_data (not the synthetic {"cancelled": True} which only applies when
     # the cancellation token is set but the result itself isn't an OperationCancelled).
-    assert complete_kwargs["output_data"]["error_type"] == "OperationCancelled"
+    assert payload["output_data"]["error_type"] == "OperationCancelled"

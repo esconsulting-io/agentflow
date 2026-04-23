@@ -6,18 +6,24 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.models.executable import Executable
 
 if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
-
-# Framework imports
-from framework.tools.tool import Tool
 
 logger = get_logger()
 
 
 class ToolManager:
-    """Manages the registration and retrieval of tools for an agent."""
+    """Manages the registration and retrieval of tools (and sub-agents) for an agent.
+
+    Sub-agents are stored here as first-class entries alongside tools. The
+    distinguishing discriminator is ``entry.role`` (``ExecutionType.TOOL`` vs
+    ``ExecutionType.SUB_AGENT``); callers that need to dispatch differently
+    (e.g. ``ToolExecutor``) branch on that role instead of maintaining a
+    parallel ``sub_agents`` dict.
+    """
 
     def __init__(self, agent_name: str):
         """
@@ -26,8 +32,8 @@ class ToolManager:
         Args:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
-        self._tools_by_id: dict[str, Tool] = {}
-        self._tools_by_name: dict[str, Tool] = {}
+        self._tools_by_id: dict[str, Executable] = {}
+        self._tools_by_name: dict[str, Executable] = {}
         self.agent_name = agent_name
         self.logger = logger
         # Cached OpenAI tool definitions — invalidated on register/remove.
@@ -57,24 +63,25 @@ class ToolManager:
         """Get the approval config for a tool, checking per-agent overrides first.
 
         Returns the per-agent override if set, otherwise falls back to the
-        tool's own approval_config (decorator default).
+        tool's own approval_config (decorator default). Sub-agents do not
+        carry an approval_config attribute and return ``None``.
         """
         if tool_name in self._approval_overrides:
             return self._approval_overrides[tool_name]
-        tool = self._tools_by_name.get(tool_name)
-        if tool:
-            return tool.approval_config
-        return None
+        entry = self._tools_by_name.get(tool_name)
+        if entry is None:
+            return None
+        return getattr(entry, "approval_config", None)
 
-    def _tool_to_api_dict(self, tool: Tool, *, include_role: bool) -> dict[str, Any]:
+    def _tool_to_api_dict(self, tool: Executable, *, include_role: bool) -> dict[str, Any]:
         result: dict[str, Any] = {
-            "id": tool.id,
+            "id": getattr(tool, "id", None),
             "name": tool.name,
             "label": getattr(tool, "label", None),
             "description": tool.description or "",
-            "parameters": tool.input_schema_openai or {},
-            "group": tool.group,
-            "tags": tool.tags or [],
+            "parameters": getattr(tool, "input_schema_openai", None) or {},
+            "group": getattr(tool, "group", None),
+            "tags": getattr(tool, "tags", None) or [],
             "icon": tool.icon,
             "icon_variant": getattr(tool, "icon_variant", None),
             "icon_color": getattr(tool, "icon_color", None),
@@ -84,16 +91,25 @@ class ToolManager:
             result["role"] = tool.role.value if hasattr(tool.role, "value") else str(tool.role)
         return result
 
-    def register_tool(self, tool_instance: Tool):
+    def register_tool(self, tool_instance: Executable):
         """
-        Registers a pre-instantiated Tool instance for the agent.
+        Registers a pre-instantiated tool or sub-agent for the agent.
+
+        Accepts any ``Executable`` that exposes the tool-protocol surface
+        (``id``, ``name``, ``description``, ``role``, ``get_tool_definition``,
+        ``input_schema_openai``, ``run``). Both ``Tool`` and ``SubAgent``
+        satisfy this; registering a sub-agent here replaces the legacy
+        fake-Tool wrapper pattern.
+
         Uniqueness check should be performed by the caller (e.g., BaseAgent).
         """
-        if not isinstance(tool_instance, Tool):
-            raise TypeError(f"Expected a Tool instance, got {type(tool_instance)}")
+        if not isinstance(tool_instance, Executable):
+            raise TypeError(f"Expected an Executable (Tool or SubAgent) instance, got {type(tool_instance)}")
 
         tool_name = tool_instance.name
-        tool_id = tool_instance.id
+        tool_id = getattr(tool_instance, "id", None)
+        if not tool_id:
+            raise ValueError(f"Executable '{tool_name}' must expose a non-empty 'id' attribute")
 
         # Invalidate cached definitions.
         self._tools_cache = None
@@ -103,16 +119,16 @@ class ToolManager:
 
         # Store by name (secondary index). Do not allow silent overwrites.
         existing = self._tools_by_name.get(tool_name)
-        if existing is not None and existing.id != tool_id:
+        if existing is not None and getattr(existing, "id", None) != tool_id:
             raise ValueError(
                 f"Duplicate tool name '{tool_name}' for agent '{self.agent_name}'. "
-                f"Existing ID: {existing.id}, new ID: {tool_id}"
+                f"Existing ID: {getattr(existing, 'id', None)}, new ID: {tool_id}"
             )
         self._tools_by_name[tool_name] = tool_instance
 
         # Only log at debug level - batch summary logged elsewhere
         self.logger.debug(
-            f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) "
+            f"Registered '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) "
             f"for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
             agent=self.agent_name,
             tool=tool_name,
@@ -170,22 +186,30 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_agents: {format}")
 
-    def get_tool(self, tool_name: str) -> Tool | None:
-        """Retrieves a registered tool instance by name."""
+    def get_tool(self, tool_name: str) -> Executable | None:
+        """Retrieves a registered tool or sub-agent by name."""
         return self._tools_by_name.get(tool_name)
 
-    def get_tool_by_id(self, tool_id: str) -> Tool | None:
-        """Retrieves a registered tool instance by ID."""
+    def get_tool_by_id(self, tool_id: str) -> Executable | None:
+        """Retrieves a registered tool or sub-agent by ID."""
         return self._tools_by_id.get(tool_id)
 
     def has_tool_id(self, tool_id: str) -> bool:
         """Check if a tool with the given ID is already registered."""
         return self.get_tool_by_id(tool_id) is not None
 
+    def iter_sub_agents(self) -> list[Executable]:
+        """Return registered entries whose role is ``SUB_AGENT``.
+
+        Used by ``Agent`` to project a sub-agent view over the unified
+        registry without keeping a parallel dict.
+        """
+        return [entry for entry in self._tools_by_id.values() if entry.role == ExecutionType.SUB_AGENT]
+
     @staticmethod
-    def _sorted_tool_list(tools: list[Tool]) -> list[Tool]:
-        """Return a deterministic tool order for LLM-facing definitions."""
-        return sorted(tools, key=lambda tool: (tool.name, tool.id))
+    def _sorted_tool_list(tools: list[Executable]) -> list[Executable]:
+        """Return a deterministic order for LLM-facing definitions."""
+        return sorted(tools, key=lambda tool: (tool.name, getattr(tool, "id", "")))
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API (cached)."""
@@ -213,7 +237,9 @@ class ToolManager:
 
         filter_set = set(tool_filter)
         filtered_tools = [
-            tool for tool in self._tools_by_id.values() if tool.name in filter_set or tool.id in filter_set
+            tool
+            for tool in self._tools_by_id.values()
+            if tool.name in filter_set or getattr(tool, "id", None) in filter_set
         ]
 
         if tool_filter:
@@ -228,7 +254,7 @@ class ToolManager:
 
         return self._format_tools(filtered_tools, format=format)
 
-    def _format_tools(self, tools: list[Tool], *, format: str) -> list[Any]:
+    def _format_tools(self, tools: list[Executable], *, format: str) -> list[Any]:
         """Shared formatter used by list_tools and get_filtered_tools.
 
         The uncached OpenAI path (filtered results) builds fresh definitions on
@@ -239,14 +265,14 @@ class ToolManager:
         if format == "internal":
             return [
                 {
-                    "id": tool.id,
+                    "id": getattr(tool, "id", None),
                     "name": tool.name,
                     "label": getattr(tool, "label", None),
                     "description": tool.description,
-                    "input_schema_openai": tool.input_schema_openai,
+                    "input_schema_openai": getattr(tool, "input_schema_openai", None),
                     "callable_type": tool.role,
-                    "tags": tool.tags,
-                    "group": tool.group,
+                    "tags": getattr(tool, "tags", None) or [],
+                    "group": getattr(tool, "group", None),
                     "icon": tool.icon,
                 }
                 for tool in tools
@@ -285,7 +311,9 @@ class ToolManager:
             return False
 
         removed_tool = self._tools_by_name.pop(tool_name)
-        self._tools_by_id.pop(removed_tool.id, None)
+        removed_id = getattr(removed_tool, "id", None)
+        if removed_id:
+            self._tools_by_id.pop(removed_id, None)
         self._approval_overrides.pop(tool_name, None)
         self._tools_cache = None
         self.logger.debug(
@@ -296,6 +324,6 @@ class ToolManager:
         return True
 
     @property
-    def tools(self) -> dict[str, Tool]:
-        """Returns the dictionary of registered tools keyed by name."""
+    def tools(self) -> dict[str, Executable]:
+        """Returns the dictionary of registered tools (and sub-agents) keyed by name."""
         return self._tools_by_name

@@ -315,7 +315,7 @@ class TestSubAgentJSONStreaming:
         main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         # Verify sub-agent is available as tool
-        assert "MockRecordsAgent" in main_agent._sub_agents, "Sub-agent not registered"
+        assert "MockRecordsAgent" in main_agent.sub_agents, "Sub-agent not registered"
 
         # Create mock tool call data
         tool_calls = [
@@ -344,7 +344,6 @@ class TestSubAgentJSONStreaming:
         events = []
         executor = ToolExecutor(
             tool_manager=main_agent.tool_manager,
-            sub_agents=main_agent._sub_agents,
             memory_manager=main_agent.memory_manager,
             agent_name=main_agent.name,
         )

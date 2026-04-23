@@ -1,0 +1,202 @@
+"""
+Regression pins for W2.1: SubAgent is a first-class tool-manager entry.
+
+These tests guard the invariants that the refactor established. If a future
+change re-introduces a parallel ``sub_agents`` registry, wraps a SubAgent in
+a ``Tool``, or loses the ``role``-based discriminator, one of the assertions
+below will fire.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+
+import pytest
+
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventType, ExecutionContext
+from framework.tools.tool import Tool
+from framework.utils.kwargs_utils import build_call_id
+
+pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
+
+
+class _EchoSubAgent(SubAgent):
+    def __init__(self, name: str = "Echo"):
+        super().__init__(name=name, description="Echoes back the message for tests")
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ack",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
+def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
+    """A registered sub-agent IS the tool_manager entry — not a Tool wrapper.
+
+    If this fails, someone put back a fake-Tool wrapper around SubAgent.
+    """
+    master = Agent(name="M1", description="t")
+    sub = _EchoSubAgent(name="DirectSub")
+    master.register_sub_agent(sub)
+
+    entry = master.tool_manager.get_tool("DirectSub")
+    assert entry is sub, "tool_manager must store the SubAgent instance itself, not a wrapper"
+    assert not isinstance(entry, Tool), "SubAgent entries must not be wrapped in Tool"
+    assert isinstance(entry, SubAgent), "tool_manager entry must remain a SubAgent"
+
+
+def test_tool_manager_entry_role_is_sub_agent():
+    """Dispatch relies on ``entry.role == SUB_AGENT``.
+
+    If this fails, the discriminator that ToolExecutor uses to branch
+    sub-agent vs tool was dropped or renamed.
+    """
+    master = Agent(name="M2", description="t")
+    master.register_sub_agent(_EchoSubAgent(name="RoleSub"))
+
+    entry = master.tool_manager.get_tool("RoleSub")
+    assert entry is not None
+    assert entry.role == ExecutionType.SUB_AGENT
+
+
+def test_agent_has_no_parallel_sub_agents_dict():
+    """The ``_sub_agents`` parallel registry must stay gone.
+
+    If a future patch re-introduces a separate name→SubAgent dict, this
+    test fails before it can silently drift out of sync with the
+    tool_manager-backed source of truth.
+    """
+    master = Agent(name="M3", description="t")
+    master.register_sub_agent(_EchoSubAgent(name="NoParallelSub"))
+
+    # The public property ``sub_agents`` is a computed view, not a stored dict
+    # — remove it via the type to prove nothing else holds state.
+    assert not hasattr(master, "_sub_agents"), (
+        "Agent must not maintain a parallel ``_sub_agents`` dict; the tool_manager "
+        "is the single source of truth for sub-agent registrations."
+    )
+    # ``sub_agents`` is a property view that projects over the tool_manager.
+    view_attr = type(master).__dict__.get("sub_agents")
+    assert isinstance(view_attr, property), "Agent.sub_agents must be a computed property view"
+
+
+def test_tool_executor_constructor_does_not_accept_sub_agents_kwarg():
+    """``ToolExecutor(sub_agents=...)`` must stay dropped.
+
+    The constructor takes tool_manager + memory_manager; sub-agents are
+    resolved from tool_manager by role. If this fails, someone added a
+    shim that threads a ``sub_agents`` dict in parallel again.
+    """
+    sig = inspect.signature(ToolExecutor.__init__)
+    assert "sub_agents" not in sig.parameters, (
+        "ToolExecutor must not accept a ``sub_agents`` kwarg — sub-agents are looked up from ``tool_manager`` by role."
+    )
+
+
+def test_tool_executor_has_no_sub_agents_attribute():
+    """The executor must not store a ``sub_agents`` attribute on instances."""
+    master = Agent(name="M4", description="t")
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+    assert not hasattr(executor, "sub_agents"), (
+        "ToolExecutor must not carry a ``sub_agents`` attribute; dispatch is "
+        "driven by ``tool_manager.get_tool(name).role``."
+    )
+
+
+def test_tool_does_not_expose_callable_type_kwarg_or_sub_agent_instance():
+    """The fake-Tool wrapper's marker fields must stay removed.
+
+    If someone reintroduces ``callable_type=`` or ``sub_agent_instance=``
+    kwargs on ``Tool``, this test fires before the old wrapper pattern
+    can sneak back in.
+    """
+    t = Tool(name="plain_tool", description="t", func=lambda: None)
+    assert not hasattr(t, "callable_type"), (
+        "Tool.callable_type was used to mark fake-Tool sub-agent wrappers; "
+        "it must stay removed now that SubAgent is first-class."
+    )
+    assert not hasattr(t, "sub_agent_instance"), (
+        "Tool.sub_agent_instance was the back-reference from the fake-Tool "
+        "wrapper to the real SubAgent; it must stay removed."
+    )
+    assert t.role == ExecutionType.TOOL
+
+
+def test_sub_agent_exposes_tool_protocol_surface():
+    """SubAgent must expose the same surface ToolManager expects from Tool.
+
+    If a rename drops one of these, ToolManager will silently fall back
+    to empty dicts in ``_format_tools`` — easy to miss without this pin.
+    """
+    sub = _EchoSubAgent(name="SurfaceSub")
+    # Identity / routing surface
+    assert isinstance(sub.id, str) and sub.id
+    assert sub.name == "SurfaceSub"
+    assert sub.role == ExecutionType.SUB_AGENT
+    # LLM-facing schema surface
+    assert callable(sub.get_tool_definition)
+    tool_def = sub.get_tool_definition()
+    assert tool_def["type"] == "function"
+    assert tool_def["function"]["name"] == "SurfaceSub"
+    # ToolManager reads these directly for API/internal serialization
+    assert isinstance(sub.input_schema_openai, dict)
+    assert sub.args_schema is not None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_routes_sub_agent_by_role_not_name():
+    """End-to-end: a tool_call against a sub-agent reaches the SubAgent's ``_do``.
+
+    This is the positive regression for the whole refactor: if the
+    discriminator or lookup path changes and sub-agents stop being
+    dispatched, this test notices via the missing END event.
+    """
+    master = Agent(name="DispatchMaster", description="t")
+    master.register_sub_agent(_EchoSubAgent(name="DispatchSub"))
+
+    tool_calls = [
+        {
+            "id": "tc_dispatch_1",
+            "type": "function",
+            "function": {
+                "name": "DispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_id="c_dispatch",
+        message_id="m_dispatch",
+        conversation_history=[],
+    )
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = []
+    async for ev in executor.execute(tool_calls=tool_calls, context=context, content=""):
+        events.append(ev)
+
+    # The sub-agent's END event must appear on the tool_call id.
+    ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
+    assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"

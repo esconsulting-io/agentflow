@@ -507,10 +507,21 @@ def test_append_history_message_defaults_seq_to_none():
 
 
 class _StubToolManager:
-    """Minimal ToolManager stand-in for tests that don't exercise dispatch."""
+    """Minimal ToolManager stand-in for tests that don't exercise dispatch.
+
+    Post-W2.1 ``ToolExecutor._run_single_tool`` calls ``get_tool(name)`` on
+    the manager to retrieve a ``Tool`` or ``SubAgent`` and dispatch by role.
+    The tests in this module only drive through the pre-dispatch invariants
+    (seq_map reset, assistant-turn recording), so returning ``None`` is
+    sufficient — the downstream dispatch raises a handled ``ToolError``
+    which the tests don't inspect.
+    """
 
     def __init__(self) -> None:
         self.agent_name = "stub"
+
+    def get_tool(self, _name: str):  # noqa: ANN202
+        return None
 
 
 class _StubMemoryManager:
@@ -523,7 +534,6 @@ class _StubMemoryManager:
 def _make_executor() -> ToolExecutor:
     return ToolExecutor(
         tool_manager=_StubToolManager(),  # type: ignore[arg-type]
-        sub_agents={},
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
         agent_name="TestAgent",
     )

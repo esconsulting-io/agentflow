@@ -40,6 +40,10 @@ class SubAgent(Agent):
         super().__init__(name=name, description=description, icon=icon, **config_overrides)
         self._id = str(uuid.uuid4())
         self.parent_agent_id = parent_agent_id
+        # Part of the tool-protocol surface: ToolManager reads approval_config
+        # via getattr (on Tool this is a constructor arg; on SubAgent the
+        # @sub_agent decorator stores it as a class attribute).
+        self.approval_config = getattr(type(self), "_approval_config", None)
 
     @property
     def id(self) -> str:
@@ -52,8 +56,13 @@ class SubAgent(Agent):
         return ExecutionType.SUB_AGENT
 
     @cached_property
-    def tool_schema(self) -> type[BaseModel]:
-        """Pydantic schema for tool calling — rejects unknown fields."""
+    def args_schema(self) -> type[BaseModel]:
+        """Pydantic schema for tool calling — rejects unknown fields.
+
+        Exposed as ``args_schema`` so ``SubAgent`` satisfies the same
+        tool-protocol surface as ``Tool`` and can be stored directly in
+        ``ToolManager`` (no fake-Tool wrapper).
+        """
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
         fields = {
             "message": (
@@ -91,22 +100,27 @@ class SubAgent(Agent):
         }
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
-    def get_tool_definition(self) -> dict[str, Any]:
-        """Return OpenAI function calling format. API verified: openai v1.x"""
-        schema_dict = self.tool_schema.model_json_schema()
+    @cached_property
+    def input_schema_openai(self) -> dict[str, Any]:
+        """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
+        schema_dict = self.args_schema.model_json_schema()
         properties = schema_dict.get("properties", {})
         for prop_def in properties.values():
             prop_def.pop("title", None)
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": schema_dict.get("required", []),
+        }
+
+    def get_tool_definition(self) -> dict[str, Any]:
+        """Return OpenAI function calling format. API verified: openai v1.x"""
         return {
             "type": "function",
             "function": {
                 "name": self.name,
                 "description": self.description or f"Sub-agent: {self.name}",
-                "parameters": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": schema_dict.get("required", []),
-                },
+                "parameters": self.input_schema_openai,
             },
         }
 

@@ -177,8 +177,6 @@ class Tool(Executable):
             **kwargs: Additional arguments passed to Executable
         """
         # Extract tool-specific kwargs before passing to parent
-        self.sub_agent_instance = kwargs.pop("sub_agent_instance", None)
-        self.callable_type = kwargs.pop("callable_type", ExecutionType.TOOL)
         provided_schema = kwargs.pop("args_schema", None)
 
         # Initialize Executable with shared functionality
@@ -568,15 +566,8 @@ class Tool(Executable):
 
     @property
     def role(self) -> ExecutionType:
-        """
-        Execution role for this callable.
-
-        Most Tool instances represent true tools (`ExecutionType.TOOL`), but sub-agents
-        are also registered into the ToolManager via a wrapper Tool. In that case we
-        must surface `ExecutionType.SUB_AGENT` so the stream/timeline can classify the
-        container correctly from the very first START event.
-        """
-        return self.callable_type or ExecutionType.TOOL
+        """Execution role for this callable. ``Tool`` instances are always TOOL."""
+        return ExecutionType.TOOL
 
     async def _execute_with_retry(
         self,
@@ -742,49 +733,36 @@ class Tool(Executable):
 
         runtime_kwargs = runtime_kwargs or {}
 
-        # For sub-agent wrappers, pass context parameters so the sub-agent has
-        # the necessary information for execution and DB persistence.
-        if self.callable_type == ExecutionType.SUB_AGENT:
+        # Framework-injected context for tools that opt into hidden kwargs.
+        # ``cancellation_token`` is forwarded so tools that dispatch their
+        # own sub-agents (e.g. ``jedi_council`` invoking ``JediAgent`` via
+        # ``execute_as_tool``) can thread the parent's cancel signal into
+        # the child's ``run()``. Without this, a root cancel via
+        # ``cancel_call(parent_call_id)`` never reaches the nested sub-agent
+        # because ``execute_as_tool`` would register a fresh token under
+        # the sub-agent's own ``call_id``.
+        framework_kwargs: dict[str, Any] = {
+            "conversation_id": context.conversation_id,
+            "message_id": context.message_id,
+            "conversation_history": context.conversation_history,
+            "call_id": context.call_id,
+            "parent_call_id": context.parent_call_id,
+            "root_call_id": context.root_call_id,
+            "user_id": context.user_id,
+            "verbose": context.verbose,
+            "cancellation_token": context.cancellation_token,
+        }
+
+        if self._accepts_var_kwargs:
             validated_args = {
+                **runtime_kwargs,
+                **framework_kwargs,
                 **validated_args,
-                "wrapper_call_id": context.call_id,
-                "parent_call_id": context.parent_call_id,
-                "root_call_id": context.root_call_id,
-                "conversation_id": context.conversation_id,
-                "message_id": context.message_id,
-                "verbose": context.verbose,
             }
         else:
-            # Framework-injected context for tools that opt into hidden kwargs.
-            # ``cancellation_token`` is forwarded so tools that dispatch their
-            # own sub-agents (e.g. ``jedi_council`` invoking ``JediAgent`` via
-            # ``execute_as_tool``) can thread the parent's cancel signal into
-            # the child's ``run()``. Without this, a root cancel via
-            # ``cancel_call(parent_call_id)`` never reaches the nested sub-agent
-            # because ``execute_as_tool`` would register a fresh token under
-            # the sub-agent's own ``call_id``.
-            framework_kwargs: dict[str, Any] = {
-                "conversation_id": context.conversation_id,
-                "message_id": context.message_id,
-                "conversation_history": context.conversation_history,
-                "call_id": context.call_id,
-                "parent_call_id": context.parent_call_id,
-                "root_call_id": context.root_call_id,
-                "user_id": context.user_id,
-                "verbose": context.verbose,
-                "cancellation_token": context.cancellation_token,
-            }
-
-            if self._accepts_var_kwargs:
-                validated_args = {
-                    **runtime_kwargs,
-                    **framework_kwargs,
-                    **validated_args,
-                }
-            else:
-                for key, value in {**runtime_kwargs, **framework_kwargs}.items():
-                    if key in self._param_names and key not in validated_args:
-                        validated_args[key] = value
+            for key, value in {**runtime_kwargs, **framework_kwargs}.items():
+                if key in self._param_names and key not in validated_args:
+                    validated_args[key] = value
 
         # Execute function (empty validated_args is harmless for **-unpacking)
         if self._is_async:

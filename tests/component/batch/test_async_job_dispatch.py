@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS, process_async_job
+from framework.models.enums import ExecutionType
 
 
 class _FakeToolManager:
@@ -17,14 +19,26 @@ class _FakeToolManager:
 
 class _FakeAgent:
     def __init__(self, *, name: str, tools: dict[str, object], sub_agents: dict[str, object]) -> None:
+        # Sub-agents are stored in the same tool_manager as tools, discriminated
+        # by role — this matches how the real Agent works after W2.1.
+        combined = {**tools, **sub_agents}
         self.name = name
-        self.tool_manager = _FakeToolManager(tools)
-        self._sub_agents = sub_agents
+        self.tool_manager = _FakeToolManager(combined)
+
+
+def _tool_entry() -> object:
+    """Fake tool entry — anything with role=TOOL."""
+    return SimpleNamespace(role=ExecutionType.TOOL)
+
+
+def _sub_agent_entry() -> object:
+    """Fake sub-agent entry — anything with role=SUB_AGENT."""
+    return SimpleNamespace(role=ExecutionType.SUB_AGENT)
 
 
 @pytest.mark.asyncio
 async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
-    tool_obj = object()
+    tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
     payload = {
         "operation": "tool_async",
@@ -91,7 +105,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
 
 @pytest.mark.asyncio
 async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload():
-    sub_agent = object()
+    sub_agent = _sub_agent_entry()
     agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
     scoped_history = [{"role": "user", "content": "previous"}]
     payload = {

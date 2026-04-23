@@ -23,7 +23,8 @@ class TextStreamingSubAgent(SubAgent):
         super().__init__(name=name, description="Streams text and ends")
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
-        # Inner sub-agent emits its own deltas and END; wrapper should suppress these
+        # Sub-agent emits its own deltas; verbose=True forwards them on the
+        # sub-agent's call_id, verbose=False suppresses them at the parent.
         yield Event.delta(
             call_id=context.call_id,
             content="Hello ",
@@ -73,7 +74,6 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
     events = []
     executor = ToolExecutor(
         tool_manager=master.tool_manager,
-        sub_agents=master._sub_agents,
         memory_manager=master.memory_manager,
         agent_name=master.name,
     )
@@ -84,17 +84,15 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
     ):
         events.append(ev)
 
-    # There should be exactly one wrapper END with wrapper call_id
+    # There should be a sub-agent END with the tool_call's wrapper-shaped call_id
     end_events = [e for e in events if e.type == EventType.END]
-    assert any(e.call_id == "call_123" for e in end_events), "Wrapper END missing"
+    assert any(e.call_id == "call_123" for e in end_events), "Sub-agent END missing"
 
-    # No inner sub-agent START/DELTA/END should leak (call_id starting with sub_agent_)
+    # The sub-agent executes under the tool_call id; no event should leak
+    # under a separate "sub_agent_*" call_id (that would signal a new
+    # fresh-id path sneaking back in).
     leaked = [e for e in events if isinstance(e.call_id, str) and e.call_id.startswith("sub_agent_")]
     assert len(leaked) == 0, f"Found leaked inner sub-agent events: {[(e.type, e.call_id) for e in leaked]}"
-
-    # Nested tool events would appear if present; here we only streamed text so expect at least one DELTA under wrapper
-    # or none
-    # The wrapper itself does not inject deltas; only inner deltas were suppressed, so DELTA count may be 0.
 
 
 @pytest.mark.asyncio
@@ -128,7 +126,6 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
     events = []
     executor = ToolExecutor(
         tool_manager=master.tool_manager,
-        sub_agents=master._sub_agents,
         memory_manager=master.memory_manager,
         agent_name=master.name,
     )
@@ -139,6 +136,8 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
     ):
         events.append(ev)
 
-    # Expect at least one DELTA on the wrapper call_id (re-emitted inner deltas)
-    wrapper_deltas = [e for e in events if e.type == EventType.DELTA and e.call_id == "call_wrapper_abc"]
-    assert len(wrapper_deltas) >= 1, "Wrapper should emit DELTA events for inner sub-agent streaming when verbose=true"
+    # Expect at least one DELTA on the sub-agent's tool_call id (the sub-agent
+    # runs under that id, so its own streaming deltas propagate with that
+    # call_id to the client).
+    sub_agent_deltas = [e for e in events if e.type == EventType.DELTA and e.call_id == "call_wrapper_abc"]
+    assert len(sub_agent_deltas) >= 1, "Sub-agent should emit DELTA events when verbose=true"

@@ -741,7 +741,6 @@ class TestReasoningContentPassback:
 
         executor = ToolExecutor(
             tool_manager=mock_tool_manager,
-            sub_agents={},
             memory_manager=mock_memory_manager,
             agent_name="TestAgent",
         )
@@ -788,7 +787,6 @@ class TestReasoningContentPassback:
 
         executor = ToolExecutor(
             tool_manager=mock_tool_manager,
-            sub_agents={},
             memory_manager=mock_memory_manager,
             agent_name="TestAgent",
         )

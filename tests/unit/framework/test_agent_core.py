@@ -9,6 +9,7 @@ import pytest
 
 from framework import tool
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.models.agent_models import AgentConfig
 from framework.services import ServiceRegistry
 from tests.conftest import create_unique_tool_copy
@@ -137,8 +138,9 @@ class TestAgentSubAgentManagement:
         """Test basic sub-agent registration."""
         parent_agent = Agent(name="ParentAgent")
 
-        # Create a sub-agent
-        sub_agent = Agent(name="SubAgent")
+        # Create a sub-agent — post-W2.1 refactor, this must be a real SubAgent
+        # (role=SUB_AGENT); plain Agent instances are rejected by register_sub_agent.
+        sub_agent = SubAgent(name="SubAgent")
 
         # Register sub-agent
         parent_agent.register_sub_agent(sub_agent)
@@ -154,7 +156,7 @@ class TestAgentSubAgentManagement:
         # Create multiple sub-agents
         sub_agent_names = []
         for i in range(3):
-            sub_agent = Agent(name=f"SubAgent{i}")
+            sub_agent = SubAgent(name=f"SubAgent{i}")
             sub_agent_names.append(f"SubAgent{i}")
             parent_agent.register_sub_agent(sub_agent)
 
@@ -197,8 +199,8 @@ class TestAgentErrorHandling:
         parent_agent = Agent(name="ParentAgent")
 
         # Create two sub-agents with same name
-        sub_agent1 = Agent(name="DuplicateName")
-        sub_agent2 = Agent(name="DuplicateName")
+        sub_agent1 = SubAgent(name="DuplicateName")
+        sub_agent2 = SubAgent(name="DuplicateName")
 
         # First registration should succeed
         parent_agent.register_sub_agent(sub_agent1)

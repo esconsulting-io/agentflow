@@ -78,7 +78,6 @@ async def test_approval_events_visible_when_verbose_false():
     events = []
     executor = ToolExecutor(
         tool_manager=main.tool_manager,
-        sub_agents=main._sub_agents,
         memory_manager=main.memory_manager,
         agent_name=main.name,
     )

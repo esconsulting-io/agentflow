@@ -85,7 +85,6 @@ async def test_verbose_false_hides_events_but_updates_history():
     events = []
     executor = ToolExecutor(
         tool_manager=master.tool_manager,
-        sub_agents=master._sub_agents,
         memory_manager=master.memory_manager,
         agent_name=master.name,
     )
@@ -138,7 +137,6 @@ async def test_tool_executor_passes_seq_map_to_memory_manager():
     memory_manager = CapturingMemoryManager()
     executor = ToolExecutor(
         tool_manager=master.tool_manager,
-        sub_agents=master._sub_agents,
         memory_manager=memory_manager,  # type: ignore[arg-type]
         agent_name=master.name,
     )

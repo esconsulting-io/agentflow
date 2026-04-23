@@ -65,6 +65,7 @@ class _FakeTool:
     label = "search_web"
     description = None
     source_type = None
+    role = ExecutionType.TOOL
 
     def get_display_metadata(self):
         return {}
@@ -88,6 +89,7 @@ class _CancelledTool:
     label = "cancel_me"
     description = None
     source_type = None
+    role = ExecutionType.TOOL
 
     def get_display_metadata(self):
         return {}
@@ -219,7 +221,6 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
 async def test_tool_executor_sanitizes_tool_annotations_on_success():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager({"search_web": _FakeTool()}),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
     )
@@ -290,7 +291,6 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
 async def test_tool_executor_annotations_cancelled_tools_safely():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager({"cancel_me": _CancelledTool()}),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
     )
@@ -375,6 +375,8 @@ class _FakeSubAgent:
     description = None
     source_type = None
     requires_approval = False
+    # ToolExecutor now discriminates sub-agents from tools by role.
+    role = ExecutionType.SUB_AGENT
 
     def get_display_metadata(self):
         return {}
@@ -392,7 +394,6 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
     sub_agent = _FakeSubAgent()
     executor = ToolExecutor(
         tool_manager=_FakeToolManager({"delegate_agent": sub_agent}),
-        sub_agents={"delegate_agent": sub_agent},
         memory_manager=_FakeMemoryManager(),
         agent_name="ParentAgent",
     )
@@ -453,7 +454,6 @@ async def test_tool_executor_regular_tool_uses_tool_span_kind():
     """When a tool call targets a regular tool (not sub-agent), the LLMObs span kind should be 'tool'."""
     executor = ToolExecutor(
         tool_manager=_FakeToolManager({"search_web": _FakeTool()}),
-        sub_agents={},
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
     )

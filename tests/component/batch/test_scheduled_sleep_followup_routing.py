@@ -101,10 +101,10 @@ class _FakeSubAgent:
 
 class _FakeMainAgent:
     def __init__(self) -> None:
-        self._sub_agents = {"RecordsAgent": _FakeSubAgent()}
+        self.sub_agents = {"RecordsAgent": _FakeSubAgent()}
 
     def list_sub_agents(self) -> list[str]:
-        return list(self._sub_agents.keys())
+        return list(self.sub_agents.keys())
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ from framework.batch.job_store import JobMetadata, create_job, get_status
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole
+from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
     Event,
@@ -41,7 +41,6 @@ from framework.utils.serialization import serialize_tool_result
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from framework.agents.agent import Agent
     from framework.agents.conversation_memory import ConversationMemoryManager
     from framework.tools.tool_manager import ToolManager
 
@@ -255,7 +254,6 @@ class ToolExecutor:
     def __init__(
         self,
         tool_manager: "ToolManager",
-        sub_agents: dict[str, "Agent"],
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
         agent_id: str | None = None,
@@ -264,14 +262,15 @@ class ToolExecutor:
         Initialize the ToolExecutor.
 
         Args:
-            tool_manager: The agent's tool manager for looking up tools.
-            sub_agents: Dictionary of registered sub-agents.
+            tool_manager: The agent's tool manager for looking up tools and
+                sub-agents. Sub-agents are identified by
+                ``entry.role == ExecutionType.SUB_AGENT``; there is no
+                separate ``sub_agents`` registry.
             memory_manager: Conversation memory manager for history management.
             agent_name: Name of the parent agent (for logging).
             agent_id: Database ID of the parent agent for durable async job dispatch.
         """
         self.tool_manager = tool_manager
-        self.sub_agents = sub_agents
         self.memory_manager = memory_manager
         self.agent_name = agent_name
         self.agent_id = agent_id
@@ -630,9 +629,13 @@ class ToolExecutor:
         cached_summary: dict | None = None
         tool_blocking: bool = True
         tool_start_time = time.perf_counter()
-        is_sub_agent_call = tool_name in self.sub_agents if tool_name else False
-        _llmobs_span_kind = "agent" if is_sub_agent_call else "tool"
-        _llmobs_exec_role = "sub_agent" if is_sub_agent_call else "tool"
+        # Resolve the registry entry up front so the sub-agent vs tool
+        # discriminator is driven by ``entry.role`` instead of a parallel
+        # name-keyed sub_agents dict.
+        tool_obj = self.tool_manager.get_tool(tool_name) if tool_name else None
+        is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
+        _llmobs_span_kind = "agent" if is_sub_agent else "tool"
+        _llmobs_exec_role = "sub_agent" if is_sub_agent else "tool"
         tool_llmobs_handle = start_llmobs_span(
             _llmobs_span_kind,
             name=tool_name or "<unknown>",
@@ -657,8 +660,7 @@ class ToolExecutor:
             if not tool_name or not tool_call_id:
                 raise ValueError("Malformed tool call (missing id or function.name)")
 
-            tool_obj = self.tool_manager.get_tool(tool_name)
-            is_sub_agent = tool_name in self.sub_agents
+            # ``tool_obj`` and ``is_sub_agent`` were resolved above.
 
             tool_args = parse_tool_input_to_args(
                 tool_name=tool_name,
@@ -693,9 +695,8 @@ class ToolExecutor:
             _start_part_coro = None
             if context.conversation_id:
                 try:
-                    display_obj = tool_obj if tool_obj is not None else self.sub_agents.get(tool_name)
-                    if display_obj:
-                        display_metadata = display_obj.get_display_metadata()
+                    if tool_obj is not None:
+                        display_metadata = tool_obj.get_display_metadata()
                     tool_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_seq
                     part_type = "sub_agent_request" if is_sub_agent else "tool_request"
@@ -739,15 +740,16 @@ class ToolExecutor:
                 raise RuntimeError("Cancelled: a sibling tool failed")
 
             # Execute tool or sub-agent.
-            # Sub-agents must run through the native sub-agent path to avoid
-            # duplicate lifecycle emission from wrapper-tool + sub-agent run.
+            # Sub-agents are first-class entries in the tool manager; we
+            # dispatch them through the native sub-agent path (their own
+            # ``run``) so lifecycle emission stays single-sourced.
             if is_sub_agent:
                 if context.depth >= MAX_SUB_AGENT_DEPTH:
                     raise ValueError(
                         f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
                         f"possible recursive delegation cycle involving '{tool_name}'"
                     )
-                sub_agent = self.sub_agents[tool_name]
+                sub_agent = tool_obj
                 # Write the delegated query as a user part inside the sub-agent scope
                 delegated_query = (
                     tool_args.get("query") or tool_args.get("message") or tool_args.get("input") or str(tool_args)

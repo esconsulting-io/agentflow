@@ -1187,7 +1187,6 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
 
         executor = ToolExecutor(
             tool_manager=self.tool_manager,
-            sub_agents=self._sub_agents,
             memory_manager=self.memory_manager,
             agent_name=self.name,
         )
