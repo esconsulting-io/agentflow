@@ -81,6 +81,10 @@ class ToolManager:
             "description": tool.description or "",
             "parameters": getattr(tool, "input_schema_openai", None) or {},
             "group": getattr(tool, "group", None),
+            # SubAgent now initializes ``self.tags = []`` at __init__, so a
+            # future refactor that misses that guarantee would be the only
+            # way tags could be None here. ``or []`` keeps this defense in
+            # depth — missing attr *or* None both resolve to [].
             "tags": getattr(tool, "tags", None) or [],
             "icon": tool.icon,
             "icon_variant": tool.icon_variant,
@@ -271,6 +275,7 @@ class ToolManager:
                     "description": tool.description,
                     "input_schema_openai": getattr(tool, "input_schema_openai", None),
                     "callable_type": tool.role,
+                    # Defense in depth — see _tool_to_api_dict for rationale.
                     "tags": getattr(tool, "tags", None) or [],
                     "group": getattr(tool, "group", None),
                     "icon": tool.icon,

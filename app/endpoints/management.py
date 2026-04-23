@@ -126,7 +126,11 @@ def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         description=tool.description or "",
         parameters=tool.input_schema_openai,
         group=tool.group,
-        tags=tool.tags,
+        # SubAgent now initializes ``self.tags = []`` at __init__, but keep
+        # the ``or []`` coercion as defense-in-depth — ToolInfo.tags is a
+        # required list and Pydantic rejects None, so any future refactor
+        # that lets None through would 500 without this guard.
+        tags=getattr(tool, "tags", None) or [],
         icon=tool.icon,
         icon_variant=tool.icon_variant,
         icon_color=tool.icon_color,

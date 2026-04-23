@@ -41,9 +41,9 @@ class SubAgent(Agent):
     # (and the ``"internal"`` formatter) can use direct attribute access on
     # any entry in the unified tool registry instead of ``getattr(tool, X,
     # None)`` fallbacks. These are the Tool-specific UI fields that have no
-    # SubAgent analogue; expose them as ``None`` so both call sites read
-    # uniformly. ``label`` already lives on ``Executable``.
-    tags: list[str] | None = None
+    # SubAgent analogue; expose them as ``None`` where the field's type is
+    # nullable downstream, or as an empty collection where it isn't.
+    # ``label`` already lives on ``Executable``.
     group: str | None = None
     icon_variant: str | None = None
     icon_color: str | None = None
@@ -61,6 +61,11 @@ class SubAgent(Agent):
         super().__init__(name=name, description=description, icon=icon, **config_overrides)
         self._id = str(uuid.uuid4())
         self.parent_agent_id = parent_agent_id
+        # ``tool.tags`` is contractually ``list[str]`` on every tool-registry
+        # entry (Tool sets ``self.tags = tags or []`` in its __init__).
+        # Mirror that on SubAgent so consumers like ``ToolInfo(tags=...)``
+        # don't have to coerce None → [] at every call site.
+        self.tags: list[str] = []
         # Part of the tool-protocol surface: ToolManager reads approval_config
         # via getattr (on Tool this is a constructor arg; on SubAgent the
         # @sub_agent decorator stores it as a class attribute).

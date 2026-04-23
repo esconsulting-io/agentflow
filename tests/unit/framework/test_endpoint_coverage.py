@@ -153,6 +153,46 @@ class TestToolInfoSerialization:
         assert info.examples == []
         assert info.agent_id == "agent-123"
 
+    def test_build_tool_info_handles_subagent_like_tool_with_no_tags(self):
+        """Entries in the unified tool registry that lack a ``tags`` attribute
+        (e.g. a SubAgent-shaped stand-in) must still serialize — ToolInfo.tags
+        is a required list. Regression for #373: Pydantic previously failed
+        with ``Input should be a valid list, input_value=None`` when a
+        SubAgent landed here because SubAgent used to declare ``tags = None``
+        as a class-level placeholder. SubAgent now initializes ``self.tags``
+        to [] in __init__; this test additionally guards the
+        ``_build_tool_info`` fallback for any Executable that omits ``tags``.
+        """
+
+        class _SubAgentLike:
+            id = "sa-1"
+            name = "sub_agent_like"
+            label = None
+            description = None
+            input_schema_openai: dict = {"type": "object", "properties": {}}
+            group = None
+            icon = None
+            icon_variant = None
+            icon_color = None
+            animation_type = None
+            # ``tags`` intentionally omitted — getattr(tool, "tags", []) must
+            # return [] and ToolInfo must accept it.
+
+        class _DummyToolManager:
+            @staticmethod
+            def get_effective_approval_config(_name: str):
+                return None
+
+        class _DummyAgent:
+            name = "DummyAgent"
+            tool_manager = _DummyToolManager()
+
+        info = _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123")
+
+        assert info.name == "sub_agent_like"
+        assert info.tags == []
+        assert info.agent_id == "agent-123"
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
