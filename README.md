@@ -62,6 +62,9 @@ High-level pointers:
 
 ## Common commands
 
+The CI path runs through `scripts/run_ci_tests.sh`, which first enforces unconditional skip policy via
+`scripts/check_unconditional_test_skips.py` before running pytest.
+
 ```bash
 # Format & lint
 uv run ruff check . --fix && uv run ruff format .

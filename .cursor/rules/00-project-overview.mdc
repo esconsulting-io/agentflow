@@ -13,7 +13,7 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 main.py                    # Entry point (thin shim, imports app from app/asgi.py)
 app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
 app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
-agents/                    # Agent implementations (7 agents)
+agents/                    # Agent implementations (8 agents)
   main_agent.py            # MainAgent — central orchestrator
   meetings_agent.py        # MeetingsAgent — scheduling
   emails_agent.py          # EmailsAgent — email workflows
@@ -21,6 +21,7 @@ agents/                    # Agent implementations (7 agents)
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
   secret_agent.py          # SecretAgent (DB name: WordOfTheDayAgent)
+  jedi_agent.py            # JediAgent — hidden sub-agent for Jedi Council turns
 
 framework/                 # Core framework
   agents/                  # Base Agent, SubAgent, AgentFactory, conversation memory
@@ -54,11 +55,11 @@ tools/                     # Tool implementations by domain
   basic/                   # Common utilities
   calls/                   # Call management
   conversations/           # Conversation tools
-  crm/                     # CRM integration (formerly salesforce/)
   data/                    # Data analysis
   emails/                  # Email tools
   graphql/                 # GraphQL tools
   internal/                # Reasoning, planning, retrieval
+  memory/                  # User memory tools
   meetings/                # Meeting tools
   records/                 # Record management
   reminders/               # Reminder tools

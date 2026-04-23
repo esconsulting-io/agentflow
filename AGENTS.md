@@ -97,7 +97,7 @@ make db-shell     # psql shell
 |------|---------|
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
-| `agents/__init__.py` | Agent factory registration (7 agents) |
+| `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/agents/agent.py` | Base Agent class (~2040 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |

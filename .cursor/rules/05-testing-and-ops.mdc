@@ -184,6 +184,7 @@ scripts/migrate_all_databases.sh
 
 ## Pre-Commit Hooks
 Configured in `.pre-commit-config.yaml` (14+ hooks):
+- **uv-lock** — enforces `uv.lock` freshness
 - **ruff** — linting and formatting
 - **bandit** — security linting
 - **detect-private-key** — catches committed private keys
@@ -193,8 +194,10 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 - **check-yaml, check-json, check-ast** — syntax validation
 - **check-added-large-files** (max 1000KB)
 - **check-case-conflict, check-merge-conflict**
-- **python-safety-dependencies-check** — vulnerable package detection
 - **validate-migration-syntax** — py_compile on migration files
+
+## CI Test Selection Guard
+`scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `tests/policies/unconditional_skip_allowlist.txt`.
 
 ## Debugging
 ```python

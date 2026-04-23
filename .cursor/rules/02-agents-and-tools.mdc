@@ -25,6 +25,7 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
 | `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
+| `agents/jedi_agent.py` | JediAgent | Hidden sub-agent for internal Jedi Council turns |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
@@ -208,11 +209,11 @@ Tools live in `tools/` organized by domain:
 tools/basic/         # Common utilities
 tools/calls/         # Call management
 tools/conversations/ # Conversation tools
-tools/crm/           # CRM integration (Salesforce)
 tools/data/          # Data analysis
 tools/emails/        # Email tools
 tools/graphql/       # GraphQL tools
 tools/internal/      # Reasoning, planning, retrieval
+tools/memory/        # User memory tools
 tools/meetings/      # Meeting tools
 tools/records/       # Record management (largest: 2543 lines)
 tools/reminders/     # Reminder tools

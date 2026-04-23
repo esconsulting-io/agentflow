@@ -22,7 +22,7 @@ alwaysApply: true
 # Correct
 from framework.agents.agent import Agent
 from app.endpoints.shared import get_agent_by_id
-from tools.crm.core import search_records
+from tools.records.records_tools import search_records
 
 # Banned — ruff will reject these
 from .agent import Agent
