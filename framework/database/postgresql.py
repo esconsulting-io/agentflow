@@ -409,6 +409,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 session.add(db_part)
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
+        except IntegrityError as e:
+            # PK collision (outbox idempotent retry) and FK violation
+            # (conversation row missing) are both handled by upstream
+            # callers — the outbox ``_record_text_segment`` handler absorbs
+            # them and lets the outbox row DELETE. Logging at ERROR here
+            # produced a stack-trace per drained row every time a test or
+            # crashed stream left behind dead outbox rows.
+            logger.debug(f"Integrity error creating conversation part {part.part_id}: {e}")
+            raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation part {part.part_id}: {e}")
             raise

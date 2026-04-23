@@ -18,6 +18,13 @@ We treat the collision as "already applied" and return successfully so the
 outbox DELETE runs; at-least-once delivery stays at-most-once per logical
 segment. ``complete_execution_part`` is already keyed on the deterministic
 tool ``part_id`` and thus naturally idempotent.
+
+**Terminal-violation contract.** A ``ForeignKeyViolationError`` means the
+``conversations`` row the payload references is gone (test teardown dropped
+it, or a crashed stream left orphaned outbox rows). Retrying will never
+succeed, so we WARN-log once with context and return so the outbox DELETE
+runs. Any other ``IntegrityError`` propagates for retry — the worker's
+exponential backoff handles transient faults.
 """
 
 from __future__ import annotations
@@ -31,6 +38,61 @@ from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import register_outbox_handler
 
 logger = get_logger()
+
+
+# Postgres SQLSTATE codes we classify explicitly. See
+# https://www.postgresql.org/docs/current/errcodes-appendix.html.
+_PG_UNIQUE_VIOLATION = "23505"
+_PG_FOREIGN_KEY_VIOLATION = "23503"
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    """Extract the Postgres SQLSTATE from a SQLAlchemy IntegrityError.
+
+    Under ``postgresql+asyncpg``, SQLAlchemy's dialect wraps the asyncpg
+    exception twice: ``exc.orig`` is the ``AsyncAdapt_asyncpg_dbapi.IntegrityError``
+    dialect wrapper, and the raw ``asyncpg.exceptions.ForeignKeyViolationError``
+    (or ``UniqueViolationError``) sits at ``exc.orig.__cause__``. Rather than
+    chase the wrapper chain with brittle ``isinstance`` checks, pull the
+    stable SQLSTATE off whichever layer exposes it — both the dialect
+    wrapper and the raw asyncpg exception set ``pgcode`` / ``sqlstate``.
+    """
+    orig = getattr(exc, "orig", None)
+    for candidate in (orig, getattr(orig, "__cause__", None)):
+        if candidate is None:
+            continue
+        code = getattr(candidate, "pgcode", None) or getattr(candidate, "sqlstate", None)
+        if isinstance(code, str) and code:
+            return code
+    return None
+
+
+def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str, Any]) -> bool:
+    """Classify an IntegrityError and decide whether to swallow it.
+
+    Returns True if the caller should treat the error as terminal-success
+    (outbox DELETE runs, no retry). Returns False if the caller should
+    re-raise so the worker retries with backoff.
+    """
+    code = _sqlstate(exc)
+    if code == _PG_UNIQUE_VIOLATION:
+        # PK collision on caller-supplied part_id — a prior apply already
+        # committed this row. Idempotent success.
+        logger.debug(f"{handler} idempotent no-op (part_id={payload.get('part_id')!r})")
+        return True
+    if code == _PG_FOREIGN_KEY_VIOLATION:
+        # Referenced conversation row is gone. Retrying can't resurrect it;
+        # drop the write so the outbox stops churning. Safe because
+        # conversation_parts.conversation_id is ON DELETE CASCADE and tenant
+        # DBs are single-writer — no replica lag can manufacture a
+        # false-positive FK error.
+        logger.warning(
+            f"{handler} dropped: referenced conversation "
+            f"{payload.get('conversation_id')!r} no longer exists "
+            f"(part_id={payload.get('part_id')!r})",
+        )
+        return True
+    return False
 
 
 # Handler names are stored in the DB as strings; changing them is a
@@ -71,12 +133,8 @@ async def _record_text_segment(payload: dict[str, Any]) -> None:
             part_id=payload.get("part_id"),
         )
     except IntegrityError as exc:
-        # A retry after a prior successful handler commit collides on the
-        # caller-supplied part_id. Treat as already applied so the outbox
-        # row can be deleted.
-        logger.debug(
-            f"record_text_segment idempotent no-op (part_id={payload.get('part_id')!r}): {exc}",
-        )
+        if not _absorb_integrity_error(exc, "record_text_segment", payload):
+            raise
 
 
 async def _record_reasoning_segment(payload: dict[str, Any]) -> None:
@@ -106,9 +164,8 @@ async def _record_reasoning_segment(payload: dict[str, Any]) -> None:
             part_id=payload.get("part_id"),
         )
     except IntegrityError as exc:
-        logger.debug(
-            f"record_reasoning_segment idempotent no-op (part_id={payload.get('part_id')!r}): {exc}",
-        )
+        if not _absorb_integrity_error(exc, "record_reasoning_segment", payload):
+            raise
 
 
 def register_default_outbox_handlers() -> None:

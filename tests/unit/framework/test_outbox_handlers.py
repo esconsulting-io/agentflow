@@ -1,0 +1,88 @@
+"""Unit tests for outbox handler error classification.
+
+Verifies ``_absorb_integrity_error`` classifies by Postgres SQLSTATE code
+rather than asyncpg exception classes. This matters because
+``postgresql+asyncpg`` double-wraps asyncpg errors: ``exc.orig`` is the
+dialect wrapper (``AsyncAdapt_asyncpg_dbapi.IntegrityError``), and the raw
+``asyncpg.exceptions.*`` exception sits at ``exc.orig.__cause__``. Earlier
+revisions of this classifier used ``isinstance(exc.orig, UniqueViolationError)``
+which silently returned False in production.
+"""
+
+from __future__ import annotations
+
+from asyncpg.exceptions import (
+    CheckViolationError,
+    ForeignKeyViolationError,
+    UniqueViolationError,
+)
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from framework.services.outbox_handlers import _absorb_integrity_error
+
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+class _DialectWrapper(Exception):
+    """Stand-in for ``AsyncAdapt_asyncpg_dbapi.IntegrityError``.
+
+    The real SQLAlchemy asyncpg dialect re-raises asyncpg exceptions
+    through this layer; it copies ``pgcode`` / ``sqlstate`` off the
+    asyncpg exception and chains the raw exception via ``__cause__``.
+    """
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.__cause__ = cause
+        self.pgcode = getattr(cause, "sqlstate", None)
+        self.sqlstate = getattr(cause, "sqlstate", None)
+
+
+def _wrap_asyncpg(asyncpg_exc: Exception) -> IntegrityError:
+    """Build a SQLAlchemy IntegrityError whose ``.orig`` is the dialect
+    wrapper, matching what asyncpg-via-SQLAlchemy produces in production.
+    """
+    return IntegrityError(statement="INSERT ...", params=None, orig=_DialectWrapper(asyncpg_exc))
+
+
+def test_absorbs_unique_violation_through_dialect_wrapper() -> None:
+    exc = _wrap_asyncpg(UniqueViolationError("duplicate key"))
+    assert _absorb_integrity_error(exc, "record_text_segment", {"part_id": "seg_x"}) is True
+
+
+def test_absorbs_foreign_key_violation_through_dialect_wrapper() -> None:
+    exc = _wrap_asyncpg(ForeignKeyViolationError("conversation_id fk"))
+    payload = {"conversation_id": "conv_gone", "part_id": "seg_y"}
+    assert _absorb_integrity_error(exc, "record_text_segment", payload) is True
+
+
+def test_absorbs_when_sqlstate_lives_on_raw_asyncpg_without_dialect_wrapper() -> None:
+    """Defence against a future driver swap that drops the dialect layer."""
+    raw = UniqueViolationError("duplicate key")
+    assert raw.sqlstate == "23505"
+    exc = IntegrityError(statement="INSERT ...", params=None, orig=raw)
+    assert _absorb_integrity_error(exc, "record_text_segment", {"part_id": "seg_z"}) is True
+
+
+def test_propagates_other_integrity_errors_for_retry() -> None:
+    exc = _wrap_asyncpg(CheckViolationError("check constraint"))
+    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
+
+
+def test_propagates_when_orig_is_none() -> None:
+    """A SQLAlchemy IntegrityError with no underlying driver exception
+    (e.g. ORM-layer constraint check) is propagated so the worker retries.
+    """
+    exc = IntegrityError(statement="INSERT ...", params=None, orig=None)  # type: ignore[arg-type]
+    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
+
+
+def test_propagates_when_pgcode_is_unknown() -> None:
+    """A valid DB exception with a SQLSTATE we don't classify propagates."""
+
+    class _UnknownDbError(Exception):
+        pgcode = "42P01"  # undefined_table — unrelated to idempotency/FK
+
+    exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
+    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
