@@ -161,7 +161,7 @@ class ToolManager:
             try:
                 agent_configs = await agent_registry.list_active_agents()
                 loaded_agents = await asyncio.gather(
-                    *(agent_registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+                    *(agent_registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
                     return_exceptions=True,
                 )
                 sub_agents = [

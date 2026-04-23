@@ -42,7 +42,7 @@ def _make_part(
     **kwargs,
 ) -> ConversationPartData:
     return ConversationPartData(
-        part_id=f"p_{seq}_{part_type}",
+        id=f"p_{seq}_{part_type}",
         conversation_id=CONV_ID,
         part_type=part_type,
         seq=seq,

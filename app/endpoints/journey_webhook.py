@@ -355,7 +355,7 @@ async def execute_journey_agentflow_chat(
             )
             conv_id = existing_parts[0].conversation_id
             assistant_message = "\n\n".join((p.content or "").strip() for p in assistant_parts if p.content).strip()
-            assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
+            assistant_part_id = assistant_parts[-1].id if assistant_parts else None
             result_payload: dict[str, Any] = {
                 "conversation_id": conv_id,
                 "assistant_message": assistant_message,
@@ -517,7 +517,7 @@ async def execute_journey_agentflow_chat(
         assistant_message = "\n\n".join(
             (part.content or "").strip() for part in assistant_parts if part.content
         ).strip()
-        assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
+        assistant_part_id = assistant_parts[-1].id if assistant_parts else None
 
         result_payload: dict[str, Any] = {
             "conversation_id": conversation_id,

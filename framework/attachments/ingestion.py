@@ -196,7 +196,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
         uploaded_at = uploaded_at.replace(tzinfo=None)
 
     attachment_data = AttachmentData(
-        attachment_id=metadata["file_id"],
+        id=metadata["file_id"],
         conversation_id=metadata["conversation_id"],
         part_id=None,  # Will be linked when the user part is created
         filename=metadata["original_name"],
@@ -233,7 +233,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
 
     # Convert to dict format expected by callers
     return {
-        "file_id": attachment.attachment_id,
+        "file_id": attachment.id,
         "original_name": attachment.filename,
         "file_type": attachment.file_type,
         "file_size": attachment.file_size,
@@ -356,7 +356,7 @@ async def search_attachment_files(
 
         results.append(
             {
-                "file_id": att.attachment_id,
+                "file_id": att.id,
                 "original_name": att.filename,
                 "file_type": att.file_type,
                 "file_size": att.file_size,
@@ -465,12 +465,12 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
 
     to_delete = []
     for att in all_attachments:
-        if not hasattr(att, "attachment_id"):
-            raise ValueError("Invalid attachment row: missing attachment_id")
+        if not hasattr(att, "id"):
+            raise ValueError("Invalid attachment row: missing id")
         if not hasattr(att, "uploaded_at"):
-            raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.attachment_id}")
+            raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.id}")
         if att.uploaded_at and att.uploaded_at < cutoff_date:
-            to_delete.append(att.attachment_id)
+            to_delete.append(att.id)
 
     deleted_count = 0
     for file_id in to_delete:

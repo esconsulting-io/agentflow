@@ -36,7 +36,7 @@ def _artifact(
 ) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
-        artifact_id=artifact_id,
+        id=artifact_id,
         conversation_id="conv_123",
         artifact_type=artifact_type,
         content=content,
@@ -92,7 +92,7 @@ def test_update_artifact_content_replaces_content_successfully():
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["artifact_id"] == "art_abc123"
+    assert payload["id"] == "art_abc123"
     assert payload["content"] == {"subject": "New Subject", "body": "New Body"}
     assert payload["updated_by_part_id"] == "auth0|user_123"
     update_mock.assert_awaited_once_with(

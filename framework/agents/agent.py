@@ -1130,7 +1130,7 @@ class Agent(PromptMixin, Executable):
         execution_start = time.perf_counter()
 
         # Set agent context for KB access filtering in tools
-        set_agent_id(self.config.agent_id)
+        set_agent_id(self.config.id)
 
         try:
             _ = self.llm_service
@@ -1390,7 +1390,7 @@ class Agent(PromptMixin, Executable):
                         context.conversation_history.append({"role": "user", "content": part.content})
                         if isinstance(context.conversation_history_seq_map, list):
                             context.conversation_history_seq_map.append(part.seq)
-                        _seen_injection_ids.add(part.part_id)
+                        _seen_injection_ids.add(part.id)
                         context.seq_counter = max(context.seq_counter, part.seq + 1)
                 except Exception as exc:  # noqa: BLE001 — must not crash the loop
                     logger.warning(

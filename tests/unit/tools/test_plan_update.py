@@ -33,7 +33,7 @@ def _make_plan(version: int, steps: list[dict] | None = None) -> ArtifactData:
             {"id": "step_3", "content": "Third", "status": "pending", "order": 2},
         ]
     return ArtifactData(
-        artifact_id=_ART_ID,
+        id=_ART_ID,
         conversation_id=_CONV_ID,
         artifact_type="draft_plan",
         content={"plan_uuid": _PLAN_UUID, "version": version, "steps": steps},

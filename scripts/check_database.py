@@ -68,7 +68,7 @@ async def main():
         from framework.database.base import ConversationData
 
         test_conv = ConversationData(
-            conversation_id="test-validation-conv",
+            id="test-validation-conv",
             title="Test Conversation",
             agent_id="test-agent-001",
             created_at=datetime.now(timezone.utc),
@@ -80,7 +80,7 @@ async def main():
             await db.create_conversation(test_conv)
             retrieved = await db.get_conversation("test-validation-conv")
 
-            if retrieved and retrieved.conversation_id == "test-validation-conv":
+            if retrieved and retrieved.id == "test-validation-conv":
                 print("    ✅ Conversation CRUD operations work")
 
                 # Clean up test data
@@ -98,7 +98,7 @@ async def main():
             from framework.models.agent_models import AgentConfig
 
             test_agent = AgentConfig(
-                agent_id="test-validation-agent",
+                id="test-validation-agent",
                 name="TestValidationAgent",
                 description="Test agent for validation",
                 icon="test",
@@ -111,7 +111,7 @@ async def main():
             await db.create_agent(test_agent)
             retrieved_agent = await db.get_agent("test-validation-agent")
 
-            if retrieved_agent and retrieved_agent.agent_id == "test-validation-agent":
+            if retrieved_agent and retrieved_agent.id == "test-validation-agent":
                 print("    ✅ Agent CRUD operations work")
 
                 # Clean up test data
@@ -144,7 +144,7 @@ async def main():
 
         if agents:
             first_agent = agents[0]
-            print(f"  ✅ Sample agent: {first_agent.name} (ID: {first_agent.agent_id})")
+            print(f"  ✅ Sample agent: {first_agent.name} (ID: {first_agent.id})")
         else:
             print("  ⚠️  No agents found - run migrations to seed default agents")
 
@@ -166,14 +166,14 @@ async def main():
         test_conv = await ConversationService.create_conversation(
             title="Test Service Conversation", agent_id="test-agent-001"
         )
-        print(f"  ✅ Conversation service create: {test_conv.conversation_id}")
+        print(f"  ✅ Conversation service create: {test_conv.id}")
 
         # Test listing conversations
         conversations = await ConversationService.list_conversations(limit=10)
         print(f"  ✅ Listed {len(conversations)} conversations")
 
         # Clean up
-        await ConversationService.delete_conversation(test_conv.conversation_id)
+        await ConversationService.delete_conversation(test_conv.id)
         print("  ✅ Cleaned up test conversation")
 
     except (OSError, RuntimeError, ValueError) as e:

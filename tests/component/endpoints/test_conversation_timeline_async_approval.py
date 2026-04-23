@@ -12,7 +12,7 @@ from framework.utils.datetime_utils import utc_now_naive
 
 def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
     return ConversationPartData(
-        part_id=kwargs.pop("part_id", f"p_{seq}"),
+        id=kwargs.pop("part_id", f"p_{seq}"),
         conversation_id="conv_test",
         part_type=part_type,
         seq=seq,
@@ -24,7 +24,7 @@ def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
 
 def _metric(call_id: str):
     return types.SimpleNamespace(
-        metric_id="m1",
+        id="m1",
         call_id=call_id,
         conversation_id="conv_test",
         total_cost=0.1,

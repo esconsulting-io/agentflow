@@ -213,11 +213,11 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
         registry = get_agent_registry()
         agent_configs = await registry.list_active_agents(include_system_agents=True)
         loaded_agents = await asyncio.gather(
-            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
         )
         agents_info = [
-            _build_agent_info(agent, cfg.agent_id)
+            _build_agent_info(agent, cfg.id)
             for cfg, agent in zip(agent_configs, loaded_agents, strict=False)
             if not isinstance(agent, Exception) and agent is not None
         ]
@@ -468,7 +468,7 @@ async def register_tool(
         )
         # Keep runtime tool ID aligned with the persisted DB tool_id so
         # /tools/{tool_id} and deletion by tool_id work deterministically.
-        tool._id = tool_data.tool_id
+        tool._id = tool_data.id
 
         # Register with agent (runtime)
         agent.register_tool(tool)
@@ -522,7 +522,7 @@ async def register_tool(
         return {
             "message": f"Tool '{request.name}' registered successfully with agent '{id}'",
             "tool_id": tool.id,
-            "persisted_tool_id": tool_data.tool_id,
+            "persisted_tool_id": tool_data.id,
             "persisted": True,
         }
     except HTTPException:

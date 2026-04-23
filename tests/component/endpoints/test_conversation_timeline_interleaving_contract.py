@@ -28,7 +28,7 @@ def _part(
     completed_at: datetime | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
-        part_id=part_id,
+        id=part_id,
         conversation_id="conv_interleave_contract",
         part_type=part_type,
         seq=seq,
@@ -48,7 +48,7 @@ def _part(
 def _metric(call_id: str):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     return SimpleNamespace(
-        metric_id=f"m_{call_id}",
+        id=f"m_{call_id}",
         call_id=call_id,
         conversation_id="conv_interleave_contract",
         total_cost=0.05,

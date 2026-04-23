@@ -68,9 +68,7 @@ async def validate_conversation(conversation_id: str):
     call_ids = {p.call_id for p in parts if p.call_id}
     for p in parts:
         if p.parent_call_id and p.parent_call_id not in call_ids:
-            issues.append(
-                f"Part {p.part_id}: parent_call_id {p.parent_call_id} has no matching call_id in conversation"
-            )
+            issues.append(f"Part {p.id}: parent_call_id {p.parent_call_id} has no matching call_id in conversation")
 
     # Summarize by type
     type_counts: dict[str, int] = {}
@@ -84,7 +82,7 @@ async def validate_conversation(conversation_id: str):
         content = (p.content or "").replace("\n", "\\n")
         content = content if len(content) <= 120 else content[:117] + "..."
         print(
-            f"[{idx:02d}] seq={p.seq} type={p.part_type} part_id={p.part_id} "
+            f"[{idx:02d}] seq={p.seq} type={p.part_type} part_id={p.id} "
             f"call_id={p.call_id or '—'} parent={p.parent_call_id or '—'} "
             f"tool={p.tool_name or '—'} status={p.status or '—'} content={content}"
         )

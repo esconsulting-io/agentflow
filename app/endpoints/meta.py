@@ -52,7 +52,7 @@ async def list_agents() -> list[dict]:
 
     agent_configs = await registry.list_active_agents()
     loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
     # A single broken agent shouldn't 500 the whole listing — skip & log,
@@ -61,17 +61,17 @@ async def list_agents() -> list[dict]:
     # friends that ``return_exceptions=True`` can surface in the list.
     for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, BaseException):
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: {agent}")
+            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: {agent}")
             continue
         if agent is None:
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: registry returned None")
+            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: registry returned None")
             continue
         try:
             agent_dict = agent.to_dict()
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: to_dict failed: {exc}")
+            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: to_dict failed: {exc}")
             continue
-        agent_dict["id"] = cfg.agent_id
+        agent_dict["id"] = cfg.id
         agent_dict["status"] = "active"
         response_agents.append(agent_dict)
 

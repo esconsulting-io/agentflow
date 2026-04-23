@@ -619,11 +619,11 @@ class TestStreamingArtifacts:
                     "state": state or {},
                 }
             )
-            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123", content=content, state=state or {})
+            return SimpleNamespace(id=artifact_id or "art_stream_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         async def fake_update_artifact_content(
             artifact_id: str,
@@ -637,7 +637,7 @@ class TestStreamingArtifacts:
                     "updated_by_part_id": updated_by_part_id,
                 }
             )
-            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+            return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -715,10 +715,10 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
+            return SimpleNamespace(id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         async def fake_update_artifact_content(
             *,
@@ -727,7 +727,7 @@ class TestStreamingArtifacts:
             updated_by_part_id: str,
         ):
             updated_contents.append(content)
-            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+            return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -805,13 +805,11 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(
-                artifact_id=artifact_id or "art_single_chunk_123", content=content, state=state or {}
-            )
+            return SimpleNamespace(id=artifact_id or "art_single_chunk_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         async def fake_update_artifact_content(
             *,
@@ -819,7 +817,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
         ):
-            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+            return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -877,13 +875,11 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(
-                artifact_id=artifact_id or "art_incomplete_flush_123", content=content, state=state or {}
-            )
+            return SimpleNamespace(id=artifact_id or "art_incomplete_flush_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -946,11 +942,11 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_overflow_123", content=content, state=state or {})
+            return SimpleNamespace(id=artifact_id or "art_overflow_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1020,7 +1016,7 @@ class TestStreamingArtifacts:
             created_states.append(state or {})
             if len(created_states) == 1:
                 raise RuntimeError("transient initialization failure")
-            return SimpleNamespace(artifact_id=artifact_id or "art_fallback_123", content=content, state=state or {})
+            return SimpleNamespace(id=artifact_id or "art_fallback_123", content=content, state=state or {})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1060,10 +1056,10 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_account_123", content=content, state=state or {})
+            return SimpleNamespace(id=artifact_id or "art_account_123", content=content, state=state or {})
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
-            return SimpleNamespace(artifact_id=artifact_id)
+            return SimpleNamespace(id=artifact_id)
 
         async def fake_update_artifact_content(
             *,
@@ -1072,7 +1068,7 @@ class TestStreamingArtifacts:
             updated_by_part_id: str,
         ):
             updated_contents.append(content)
-            return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+            return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1193,7 +1189,7 @@ class TestUnbufferedStreamingTags:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id="art_timeline_123", content=content, state=state or {})
+            return SimpleNamespace(id="art_timeline_123", content=content, state=state or {})
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
@@ -1258,10 +1254,10 @@ class TestChunkBoundaryInvariants:
             ):
                 create_count["value"] += 1
                 resolved_id = artifact_id or f"art_stream_{create_count['value']}"
-                return SimpleNamespace(artifact_id=resolved_id, content=content, state=state or {})
+                return SimpleNamespace(id=resolved_id, content=content, state=state or {})
 
             async def fake_update_artifact_state(artifact_id: str, state: dict):
-                return SimpleNamespace(artifact_id=artifact_id)
+                return SimpleNamespace(id=artifact_id)
 
             async def fake_update_artifact_content(
                 *,
@@ -1269,7 +1265,7 @@ class TestChunkBoundaryInvariants:
                 content: dict,
                 updated_by_part_id: str,
             ):
-                return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+                return SimpleNamespace(id=artifact_id, content=content, state={})
 
             monkeypatch.setattr(
                 "framework.streaming.artifact_middleware.ArtifactService.create_artifact",

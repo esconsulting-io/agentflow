@@ -100,7 +100,7 @@ class DatabaseBackedRegistry:
                 agents = await db.list_agents()
                 self._name_to_id_cache[tenant_key] = {}
                 for agent in agents:
-                    self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
+                    self._name_to_id_cache[tenant_key][agent.name] = agent.id
 
                 agent_count = len(self._name_to_id_cache[tenant_key])
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
@@ -199,7 +199,7 @@ class DatabaseBackedRegistry:
                 db = await get_database()
                 agent_data = await db.get_agent_by_name(name)
                 if agent_data:
-                    agent_id = agent_data.agent_id
+                    agent_id = agent_data.id
                     self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
                 else:
                     logger.debug(f"Agent with name '{name}' not found in database")
@@ -288,7 +288,7 @@ class DatabaseBackedRegistry:
             agents = await db.list_agents()
             self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
-                self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
+                self._name_to_id_cache[tenant_key][agent.name] = agent.id
             logger.info(
                 f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
             )

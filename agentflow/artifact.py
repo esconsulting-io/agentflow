@@ -39,7 +39,7 @@ class Artifact:
     @classmethod
     def _from_api(cls, data: dict[str, Any], client: Client) -> Artifact:
         return cls(
-            id=data.get("id") or data.get("artifact_id", ""),
+            id=data["id"],
             conversation_id=data.get("conversation_id", ""),
             artifact_type=data.get("artifact_type", ""),
             content=data.get("content") or {},

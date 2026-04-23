@@ -69,7 +69,7 @@ async def _write_action_context_if_transitioned(
             summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
             await write_artifact_action_part(
                 conversation_id=artifact.conversation_id,
-                artifact_id=artifact.artifact_id,
+                artifact_id=artifact.id,
                 artifact_type=artifact.artifact_type,
                 label=spec.label,
                 action_name=action_name,
@@ -231,7 +231,7 @@ class ScheduledTaskFromArtifactResponse(BaseModel):
 class ArtifactResponse(BaseModel):
     """Response model for artifact data."""
 
-    artifact_id: str
+    id: str
     conversation_id: str
     artifact_type: str
     content: dict[str, Any]
@@ -245,7 +245,7 @@ class ArtifactResponse(BaseModel):
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     """Convert ArtifactData to API response."""
     return ArtifactResponse(
-        artifact_id=artifact.artifact_id,
+        id=artifact.id,
         conversation_id=artifact.conversation_id,
         artifact_type=artifact.artifact_type,
         content=artifact.content,

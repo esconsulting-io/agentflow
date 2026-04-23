@@ -32,7 +32,7 @@ class DatabaseConfig(BaseModel):
 class ConversationData(BaseModel):
     """Data structure for conversation records."""
 
-    conversation_id: str
+    id: str
     user_id: str | None = None  # Auth0 user ID string
     title: str | None = None
     agent_id: str | None = None
@@ -78,7 +78,7 @@ class ConversationPartData(BaseModel):
     segments, and execution request/response rows.
     """
 
-    part_id: str
+    id: str
     conversation_id: str
     part_type: (
         str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
@@ -132,7 +132,7 @@ def response_part_type_for_request(part_type: str) -> str:
 class ExecutionMetricData(BaseModel):
     """Data structure for execution metrics."""
 
-    metric_id: str
+    id: str
     call_id: str
     conversation_id: str
     execution_type: ExecutionType
@@ -153,7 +153,7 @@ class ExecutionMetricData(BaseModel):
 class AttachmentData(BaseModel):
     """Data structure for attachment records."""
 
-    attachment_id: str
+    id: str
     conversation_id: str | None = None  # Nullable for universal uploads
     part_id: str | None = None  # Nullable - attachments uploaded before the user part exists
     filename: str
@@ -216,7 +216,7 @@ class ArtifactData(BaseModel):
     and user interaction state.
     """
 
-    artifact_id: str
+    id: str
     conversation_id: str
     artifact_type: str  # e.g., "draft_email", "draft_meeting_invite"
     content: dict[str, Any]  # Structured artifact data

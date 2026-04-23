@@ -573,7 +573,7 @@ async def jedi_council(
 
     # --- 0. Create the artifact up front so the sidebar opens early ----------
     artifact = await _create_initial_artifact(conversation_id, message_id, question)
-    artifact_id = artifact.artifact_id
+    artifact_id = artifact.id
     # Keep a local mirror of content to avoid round-tripping through the DB
     # for every update; we write to ArtifactService and reflect the same data
     # in-memory here so subsequent updates can build on it.

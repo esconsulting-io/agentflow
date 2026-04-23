@@ -56,7 +56,7 @@ class ConversationService:
         """Create a new conversation."""
         now = utc_now_naive()
         conversation = ConversationData(
-            conversation_id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
+            id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
             user_id=user_id,  # Auth0 user ID string
             title=title or "New Conversation",
             agent_id=agent_id,
@@ -225,7 +225,7 @@ class ConversationService:
         db = await get_database()
         return await db.create_conversation_part(
             ConversationPartData(
-                part_id=part_id or f"up_{uuid.uuid4().hex[:12]}",
+                id=part_id or f"up_{uuid.uuid4().hex[:12]}",
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=seq,
@@ -265,7 +265,7 @@ class ConversationService:
         seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
         return await db.create_conversation_part(
             ConversationPartData(
-                part_id=part_id,
+                id=part_id,
                 conversation_id=conversation_id,
                 part_type="system_context",
                 seq=seq,

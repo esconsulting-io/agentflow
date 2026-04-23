@@ -336,7 +336,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             for agent_name in target_agent_names:
                 agent = await db.get_agent_by_name(agent_name)
                 if agent:
-                    await db.assign_tool_to_agent(agent.agent_id, tool_data["name"])
+                    await db.assign_tool_to_agent(agent.id, tool_data["name"])
                 else:
                     logger.warning(f"Agent '{agent_name}' not found for tool '{tool_data['name']}'")
 

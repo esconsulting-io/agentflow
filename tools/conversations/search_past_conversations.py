@@ -244,13 +244,13 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
     for conversation in candidates:
         try:
             history = await Agent._rebuild_llm_history_from_parts(
-                conversation.conversation_id,
+                conversation.id,
                 parent_call_id=None,
             )
         except (RuntimeError, ValueError, KeyError) as e:
             logger.warning(
                 "search_past_conversations: failed to rebuild conversation_id=%s error=%s",
-                conversation.conversation_id,
+                conversation.id,
                 e,
             )
             continue
@@ -272,7 +272,7 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
 
         lines = [
             (
-                f'[Conversation] title="{title}" id="{conversation.conversation_id}" '
+                f'[Conversation] title="{title}" id="{conversation.id}" '
                 f'created_at="{created_at}" updated_at="{updated_at}"'
             )
         ]

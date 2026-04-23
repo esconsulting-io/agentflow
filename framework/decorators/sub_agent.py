@@ -108,7 +108,7 @@ def sub_agent(
         if max_reflection_attempts is not None:
             config_kwargs["max_reflection_attempts"] = max_reflection_attempts
         if agent_id is not None:
-            config_kwargs["agent_id"] = agent_id
+            config_kwargs["id"] = agent_id
 
         cls._agent_config = AgentConfig(**config_kwargs)
 

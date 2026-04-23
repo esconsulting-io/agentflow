@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 class JobStatusResponse(BaseModel):
     """Response model for batch job status."""
 
-    job_id: str = Field(..., description="Unique job identifier")
+    id: str = Field(..., description="Unique job identifier")
     status: str = Field(..., description="Job status: queued, processing, completed, failed, cancelled")
     progress: dict[str, Any] = Field(..., description="Progress information with processed/total/percent")
     created_by_user_id: str | None = Field(None, description="User who created the job")
@@ -26,7 +26,7 @@ class JobStatusResponse(BaseModel):
 class JobResultsResponse(BaseModel):
     """Response model for batch job results."""
 
-    job_id: str = Field(..., description="Unique job identifier")
+    id: str = Field(..., description="Unique job identifier")
     status: str = Field(..., description="Job status")
     offset: int = Field(..., description="Result offset for pagination")
     limit: int = Field(..., description="Maximum results returned")
@@ -36,7 +36,7 @@ class JobResultsResponse(BaseModel):
 class OperationJobResponse(BaseModel):
     """Response model when submitting a batch job."""
 
-    job_id: str = Field(..., description="Unique job identifier")
+    id: str = Field(..., description="Unique job identifier")
     status: str = Field(default="queued", description="Initial job status")
     total_items: int = Field(..., description="Total number of items to process")
 

@@ -59,7 +59,7 @@ class AgentConfig(BaseAgentInfo):
     """
 
     # Database fields (optional)
-    agent_id: str | None = None  # UUID, optional for creation, required for persistence
+    id: str | None = None  # UUID, optional for creation, required for persistence
 
     # Agent ownership fields
     created_by_user_id: str | None = None  # Auth0 user ID who created this agent

@@ -58,7 +58,7 @@ def _make_part(
     **kwargs,
 ) -> ConversationPartData:
     return ConversationPartData(
-        part_id=part_id or f"p_{conversation_id}_{seq}",
+        id=part_id or f"p_{conversation_id}_{seq}",
         conversation_id=conversation_id,
         part_type=part_type,
         seq=seq,

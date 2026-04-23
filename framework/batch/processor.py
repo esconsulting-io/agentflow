@@ -394,7 +394,7 @@ async def _resolve_scheduled_sleep_origin(
     db = await get_database()
 
     sleep_parts = await db.get_parts_by_call_id(tool_call_id)
-    sleep_marker = next((p for p in sleep_parts if p.part_id == tool_call_id), None)
+    sleep_marker = next((p for p in sleep_parts if p.id == tool_call_id), None)
     if not sleep_marker:
         raise ValueError(
             f"Invariant violation: missing scheduled sleep execution part '{tool_call_id}' "
@@ -413,7 +413,7 @@ async def _resolve_scheduled_sleep_origin(
     parent_call_id = parent_call_id.strip()
 
     parent_parts = await db.get_parts_by_call_id(parent_call_id)
-    parent_marker = next((p for p in parent_parts if p.part_id == parent_call_id), None)
+    parent_marker = next((p for p in parent_parts if p.id == parent_call_id), None)
     if not parent_marker:
         return None
 
@@ -530,7 +530,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             stream=False,
             verbose=False,
             conversation_id=conversation_id,
-            message_id=delegated_part.part_id,
+            message_id=delegated_part.id,
             conversation_history=scoped_history,
             initial_seq=start_seq + 2,
             selected_tools=[],
@@ -820,7 +820,7 @@ async def _finalize_background_job(
             normalized_role = role.replace("-", "_")
             db = await get_database()
             parts = await db.get_parts_by_call_id(tool_call_id)
-            request_part = next((p for p in parts if p.part_id == tool_call_id), None)
+            request_part = next((p for p in parts if p.id == tool_call_id), None)
             display_label = (request_part.display_metadata or {}).get("label") if request_part else None
             await _trigger_agent_background_followup(
                 job_id=job_id,

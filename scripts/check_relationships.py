@@ -22,8 +22,8 @@ async def check_relationships():
     print(f"Found {len(agents)} agents:")
     agent_map = {}
     for agent in agents:
-        agent_id_short = agent.agent_id[:8]
-        agent_map[agent.agent_id] = agent.name
+        agent_id_short = agent.id[:8]
+        agent_map[agent.id] = agent.name
         impl_type = getattr(agent, "implementation_type", "unknown")
         print(f"  - {agent.name:20s} (ID: {agent_id_short}..., Type: {impl_type})")
 

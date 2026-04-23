@@ -213,7 +213,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     monkeypatch.setattr(
         ToolService,
         "create_tool",
-        AsyncMock(return_value=SimpleNamespace(tool_id="tool_123")),
+        AsyncMock(return_value=SimpleNamespace(id="tool_123")),
     )
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(

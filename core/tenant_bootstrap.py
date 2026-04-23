@@ -79,7 +79,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", 3),
     }
-    agent_id = config.get("agent_id")
+    agent_id = config.get("id")
     if agent_id:
         agent_data["agent_id"] = agent_id
     return agent_data

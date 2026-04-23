@@ -200,7 +200,7 @@ async def test_start_execution_part_persists_request_row(mock_db):
 
     mock_db.create_conversation_part.assert_awaited_once()
     part: ConversationPartData = mock_db.create_conversation_part.call_args.args[0]
-    assert part.part_id == "call_1"
+    assert part.id == "call_1"
     assert part.part_type == "tool_request"
     assert part.input_data == {"to": "a@b.com"}
     assert part.tool_name == "send_email"
@@ -251,7 +251,7 @@ async def test_start_execution_part_rejects_response_part_types(mock_db):
 
 def _fake_request_part(part_id: str = "call_1") -> ConversationPartData:
     return ConversationPartData(
-        part_id=part_id,
+        id=part_id,
         conversation_id="conv_1",
         part_type="tool_request",
         seq=5,
@@ -311,7 +311,7 @@ async def test_complete_execution_part_delegates_to_atomic_helper(mock_db):
     assert kwargs["response_updates"]["seq"] == 10
     # Template is built from the original row so response inherits scope.
     template: ConversationPartData = kwargs["response_part_template"]
-    assert template.part_id == "call_1__response"
+    assert template.id == "call_1__response"
     assert template.part_type == "tool_response"
     assert template.parent_call_id == "parent_1"
     assert template.root_call_id == "root_1"
@@ -364,7 +364,7 @@ async def test_record_text_segment_generates_part_id_when_missing(mock_db):
         seq=3,
     )
 
-    assert result.part_id.startswith("seg_")
+    assert result.id.startswith("seg_")
     assert result.part_type == "agent"
     assert result.content == "hello world"
     assert result.seq == 3
@@ -389,7 +389,7 @@ async def test_record_text_segment_uses_supplied_part_id(mock_db):
         extra_metadata={"origin": "test"},
     )
 
-    assert result.part_id == "fixed_part_id"
+    assert result.id == "fixed_part_id"
     assert result.status == "completed"
     assert result.extra_metadata == {"origin": "test"}
 
@@ -414,7 +414,7 @@ async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
         seq=42,
     )
 
-    assert result.part_id.startswith("dq_")
+    assert result.id.startswith("dq_")
     assert result.part_type == "user"
     assert result.parent_call_id == "parent_1"
     assert result.root_call_id == "root_1"

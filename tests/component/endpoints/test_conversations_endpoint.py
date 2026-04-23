@@ -56,7 +56,7 @@ def _make_conversation(
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
-        conversation_id=conversation_id,
+        id=conversation_id,
         title=title,
         agent_id=agent_id,
         user_id=user_id,
@@ -85,7 +85,7 @@ def _make_part(
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
-        part_id=part_id,
+        id=part_id,
         part_type=part_type,
         seq=seq,
         content=content,
@@ -108,7 +108,7 @@ def _make_part(
 
 def _make_metric(*, call_id: str, custom_metrics: dict | None = None) -> SimpleNamespace:
     return SimpleNamespace(
-        metric_id="metric_1",
+        id="metric_1",
         conversation_id="conv_1",
         call_id=call_id,
         total_cost=0.01,
@@ -149,7 +149,7 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["limit"] == 10
     assert body["offset"] == 0
     assert len(body["conversations"]) == 2
-    assert body["conversations"][0]["conversation_id"] == "conv_1"
+    assert body["conversations"][0]["id"] == "conv_1"
     assert body["conversations"][1]["title"] == "Second"
 
 
@@ -179,7 +179,7 @@ def test_get_conversation_returns_metadata_only():
 
     assert response.status_code == 200
     body = response.json()
-    assert body["conversation_id"] == "conv_meta"
+    assert body["id"] == "conv_meta"
     assert body["title"] == "Meta Conversation"
     assert body["user_id"] == "auth0|user_test"
     assert body["is_active"] is True

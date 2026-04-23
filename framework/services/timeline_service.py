@@ -62,7 +62,7 @@ def build_assistant_metadata(
     if missing_keys:
         raise ValueError(
             "Execution metric missing primary custom_metrics "
-            f"{missing_keys} (call_id={call_id} metric_id={getattr(metric, 'metric_id', None)} "
+            f"{missing_keys} (call_id={call_id} metric_id={getattr(metric, 'id', None)} "
             f"conversation_id={getattr(metric, 'conversation_id', None)})"
         )
 
@@ -145,7 +145,7 @@ class TimelineBuilder:
             if att_key:
                 self._attachments_by_id.setdefault(att_key, []).append(
                     {
-                        "file_id": att.attachment_id,
+                        "file_id": att.id,
                         "original_name": att.filename,
                         "file_type": att.file_type,
                         "file_size": att.file_size,
@@ -172,7 +172,7 @@ class TimelineBuilder:
 
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
         sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
-        self._first_user_part_id = next((p.part_id for p in sorted_roots if p.part_type == "user"), None)
+        self._first_user_part_id = next((p.id for p in sorted_roots if p.part_type == "user"), None)
 
     # ------------------------------------------------------------------
     # Phase 2: Group root parts into turns
@@ -426,7 +426,7 @@ class TimelineBuilder:
                 sc_events.append(
                     {
                         "type": "event",
-                        "id": p.part_id,
+                        "id": p.id,
                         "role": "event",
                         "content": str(sc_extra.get("trigger_display", "System update")),
                         "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
@@ -445,7 +445,7 @@ class TimelineBuilder:
 
         user_extra = getattr(user_part, "extra_metadata", None) or {}
         hide_system_seed = (
-            self._system_generated and user_part.part_id == self._first_user_part_id and bool(user_extra.get("hidden"))
+            self._system_generated and user_part.id == self._first_user_part_id and bool(user_extra.get("hidden"))
         )
         if hide_system_seed:
             return {"_hide_user": True}
@@ -457,7 +457,7 @@ class TimelineBuilder:
             trigger_display = str(user_extra.get("trigger_display") or "System event")
             return {
                 "type": "event",
-                "id": user_part.part_id,
+                "id": user_part.id,
                 "role": "event",
                 "content": trigger_display,
                 "timestamp": ts_ms,
@@ -467,15 +467,15 @@ class TimelineBuilder:
 
         msg: dict[str, Any] = {
             "type": "message",
-            "id": user_part.part_id,
+            "id": user_part.id,
             "role": "user",
             "content": user_part.content or "",
             "timestamp": ts_ms,
             "seq": user_part.seq,
             "metadata": {},
         }
-        if user_part.part_id in self._attachments_by_id:
-            msg["attachments"] = self._attachments_by_id[user_part.part_id]
+        if user_part.id in self._attachments_by_id:
+            msg["attachments"] = self._attachments_by_id[user_part.id]
         return msg
 
     def _build_assistant_message(
@@ -533,7 +533,7 @@ class TimelineBuilder:
 
         asst_msg: dict[str, Any] = {
             "type": "message",
-            "id": last_agent.part_id,
+            "id": last_agent.id,
             "role": "assistant",
             "content": full_content,
             "timestamp": ts_ms,
@@ -787,7 +787,7 @@ class TimelineBuilder:
         return (
             int(p.seq) if p.seq is not None else 0,
             int(p.started_at.timestamp() * 1000) if p.started_at else 0,
-            str(getattr(p, "part_id", "")),
+            str(getattr(p, "id", "")),
         )
 
     @staticmethod

@@ -74,7 +74,7 @@ def approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
     ) -> ArtifactData:
         now = datetime.now(timezone.utc)
         artifact = ArtifactData(
-            artifact_id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+            id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
             artifact_type=artifact_type,
             content=content,
@@ -84,7 +84,7 @@ def approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
             created_at=now,
             updated_at=now,
         )
-        store[artifact.artifact_id] = artifact
+        store[artifact.id] = artifact
         return artifact
 
     async def _get_artifact(artifact_id: str) -> ArtifactData | None:

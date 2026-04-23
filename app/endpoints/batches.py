@@ -49,7 +49,7 @@ async def get_batch_status(
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
 
     return JobStatusResponse(
-        job_id=job["id"],
+        id=job["id"],
         status=job["status"],
         progress={
             "processed": job["processed_items"],
@@ -85,7 +85,7 @@ async def get_batch_output(
 
     if format == "json":
         return JobResultsResponse(
-            job_id=batch_id,
+            id=batch_id,
             status=job["status"],
             offset=offset,
             limit=limit,
@@ -131,7 +131,7 @@ async def cancel_batch(
     if current_status == "cancelled":
         return {
             "success": True,
-            "job_id": batch_id,
+            "id": batch_id,
             "status": "cancelled",
             "message": "Batch job already cancelled",
         }
@@ -176,7 +176,7 @@ async def cancel_batch(
     )
     return {
         "success": True,
-        "job_id": batch_id,
+        "id": batch_id,
         "status": "cancelled",
         "message": "Batch cancellation requested",
     }

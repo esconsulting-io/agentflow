@@ -24,9 +24,9 @@ from framework.agents.agent_factory import AgentFactory
 
 register_agent_implementations()
 DEFAULT_AGENT_IDS = {
-    name: cls._agent_config.agent_id
+    name: cls._agent_config.id
     for name, cls in AgentFactory.list_implementations().items()
-    if getattr(cls, "_agent_config", None) and cls._agent_config.agent_id
+    if getattr(cls, "_agent_config", None) and cls._agent_config.id
 }
 
 
@@ -72,7 +72,7 @@ async def seed_database():
 
         print(f"  Found {len(existing_agents)} agents in database:")
         for agent in existing_agents:
-            print(f"    - {agent.name} ({agent.agent_id})")
+            print(f"    - {agent.name} ({agent.id})")
 
         # Use default agents for conversation creation
         created_agents = existing_agents[:3] if len(existing_agents) >= 3 else existing_agents
@@ -88,9 +88,9 @@ async def seed_database():
         for i, agent in enumerate(created_agents[:2]):  # Create conversations for first 2 agents
             for j in range(2):  # 2 conversations per agent
                 conv_data = ConversationData(
-                    conversation_id=str(uuid4()),
+                    id=str(uuid4()),
                     title=f"Sample Conversation {i + 1}-{j + 1}",
-                    agent_id=agent.agent_id,
+                    agent_id=agent.id,
                     created_at=now - timedelta(days=i + j),
                     updated_at=now - timedelta(hours=i + j),
                     is_active=True,
@@ -98,7 +98,7 @@ async def seed_database():
                 try:
                     await db.create_conversation(conv_data)
                     sample_conversations.append(conv_data)
-                    print(f"  ✓ Created conversation: {conv_data.title} ({conv_data.conversation_id})")
+                    print(f"  ✓ Created conversation: {conv_data.title} ({conv_data.id})")
                 except (ValueError, RuntimeError, OSError) as e:
                     print(f"  ⚠ Conversation may already exist: {e}")
 
@@ -112,16 +112,16 @@ async def seed_database():
             call_id_2 = f"call_seed_{uuid4().hex[:12]}"
             parts = [
                 ConversationPartData(
-                    part_id=f"seed_user_{uuid4().hex[:12]}",
-                    conversation_id=conv.conversation_id,
+                    id=f"seed_user_{uuid4().hex[:12]}",
+                    conversation_id=conv.id,
                     part_type="user",
                     seq=0,
                     content="Hello! Can you help me with a task?",
                     started_at=conv.created_at,
                 ),
                 ConversationPartData(
-                    part_id=f"seed_agent_{uuid4().hex[:12]}",
-                    conversation_id=conv.conversation_id,
+                    id=f"seed_agent_{uuid4().hex[:12]}",
+                    conversation_id=conv.id,
                     part_type="agent",
                     seq=1,
                     call_id=call_id_1,
@@ -130,16 +130,16 @@ async def seed_database():
                     started_at=conv.created_at + timedelta(seconds=2),
                 ),
                 ConversationPartData(
-                    part_id=f"seed_user_{uuid4().hex[:12]}",
-                    conversation_id=conv.conversation_id,
+                    id=f"seed_user_{uuid4().hex[:12]}",
+                    conversation_id=conv.id,
                     part_type="user",
                     seq=2,
                     content="I need to analyze some data.",
                     started_at=conv.created_at + timedelta(seconds=5),
                 ),
                 ConversationPartData(
-                    part_id=f"seed_agent_{uuid4().hex[:12]}",
-                    conversation_id=conv.conversation_id,
+                    id=f"seed_agent_{uuid4().hex[:12]}",
+                    conversation_id=conv.id,
                     part_type="agent",
                     seq=3,
                     call_id=call_id_2,

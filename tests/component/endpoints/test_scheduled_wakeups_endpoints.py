@@ -67,7 +67,7 @@ def test_list_conversation_scheduled_wakeups_returns_note_field():
     assert response.status_code == 200
     payload = response.json()
     assert len(payload) == 1
-    assert payload[0]["wakeup_id"] == "wake_123"
+    assert payload[0]["id"] == "wake_123"
     assert payload[0]["note"] == "follow up after pause"
     assert "wake_reason" not in payload[0]
     list_mock.assert_awaited_once_with(
@@ -122,7 +122,7 @@ def test_cancel_conversation_scheduled_wakeup_success():
     assert response.status_code == 200
     payload = response.json()
     assert payload["success"] is True
-    assert payload["wakeup_id"] == "wake_123"
+    assert payload["id"] == "wake_123"
     assert payload["status"] == "cancelled"
     cancel_mock.assert_awaited_once()
     cancel_reason = cancel_mock.await_args.kwargs["reason"]

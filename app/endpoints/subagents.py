@@ -98,7 +98,7 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
         icon_color=agent.icon_color,
     )
     return SubAgentResponse(
-        id=agent.agent_id,
+        id=agent.id,
         name=agent.name,
         description=agent.description or "",
         icon=icon_metadata.get("icon"),
@@ -139,14 +139,14 @@ async def list_sub_agents(
         )
 
         kb_id_lists = await asyncio.gather(
-            *(db.get_knowledge_bases(a.agent_id) for a in sub_agents),
+            *(db.get_knowledge_bases(a.id) for a in sub_agents),
             return_exceptions=True,
         )
 
         result: list[SubAgentResponse] = []
         for agent, kb_ids in zip(sub_agents, kb_id_lists, strict=True):
             if isinstance(kb_ids, Exception):
-                logger.warning(f"Failed to load KB IDs for sub-agent '{agent.agent_id}': {kb_ids}")
+                logger.warning(f"Failed to load KB IDs for sub-agent '{agent.id}': {kb_ids}")
                 kb_ids = []
             result.append(_build_sub_agent_response(agent, kb_ids))
         return result
@@ -194,7 +194,7 @@ async def create_sub_agent(
         tool_registry.invalidate_tenant_state()
 
         db = await get_database()
-        kb_ids = await db.get_knowledge_bases(created.agent_id)
+        kb_ids = await db.get_knowledge_bases(created.id)
         return _build_sub_agent_response(created, kb_ids)
     except ValueError as e:
         raise HTTPException(
@@ -224,7 +224,7 @@ async def get_sub_agent(
         if not agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-        kb_ids = await db.get_knowledge_bases(agent.agent_id)
+        kb_ids = await db.get_knowledge_bases(agent.id)
         return _build_sub_agent_response(agent, kb_ids)
     except HTTPException:
         raise
@@ -310,7 +310,7 @@ async def update_sub_agent(
         tool_registry.invalidate_tenant_state()
 
         db = await get_database()
-        kb_ids = await db.get_knowledge_bases(updated.agent_id)
+        kb_ids = await db.get_knowledge_bases(updated.id)
         return _build_sub_agent_response(updated, kb_ids)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e

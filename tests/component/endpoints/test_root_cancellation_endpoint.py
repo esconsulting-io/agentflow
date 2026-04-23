@@ -37,7 +37,7 @@ class _FakeDb:
             return []
         return [
             SimpleNamespace(
-                part_id="agent_root_part",
+                id="agent_root_part",
                 conversation_id="conv_1",
                 root_call_id="root_call_1",
                 part_type="agent",
@@ -49,25 +49,25 @@ class _FakeDb:
         assert conversation_id == "conv_1"
         return [
             SimpleNamespace(
-                part_id="tool_call_1",
+                id="tool_call_1",
                 root_call_id="root_call_1",
                 part_type="tool_request",
                 status="running",
             ),
             SimpleNamespace(
-                part_id="sub_call_1",
+                id="sub_call_1",
                 root_call_id="root_call_1",
                 part_type="sub_agent_request",
                 status="processing",
             ),
             SimpleNamespace(
-                part_id="tool_call_done",
+                id="tool_call_done",
                 root_call_id="root_call_1",
                 part_type="tool_request",
                 status="completed",
             ),
             SimpleNamespace(
-                part_id="other_root_tool",
+                id="other_root_tool",
                 root_call_id="root_call_2",
                 part_type="tool_request",
                 status="running",
@@ -77,12 +77,12 @@ class _FakeDb:
     async def update_conversation_part(self, part_id: str, updates: dict[str, str]):
         assert updates == {"status": "cancelled"}
         self.updated_parts.append(part_id)
-        return SimpleNamespace(part_id=part_id, status="cancelled")
+        return SimpleNamespace(id=part_id, status="cancelled")
 
     async def update_conversation(self, conversation_id: str, updates: dict):
         assert updates == {}
         self.updated_conversations.append(conversation_id)
-        return SimpleNamespace(conversation_id=conversation_id)
+        return SimpleNamespace(id=conversation_id)
 
 
 @pytest.mark.core

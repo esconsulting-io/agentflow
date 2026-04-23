@@ -57,7 +57,7 @@ class ExecutionService:
                 )
 
         metric_data = ExecutionMetricData(
-            metric_id=f"metric_{uuid.uuid4().hex[:12]}",
+            id=f"metric_{uuid.uuid4().hex[:12]}",
             call_id=call_id,
             conversation_id=conversation_id,
             execution_type=execution_type,
@@ -116,7 +116,7 @@ class ExecutionService:
         db = await get_database()
         return await db.create_conversation_part(
             ConversationPartData(
-                part_id=call_id,
+                id=call_id,
                 conversation_id=conversation_id,
                 part_type=part_type,
                 seq=seq,
@@ -163,7 +163,7 @@ class ExecutionService:
         # type before issuing the atomic write. The atomic helper re-reads
         # under the same session so duration is derived from the latest row.
         parts = await db.get_parts_by_call_id(part_id)
-        original = next((p for p in parts if p.part_id == part_id), None)
+        original = next((p for p in parts if p.id == part_id), None)
         if original is None:
             return None
         if not is_execution_request_part_type(original.part_type):
@@ -194,7 +194,7 @@ class ExecutionService:
             response_updates["extra_metadata"] = extra_metadata
 
         response_template = ConversationPartData(
-            part_id=response_part_id,
+            id=response_part_id,
             conversation_id=original.conversation_id,
             part_type=response_part_type,
             seq=response_seq,
@@ -236,7 +236,7 @@ class ExecutionService:
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
         return await db.create_conversation_part(
             ConversationPartData(
-                part_id=generated_part_id,
+                id=generated_part_id,
                 conversation_id=conversation_id,
                 part_type="agent",
                 seq=seq,
@@ -263,7 +263,7 @@ class ExecutionService:
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
         return await db.create_conversation_part(
             ConversationPartData(
-                part_id=part_id,
+                id=part_id,
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=seq,

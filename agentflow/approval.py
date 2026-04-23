@@ -40,7 +40,7 @@ class Approval:
     @classmethod
     def _from_api(cls, data: dict[str, Any], client: Client) -> Approval:
         return cls(
-            id=data.get("id") or data.get("approval_id", ""),
+            id=data["id"],
             tool_name=data.get("tool_name", ""),
             tool_id=data.get("tool_id", ""),
             agent_id=data.get("agent_id", ""),

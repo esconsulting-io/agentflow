@@ -336,7 +336,7 @@ class _HistoryRebuilder:
 
             if is_execution_request_part_type(part.part_type):
                 existing = self._request_parts_by_call_id.get(call_id)
-                if existing is not None and existing.part_id != part.part_id:
+                if existing is not None and existing.id != part.id:
                     logger.warning(
                         "Duplicate execution request rows for call_id='%s' "
                         "(conversation_id=%s, parent_call_id=%s); keeping latest",
@@ -348,7 +348,7 @@ class _HistoryRebuilder:
 
             elif is_execution_response_part_type(part.part_type):
                 existing = self._response_parts_by_call_id.get(call_id)
-                if existing is not None and existing.part_id != part.part_id:
+                if existing is not None and existing.id != part.id:
                     logger.warning(
                         "Duplicate execution response rows for call_id='%s' "
                         "(conversation_id=%s, parent_call_id=%s); keeping latest",

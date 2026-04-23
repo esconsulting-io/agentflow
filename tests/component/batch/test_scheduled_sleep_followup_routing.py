@@ -116,13 +116,13 @@ async def test_resolve_scheduled_sleep_origin_detects_root_agent_origin():
             side_effect=[
                 [
                     SimpleNamespace(
-                        part_id=tool_call_id,
+                        id=tool_call_id,
                         conversation_id="conv_root",
                         parent_call_id=parent_call_id,
                     )
                 ],
                 # Root agent call has no marker row where part_id == call_id.
-                [SimpleNamespace(part_id="seg_abc", conversation_id="conv_root", part_type="agent")],
+                [SimpleNamespace(id="seg_abc", conversation_id="conv_root", part_type="agent")],
             ]
         )
     )
@@ -144,14 +144,14 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
             side_effect=[
                 [
                     SimpleNamespace(
-                        part_id=tool_call_id,
+                        id=tool_call_id,
                         conversation_id="conv_sub",
                         parent_call_id=parent_call_id,
                     )
                 ],
                 [
                     SimpleNamespace(
-                        part_id=parent_call_id,
+                        id=parent_call_id,
                         conversation_id="conv_sub",
                         part_type="sub_agent_request",
                         tool_name="RecordsAgent",
@@ -192,7 +192,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
         ) as start_part_mock,
         patch(
             "framework.batch.processor.ExecutionService.record_delegated_query",
-            new=AsyncMock(return_value=SimpleNamespace(part_id="dq_123")),
+            new=AsyncMock(return_value=SimpleNamespace(id="dq_123")),
         ),
         patch(
             "framework.batch.processor.ConversationService.get_sub_agent_history",

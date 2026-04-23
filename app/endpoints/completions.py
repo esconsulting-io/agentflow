@@ -261,7 +261,7 @@ async def _submit_async_request(
 
     background_tasks.add_task(process_batch_job, job_id, payload_dict, tenant, _user_id(current_user))
 
-    return OperationJobResponse(job_id=job_id, total_items=len(request.items))
+    return OperationJobResponse(id=job_id, total_items=len(request.items))
 
 
 # Expose helpers for other modules (batches.py, files.py)

@@ -24,7 +24,7 @@ class ToolData:
     Tool-agent assignments are now managed via the agent_tools junction table.
     """
 
-    tool_id: str
+    id: str
     name: str
     description: str | None
     function_code: str
@@ -95,7 +95,7 @@ class ToolService:
         # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
         now = utc_now_naive()
         tool_data = ToolData(
-            tool_id=tool_id,
+            id=tool_id,
             created_by_user_id=user_id,
             name=name,
             description=description,
@@ -141,7 +141,7 @@ class ToolService:
                 )
             """),
                 {
-                    "tool_id": tool.tool_id,
+                    "tool_id": tool.id,
                     "created_by_user_id": tool.created_by_user_id,
                     "name": tool.name,
                     "description": tool.description,
@@ -246,7 +246,7 @@ class ToolService:
         # Handle extra_metadata column (renamed from metadata in migration 030)
         metadata_value = getattr(row, "extra_metadata", None) or getattr(row, "metadata", None)
         return ToolData(
-            tool_id=str(row.id),
+            id=str(row.id),
             created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
             name=row.name,
             description=row.description,

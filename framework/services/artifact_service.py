@@ -60,7 +60,7 @@ class ArtifactService:
         """
         now = datetime.now(timezone.utc)
         artifact = ArtifactData(
-            artifact_id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+            id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
             artifact_type=artifact_type,
             content=content,
@@ -221,12 +221,12 @@ class ArtifactService:
     def approval_request_from_artifact(artifact: ArtifactData) -> ApprovalRequest:
         """Convert an approval artifact back into the runtime approval request model."""
         if artifact.artifact_type != APPROVAL_ARTIFACT_TYPE:
-            raise ValueError(f"Artifact {artifact.artifact_id} is not an approval artifact")
+            raise ValueError(f"Artifact {artifact.id} is not an approval artifact")
         content = artifact.content if isinstance(artifact.content, dict) else {}
         state = artifact.state if isinstance(artifact.state, dict) else {}
         status_value = state.get("status", ApprovalStatus.PENDING.value)
         return ApprovalRequest(
-            id=artifact.artifact_id,
+            id=artifact.id,
             tool_id=str(content["tool_id"]),
             tool_name=str(content["tool_name"]),
             arguments=dict(content["arguments"]),
@@ -320,7 +320,7 @@ class ArtifactService:
             if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
                 continue
             artifact_info = {
-                "artifact_id": artifact.artifact_id,
+                "artifact_id": artifact.id,
                 "artifact_type": artifact.artifact_type,
                 "content": artifact.content,
                 "state": artifact.state,
@@ -339,7 +339,7 @@ class ArtifactService:
                             {
                                 "action": action_name,
                                 "timestamp": value,
-                                "artifact_id": artifact.artifact_id,
+                                "artifact_id": artifact.id,
                                 "artifact_type": artifact.artifact_type,
                             }
                         )

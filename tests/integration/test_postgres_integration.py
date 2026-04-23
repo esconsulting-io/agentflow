@@ -47,7 +47,7 @@ class TestPostgreSQLIntegration:
 
         # Create test agent
         test_agent = AgentConfig(
-            agent_id=f"test-agent-{uuid.uuid4().hex[:8]}",
+            id=f"test-agent-{uuid.uuid4().hex[:8]}",
             name="TestIntegrationAgent",
             description="Agent for integration testing",
             icon="test",
@@ -62,28 +62,28 @@ class TestPostgreSQLIntegration:
         # Test create
         saved_agent = await db.create_agent(test_agent)
         assert saved_agent is not None
-        assert saved_agent.agent_id == test_agent.agent_id
+        assert saved_agent.id == test_agent.id
 
         # Test retrieve by ID
-        retrieved = await db.get_agent(test_agent.agent_id)
+        retrieved = await db.get_agent(test_agent.id)
         assert retrieved is not None
         assert retrieved.name == "TestIntegrationAgent"
-        assert retrieved.agent_id == test_agent.agent_id
+        assert retrieved.id == test_agent.id
 
         # Test retrieve by name
         retrieved_by_name = await db.get_agent_by_name("TestIntegrationAgent")
         assert retrieved_by_name is not None
-        assert retrieved_by_name.agent_id == test_agent.agent_id
+        assert retrieved_by_name.id == test_agent.id
 
         # Test update
         updates = {"description": "Updated description", "tool_count": 5}
-        updated_agent = await db.update_agent(test_agent.agent_id, updates)
+        updated_agent = await db.update_agent(test_agent.id, updates)
         assert updated_agent is not None
         assert updated_agent.description == "Updated description"
         assert updated_agent.tool_count == 5
 
         # Cleanup
-        await db.delete_agent(test_agent.agent_id)
+        await db.delete_agent(test_agent.id)
 
     @pytest.mark.asyncio
     async def test_conversation_flow(self):
@@ -98,7 +98,7 @@ class TestPostgreSQLIntegration:
         )
 
         assert conversation is not None
-        assert conversation.conversation_id == conversation_id
+        assert conversation.id == conversation_id
         assert conversation.title == "Test Conversation"
 
         # Add user message part
@@ -188,8 +188,8 @@ class TestPostgreSQLIntegration:
         db = await get_database()
         parts = await db.get_parts_by_call_id(call_id)
         assert len(parts) == 2
-        request_part = next(p for p in parts if p.part_id == call_id)
-        response_part = next(p for p in parts if p.part_id == f"{call_id}__response")
+        request_part = next(p for p in parts if p.id == call_id)
+        response_part = next(p for p in parts if p.id == f"{call_id}__response")
         assert request_part.tool_name == "test_tool"
         assert request_part.seq == 0
         assert response_part.seq == 1

@@ -29,7 +29,7 @@ class BatchStatus:
     @classmethod
     def from_api_response(cls, data: dict[str, Any]) -> BatchStatus:
         return cls(
-            id=data.get("id") or data.get("batch_id", ""),
+            id=data["id"],
             status=data.get("status", ""),
             progress=data.get("progress") or {},
             created_at=data.get("created_at"),
@@ -100,7 +100,7 @@ class Batch:
         """
         client = client or Client.get_instance()
         response = await client.post("/api/v1/batches", payload)
-        logger.info(f"Submitted batch job '{response.get('id', response.get('batch_id', ''))}'")
+        logger.info(f"Submitted batch job '{response['id']}'")
         return cls(BatchStatus.from_api_response(response), client)
 
     @classmethod

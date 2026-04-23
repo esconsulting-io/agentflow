@@ -40,7 +40,7 @@ title_service = ConversationTitleService()
 class ScheduledWakeupResponse(BaseModel):
     """API response model for scheduled wake-up rows."""
 
-    wakeup_id: str
+    id: str
     conversation_id: str
     tool_call_id: str
     note: str
@@ -60,7 +60,7 @@ class ScheduledWakeupCancelResponse(BaseModel):
     """Response model for scheduled wake-up cancellation."""
 
     success: bool
-    wakeup_id: str
+    id: str
     status: str
     message: str
 
@@ -75,7 +75,7 @@ def _to_iso(value: Any) -> str | None:
 
 def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
     return ScheduledWakeupResponse(
-        wakeup_id=str(record["id"]),
+        id=str(record["id"]),
         conversation_id=str(record["conversation_id"]),
         tool_call_id=str(record["tool_call_id"]),
         note=str(record["note"]),
@@ -161,7 +161,7 @@ async def list_all_conversations(
         return {
             "conversations": [
                 {
-                    "conversation_id": conv.conversation_id,
+                    "id": conv.id,
                     "title": conv.title or "New Conversation",
                     "agent_id": conv.agent_id,
                     "user_id": conv.user_id,
@@ -204,7 +204,7 @@ async def get_conversation(
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
         return {
-            "conversation_id": conversation.conversation_id,
+            "id": conversation.id,
             "title": conversation.title,
             "agent_id": conversation.agent_id,
             "user_id": conversation.user_id,
@@ -257,7 +257,7 @@ async def get_conversation_timeline(
 
         return {
             "conversation": {
-                "id": conversation.conversation_id,
+                "id": conversation.id,
                 "title": conversation.title,
                 "agent_id": conversation.agent_id,
                 "created_at": conversation.created_at.isoformat(),
@@ -329,7 +329,7 @@ async def get_conversation_llm_format(
 
         raw_parts = [
             {
-                "part_id": p.part_id,
+                "id": p.id,
                 "part_type": p.part_type,
                 "seq": p.seq,
                 "content": p.content,
@@ -414,7 +414,7 @@ async def cancel_conversation_scheduled_wakeup(
     if current_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
         return ScheduledWakeupCancelResponse(
             success=True,
-            wakeup_id=wakeup_id,
+            id=wakeup_id,
             status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
             message="Scheduled wake-up already cancelled",
         )
@@ -441,7 +441,7 @@ async def cancel_conversation_scheduled_wakeup(
         if refreshed_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
             return ScheduledWakeupCancelResponse(
                 success=True,
-                wakeup_id=wakeup_id,
+                id=wakeup_id,
                 status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
                 message="Scheduled wake-up already cancelled",
             )
@@ -460,7 +460,7 @@ async def cancel_conversation_scheduled_wakeup(
     )
     return ScheduledWakeupCancelResponse(
         success=True,
-        wakeup_id=wakeup_id,
+        id=wakeup_id,
         status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
         message="Scheduled wake-up cancelled",
     )
@@ -549,7 +549,7 @@ async def update_conversation(
         return {
             "success": True,
             "conversation": {
-                "id": updated_conv.conversation_id,
+                "id": updated_conv.id,
                 "title": updated_conv.title,
                 "is_active": updated_conv.is_active,
                 "updated_at": updated_conv.updated_at.isoformat(),
@@ -577,7 +577,7 @@ async def update_conversation(
 class ConversationSummary(BaseModel):
     """Summary of a conversation for list responses."""
 
-    conversation_id: str
+    id: str
     title: str | None
     agent_id: str | None
     created_at: str
@@ -597,7 +597,7 @@ class ConversationListResponse(BaseModel):
 class MessageSummary(BaseModel):
     """Summary of a message in a conversation."""
 
-    message_id: str
+    id: str
     conversation_id: str
     role: str
     content: str
@@ -613,7 +613,7 @@ class FullConversationResponse(BaseModel):
 
 def _to_conversation_summary(conv: Any) -> ConversationSummary:
     return ConversationSummary(
-        conversation_id=conv.conversation_id,
+        id=conv.id,
         title=conv.title or "New Conversation",
         agent_id=conv.agent_id,
         created_at=conv.created_at.isoformat(),
@@ -676,7 +676,7 @@ async def get_all_conversation_titles(current_user: Auth0User = Depends(get_curr
         )
 
         # Return as dict keyed by conversation_id
-        titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
+        titles = {conv.id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
     except HTTPException:
         raise
@@ -743,7 +743,7 @@ async def get_full_conversation(
 
         message_summaries = [
             MessageSummary(
-                message_id=p.part_id,
+                id=p.id,
                 conversation_id=p.conversation_id,
                 role="assistant" if p.part_type == "agent" else p.part_type,
                 content=p.content or "",

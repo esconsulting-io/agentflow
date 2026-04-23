@@ -44,7 +44,7 @@ def _make_part(
     status: str | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
-        part_id=part_id,
+        id=part_id,
         conversation_id=conversation_id,
         part_type=part_type,
         seq=seq,

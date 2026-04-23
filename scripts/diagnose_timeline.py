@@ -35,7 +35,7 @@ async def main():
         class Part:
             def __init__(self, row):
                 (
-                    self.part_id,
+                    self.id,
                     self.seq,
                     self.part_type,
                     self.call_id,

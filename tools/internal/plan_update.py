@@ -177,7 +177,7 @@ async def update_plan(
             message=f"Plan with UUID {plan_uuid} not found for conversation {conversation_id}",
         )
 
-    artifact_id = plan_artifact.artifact_id
+    artifact_id = plan_artifact.id
 
     _MAX_VERSION_RETRIES = 3
     updated_artifact = None

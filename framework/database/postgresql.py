@@ -144,7 +144,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_conversation = Conversation(
-                    id=conversation.conversation_id,
+                    id=conversation.id,
                     user_id=conversation.user_id,  # Auth0 user ID string
                     title=conversation.title,
                     agent_id=conversation.agent_id,
@@ -159,7 +159,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation {conversation.conversation_id}: {e}")
+            logger.error(f"Failed to create conversation {conversation.id}: {e}")
             raise
 
     async def get_conversation(self, conversation_id: str) -> ConversationData | None:
@@ -386,7 +386,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_part = ConversationPart(
-                    id=part.part_id,
+                    id=part.id,
                     conversation_id=part.conversation_id,
                     part_type=part.part_type,
                     seq=part.seq,
@@ -416,10 +416,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             # them and lets the outbox row DELETE. Logging at ERROR here
             # produced a stack-trace per drained row every time a test or
             # crashed stream left behind dead outbox rows.
-            logger.debug(f"Integrity error creating conversation part {part.part_id}: {e}")
+            logger.debug(f"Integrity error creating conversation part {part.id}: {e}")
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation part {part.part_id}: {e}")
+            logger.error(f"Failed to create conversation part {part.id}: {e}")
             raise
 
     async def update_conversation_part(self, part_id: str, updates: dict[str, Any]) -> ConversationPartData | None:
@@ -492,7 +492,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         response_row.completed_at = utc_now_naive()
                 else:
                     response_row = ConversationPart(
-                        id=response_part_template.part_id,
+                        id=response_part_template.id,
                         conversation_id=response_part_template.conversation_id,
                         part_type=response_part_template.part_type,
                         seq=response_part_template.seq,
@@ -725,7 +725,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
         return ConversationPartData(
-            part_id=db_part.id,
+            id=db_part.id,
             conversation_id=db_part.conversation_id,
             part_type=db_part.part_type,
             seq=db_part.seq if db_part.seq is not None else 0,
@@ -752,7 +752,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_metric = ExecutionMetric(
-                    id=metric.metric_id,
+                    id=metric.id,
                     call_id=metric.call_id,
                     conversation_id=metric.conversation_id,
                     execution_type=metric.execution_type.value,
@@ -774,7 +774,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._execution_metric_to_data(db_metric)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create execution metric {metric.metric_id}: {e}")
+            logger.error(f"Failed to create execution metric {metric.id}: {e}")
             raise
 
     async def get_execution_metrics(self, call_id: str) -> list[ExecutionMetricData]:
@@ -861,7 +861,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_attachment = Attachment(
-                    id=attachment.attachment_id,
+                    id=attachment.id,
                     conversation_id=attachment.conversation_id,
                     part_id=attachment.part_id,
                     filename=attachment.filename,
@@ -879,15 +879,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # Idempotency: retries/double-submits may re-insert same attachment_id
                     # Treat as success and return the existing row
                     await session.rollback()
-                    existing = await session.get(Attachment, attachment.attachment_id)
+                    existing = await session.get(Attachment, attachment.id)
                     if existing is not None:
-                        logger.debug(f"Attachment {attachment.attachment_id} already exists, returning existing")
+                        logger.debug(f"Attachment {attachment.id} already exists, returning existing")
                         return self._attachment_to_data(existing)
                     raise  # Re-raise if it wasn't a duplicate key error
                 return self._attachment_to_data(db_attachment)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create attachment {attachment.attachment_id}: {e}")
+            logger.error(f"Failed to create attachment {attachment.id}: {e}")
             raise
 
     async def get_attachment(self, attachment_id: str) -> AttachmentData | None:
@@ -992,7 +992,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_artifact = ArtifactInstance(
-                    id=artifact.artifact_id,
+                    id=artifact.id,
                     conversation_id=artifact.conversation_id,
                     artifact_type=artifact.artifact_type,
                     content=artifact.content,
@@ -1005,7 +1005,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._artifact_to_data(db_artifact)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create artifact {artifact.artifact_id}: {e}")
+            logger.error(f"Failed to create artifact {artifact.id}: {e}")
             raise
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -1147,7 +1147,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
         return ArtifactData(
-            artifact_id=db_artifact.id,
+            id=db_artifact.id,
             conversation_id=db_artifact.conversation_id,
             artifact_type=db_artifact.artifact_type,
             content=db_artifact.content,
@@ -1186,7 +1186,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 await self._assert_agent_name_available(session, name=agent.name)
                 db_agent = Agent(
-                    id=agent.agent_id,
+                    id=agent.id,
                     name=(agent.name or "").strip(),
                     description=agent.description,
                     icon=agent.icon,
@@ -1215,7 +1215,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create agent {agent.agent_id}: {e}")
+            logger.error(f"Failed to create agent {agent.id}: {e}")
             raise
 
     async def get_agent(self, agent_id: str) -> AgentConfig | None:
@@ -2473,7 +2473,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
         return ConversationData(
-            conversation_id=db_conversation.id,
+            id=db_conversation.id,
             user_id=db_conversation.user_id,  # Auth0 user ID string
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
@@ -2486,7 +2486,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
         return ExecutionMetricData(
-            metric_id=db_metric.id,
+            id=db_metric.id,
             call_id=db_metric.call_id,
             conversation_id=db_metric.conversation_id,
             execution_type=ExecutionType(db_metric.execution_type),
@@ -2506,7 +2506,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     def _attachment_to_data(self, db_attachment: Attachment) -> AttachmentData:
         return AttachmentData(
-            attachment_id=db_attachment.id,
+            id=db_attachment.id,
             conversation_id=db_attachment.conversation_id,
             part_id=db_attachment.part_id,
             filename=db_attachment.filename,
@@ -2522,7 +2522,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         metadata = db_agent.extra_metadata or {}
 
         return AgentConfig(
-            agent_id=db_agent.id,
+            id=db_agent.id,
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,

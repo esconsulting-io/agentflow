@@ -894,10 +894,10 @@ async def list_eval_agents_internal(
     if not include_subagents:
         child_ids = await _load_sub_agent_child_ids()
         if child_ids:
-            agent_configs = [cfg for cfg in agent_configs if str(cfg.agent_id) not in child_ids]
+            agent_configs = [cfg for cfg in agent_configs if str(cfg.id) not in child_ids]
 
     loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
 
@@ -907,7 +907,7 @@ async def list_eval_agents_internal(
             continue
         agents.append(
             {
-                "id": cfg.agent_id,
+                "id": cfg.id,
                 "name": agent.name,
                 "label": getattr(agent, "label", None),
             }

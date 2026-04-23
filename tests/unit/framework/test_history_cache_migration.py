@@ -47,7 +47,7 @@ def _isolate_history_cache(monkeypatch):
 
 def _part(seq: int, part_type: str = "user", content: str = "msg", call_id: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
-        part_id=f"p{seq}",
+        id=f"p{seq}",
         seq=seq,
         part_type=part_type,
         content=content,
@@ -198,7 +198,7 @@ async def test_merge_path_skips_full_requery_when_parts_are_cached(monkeypatch):
 
     def _pdata(seq: int, content: str) -> ConversationPartData:
         return ConversationPartData(
-            part_id=f"p{seq}",
+            id=f"p{seq}",
             conversation_id="conv-1",
             part_type="user",
             seq=seq,
@@ -257,12 +257,12 @@ def _realistic_parts_sequence() -> list:
 
     return [
         # turn 1
-        _p(part_id="u1", part_type="user", seq=1, content="what's the weather?"),
-        _p(part_id="a1", part_type="agent", seq=2, content="let me check", call_id="ac1"),
+        _p(id="u1", part_type="user", seq=1, content="what's the weather?"),
+        _p(id="a1", part_type="agent", seq=2, content="let me check", call_id="ac1"),
         # turn 2
-        _p(part_id="u2", part_type="user", seq=3, content="how about tomorrow?"),
+        _p(id="u2", part_type="user", seq=3, content="how about tomorrow?"),
         _p(
-            part_id="tr1",
+            id="tr1",
             part_type="tool_request",
             seq=4,
             call_id="tc1",
@@ -272,7 +272,7 @@ def _realistic_parts_sequence() -> list:
             status="running",
         ),
         _p(
-            part_id="tr1__response",
+            id="tr1__response",
             part_type="tool_response",
             seq=5,
             call_id="tc1",
@@ -281,10 +281,10 @@ def _realistic_parts_sequence() -> list:
             output_data={"forecast": "sunny"},
             status="completed",
         ),
-        _p(part_id="a2", part_type="agent", seq=6, content="sunny tomorrow", call_id="ac2"),
+        _p(id="a2", part_type="agent", seq=6, content="sunny tomorrow", call_id="ac2"),
         # turn 3
-        _p(part_id="u3", part_type="user", seq=7, content="thanks"),
-        _p(part_id="a3", part_type="agent", seq=8, content="you're welcome", call_id="ac3"),
+        _p(id="u3", part_type="user", seq=7, content="thanks"),
+        _p(id="a3", part_type="agent", seq=8, content="you're welcome", call_id="ac3"),
     ]
 
 
@@ -359,9 +359,9 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
 
     # Initial state: user + agent-with-tool-call, tool still running
     initial = [
-        ConversationPartData(part_id="u1", conversation_id="conv-1", part_type="user", seq=1, content="do it"),
+        ConversationPartData(id="u1", conversation_id="conv-1", part_type="user", seq=1, content="do it"),
         ConversationPartData(
-            part_id="a1",
+            id="a1",
             conversation_id="conv-1",
             part_type="agent",
             seq=2,
@@ -369,7 +369,7 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
             call_id="ac1",
         ),
         ConversationPartData(
-            part_id="tr1",
+            id="tr1",
             conversation_id="conv-1",
             part_type="tool_request",
             seq=3,
@@ -383,7 +383,7 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
     # Delta: tool response + follow-up agent text
     delta = [
         ConversationPartData(
-            part_id="tr1__response",
+            id="tr1__response",
             conversation_id="conv-1",
             part_type="tool_response",
             seq=4,
@@ -394,7 +394,7 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
             status="completed",
         ),
         ConversationPartData(
-            part_id="a1b",
+            id="a1b",
             conversation_id="conv-1",
             part_type="agent",
             seq=5,
@@ -435,7 +435,7 @@ async def test_merge_path_updates_cache_for_subsequent_calls(monkeypatch):
 
     def _pdata(seq: int, content: str) -> ConversationPartData:
         return ConversationPartData(
-            part_id=f"p{seq}",
+            id=f"p{seq}",
             conversation_id="conv-1",
             part_type="user",
             seq=seq,
@@ -496,8 +496,8 @@ async def test_old_cache_format_without_parts_falls_back_to_full_requery(monkeyp
     )
 
     full_parts = [
-        ConversationPartData(part_id="p1", conversation_id="conv-1", part_type="user", seq=1, content="stale"),
-        ConversationPartData(part_id="p2", conversation_id="conv-1", part_type="user", seq=2, content="fresh"),
+        ConversationPartData(id="p1", conversation_id="conv-1", part_type="user", seq=1, content="stale"),
+        ConversationPartData(id="p2", conversation_id="conv-1", part_type="user", seq=2, content="fresh"),
     ]
     calls: list[int | None] = []
 
@@ -543,8 +543,8 @@ async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
     )
 
     full_parts = [
-        ConversationPartData(part_id="p1", conversation_id="conv-1", part_type="user", seq=1, content="old"),
-        ConversationPartData(part_id="p2", conversation_id="conv-1", part_type="user", seq=2, content="new"),
+        ConversationPartData(id="p1", conversation_id="conv-1", part_type="user", seq=1, content="old"),
+        ConversationPartData(id="p2", conversation_id="conv-1", part_type="user", seq=2, content="new"),
     ]
     calls: list[int | None] = []
 
@@ -577,7 +577,7 @@ async def test_conversation_part_data_roundtrips_through_json(monkeypatch):
     from framework.database.base import ConversationPartData
 
     original = ConversationPartData(
-        part_id="p1",
+        id="p1",
         conversation_id="conv-1",
         part_type="tool_request",
         seq=42,
@@ -603,7 +603,7 @@ async def test_conversation_part_data_roundtrips_through_json(monkeypatch):
     restored = ConversationPartData.model_validate(restored_dict)
 
     # Core fields the rebuilder reads
-    assert restored.part_id == original.part_id
+    assert restored.id == original.id
     assert restored.part_type == original.part_type
     assert restored.seq == original.seq
     assert restored.call_id == original.call_id
@@ -637,7 +637,7 @@ async def test_merge_handles_empty_initial_cache_with_only_new_parts(monkeypatch
         # Second call: parts have been written
         return [
             ConversationPartData(
-                part_id="p1",
+                id="p1",
                 conversation_id="conv-1",
                 part_type="user",
                 seq=1,

@@ -37,7 +37,7 @@ _KWARGS: dict[str, Any] = {
 
 def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
     return ArtifactData(
-        artifact_id=_ART_ID,
+        id=_ART_ID,
         conversation_id=_CONV_ID,
         artifact_type="jedi_council_debate",
         content=content or {},

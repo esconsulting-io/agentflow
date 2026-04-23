@@ -73,7 +73,7 @@ async def planning(
             plan_context = "\n\nEXISTING ACTIVE PLANS (for reference only - do not display to user):\n"
             for artifact in existing_plans[-3:]:
                 content = artifact.content if isinstance(artifact.content, dict) else {}
-                plan_uuid = content.get("plan_uuid", artifact.artifact_id)
+                plan_uuid = content.get("plan_uuid", artifact.id)
                 original_query = content.get("original_query", "")
                 steps = content.get("steps", [])
                 completed_steps = sum(
@@ -191,11 +191,11 @@ async def planning(
     )
 
     tool_result = {
-        "artifact_id": artifact.artifact_id,
+        "artifact_id": artifact.id,
         "plan_uuid": plan_uuid,
         "version": 1,
         "plan_steps": normalized_steps,
     }
 
-    logger.debug(f"Created plan artifact {artifact.artifact_id} for plan_uuid {plan_uuid}")
+    logger.debug(f"Created plan artifact {artifact.id} for plan_uuid {plan_uuid}")
     yield tool_result

@@ -24,7 +24,7 @@ def _make_agent_config(name: str, agent_id: str) -> Mock:
     """Create a mock AgentConfig."""
     cfg = Mock()
     cfg.name = name
-    cfg.agent_id = agent_id
+    cfg.id = agent_id
     cfg.implementation_type = "system"
     cfg.is_active = True
     return cfg

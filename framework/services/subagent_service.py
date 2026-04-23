@@ -51,7 +51,7 @@ class SubAgentService:
             "animation_type": animation_type,  # Store animation type in metadata
         }
         agent_config = AgentConfig(
-            agent_id=agent_id,
+            id=agent_id,
             name=normalized_name,
             description=description,
             icon=icon or "users",

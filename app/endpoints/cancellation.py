@@ -47,7 +47,7 @@ async def _mark_active_execution_children_cancelled(root_call_id: str) -> int:
             continue
         if part.status not in {"queued", "running", "processing"}:
             continue
-        updated = await db.update_conversation_part(part.part_id, {"status": "cancelled"})
+        updated = await db.update_conversation_part(part.id, {"status": "cancelled"})
         if updated is not None:
             cancelled_count += 1
 

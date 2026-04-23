@@ -120,7 +120,7 @@ class KBSearchResponse(_Base):
 
 
 class Message(_Base):
-    id: str = Field(validation_alias=AliasChoices("id", "message_id"))
+    id: str
     conversation_id: str | None = None
     role: str
     content: str
@@ -131,7 +131,7 @@ class Message(_Base):
 class ConversationInfo(_Base):
     """Server-side metadata for a conversation."""
 
-    id: str = Field(validation_alias=AliasChoices("id", "conversation_id"))
+    id: str
     agent_id: str | None = None
     title: str | None = None
     message_count: int = 0
@@ -187,7 +187,7 @@ class ApprovalListPage(_Base):
 
 
 class Artifact(_Base):
-    id: str = Field(validation_alias=AliasChoices("id", "artifact_id"))
+    id: str
     conversation_id: str | None = None
     artifact_type: str | None = None
     content: Any = None
@@ -206,7 +206,7 @@ class BatchJob(_Base):
     status. The two share `id` and `status`.
     """
 
-    id: str = Field(validation_alias=AliasChoices("id", "job_id"))
+    id: str
     status: str
     total_items: int | None = None
     progress: dict[str, Any] | None = None
@@ -219,7 +219,7 @@ class BatchJob(_Base):
 
 
 class BatchOutput(_Base):
-    job_id: str
+    id: str
     status: str
     results: list[dict[str, Any]] = Field(default_factory=list)
     offset: int = 0

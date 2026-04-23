@@ -953,7 +953,7 @@ class ArtifactMiddleware:
             self.last_partial_content_signature = partial_content_signature
             marker = self._emit_artifact_marker_if_changed(
                 artifact_type=artifact_type,
-                artifact_id=artifact.artifact_id,
+                artifact_id=artifact.id,
                 stream_status="executing",
                 has_renderable_payload=has_renderable_payload,
                 renderable_unit_count=renderable_unit_count,
@@ -1148,7 +1148,7 @@ class ArtifactMiddleware:
             return ""
 
         self._assert_stream_status_transition("in_progress")
-        self.active_artifact_id = artifact.artifact_id
+        self.active_artifact_id = artifact.id
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
         has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
@@ -1160,7 +1160,7 @@ class ArtifactMiddleware:
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=artifact_type,
-            artifact_id=artifact.artifact_id,
+            artifact_id=artifact.id,
             stream_status="in_progress",
             has_renderable_payload=has_renderable_payload,
             renderable_unit_count=renderable_unit_count,
@@ -1225,7 +1225,7 @@ class ArtifactMiddleware:
             if artifact:
                 self._assert_stream_status_transition("complete")
                 await ArtifactService.update_artifact_state(
-                    artifact_id=artifact.artifact_id,
+                    artifact_id=artifact.id,
                     state={"stream_status": "complete"},
                 )
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
@@ -1233,14 +1233,14 @@ class ArtifactMiddleware:
                 )
                 await self._write_artifact_context(
                     artifact_type,
-                    artifact.artifact_id,
+                    artifact.id,
                     content,
                     artifact.state or {},
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=artifact_type,
-                    artifact_id=artifact.artifact_id,
+                    artifact_id=artifact.id,
                     stream_status="complete",
                     has_renderable_payload=has_renderable_payload,
                     renderable_unit_count=renderable_unit_count,
@@ -1301,7 +1301,7 @@ class ArtifactMiddleware:
             if artifact:
                 if stream_status:
                     await ArtifactService.update_artifact_state(
-                        artifact_id=artifact.artifact_id,
+                        artifact_id=artifact.id,
                         state={"stream_status": stream_status_to_emit},
                     )
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
@@ -1309,14 +1309,14 @@ class ArtifactMiddleware:
                 )
                 await self._write_artifact_context(
                     self.tag_type,
-                    artifact.artifact_id,
+                    artifact.id,
                     content,
                     artifact.state or {},
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=self.tag_type,
-                    artifact_id=artifact.artifact_id,
+                    artifact_id=artifact.id,
                     stream_status=stream_status_to_emit,
                     has_renderable_payload=has_renderable_payload,
                     renderable_unit_count=renderable_unit_count,
@@ -1339,14 +1339,14 @@ class ArtifactMiddleware:
         )
         await self._write_artifact_context(
             self.tag_type,
-            artifact.artifact_id,
+            artifact.id,
             content,
             artifact.state or {},
             cache_id=cache_id,
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,
-            artifact_id=artifact.artifact_id,
+            artifact_id=artifact.id,
             stream_status=stream_status_to_emit,
             has_renderable_payload=has_renderable_payload,
             renderable_unit_count=renderable_unit_count,

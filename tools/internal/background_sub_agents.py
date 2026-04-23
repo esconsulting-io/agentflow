@@ -338,7 +338,7 @@ async def send_message_to_sub_agent(task_id: str, message: str) -> dict[str, Any
     part_id = f"inject_{uuid.uuid4().hex[:12]}"
     await db.create_conversation_part(
         ConversationPartData(
-            part_id=part_id,
+            id=part_id,
             conversation_id=conversation_id,
             part_type="user",
             seq=seq,

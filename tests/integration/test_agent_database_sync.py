@@ -42,7 +42,7 @@ class TestAgentDatabaseSync:
 
         # Get all agents from database
         agents = await db.list_agents()
-        agent_map = {agent.name: agent.agent_id for agent in agents}
+        agent_map = {agent.name: agent.id for agent in agents}
 
         # Verify each expected agent exists with correct ID
         for name, expected_id in EXPECTED_DEFAULT_AGENTS.items():
@@ -76,8 +76,8 @@ class TestAgentDatabaseSync:
         agents_second = await db.list_agents()
 
         # Build ID maps
-        ids_first = {agent.name: agent.agent_id for agent in agents_first}
-        ids_second = {agent.name: agent.agent_id for agent in agents_second}
+        ids_first = {agent.name: agent.id for agent in agents_first}
+        ids_second = {agent.name: agent.id for agent in agents_second}
 
         # IDs should be identical across queries
         assert ids_first == ids_second, "Agent IDs should be stable across queries"
@@ -92,7 +92,7 @@ class TestAgentDatabaseSync:
 
             # Agent might not exist if migration hasn't run
             if agent:
-                assert agent.agent_id == expected_id, f"{name} should have ID {expected_id}, got {agent.agent_id}"
+                assert agent.id == expected_id, f"{name} should have ID {expected_id}, got {agent.id}"
                 assert agent.name == name
 
     @pytest.mark.asyncio
@@ -106,7 +106,7 @@ class TestAgentDatabaseSync:
             # Agent might not exist if migration hasn't run
             if agent:
                 assert agent.name == name, f"Agent {agent_id} should be named {name}, got {agent.name}"
-                assert agent.agent_id == agent_id
+                assert agent.id == agent_id
 
     @pytest.mark.asyncio
     async def test_migration_002_ran_successfully(self):

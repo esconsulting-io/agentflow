@@ -68,11 +68,11 @@ def _install_artifact_fakes(
                 "state": state or {},
             }
         )
-        return SimpleNamespace(artifact_id=artifact_id or captured["artifact_id"], content=content, state=state or {})
+        return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
 
     async def fake_update_artifact_state(artifact_id: str, state: dict):
         captured["state_updates"].append({"artifact_id": artifact_id, "state": state})
-        return SimpleNamespace(artifact_id=artifact_id)
+        return SimpleNamespace(id=artifact_id)
 
     async def fake_update_artifact_content(
         *,
@@ -83,7 +83,7 @@ def _install_artifact_fakes(
         captured["content_updates"].append(
             {"artifact_id": artifact_id, "content": content, "updated_by_part_id": updated_by_part_id}
         )
-        return SimpleNamespace(artifact_id=artifact_id, content=content, state={})
+        return SimpleNamespace(id=artifact_id, content=content, state={})
 
     captured["artifact_id"] = artifact_id
 

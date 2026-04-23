@@ -77,7 +77,7 @@ def clear_services():
 
 def _make_part(part_type: str, content: str, seq: int, **kwargs) -> ConversationPartData:
     return ConversationPartData(
-        part_id=f"p_{seq}",
+        id=f"p_{seq}",
         conversation_id="conv_word",
         part_type=part_type,
         seq=seq,

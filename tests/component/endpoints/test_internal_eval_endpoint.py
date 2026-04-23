@@ -98,7 +98,7 @@ class _FakeAgent:
 class _FakeRegistry:
     async def list_active_agents(self, include_system_agents: bool = False):
         assert include_system_agents is True
-        return [SimpleNamespace(agent_id="agent-1"), SimpleNamespace(agent_id="agent-2")]
+        return [SimpleNamespace(id="agent-1"), SimpleNamespace(id="agent-2")]
 
     async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):
         assert use_cache is True
