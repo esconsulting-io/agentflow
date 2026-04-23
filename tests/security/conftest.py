@@ -97,6 +97,77 @@ async def _drop_tenant_database(tenant: str) -> None:
         await TenantProvisioner().deprovision_tenant(tenant, force=True)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _force_null_pool_for_security_tests():
+    """Force every SQLAlchemy engine in this test suite to use ``NullPool``.
+
+    The security tests do two things back-to-back that break the default
+    queue-pool asyncpg setup:
+
+    1. A session-scoped ``isolated_tenants`` fixture provisions two Postgres
+       databases on the session event loop.
+    2. Each function-scoped test then seeds via ``get_database()`` AND fires
+       an HTTP request through starlette's ``BaseHTTPMiddleware``. The
+       middleware runs the downstream ASGI app inside a *child* anyio task
+       spawned with its own task group, which ends up with a loop context
+       distinct from the one that created the cached asyncpg connection.
+
+    When sqlalchemy's ``AsyncAdaptedQueuePool`` pre-pings the cached
+    connection on checkout, asyncpg raises:
+
+        RuntimeError: Task ... got Future ... attached to a different loop
+
+    and the endpoint returns 500.
+
+    ``NullPool`` creates a brand-new connection on every checkout and
+    disposes it on release — no caching, no cross-loop ping. That's
+    strictly slower but the only pool semantics that are safe across the
+    fan-out event-loop structure pytest-asyncio + starlette imposes. This
+    fixture is scoped to ``tests/security/`` only; production still uses
+    the default queue pool.
+    """
+    import sqlalchemy.ext.asyncio as _sa_async
+    from sqlalchemy.pool import NullPool
+
+    original_create = _sa_async.create_async_engine
+
+    def _create_async_engine_null_pool(*args, **kwargs):
+        kwargs["poolclass"] = NullPool
+        # QueuePool-only kwargs must be stripped — NullPool rejects them.
+        for key in ("pool_size", "max_overflow", "pool_timeout", "pool_recycle", "pool_pre_ping"):
+            kwargs.pop(key, None)
+        return original_create(*args, **kwargs)
+
+    _sa_async.create_async_engine = _create_async_engine_null_pool
+    # ``framework.database.postgresql`` imported the symbol at module load
+    # time, so monkey-patch the qualified reference there too.
+    import framework.database.postgresql as _pg
+
+    original_pg_create = _pg.create_async_engine
+    _pg.create_async_engine = _create_async_engine_null_pool
+    try:
+        yield
+    finally:
+        _sa_async.create_async_engine = original_create
+        _pg.create_async_engine = original_pg_create
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _drop_engine_cache_between_tests(isolated_tenants: tuple[str, str]) -> AsyncIterator[None]:
+    """Drop the tenant engine cache around every test function.
+
+    Works in tandem with ``_force_null_pool_for_security_tests``: NullPool
+    guarantees no connection is cached across event loops, but the
+    ``_tenant_database_instances`` dict still caches the ``DatabaseInterface``
+    wrapper itself. Dropping that between tests ensures each test rebuilds
+    a fresh interface on its own loop — avoids any stale state bleeding
+    from test N into test N+1.
+    """
+    await _drop_tenant_engine_cache(list(isolated_tenants))
+    yield
+    await _drop_tenant_engine_cache(list(isolated_tenants))
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision two disposable tenants and yield ``(tenant_a, tenant_b)``.
