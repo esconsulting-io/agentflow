@@ -201,8 +201,11 @@ def prompt_api_harness(monkeypatch):
             return primary_agent
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
 
-    async def _get_sub_agent_by_id(agent: FakeAgent, subagent_id: str) -> FakeAgent | None:
-        return agent.sub_agents.get(subagent_id)
+    async def _require_sub_agent(agent: FakeAgent, subagent_id: str) -> FakeAgent:
+        sub_agent = agent.sub_agents.get(subagent_id)
+        if sub_agent is None:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+        return sub_agent
 
     async def _get_settings_service() -> InMemorySettingsService:
         return settings_service
@@ -452,7 +455,7 @@ def prompt_api_harness(monkeypatch):
         return None
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(prompts_endpoints, "get_sub_agent_by_id", _get_sub_agent_by_id)
+    monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
     monkeypatch.setattr(prompts_endpoints, "list_prompt_blocks", _list_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "get_agent_defaults", _get_agent_defaults)

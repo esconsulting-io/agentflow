@@ -28,6 +28,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     get_agent_registry,
     logger,
+    require_sub_agent,
 )
 from app.execution.attachments import (
     build_user_content,
@@ -1015,10 +1016,7 @@ async def run_sub_agent_directly(
             agent_id=id,
         )
 
-        sub_agent = await agent.get_sub_agent(subagent_id)
-
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+        sub_agent = await require_sub_agent(agent, subagent_id)
 
         conversation_id, message_id = extract_client_ids(request)
 

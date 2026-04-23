@@ -5,13 +5,14 @@ This module contains common models, utilities, and helper functions
 used across all agent endpoint modules.
 """
 
-from typing import Any
+from typing import Any, cast
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Import framework components
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
@@ -466,9 +467,11 @@ async def get_agent_by_id(agent_id: str) -> Agent:
 
 async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     """
-    Get sub-agent by ID from parent agent.
+    Get sub-agent by ID from parent agent, returning None if missing.
 
-    Supports both database-driven and in-memory architectures.
+    Use this when the caller needs to branch on existence (e.g. "assign
+    tool if the sub-agent exists"). For endpoints that must 404 on a
+    missing sub-agent, use `require_sub_agent` instead.
 
     Args:
         agent: Parent agent instance
@@ -482,6 +485,33 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
 
     # Database-driven architecture: use async lazy loading
     return await agent.get_sub_agent(subagent_id.strip())
+
+
+async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
+    """
+    Get sub-agent by ID from parent agent, raising HTTP 404 if missing.
+
+    Canonical helper for sub-agent endpoints that must fail with a
+    consistent 404 response when the sub-agent cannot be resolved.
+
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+
+    Returns:
+        Sub-agent instance.
+
+    Raises:
+        HTTPException(400) if `subagent_id` is empty/whitespace.
+        HTTPException(404) if no sub-agent matches.
+    """
+    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
+    if sub_agent is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Sub-agent '{subagent_id}' not found",
+        )
+    return cast(SubAgent, sub_agent)
 
 
 def config_to_dict(config_obj: object) -> dict:
