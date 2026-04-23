@@ -30,6 +30,13 @@ from framework.utils.graphql_helper import execute_graphql
 logger = get_logger()
 
 
+async def _require_artifact(artifact_id: str) -> ArtifactData:
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    return artifact
+
+
 async def _write_action_context_if_transitioned(
     artifact: ArtifactData,
     old_state: dict[str, Any],
@@ -75,10 +82,6 @@ router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
 _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
-
-
-def _is_internal_artifact(artifact: ArtifactData) -> bool:
-    return ArtifactService.is_internal_artifact_type(artifact.artifact_type)
 
 
 CREATE_TASK_MUTATION = """
@@ -418,10 +421,8 @@ async def get_artifact(
 
     Returns the artifact data including content and current state.
     """
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    if _is_internal_artifact(artifact):
+    artifact = await _require_artifact(artifact_id)
+    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
@@ -514,9 +515,7 @@ async def download_artifact(
     if output_format != "docx":
         raise HTTPException(status_code=400, detail=f"Unsupported format: {output_format}. Supported: docx")
 
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    artifact = await _require_artifact(artifact_id)
     if artifact.artifact_type != "report":
         raise HTTPException(status_code=400, detail="Download is only supported for report artifacts")
 
@@ -562,7 +561,9 @@ async def get_conversation_artifacts(
         current_user.auth0_user_id,
     )
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    artifacts = [artifact for artifact in artifacts if not _is_internal_artifact(artifact)]
+    artifacts = [
+        artifact for artifact in artifacts if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
+    ]
 
     return [_artifact_to_response(a) for a in artifacts]
 
@@ -575,9 +576,7 @@ async def create_task_from_artifact(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> CreateTaskFromArtifactResponse:
     """Create a task from a draft_task artifact and persist creation state."""
-    artifact_for_authz = await ArtifactService.get_artifact(artifact_id)
-    if not artifact_for_authz:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    artifact_for_authz = await _require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact_for_authz.conversation_id,
@@ -597,9 +596,7 @@ async def create_task_from_artifact(
     creation_lock = await _get_create_task_lock(artifact_id)
     try:
         async with creation_lock:
-            artifact = await ArtifactService.get_artifact(artifact_id)
-            if not artifact:
-                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+            artifact = await _require_artifact(artifact_id)
 
             artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
             if artifact_state.get("created"):
@@ -770,9 +767,7 @@ async def upsert_scheduled_task_from_artifact(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ScheduledTaskFromArtifactResponse:
     """Create or update a scheduled task from a draft_scheduled_task artifact."""
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    artifact = await _require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -843,9 +838,7 @@ async def toggle_scheduled_task_from_artifact(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ScheduledTaskFromArtifactResponse:
     """Toggle scheduled task active state from a draft_scheduled_task artifact."""
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    artifact = await _require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -918,9 +911,7 @@ async def delete_scheduled_task_from_artifact(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ScheduledTaskFromArtifactResponse:
     """Delete a scheduled task from a draft_scheduled_task artifact."""
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    artifact = await _require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -1027,10 +1018,8 @@ async def record_artifact_interaction(
     Writes a system_context part so the model sees user actions
     (e.g. clicking a meeting in a calendar, selecting a time slot).
     """
-    artifact = await ArtifactService.get_artifact(artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    if _is_internal_artifact(artifact):
+    artifact = await _require_artifact(artifact_id)
+    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
