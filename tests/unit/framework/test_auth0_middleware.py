@@ -457,3 +457,145 @@ def test_extract_machine_token_tenant_accepts_namespace_without_trailing_slash(m
     }
 
     assert auth0_middleware._extract_machine_token_tenant(claims) == "tenant-good"
+
+
+# ---------------------------------------------------------------------------
+# Usage-context ContextVar population (billing PR 2).
+#
+# The auth dependency must populate the ``request_user_id`` /
+# ``request_principal_type`` ContextVars in every branch that resolves a
+# principal — user token, machine token, and dev-user bypass — so the
+# LLM usage writer (PR 3) has attribution for the row it inserts.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _reset_usage_context():
+    """Snapshot + restore usage-context vars so tests don't leak into siblings."""
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    user_token = request_user_id.set(None)
+    principal_token = request_principal_type.set("system")
+    try:
+        yield
+    finally:
+        request_principal_type.reset(principal_token)
+        request_user_id.reset(user_token)
+
+
+@pytest.mark.asyncio
+async def test_user_token_sets_usage_context_to_human(monkeypatch, _reset_usage_context):
+    """A real user Auth0 token populates ContextVars as ``(user_id, "human")``."""
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {"sub": "auth0|user-1"}
+
+    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
+        return {
+            "email": "user@example.com",
+            "name": "User Name",
+            "syncly": {"tenant": "tenant-good"},
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_user(_credentials())
+
+    assert request_user_id.get() == "auth0|user-1"
+    assert request_principal_type.get() == "human"
+
+
+@pytest.mark.asyncio
+async def test_machine_token_sets_usage_context_to_service(monkeypatch, _reset_usage_context):
+    """A verified M2M token populates ContextVars as ``(snc-userid, "service")``.
+
+    ``auth0_user_id`` for machine principals is the ``snc-userid`` header
+    (the on-behalf-of identity the caller declared), matching what
+    ``_get_machine_principal`` assigns.
+    """
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        return {
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+            "azp": "svc-client-id",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_principal(
+        _request({"snc-tenant": "tenant-good", "snc-userid": "on-behalf-of-user"}),
+        _credentials(),
+    )
+
+    assert request_user_id.get() == "on-behalf-of-user"
+    assert request_principal_type.get() == "service"
+
+
+@pytest.mark.asyncio
+async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_usage_context):
+    """Dev-mode bypass is still a human user — not a background "system" task."""
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    expected_dev_user = _auth0_user(user_id="dev|local-user", tenant="dev-tenant")
+
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_user(None)
+
+    assert request_user_id.get() == "dev|local-user"
+    assert request_principal_type.get() == "human"
+
+
+def test_apply_usage_context_rejects_unknown_auth0_principal_type(_reset_usage_context):
+    """Unknown auth0 principal types fail loud — no silent fallback to "system"."""
+    with pytest.raises(ValueError, match="Unknown Auth0 principal_type"):
+        auth0_middleware._apply_usage_context(user_id="irrelevant", auth0_principal_type="alien")
+
+
+def test_apply_usage_context_maps_user_to_human(_reset_usage_context):
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    auth0_middleware._apply_usage_context(user_id="auth0|u", auth0_principal_type="user")
+
+    assert request_user_id.get() == "auth0|u"
+    assert request_principal_type.get() == "human"
+
+
+def test_apply_usage_context_maps_machine_to_service(_reset_usage_context):
+    from framework.observability.usage_context import (
+        request_principal_type,
+        request_user_id,
+    )
+
+    auth0_middleware._apply_usage_context(user_id="svc-user", auth0_principal_type="machine")
+
+    assert request_user_id.get() == "svc-user"
+    assert request_principal_type.get() == "service"

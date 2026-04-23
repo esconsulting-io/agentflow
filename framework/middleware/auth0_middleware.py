@@ -27,6 +27,11 @@ from pydantic import BaseModel, Field
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, settings
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import (
+    PrincipalType,
+    request_principal_type,
+    request_user_id,
+)
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -341,6 +346,32 @@ def _extract_machine_token_tenant(claims: dict) -> str | None:
     return None
 
 
+_AUTH0_TO_BILLING_PRINCIPAL: dict[str, PrincipalType] = {
+    "user": "human",
+    "machine": "service",
+}
+
+
+def _apply_usage_context(*, user_id: str, auth0_principal_type: str) -> None:
+    """Populate the usage-tracking ContextVars from a resolved principal.
+
+    Translates the auth-layer ``principal_type`` (``"user"`` / ``"machine"``)
+    into the billing-layer vocabulary (``"human"`` / ``"service"``). The
+    ``"system"`` state is reserved for unauthenticated background tasks and
+    is never set here — it's the default on the ContextVar.
+
+    Fails loud on an unknown ``auth0_principal_type`` rather than silently
+    defaulting; a new principal kind added upstream must be mapped
+    explicitly so billing attribution doesn't regress to "system" on a
+    real call.
+    """
+    billing_type = _AUTH0_TO_BILLING_PRINCIPAL.get(auth0_principal_type)
+    if billing_type is None:
+        raise ValueError(f"Unknown Auth0 principal_type for usage context: {auth0_principal_type!r}")
+    request_user_id.set(user_id)
+    request_principal_type.set(billing_type)
+
+
 def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     try:
         tenant_name = validate_tenant_name(tenant_name)
@@ -385,6 +416,8 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
     subject = str(claims.get("sub") or "").strip() or None
     display_name = client_id or user_id
+
+    _apply_usage_context(user_id=user_id, auth0_principal_type="machine")
 
     return Auth0User(
         auth0_user_id=user_id,
@@ -463,6 +496,8 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
             logger.warning(f"Rejecting invalid tenant claim for user {email}")
         raise
     auth0_tenant_id = claim_data.get("tenant_id")
+
+    _apply_usage_context(user_id=auth0_user_id, auth0_principal_type="user")
 
     return Auth0User(
         auth0_user_id=auth0_user_id,
@@ -730,6 +765,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
         dev_user = _get_dev_user()
         set_current_tenant(dev_user.tenant_name)
+        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 
     if not credentials:
@@ -766,6 +802,7 @@ async def get_current_principal(
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
         dev_user = _get_dev_user()
         set_current_tenant(dev_user.tenant_name)
+        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 
     if not credentials:
@@ -816,6 +853,7 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user()
         set_current_tenant(dev_user.tenant_name)
+        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 
     if not credentials:
