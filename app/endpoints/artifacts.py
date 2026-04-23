@@ -39,6 +39,11 @@ async def _write_action_context_if_transitioned(
 
     Compares old_state vs new_state; only writes when a spec-defined action
     field transitions from falsy to truthy (first occurrence).
+
+    Raises on write failure: the action history is part of the artifact
+    contract, so a DB/runtime error persisting it is surfaced to the request
+    handler (which will turn it into a 500). Silently dropping action history
+    leaves the UI and agent state out of sync without any signal.
     """
     db = await get_database()
     spec = await _lookup_artifact(db, artifact.artifact_type)
@@ -47,32 +52,23 @@ async def _write_action_context_if_transitioned(
     summarizer = get_summarizer(spec.summarizer_name)
     for action_name, timestamp_key in spec.actions.items():
         if new_state.get(action_name) and not old_state.get(action_name):
-            try:
-                content_dict = artifact.content if isinstance(artifact.content, dict) else {}
-                summary_dict = summarizer(content_dict, artifact.artifact_type)
-                timestamp = new_state.get(timestamp_key) if timestamp_key else None
-                if summary_dict and isinstance(summary_dict, dict):
-                    summary_dict["action"] = action_name
-                    if timestamp:
-                        summary_dict["at"] = str(timestamp)
-                summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
-                await write_artifact_action_part(
-                    conversation_id=artifact.conversation_id,
-                    artifact_id=artifact.artifact_id,
-                    artifact_type=artifact.artifact_type,
-                    label=spec.label,
-                    action_name=action_name,
-                    timestamp=str(timestamp) if timestamp else None,
-                    summary=summary,
-                )
-            except (RuntimeError, OSError) as e:
-                logger.warning(
-                    "Failed to write action context for %s:%s action=%s: %s",
-                    artifact.artifact_type,
-                    artifact.artifact_id,
-                    action_name,
-                    e,
-                )
+            content_dict = artifact.content if isinstance(artifact.content, dict) else {}
+            summary_dict = summarizer(content_dict, artifact.artifact_type)
+            timestamp = new_state.get(timestamp_key) if timestamp_key else None
+            if summary_dict and isinstance(summary_dict, dict):
+                summary_dict["action"] = action_name
+                if timestamp:
+                    summary_dict["at"] = str(timestamp)
+            summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
+            await write_artifact_action_part(
+                conversation_id=artifact.conversation_id,
+                artifact_id=artifact.artifact_id,
+                artifact_type=artifact.artifact_type,
+                label=spec.label,
+                action_name=action_name,
+                timestamp=str(timestamp) if timestamp else None,
+                summary=summary,
+            )
 
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])

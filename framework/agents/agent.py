@@ -265,24 +265,27 @@ class Agent(PromptMixin, Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """Register planning / reflection capability tools when their flags are set."""
+        """Register planning / reflection capability tools when their flags are set.
+
+        Raises on registration failure: a tool registry that can't hand us the
+        capability tools, or a ``ToolManager`` that rejects them, points at a
+        programming or import-order bug — not a runtime condition the agent can
+        recover from. Fail loud so initialization surfaces the root cause.
+        """
         enabled: set[str] = set()
         if self.config.enable_planning:
             enabled.add("planning")
         if self.config.enable_reflection:
             enabled.add("reflection")
-        try:
+        capability_tools = tool_registry.get_capability_tools()
+
+        if not capability_tools:
+            import_internal_capability_modules()
             capability_tools = tool_registry.get_capability_tools()
 
-            if not capability_tools:
-                import_internal_capability_modules()
-                capability_tools = tool_registry.get_capability_tools()
-
-            to_register = [tool for name, tool in capability_tools.items() if name in enabled]
-            self._register_tools(to_register)
-            self._capability_tool_names = {t.name for t in to_register}
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to register capability tools for '{self.name}': {e}", exc_info=True)
+        to_register = [tool for name, tool in capability_tools.items() if name in enabled]
+        self._register_tools(to_register)
+        self._capability_tool_names = {t.name for t in to_register}
         self._register_agent_specific_tools()
 
     def _register_tools(self, tools: list[Tool]) -> int:
@@ -295,24 +298,23 @@ class Agent(PromptMixin, Executable):
         return tools_registered
 
     def _register_agent_specific_tools(self) -> None:
+        """Register agent-specific tools from the global registry.
+
+        Raises on registration failure for the same reason as
+        ``_register_capability_tools``.
         """
-        Register agent-specific tools from global registry.
-        """
-        try:
-            agent_tools = tool_registry.get_tools_for_agent(self.name)
-            tools_registered = self._register_tools(agent_tools)
-            if tools_registered > 0:
-                logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to register agent-specific tools for '{self.name}': {e}")
+        agent_tools = tool_registry.get_tools_for_agent(self.name)
+        tools_registered = self._register_tools(agent_tools)
+        if tools_registered > 0:
+            logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
 
     def reload_tools_from_registry(self) -> int:
-        """Reload agent-specific tools from global registry. Returns count of new tools."""
-        try:
-            return self._register_tools(tool_registry.get_tools_for_agent(self.name))
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to reload tools for '{self.name}': {e}")
-            return 0
+        """Reload agent-specific tools from global registry. Returns count of new tools.
+
+        Raises on registration failure rather than returning ``0`` — callers
+        cannot otherwise distinguish "no new tools" from a failed reload.
+        """
+        return self._register_tools(tool_registry.get_tools_for_agent(self.name))
 
     @cached_property
     def tool_manager(self) -> ToolManager:
@@ -856,13 +858,13 @@ class Agent(PromptMixin, Executable):
                 buffer=thinking_blocks_buffer,
             )
 
-        # Flush any remaining content from artifact middleware
+        # Flush any remaining content from artifact middleware.
+        # ``flush()`` handles its own rescue path for incomplete tags via
+        # ``_rescue_partial_artifact`` (see W2.2 / PR #326), so any exception
+        # escaping here points at a persistence-layer bug or a buggy rescue
+        # path — let it propagate instead of silently discarding the artifact.
         if artifact_middleware:
-            try:
-                final_content = await artifact_middleware.flush()
-            except (ValueError, TypeError, RuntimeError):
-                logger.warning("Artifact middleware flush failed", exc_info=True)
-                final_content = None
+            final_content = await artifact_middleware.flush()
             if final_content:
                 processed_buffer += final_content
                 yield Event.delta(

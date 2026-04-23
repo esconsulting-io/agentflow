@@ -179,6 +179,73 @@ def test_update_artifact_state_uses_atomic_previous_state_for_action_context():
     write_context_mock.assert_awaited_once_with(updated, {"sent": False}, updated.state)
 
 
+def test_write_action_context_propagates_persistence_errors():
+    """W3.1b: ``_write_action_context_if_transitioned`` must not swallow DB errors.
+
+    Previously a ``RuntimeError`` / ``OSError`` from the context-writer was
+    logged as a warning and discarded, leaving the UI and agent state out of
+    sync without any signal. The contract is now: raise and let the request
+    handler surface a 500.
+    """
+    import asyncio
+
+    import pytest
+
+    from framework.artifacts import Artifact as ArtifactEntry
+
+    updated = _artifact(
+        artifact_id="art_state_fail",
+        content={"subject": "Hello"},
+        state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+    )
+
+    spec = ArtifactEntry(
+        id="draft_email",
+        name="draft_email",
+        description="Email draft",
+        label="Email draft",
+        icon="mail",
+        body="",
+        default_status="draft",
+        streaming_status="",
+        actions={"sent": "sent_at"},
+        supports_streaming=True,
+        display_mode="panel",
+        summarizer_name="email_summarizer",
+    )
+
+    with (
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=spec),
+        ),
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "get_summarizer",
+            return_value=lambda _content, _type: {"subject": "Hello"},
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ),
+        pytest.raises(RuntimeError, match="db down"),
+    ):
+        asyncio.run(
+            artifacts._write_action_context_if_transitioned(
+                updated,
+                {"sent": False},
+                updated.state,
+            )
+        )
+
+
 def test_create_task_from_artifact_is_one_shot_when_already_created():
     app = _build_test_app(_test_user)
     client = TestClient(app)

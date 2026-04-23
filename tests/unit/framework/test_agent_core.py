@@ -230,3 +230,58 @@ class TestAgentConfiguration:
         agent = Agent(name="TestAgent", system_prompt=custom_prompt)
 
         assert agent.config.system_prompt == custom_prompt
+
+
+class TestToolRegistrationPropagatesErrors:
+    """Pin the W3.1b contract: tool registration failures raise, they don't warn-and-continue."""
+
+    def test_register_capability_tools_raises_when_registry_rejects(
+        self,
+        full_test_environment,  # noqa: ARG002
+        monkeypatch,
+    ):
+        """``_register_capability_tools`` must propagate registry errors."""
+        from framework.registry import tool_registry
+
+        def _boom() -> dict:
+            raise RuntimeError("registry down")
+
+        monkeypatch.setattr(tool_registry, "get_capability_tools", _boom)
+
+        agent = Agent(name="CapRaiseAgent", enable_planning=True)
+        with pytest.raises(RuntimeError, match="registry down"):
+            agent._register_capability_tools()
+
+    def test_register_agent_specific_tools_raises_when_registry_rejects(
+        self,
+        full_test_environment,  # noqa: ARG002
+        monkeypatch,
+    ):
+        """``_register_agent_specific_tools`` must propagate registry errors."""
+        from framework.registry import tool_registry
+
+        def _boom(_name: str) -> list:
+            raise RuntimeError("registry down")
+
+        monkeypatch.setattr(tool_registry, "get_tools_for_agent", _boom)
+
+        agent = Agent(name="SpecificRaiseAgent")
+        with pytest.raises(RuntimeError, match="registry down"):
+            agent._register_agent_specific_tools()
+
+    def test_reload_tools_from_registry_raises_instead_of_returning_zero(
+        self,
+        full_test_environment,  # noqa: ARG002
+        monkeypatch,
+    ):
+        """``reload_tools_from_registry`` must raise, not return 0, on registry failure."""
+        from framework.registry import tool_registry
+
+        def _boom(_name: str) -> list:
+            raise RuntimeError("registry down")
+
+        monkeypatch.setattr(tool_registry, "get_tools_for_agent", _boom)
+
+        agent = Agent(name="ReloadRaiseAgent")
+        with pytest.raises(RuntimeError, match="registry down"):
+            agent.reload_tools_from_registry()
