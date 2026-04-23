@@ -41,6 +41,7 @@ from config.settings import (
     LLM_BUDGET_PER_TENANT,
     REDIS_URL,
 )
+from framework.billing.pricing import compute_cost
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_id
 from framework.llm.http_client import install_shared_http_client
@@ -98,25 +99,6 @@ def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, te
     if messages is not None:
         return int(cast(Any, fn(model=model, messages=messages)))
     return int(cast(Any, fn(model=model, text=text or "")))
-
-
-def _litellm_cost_breakdown(*, model: str, prompt_tokens: int, completion_tokens: int) -> tuple[float, float]:
-    fn = getattr(_litellm_any, "cost_per_token", None)
-    if not callable(fn):
-        return 0.0, 0.0
-    prompt_cost, completion_cost = fn(  # type: ignore[misc]
-        model=model,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-    )
-    return float(prompt_cost or 0.0), float(completion_cost or 0.0)
-
-
-def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
-    fn = getattr(_litellm_any, "completion_cost", None)
-    if not callable(fn):
-        return 0.0
-    return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
 def _emit_llm_histograms_async(
@@ -1180,15 +1162,30 @@ class LiteLLMService:
             input_cost: float | None = None
             output_cost: float | None = None
             if self.enable_cost_tracking and total_tokens > 0 and model:
+                # compute_cost wants the *non-cached* input token count —
+                # provider usage reports cache_read / cache_creation as
+                # subsets of prompt_tokens. Subtracting avoids billing
+                # cached reads at the full input rate.
+                non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                 try:
-                    input_cost, output_cost = _litellm_cost_breakdown(
-                        model=model,
-                        prompt_tokens=input_tokens,
-                        completion_tokens=output_tokens,
+                    breakdown = compute_cost(
+                        model_name=model,
+                        input_tokens=non_cached_input,
+                        output_tokens=output_tokens,
+                        cached_tokens=cache_read_tokens,
+                        cache_write_tokens=cache_creation_tokens,
                     )
-                    total_cost = input_cost + output_cost
-                except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                    logger.warning(f"Failed to calculate cost for streaming request: {e}")
+                    # Roll cached-read and cache-write into input_cost so the
+                    # `input_cost + output_cost == total_cost` invariant
+                    # downstream dashboards rely on stays intact. All three
+                    # are input-side charges, just priced differently.
+                    input_cost = (
+                        breakdown["input_cost_usd"] + breakdown["cached_cost_usd"] + breakdown["cache_write_cost_usd"]
+                    )
+                    output_cost = breakdown["output_cost_usd"]
+                    total_cost = breakdown["total_cost_usd"]
+                except KeyError as e:
+                    logger.warning(f"Cost calculation skipped — unknown model {e}")
 
             if total_cost is not None:
                 await record_tenant_spend(tenant_id, total_cost)
@@ -1601,15 +1598,28 @@ class LiteLLMService:
                     input_cost_val: float | None = None
                     output_cost_val: float | None = None
                     if self.enable_cost_tracking and result:
+                        non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                         try:
-                            input_cost_val, output_cost_val = _litellm_cost_breakdown(
-                                model=target_model,
-                                prompt_tokens=input_tokens,
-                                completion_tokens=output_tokens,
+                            breakdown = compute_cost(
+                                model_name=target_model,
+                                input_tokens=non_cached_input,
+                                output_tokens=output_tokens,
+                                cached_tokens=cache_read_tokens,
+                                cache_write_tokens=cache_creation_tokens,
                             )
-                            cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
-                        except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                            logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
+                            # Roll cached-read and cache-write into input_cost so the
+                            # `input_cost + output_cost == total_cost` invariant
+                            # downstream dashboards rely on stays intact. All three
+                            # are input-side charges, just priced differently.
+                            input_cost_val = (
+                                breakdown["input_cost_usd"]
+                                + breakdown["cached_cost_usd"]
+                                + breakdown["cache_write_cost_usd"]
+                            )
+                            output_cost_val = breakdown["output_cost_usd"]
+                            cost = breakdown["total_cost_usd"]
+                        except KeyError as e:
+                            logger.warning(f"Cost calculation skipped — unknown model {e}")
 
                     await record_tenant_spend(tenant_id, cost)
 
@@ -2559,9 +2569,19 @@ class LiteLLMService:
 
                             # Calculate cost
                             if self.enable_cost_tracking:
+                                prompt_tokens_val = usage["prompt_tokens"] or 0
+                                completion_tokens_val = usage["completion_tokens"] or 0
+                                cache_read, cache_creation = _extract_cache_tokens(usage_obj)
+                                non_cached_input = max(0, prompt_tokens_val - cache_read - cache_creation)
                                 try:
-                                    cost = _litellm_completion_cost(completion_response=result, model=model)
-                                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
+                                    cost = compute_cost(
+                                        model_name=model,
+                                        input_tokens=non_cached_input,
+                                        output_tokens=completion_tokens_val,
+                                        cached_tokens=cache_read,
+                                        cache_write_tokens=cache_creation,
+                                    )["total_cost_usd"]
+                                except KeyError:
                                     cost = None
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")

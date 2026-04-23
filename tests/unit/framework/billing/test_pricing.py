@@ -1,0 +1,152 @@
+"""Unit tests for the billing pricing module.
+
+Pure-function tests against the canonical model registry — no mocks, no DB.
+"""
+
+import pytest
+
+from framework.billing.pricing import PRICING_VERSION, compute_cost
+from framework.llm.model_registry import MODEL_REGISTRY
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+# Collect the provider-qualified (MODEL_REGISTRY contains both "prov/model" and
+# bare aliases pointing at the same spec) keys that have a rate table. That's
+# everything ``compute_cost`` should handle.
+_MODELS_WITH_RATES = sorted(
+    {key for key, spec in MODEL_REGISTRY.items() if "/" in key and spec.cost_per_1k_tokens is not None}
+)
+
+
+def test_one_million_input_plus_one_million_output_sonnet_known_math():
+    """1M input + 1M output at Sonnet rates ($3/$15 per 1M) == $18.00."""
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(3.0, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(15.0, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert result["cache_write_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(18.0, abs=1e-10)
+
+
+def test_cached_tokens_use_cached_rate_not_input_rate():
+    """Cached-read tokens must bill at the cached rate, never the input rate.
+
+    Opus-4-6: input=$5/1M, cached=$0.50/1M. 1M cached tokens -> $0.50,
+    emphatically not $5.
+    """
+    result = compute_cost(
+        model_name="anthropic/claude-opus-4-6",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=1_000_000,
+    )
+    assert result["cached_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert result["input_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+
+
+def test_cache_write_tokens_billed_at_anthropic_premium():
+    """Anthropic cache writes bill at 1.25x input — collapsing to input would
+    under-bill by 25% on the write portion (and collapsing to cached-read
+    would under-bill by ~12x for Sonnet).
+    """
+    # Sonnet-4.5: input=$3/1M, cache_write=$3.75/1M. 1M cache-write tokens -> $3.75.
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000_000,
+    )
+    assert result["cache_write_cost_usd"] == pytest.approx(3.75, abs=1e-10)
+    assert result["input_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(3.75, abs=1e-10)
+
+
+def test_zero_tokens_returns_all_zero_no_division_error():
+    """A no-op call (e.g. cached heartbeat) must not ZeroDivision or NaN."""
+    result = compute_cost(
+        model_name="anthropic/claude-haiku-4-5-20251101",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+    )
+    assert result["input_cost_usd"] == 0.0
+    assert result["output_cost_usd"] == 0.0
+    assert result["cached_cost_usd"] == 0.0
+    assert result["cache_write_cost_usd"] == 0.0
+    assert result["total_cost_usd"] == 0.0
+
+
+def test_unknown_model_raises_key_error_does_not_silently_return_zero():
+    """Engineering standard: fail loud on unknown model — never default to 0."""
+    with pytest.raises(KeyError):
+        compute_cost(
+            model_name="does-not-exist-vnext",
+            input_tokens=1000,
+            output_tokens=1000,
+        )
+
+
+def test_bare_model_alias_resolves_via_registry():
+    """``get_model_spec`` aliases ``claude-opus-4-6`` -> ``anthropic/...``.
+
+    Callers should be able to pass either form; PR 3's LiteLLM instrumentation
+    doesn't always get provider-prefixed names back.
+    """
+    full = compute_cost(model_name="anthropic/claude-opus-4-6", input_tokens=1000, output_tokens=1000)
+    bare = compute_cost(model_name="claude-opus-4-6", input_tokens=1000, output_tokens=1000)
+    assert full == bare
+
+
+@pytest.mark.parametrize("model_name", _MODELS_WITH_RATES)
+def test_every_registered_model_computes_without_keyerror(model_name: str):
+    """Every model in the registry must have a complete rate table.
+
+    Guards against adding a new ModelSpec and forgetting one of the four
+    rate keys (input / output / cached / cache_write).
+    """
+    result = compute_cost(
+        model_name=model_name,
+        input_tokens=1000,
+        output_tokens=1000,
+        cached_tokens=100,
+        cache_write_tokens=50,
+    )
+    assert result["pricing_version"] == PRICING_VERSION
+    assert result["total_cost_usd"] >= 0.0
+
+
+def test_pricing_version_is_stamped_on_every_return():
+    """pricing_version is what makes rows re-auditable after rate changes."""
+    result = compute_cost(
+        model_name="openai/gpt-5.4-mini",
+        input_tokens=500,
+        output_tokens=200,
+    )
+    assert result["pricing_version"] == PRICING_VERSION
+    assert isinstance(result["pricing_version"], str)
+    assert result["pricing_version"]
+
+
+def test_total_equals_sum_of_components():
+    """Arithmetic invariant: total == input + output + cached + cache_write."""
+    result = compute_cost(
+        model_name="openai/gpt-5.4",
+        input_tokens=123_456,
+        output_tokens=78_910,
+        cached_tokens=11_000,
+        cache_write_tokens=5_000,
+    )
+    components_sum = (
+        result["input_cost_usd"]
+        + result["output_cost_usd"]
+        + result["cached_cost_usd"]
+        + result["cache_write_cost_usd"]
+    )
+    assert result["total_cost_usd"] == pytest.approx(components_sum, abs=1e-12)

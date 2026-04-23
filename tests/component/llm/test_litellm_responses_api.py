@@ -1262,7 +1262,17 @@ class TestCreateResponseLLMObs:
             ) as mock_start_llmobs_span,
             patch("framework.llm.litellm_service.annotate_llm_span") as mock_llmobs_annotate,
             patch("framework.llm.litellm_service.finish_llm_span") as mock_finish_llmobs_span,
-            patch("framework.llm.litellm_service._litellm_cost_breakdown", return_value=(0.125, 0.25)),
+            patch(
+                "framework.llm.litellm_service.compute_cost",
+                return_value={
+                    "input_cost_usd": 0.125,
+                    "output_cost_usd": 0.25,
+                    "cached_cost_usd": 0.0,
+                    "cache_write_cost_usd": 0.0,
+                    "total_cost_usd": 0.375,
+                    "pricing_version": "test",
+                },
+            ),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
