@@ -24,7 +24,7 @@ async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
         result = await session.execute(
             text(
                 "SELECT ak.knowledge_base_id::text, a.name "
-                "FROM agent_knowledge_bases ak JOIN agents a ON ak.agent_id = a.agent_id "
+                "FROM agent_knowledge_bases ak JOIN agents a ON ak.agent_id = a.id "
                 "WHERE ak.is_active = true AND a.is_active = true "
                 "AND ak.knowledge_base_id = ANY(:kb_ids)"
             ),
