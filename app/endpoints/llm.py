@@ -451,47 +451,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
     )
 
 
-# =========================
-# Cache Management Endpoints
-# =========================
-
-
-@router.get("/cache/stats")
-async def get_cache_stats(current_user: Auth0User = Depends(get_current_user)):
-    """Get comprehensive cache statistics for monitoring performance."""
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-
-        if hasattr(llm_service, "get_cache_stats"):
-            stats = llm_service.get_cache_stats()
-            return JSONResponse(content=stats)
-        else:
-            return JSONResponse(content={"error": "LLM service does not support caching"})
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to get cache stats") from e
-
-
-@router.post("/cache/clear")
-async def clear_cache(current_user: Auth0User = Depends(get_current_user)):
-    """Clear all cached responses to free memory and reset cache state."""
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-
-        if hasattr(llm_service, "response_cache") and llm_service.response_cache:
-            llm_service.response_cache.clear()
-            return JSONResponse(content={"message": "Response cache cleared successfully"})
-        else:
-            return JSONResponse(content={"message": "Response caching not enabled"})
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to clear cache") from e
-
-
 @router.post("/autocomplete", response_model=AutocompleteResponse)
 async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0User = Depends(get_current_user)):
     """

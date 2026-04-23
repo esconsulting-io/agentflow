@@ -384,13 +384,3 @@ async def test_download_attachment_requires_s3_key(api_client: AsyncClient, atta
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment file-no-key has no S3 key"
-
-
-async def test_update_attachment_metadata_endpoint_is_not_supported(api_client: AsyncClient, attachments_harness):
-    response = await api_client.put(
-        f"/api/v1/agents/{AGENT_ID}/attachments/file-update",
-        json={"conversation_id": "conv-new"},
-    )
-
-    assert response.status_code == 501
-    assert "not supported" in response.json()["detail"]

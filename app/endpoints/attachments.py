@@ -55,12 +55,6 @@ class AttachmentListResponse(BaseModel):
     query_params: dict
 
 
-class AttachmentUpdateRequest(BaseModel):
-    """Request model for updating attachment metadata."""
-
-    conversation_id: str | None = None
-
-
 def _require_conversation_id(value: str, field_name: str = "conversation_id") -> str:
     """Normalize and validate required conversation IDs."""
     if not isinstance(value, str):
@@ -321,24 +315,6 @@ async def get_attachment_details(
     except Exception as e:
         logger.error(f"Error getting attachment details: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
-
-
-@router.put("/{id}/attachments/{file_id}")
-async def update_attachment_metadata_endpoint(
-    request: AttachmentUpdateRequest,
-    id: str = Path(..., description="The agent ID"),
-    file_id: str = Path(..., description="The file ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """
-    Update metadata for a specific attachment.
-
-    DEPRECATED: This endpoint is not implemented. Attachment metadata
-    (conversation_id) is set at upload time and should not be changed.
-    """
-    raise HTTPException(
-        status_code=501, detail="Attachment metadata updates are not supported. Metadata is set at upload time."
-    )
 
 
 @router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
