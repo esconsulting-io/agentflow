@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
+from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.kwargs_utils import build_execution_kwargs
@@ -33,10 +34,14 @@ class TestToolManagerFiltering:
             mock_tool.id = f"tool-id-{i}"
             mock_tool.description = f"Test tool {i}"
             mock_tool.input_schema_openai = {"type": "object", "properties": {}}
-            mock_tool.role = "tool"
+            mock_tool.role = ExecutionType.TOOL
+            mock_tool.label = None
             mock_tool.tags = ["test"]
             mock_tool.group = "test_group"
             mock_tool.icon = None
+            mock_tool.icon_variant = None
+            mock_tool.icon_color = None
+            mock_tool.animation_type = None
             mock_tool.get_tool_definition.return_value = {
                 "type": "function",
                 "function": {

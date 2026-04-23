@@ -77,18 +77,18 @@ class ToolManager:
         result: dict[str, Any] = {
             "id": getattr(tool, "id", None),
             "name": tool.name,
-            "label": getattr(tool, "label", None),
+            "label": tool.label,
             "description": tool.description or "",
             "parameters": getattr(tool, "input_schema_openai", None) or {},
             "group": getattr(tool, "group", None),
             "tags": getattr(tool, "tags", None) or [],
             "icon": tool.icon,
-            "icon_variant": getattr(tool, "icon_variant", None),
-            "icon_color": getattr(tool, "icon_color", None),
-            "animation_type": getattr(tool, "animation_type", None),
+            "icon_variant": tool.icon_variant,
+            "icon_color": tool.icon_color,
+            "animation_type": tool.animation_type,
         }
         if include_role:
-            result["role"] = tool.role.value if hasattr(tool.role, "value") else str(tool.role)
+            result["role"] = tool.role.value
         return result
 
     def register_tool(self, tool_instance: Executable):
@@ -267,7 +267,7 @@ class ToolManager:
                 {
                     "id": getattr(tool, "id", None),
                     "name": tool.name,
-                    "label": getattr(tool, "label", None),
+                    "label": tool.label,
                     "description": tool.description,
                     "input_schema_openai": getattr(tool, "input_schema_openai", None),
                     "callable_type": tool.role,

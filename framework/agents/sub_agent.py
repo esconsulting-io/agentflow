@@ -28,6 +28,18 @@ class SubAgent(Agent):
 
     _default_icon = "users"
 
+    # Display-surface parity with ``Tool`` so ``ToolManager._tool_to_api_dict``
+    # (and the ``"internal"`` formatter) can use direct attribute access on
+    # any entry in the unified tool registry instead of ``getattr(tool, X,
+    # None)`` fallbacks. These are the Tool-specific UI fields that have no
+    # SubAgent analogue; expose them as ``None`` so both call sites read
+    # uniformly. ``label`` already lives on ``Executable``.
+    tags: list[str] | None = None
+    group: str | None = None
+    icon_variant: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
+
     def __init__(
         self,
         name: str | None = None,
