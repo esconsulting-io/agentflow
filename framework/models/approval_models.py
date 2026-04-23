@@ -100,9 +100,9 @@ class ApprovalRequest(BaseModel):
     expires_at: datetime | None = None
 
     # Internal flags (not exposed to UI) - using private fields
-    bypass_reason_internal: str | None = Field(None, alias="bypass_reason")
-    bypass_source_internal: str | None = Field(None, alias="bypass_source")
-    auto_bypass_internal: bool = Field(False, alias="auto_bypass")
+    bypass_reason_internal: str | None = Field(default=None, alias="bypass_reason")
+    bypass_source_internal: str | None = Field(default=None, alias="bypass_source")
+    auto_bypass_internal: bool = Field(default=False, alias="auto_bypass")
 
     model_config = ConfigDict(validate_by_name=True)
 

@@ -135,7 +135,7 @@ def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -
     }
 
 
-def _record_context_error(context: ExecutionContext, op: str, exc: Exception) -> None:
+def _record_context_error(context: ExecutionContext, op: str, exc: BaseException) -> None:
     errors = context.get_custom_metrics().get("persistence_errors", [])
     if not isinstance(errors, list):
         errors = []
@@ -317,10 +317,14 @@ class ToolExecutor:
             context.conversation_history
         ):
             logger.warning(
-                "conversation_history_seq_map length mismatch in ToolExecutor "
-                "(seq_map=%d, history=%d); disabling checkpoint reuse for this prune",
-                len(context.conversation_history_seq_map),
-                len(context.conversation_history),
+                f"conversation_history_seq_map length mismatch in ToolExecutor "
+                f"(seq_map={len(context.conversation_history_seq_map)}, "
+                f"history={len(context.conversation_history)}); "
+                f"disabling checkpoint reuse for this prune",
+                data={
+                    "seq_map_len": len(context.conversation_history_seq_map),
+                    "history_len": len(context.conversation_history),
+                },
             )
             context.conversation_history_seq_map = None
 
@@ -395,11 +399,14 @@ class ToolExecutor:
                     event = await asyncio.wait_for(batch.event_queue.get(), timeout=queue_drain_timeout)
                 except asyncio.TimeoutError:
                     logger.error(
-                        "ToolExecutor event queue drain timed out after %ds — "
-                        "possible hung tool task (expected=%d, completed=%d)",
-                        queue_drain_timeout,
-                        batch.expected_tools,
-                        batch.completed_count,
+                        f"ToolExecutor event queue drain timed out after {queue_drain_timeout}s — "
+                        f"possible hung tool task "
+                        f"(expected={batch.expected_tools}, completed={batch.completed_count})",
+                        data={
+                            "timeout_seconds": queue_drain_timeout,
+                            "expected_tools": batch.expected_tools,
+                            "completed_count": batch.completed_count,
+                        },
                     )
                     abort = True
                     break
@@ -832,10 +839,13 @@ class ToolExecutor:
 
                 if not tool_blocking:
                     logger.info(
-                        "Dispatching non-blocking sub-agent '%s' (call_id=%s, depth=%d)",
-                        tool_name,
-                        tool_call_id,
-                        context.depth,
+                        f"Dispatching non-blocking sub-agent '{tool_name}' "
+                        f"(call_id={tool_call_id}, depth={context.depth})",
+                        data={
+                            "tool_name": tool_name,
+                            "call_id": tool_call_id,
+                            "depth": context.depth,
+                        },
                     )
                     final_result = await self._dispatch_non_blocking(
                         batch,
@@ -933,10 +943,13 @@ class ToolExecutor:
                         break
                     except asyncio.TimeoutError:
                         logger.error(
-                            "Tool/sub-agent %s (%s) timed out waiting for next event after %ds",
-                            tool_name,
-                            tool_call_id,
-                            _event_timeout,
+                            f"Tool/sub-agent {tool_name} ({tool_call_id}) "
+                            f"timed out waiting for next event after {_event_timeout}s",
+                            data={
+                                "tool_name": tool_name,
+                                "call_id": tool_call_id,
+                                "timeout_seconds": _event_timeout,
+                            },
                         )
                         raise TimeoutError(
                             f"Tool '{tool_name}' timed out after {_event_timeout}s without producing events"
@@ -957,33 +970,44 @@ class ToolExecutor:
                         _ie = event_with_seq
                         _ic = context.conversation_id
                         _ir = context.root_call_id
+                        # event_with_seq.seq was just set by dataclasses.replace(..., seq=context.next_seq())
+                        # which returns int, but Event.seq is typed int | None. Capture explicitly so the
+                        # inner closure doesn't pass Optional into record_text_segment.
+                        if _ie.seq is None:
+                            logger.warning(
+                                f"Skipping interaction persistence: seq is None after reassignment "
+                                f"(call_id={_ie.call_id})",
+                                data={"call_id": _ie.call_id, "event_type": _ie.type.value},
+                            )
+                        else:
+                            _iseq = _ie.seq
 
-                        async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir) -> None:
-                            try:
-                                payload = ie.content if isinstance(ie.content, dict) else {"value": ie.content}
-                                await ExecutionService.record_text_segment(
-                                    conversation_id=ic,
-                                    call_id=ie.call_id,
-                                    parent_call_id=ie.call_id,
-                                    root_call_id=ir,
-                                    content="",
-                                    seq=ie.seq,
-                                    extra_metadata={
-                                        "interaction_event_type": ie.type.value,
-                                        "interaction_payload": payload,
-                                    },
-                                    part_id=f"fg_interaction_{ie.call_id}_{ie.seq}",
-                                )
-                            except (ValueError, TypeError, RuntimeError):
-                                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+                            async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir, iseq=_iseq) -> None:
+                                try:
+                                    payload = ie.content if isinstance(ie.content, dict) else {"value": ie.content}
+                                    await ExecutionService.record_text_segment(
+                                        conversation_id=ic,
+                                        call_id=ie.call_id,
+                                        parent_call_id=ie.call_id,
+                                        root_call_id=ir,
+                                        content="",
+                                        seq=iseq,
+                                        extra_metadata={
+                                            "interaction_event_type": ie.type.value,
+                                            "interaction_payload": payload,
+                                        },
+                                        part_id=f"fg_interaction_{ie.call_id}_{iseq}",
+                                    )
+                                except (ValueError, TypeError, RuntimeError):
+                                    logger.warning("Failed to persist foreground interaction event", exc_info=True)
 
-                        fire_and_forget(
-                            _persist_interaction(),
-                            description="persist interaction event",
-                            on_error=lambda exc, _ctx=context: _record_context_error(
-                                _ctx, "ExecutionService.record_text_segment (interaction, background)", exc
-                            ),
-                        )
+                            fire_and_forget(
+                                _persist_interaction(),
+                                description="persist interaction event",
+                                on_error=lambda exc, _ctx=context: _record_context_error(
+                                    _ctx, "ExecutionService.record_text_segment (interaction, background)", exc
+                                ),
+                            )
 
                     # When verbose=False, nested events are suppressed, but
                     # user-interaction events (approvals, questions) must

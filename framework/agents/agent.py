@@ -12,7 +12,7 @@ from functools import cached_property
 import json
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, cast, overload
 import uuid
 
 from config.settings import (
@@ -1792,6 +1792,26 @@ class Agent(PromptMixin, Executable):
     # =========================================================================
     # Persistence helpers — history rebuild + segment recording
     # =========================================================================
+
+    @overload
+    @staticmethod
+    async def _rebuild_llm_history_from_parts(
+        conversation_id: str,
+        parent_call_id: str | None = None,
+        include_seq_map: Literal[False] = False,
+        min_seq: int | None = None,
+        user_timezone: str | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    @overload
+    @staticmethod
+    async def _rebuild_llm_history_from_parts(
+        conversation_id: str,
+        parent_call_id: str | None,
+        include_seq_map: Literal[True],
+        min_seq: int | None = None,
+        user_timezone: str | None = None,
+    ) -> tuple[list[dict[str, Any]], list[int | None]]: ...
 
     @staticmethod
     async def _rebuild_llm_history_from_parts(

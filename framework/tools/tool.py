@@ -326,7 +326,7 @@ class Tool(Executable):
                 # Extract the main type name for complex types like "List[Dict[str, Any]]"
                 if hasattr(return_type, "__origin__"):
                     origin = getattr(return_type, "__origin__", None)
-                    if hasattr(origin, "__name__"):
+                    if origin is not None and hasattr(origin, "__name__"):
                         return origin.__name__
                 return type_str
 
@@ -817,7 +817,9 @@ class Tool(Executable):
                 agent_tools junction table. When provided (including None),
                 it takes priority over self.approval_config.
         """
-        effective_config = approval_config_override if approval_config_override is not _UNSET else self.approval_config
+        effective_config: ApprovalConfig | None = (
+            self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
+        )
         if not (effective_config and effective_config.enabled):
             return
 
@@ -1142,17 +1144,17 @@ class Tool(Executable):
         return {
             **base_dict,
             "id": self.id,
-            "label": getattr(self, "label", None),
+            "label": self.label,
             "parameters": self._openai_parameters_schema,
-            "group": getattr(self, "group", None),
-            "tags": getattr(self, "tags", []),
-            "secure_execution": getattr(self, "secure_execution", False),
-            "execution_timeout": getattr(self, "execution_timeout", 10.0),
-            "retry_strategy": getattr(self, "retry_strategy", None),
-            "max_retries": getattr(self, "max_retries", 3),
-            "source_type": getattr(self, "source_type", None),
-            "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
-            "show_in_timeline": getattr(self, "show_in_timeline", True),
+            "group": self.group,
+            "tags": self.tags,
+            "secure_execution": self.secure_execution,
+            "execution_timeout": self.execution_timeout,
+            "retry_strategy": self.retry_strategy,
+            "max_retries": self.max_retries,
+            "source_type": self.source_type,
+            "show_prompt_to_user": self.show_prompt_to_user,
+            "show_in_timeline": self.show_in_timeline,
         }
 
 
