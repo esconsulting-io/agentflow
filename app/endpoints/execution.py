@@ -13,9 +13,9 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.endpoints.conversations import _generate_title_background
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -72,7 +72,6 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.execution_service import ExecutionService
 from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
 from framework.utils.async_tasks import fire_and_forget
@@ -103,9 +102,6 @@ internal_router = APIRouter(
     tags=["agent-execution"],
 )
 security = HTTPBearer(auto_error=False)
-
-# Initialize title service - will get LLM service from registry when needed
-title_service = ConversationTitleService()
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks
@@ -335,59 +331,6 @@ def _resolve_checkpoint_window(
         return None, None
 
 
-# =============================================================================
-# RESPONSE MODELS
-# =============================================================================
-
-
-class ConversationSummary(BaseModel):
-    """Summary of a conversation for list responses."""
-
-    conversation_id: str
-    title: str | None
-    agent_id: str | None
-    created_at: str
-    updated_at: str
-    is_active: bool
-
-
-class ConversationListResponse(BaseModel):
-    """Response for listing conversations."""
-
-    conversations: list[ConversationSummary]
-    total: int
-    limit: int
-    offset: int
-
-
-class MessageSummary(BaseModel):
-    """Summary of a message in a conversation."""
-
-    message_id: str
-    conversation_id: str
-    role: str
-    content: str
-    timestamp: str
-
-
-class FullConversationResponse(BaseModel):
-    """Response for getting a full conversation with messages."""
-
-    conversation: ConversationSummary
-    messages: list[MessageSummary]
-
-
-def _to_conversation_summary(conv: Any) -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=conv.conversation_id,
-        title=conv.title or "New Conversation",
-        agent_id=conv.agent_id,
-        created_at=conv.created_at.isoformat(),
-        updated_at=conv.updated_at.isoformat(),
-        is_active=conv.is_active,
-    )
-
-
 async def _persist_error_assistant_message(
     conversation_id: str,
     error_type: str,
@@ -411,13 +354,6 @@ async def _persist_error_assistant_message(
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
-
-
-async def _generate_title_background(conversation_id: str, user_message: str):
-    """Background task to generate conversation title from first user message."""
-    title = await title_service.generate_title(user_message, conversation_id, max_length=60)
-    if not title:
-        logger.warning(f"Title generation failed for {conversation_id}")
 
 
 # =============================================================================
@@ -1191,219 +1127,6 @@ async def run_sub_agent_directly(
                 error_type=type(e).__name__,
                 error_message=str(e),
             )
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-# =============================================================================
-# CONVERSATION TITLE ENDPOINTS
-# =============================================================================
-
-
-@router.get("/conversations/{conversation_id}/title")
-async def get_conversation_title(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """Get the title for a specific conversation."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-
-        title = await title_service.get_title(conversation_id)
-        if title is None:
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    f"Conversation title not found for {conversation_id}."
-                    " Title may still be generating or generation failed."
-                ),
-            )
-        return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error getting conversation title for %s", conversation_id)
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-@router.get("/conversations/titles")
-async def get_all_conversation_titles(current_user: Auth0User = Depends(get_current_user)):
-    """Get all conversation titles (database-backed)."""
-    try:
-        # Fetch from database
-        conversations = await ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id,
-            limit=1000,
-            offset=0,
-        )
-
-        # Return as dict keyed by conversation_id
-        titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
-        return {"titles": titles}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error getting conversation titles")
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-@router.get("/conversations", response_model=ConversationListResponse)
-async def list_conversations(
-    limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
-    offset: int = Query(0, ge=0, description="Number of conversations to skip"),
-    agent_id: str | None = Query(None, description="Filter by agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """List conversations with pagination for sidebar display."""
-    try:
-        conversations = await ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id,
-        )
-
-        # Convert to response format
-        conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
-
-        return ConversationListResponse(
-            conversations=conversation_summaries,
-            total=len(conversation_summaries),
-            limit=limit,
-            offset=offset,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error listing conversations")
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-@router.get("/conversations/{conversation_id}", response_model=FullConversationResponse)
-async def get_full_conversation(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """Get a full conversation with all messages."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-
-        # Get conversation metadata
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if not conversation:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Conversation not found: {conversation_id}",
-            )
-
-        parts = await ConversationService.get_conversation_parts(conversation_id)
-
-        conversation_summary = _to_conversation_summary(conversation)
-
-        message_summaries = [
-            MessageSummary(
-                message_id=p.part_id,
-                conversation_id=p.conversation_id,
-                role="assistant" if p.part_type == "agent" else p.part_type,
-                content=p.content or "",
-                timestamp=p.started_at.isoformat() if p.started_at else "",
-            )
-            for p in parts
-            if p.part_type in ("user", "agent")
-        ]
-
-        return FullConversationResponse(
-            conversation=conversation_summary,
-            messages=message_summaries,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error getting conversation %s", conversation_id)
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-@router.put("/conversations/{conversation_id}/title")
-async def update_conversation_title(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    title_data: dict[str, str] | None = None,
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """Update the title for a specific conversation."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-
-        if not title_data or "title" not in title_data:
-            raise HTTPException(status_code=400, detail="Title is required")
-
-        new_title = title_data["title"].strip()
-        if not new_title:
-            raise HTTPException(status_code=400, detail="Title cannot be empty")
-
-        # Persist to database
-        await ConversationService.update_conversation(conversation_id, title=new_title)
-
-        # Update in-memory cache
-        await title_service.set_title(conversation_id, new_title)
-
-        return {"conversation_id": conversation_id, "title": new_title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error updating conversation title")
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
-@router.post("/conversations/{conversation_id}/title/generate")
-async def generate_conversation_title(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    body: dict[str, Any] | None = None,
-    current_user: Auth0User = Depends(get_current_user),
-):
-    """Generate (or regenerate) a title for a conversation using a provided seed message.
-
-    Body:
-      - seed_message: str (required) The message content to base the title on
-      - force: bool (optional) Regenerate even if a title already exists
-    """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-
-        seed_message = None
-        force = False
-        if body:
-            seed_message = body.get("seed_message")
-            force = bool(body.get("force", False))
-
-        if not seed_message or not str(seed_message).strip():
-            raise HTTPException(status_code=400, detail="'seed_message' is required")
-
-        if not force:
-            existing = await title_service.get_title(conversation_id)
-            if existing is not None:
-                return {"conversation_id": conversation_id, "title": existing}
-
-        title = await title_service.generate_title(str(seed_message), conversation_id)
-        if not title:
-            raise HTTPException(status_code=500, detail="Title generation failed")
-
-        logger.info(f"Generated title for {conversation_id}: '{title}'")
-        return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error generating conversation title for %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 

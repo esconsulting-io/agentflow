@@ -1,9 +1,9 @@
 """
 TimelineBuilder: transforms raw conversation_parts into UI-ready timeline messages.
 
-Extracted from conversations.py (_build_timeline_from_parts) for testability
-and readability. The builder converts flat DB rows into a nested event structure
-with unifiedEvents for tool/sub-agent execution trees.
+Pure service-layer utility. The builder converts flat DB rows into a nested
+event structure with unifiedEvents for tool/sub-agent execution trees, and is
+consumed by the conversation-timeline endpoint.
 """
 
 from __future__ import annotations

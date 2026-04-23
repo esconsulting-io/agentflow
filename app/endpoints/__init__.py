@@ -8,7 +8,10 @@ from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.completions import router as completions_router
 from app.endpoints.context_blocks import router as context_blocks_router
-from app.endpoints.conversations import router as conversations_router
+from app.endpoints.conversations import (
+    agent_conversations_router,
+    router as conversations_router,
+)
 from app.endpoints.emails import router as emails_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
@@ -39,6 +42,7 @@ __all__ = [
     "attachments_router",
     "activity_router",
     "universal_attachments_router",
+    "agent_conversations_router",
     "conversations_router",
     "emails_router",
     "prompts_router",

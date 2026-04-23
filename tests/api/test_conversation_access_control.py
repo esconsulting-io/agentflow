@@ -109,7 +109,7 @@ async def test_conversations_endpoints_require_conversation_access(
             "/api/v1/agent/conversations/conv-123/title",
             None,
             lambda monkeypatch: monkeypatch.setattr(
-                execution_endpoints.title_service,
+                conversations_endpoints.title_service,
                 "get_title",
                 _unexpected_async_call,
             ),
@@ -120,12 +120,12 @@ async def test_conversations_endpoints_require_conversation_access(
             None,
             lambda monkeypatch: (
                 monkeypatch.setattr(
-                    execution_endpoints.ConversationService,
+                    conversations_endpoints.ConversationService,
                     "get_conversation",
                     _unexpected_async_call,
                 ),
                 monkeypatch.setattr(
-                    execution_endpoints.ConversationService,
+                    conversations_endpoints.ConversationService,
                     "get_conversation_parts",
                     _unexpected_async_call,
                 ),
@@ -137,12 +137,12 @@ async def test_conversations_endpoints_require_conversation_access(
             {"title": "Renamed"},
             lambda monkeypatch: (
                 monkeypatch.setattr(
-                    execution_endpoints.ConversationService,
+                    conversations_endpoints.ConversationService,
                     "update_conversation",
                     _unexpected_async_call,
                 ),
                 monkeypatch.setattr(
-                    execution_endpoints.title_service,
+                    conversations_endpoints.title_service,
                     "set_title",
                     _unexpected_async_call,
                 ),
@@ -154,30 +154,20 @@ async def test_conversations_endpoints_require_conversation_access(
             {"seed_message": "Hello"},
             lambda monkeypatch: (
                 monkeypatch.setattr(
-                    execution_endpoints.title_service,
+                    conversations_endpoints.title_service,
                     "get_title",
                     _unexpected_async_call,
                 ),
                 monkeypatch.setattr(
-                    execution_endpoints.title_service,
+                    conversations_endpoints.title_service,
                     "generate_title",
                     _unexpected_async_call,
                 ),
             ),
         ),
-        (
-            "POST",
-            "/api/v1/agent/test-agent/conversations/conv-123/compress",
-            None,
-            lambda monkeypatch: monkeypatch.setattr(
-                execution_endpoints,
-                "create_sse_response",
-                _unexpected_sync_call,
-            ),
-        ),
     ],
 )
-async def test_execution_conversation_endpoints_require_conversation_access(
+async def test_agent_conversation_endpoints_require_conversation_access(
     _auth_override,
     monkeypatch,
     method: str,
@@ -185,6 +175,29 @@ async def test_execution_conversation_endpoints_require_conversation_access(
     json_body: dict | None,
     patch_blockers,
 ):
+    """Conversation CRUD routes mounted under /agent/conversations/* live in
+    ``conversations.py``; patch the access-control helper there."""
+    access_checks: list[tuple[str, str]] = []
+
+    async def _deny_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    monkeypatch.setattr(conversations_endpoints, "require_conversation_access", _deny_access)
+    patch_blockers(monkeypatch)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Conversation not found"}
+    assert access_checks == [("conv-123", "auth0|test-user")]
+
+
+async def test_agent_compress_endpoint_requires_conversation_access(_auth_override, monkeypatch):
+    """The agent-scoped compress endpoint is a streaming execution action and
+    stays in ``execution.py``; patch the access-control helper there."""
     access_checks: list[tuple[str, str]] = []
 
     async def _deny_access(conversation_id: str, user_id: str):
@@ -192,11 +205,14 @@ async def test_execution_conversation_endpoints_require_conversation_access(
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _deny_access)
-    patch_blockers(monkeypatch)
+    monkeypatch.setattr(execution_endpoints, "create_sse_response", _unexpected_sync_call)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
+        response = await ac.post(
+            "/api/v1/agent/test-agent/conversations/conv-123/compress",
+            headers={"Authorization": "Bearer test-token"},
+        )
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Conversation not found"}

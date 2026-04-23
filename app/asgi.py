@@ -10,6 +10,7 @@ import psutil
 
 from app.endpoints import (
     activity_router,
+    agent_conversations_router,
     artifact_types_router,
     attachments_router,
     batches_router,
@@ -156,6 +157,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # prefix declared on ``APIRouter(prefix=...)`` is appended after that.
 _V1_ROUTERS = (
     activity_router,
+    agent_conversations_router,
     approval_router,
     artifact_types_router,
     artifacts_router,
