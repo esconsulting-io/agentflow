@@ -102,6 +102,7 @@ def test_normalize_action_items_accepts_name_alias(ts):
             "owner": "Sam",
             "description": "Prepare draft for review",
             "due": None,
+            "priority": "medium",
         }
     ]
 
@@ -123,6 +124,7 @@ def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts
             "owner": "Sam",
             "description": "Prepare draft for review",
             "due": None,
+            "priority": "medium",
         }
     ]
 
@@ -276,5 +278,6 @@ async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_ti
             "owner": "Sam",
             "description": "Prepare draft for review",
             "due": None,
+            "priority": "medium",
         }
     ]

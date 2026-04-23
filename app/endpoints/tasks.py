@@ -7,7 +7,7 @@ to the core GraphQL API, automatically filtering tasks by the logged-in user.
 """
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -22,6 +22,7 @@ from tools.tasks.tasks_tools import (
     CHANGE_ASSIGNEES_MUTATION,
     CHANGE_TASK_DESCRIPTION_MUTATION,
     CHANGE_TASK_NAME_MUTATION,
+    CHANGE_TASK_PRIORITY_MUTATION,
     DELETE_TASK_MUTATION,
     GET_TASK_QUERY,
     LIST_TASKS_QUERY,
@@ -46,6 +47,10 @@ class CreateTaskRequest(BaseModel):
     source: str = Field("syncly", description="Source identifier")
     description: str | None = Field(None, description="Task description")
     dueAt: str | None = Field(None, description="ISO datetime for due date")
+    priority: Literal["high", "medium", "low"] = Field(
+        "medium",
+        description="Priority level: high, medium, or low",
+    )
     assignee_user_ids: list[str] | None = Field(None, description="Array of user IDs to assign")
     record_type: str | None = Field(None, description="CRM record type")
     record_uuid: str | None = Field(None, description="CRM record UUID")
@@ -60,6 +65,10 @@ class UpdateTaskRequest(BaseModel):
     name: str | None = Field(None, description="New task name")
     description: str | None = Field(None, description="New task description")
     dueAt: str | None = Field(None, description="New due date (ISO datetime)")
+    priority: Literal["high", "medium", "low"] | None = Field(
+        None,
+        description="New priority level: high, medium, or low",
+    )
     assignee_user_ids: list[str] | None = Field(None, description="New array of assignee user IDs")
 
 
@@ -208,6 +217,7 @@ async def create_task(
             "order": task_data.order,
             "name": task_data.name,
             "source": task_data.source,
+            "priority": task_data.priority,
         }
 
         # Add optional fields
@@ -377,6 +387,15 @@ async def update_task(
                     "SetDueDateTask",
                     SET_DUE_DATE_TASK_MUTATION,
                     {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
+                )
+            )
+
+        if updates.priority is not None:
+            mutations.append(
+                (
+                    "ChangeTaskPriority",
+                    CHANGE_TASK_PRIORITY_MUTATION,
+                    {"input": {"uuid": task_uuid, "priority": updates.priority}},
                 )
             )
 

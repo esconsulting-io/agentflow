@@ -34,8 +34,9 @@ _TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
                     "owner": {"type": "string"},
                     "description": {"type": "string"},
                     "due": {"type": ["string", "null"]},
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
                 },
-                "required": ["title", "owner", "description", "due"],
+                "required": ["title", "owner", "description", "due", "priority"],
                 "additionalProperties": False,
             },
         },
@@ -59,6 +60,7 @@ logger = get_logger()
 
 TRANSCRIPT_INPUT_CAP = 250_000
 ALLOWED_RISK_SEVERITIES = {"low", "medium", "high", "critical"}
+ALLOWED_TASK_PRIORITIES = {"high", "medium", "low"}
 
 GET_MEETING_WITH_TRANSCRIPT_QUERY = """
 query MeetingWithTranscript($uuid: ID!) {
@@ -98,7 +100,8 @@ USER_PROMPT_TEMPLATE = """{content}
 Return valid JSON with these keys:
 - "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
 - "action_items": array of {{"title": "short task name", "owner": "name",
-  "description": "task details", "due": "YYYY-MM-DD or null"}}.
+  "description": "task details", "due": "YYYY-MM-DD or null",
+  "priority": "high|medium|low"}}.
   "title" must be concise (3-8 words) and distinct from "description".
   Only items explicitly assigned.
 - "risks": array of {{"description": "concern or blocker",
@@ -247,6 +250,9 @@ def _normalize_action_items(
 
         owner = _coerce_non_empty_string(item.get("owner"))
         due = _coerce_non_empty_string(item.get("due"))
+        priority = (_coerce_non_empty_string(item.get("priority")) or "medium").lower()
+        if priority not in ALLOWED_TASK_PRIORITIES:
+            priority = "medium"
 
         normalized.append(
             {
@@ -254,6 +260,7 @@ def _normalize_action_items(
                 "owner": owner or "",
                 "description": description,
                 "due": due,
+                "priority": priority,
             }
         )
 

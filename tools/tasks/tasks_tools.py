@@ -13,6 +13,7 @@ from framework.utils.graphql_helper import execute_graphql
 
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
+TaskPriority = Literal["high", "medium", "low"]
 
 logger = get_logger()
 
@@ -39,6 +40,7 @@ class CreateTaskInput(BaseModel):
     source: Literal["syncly"] = Field("syncly", description="Source identifier")
     description: str | None = None
     dueAt: str | None = Field(None, description="ISO datetime for due date")
+    priority: TaskPriority = Field("medium", description="Priority level: high, medium, or low")
     assignees: list[AssigneeInput] | None = None
     record: RecordInput | None = None
 
@@ -48,6 +50,7 @@ class UpdateTaskInput(BaseModel):
     name: str | None = None
     description: str | None = None
     dueAt: str | None = None
+    priority: TaskPriority | None = None
     order: int | None = None
     assignees: list[AssigneeInput] | None = None
     record: RecordInput | None = None
@@ -67,6 +70,7 @@ mutation NewTask($input: NewTaskInput!) {
       hasDescription
       completedAt
       dueAt
+      priority
       isAgenda
       isFollowUp
       dueMeeting { uuid name startDateTime __typename }
@@ -92,6 +96,7 @@ query Task($uuid: ID!) {
     hasDescription
     completedAt
     dueAt
+    priority
     isAgenda
     isFollowUp
     dueMeeting { uuid name startDateTime __typename }
@@ -148,6 +153,20 @@ mutation SetDueDateTask($input: SetDueDateTaskInput!) {
 }
 """
 
+CHANGE_TASK_PRIORITY_MUTATION = """
+mutation ChangeTaskPriority($input: ChangeTaskPriorityInput!) {
+  changeTaskPriority(input: $input) {
+    task {
+      uuid
+      priority
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
 CHANGE_ASSIGNEES_MUTATION = """
 mutation ChangeAssignees($input: ChangeAssigneesInput!) {
   changeAssignees(input: $input) {
@@ -187,6 +206,7 @@ mutation ToggleTask($input: ToggleTaskInput!) {
       hasDescription
       completedAt
       dueAt
+      priority
       isAgenda
       isFollowUp
       dueMeeting { uuid name startDateTime __typename }
@@ -217,6 +237,7 @@ query TasksQuery($query: QueryPayload) {
       name
       completedAt
       dueAt
+      priority
       hasDescription
       dueMeeting { uuid name startDateTime __typename }
       record { id name type __typename }
@@ -253,6 +274,7 @@ async def create_task(
     source: Literal["syncly"] = "syncly",
     description: str | None = None,
     dueAt: str | None = None,
+    priority: TaskPriority = "medium",
     assignee_user_ids: list[str] | None = None,
     record_type: Literal["Account", "Opportunity", "Contact", "Lead"] | None = None,
     record_uuid: str | None = None,
@@ -269,6 +291,7 @@ async def create_task(
         source: Source system identifier.
         description: Task description or details.
         dueAt: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
+        priority: Priority level for the task (high, medium, low).
         assignee_user_ids: User IDs to assign the task to.
         record_type: CRM record type to link. Use together with record_uuid.
         record_uuid: CRM record UUID to link. Use together with record_type.
@@ -276,7 +299,12 @@ async def create_task(
         is_agenda: Mark as an agenda item for a linked meeting.
         is_follow_up: Mark as a follow-up task for a linked meeting.
     """
-    input_payload: dict[str, Any] = {"order": order, "name": name, "source": source}
+    input_payload: dict[str, Any] = {
+        "order": order,
+        "name": name,
+        "source": source,
+        "priority": priority,
+    }
     if description is not None:
         input_payload["description"] = description
     if dueAt is not None:
@@ -351,6 +379,7 @@ async def update_task(
     name: str | None = None,
     description: str | None = None,
     dueAt: str | None = None,
+    priority: TaskPriority | None = None,
     assignee_user_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """
@@ -361,6 +390,7 @@ async def update_task(
         name: New task name.
         description: New task description.
         dueAt: New due date in ISO 8601.
+        priority: New priority level for the task (high, medium, low).
         assignee_user_ids: New assignee list. Replaces all existing assignees — include everyone who should remain.
     """
     results = []
@@ -389,6 +419,15 @@ async def update_task(
             "SetDueDateTask",
             SET_DUE_DATE_TASK_MUTATION,
             {"input": {"uuid": uuid, "dueAt": dueAt}},
+            tool_name="update_task",
+        )
+        results.append(data)
+
+    if priority is not None:
+        data = await execute_graphql(
+            "ChangeTaskPriority",
+            CHANGE_TASK_PRIORITY_MUTATION,
+            {"input": {"uuid": uuid, "priority": priority}},
             tool_name="update_task",
         )
         results.append(data)
