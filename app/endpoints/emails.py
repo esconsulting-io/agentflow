@@ -94,12 +94,6 @@ class RelatedEmailRecipient(BaseModel):
     email: str | None = None
 
 
-def normalize_ids(values: list[str] | None) -> list[str]:
-    if not values:
-        return []
-    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
-
-
 def normalize_emails(values: list[str] | None) -> list[str]:
     if not values:
         return []
@@ -431,7 +425,7 @@ async def query_emails(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch emails using flexible filters backed by GraphQL searchSynclyEmails."""
-    account_ids = normalize_ids(request.account_ids)
+    account_ids = [value.strip() for value in (request.account_ids or []) if isinstance(value, str) and value.strip()]
     if request.account_id and request.account_id.strip():
         account_ids.append(request.account_id.strip())
     account_ids = list(dict.fromkeys(account_ids))

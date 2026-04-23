@@ -273,8 +273,10 @@ class PromptBuilder:
         reg = prompt_block_registry.get_block(block_id)
         # Matches the tiebreaker in ``framework.prompts.agent_blocks``:
         # blocks without an explicit order sort after framework-provided
-        # ones, then alphabetically by name.
-        order = reg.order if reg is not None and reg.order is not None else 10_000
+        # ones, then alphabetically by name. ``reg`` is guaranteed
+        # non-None here — every key in ``self.blocks`` came from a
+        # ``get_block`` lookup that was filtered for non-None above.
+        order = reg.order if reg.order is not None else 10_000
         return (order, block_id)
 
     def build(

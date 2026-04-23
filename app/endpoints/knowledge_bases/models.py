@@ -114,14 +114,15 @@ class KBSearchRequest(BaseModel):
         if self.neighboring_chunks_count > 0:
             self.enable_surrounding_chunks = True
 
-        # alpha/vector_weight must agree if both are provided.
+        # alpha and vector_weight are aliases. If both are provided they
+        # must agree; otherwise mirror whichever one was set.
         if self.alpha is not None and self.vector_weight is not None:
             if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
                 raise ValueError("alpha and vector_weight must match when both are provided")
-        elif self.alpha is None and self.vector_weight is not None:
-            self.alpha = float(self.vector_weight)
-        elif self.vector_weight is None and self.alpha is not None:
+        elif self.alpha is not None:
             self.vector_weight = float(self.alpha)
+        elif self.vector_weight is not None:
+            self.alpha = float(self.vector_weight)
 
         return self
 
