@@ -1547,13 +1547,18 @@ class Agent(PromptMixin, Executable):
                             reflection_result = event.content["result"]
 
                     if isinstance(reflection_result, dict) and not reflection_result.get("adequate", True):
-                        # Notify client before discarding the preamble so the UI can show a refining hint.
+                        # Notify client before discarding the preamble so the UI can show a
+                        # "Refining response…" hint. Omit conversation_id when absent so
+                        # JSON consumers don't have to distinguish missing from null.
+                        refinement_content: dict[str, Any] = {}
+                        if context.conversation_id is not None:
+                            refinement_content["conversation_id"] = context.conversation_id
                         yield Event(
-                            type=EventType.REFLECTION_REFINING,
+                            type=EventType.REFINEMENT,
                             call_id=context.call_id,
                             parent_call_id=context.parent_call_id,
                             root_call_id=context.root_call_id,
-                            content={"conversation_id": context.conversation_id},
+                            content=refinement_content,
                             metadata=EventMetadata(content_type="json", show_in_timeline=False),
                             seq=context.next_seq(),
                         )

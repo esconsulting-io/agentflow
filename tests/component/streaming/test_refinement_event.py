@@ -1,11 +1,11 @@
 """
-Tests for the ``reflection_refining`` SSE event emitted when the reflection
+Tests for the ``refinement`` SSE event emitted when the reflection
 layer rejects a buffered preamble.
 
 When reflection decides the LLM's first draft is inadequate, the buffered
 delta text is discarded and the agent makes another turn to produce a
 refined response. During that pause the client sees nothing, which users
-read as a hang. The backend emits a single ``reflection_refining`` event
+read as a hang. The backend emits a single ``refinement`` event
 between the last (discarded) preamble chunk and the first refined chunk
 so the UI can show a "Refining response..." hint.
 
@@ -124,8 +124,8 @@ def _reset_services():
 
 
 @pytest.mark.asyncio
-async def test_reflection_refining_event_emitted_when_preamble_rejected():
-    """When reflection rejects the first draft, a single reflection_refining
+async def test_refinement_event_emitted_when_preamble_rejected():
+    """When reflection rejects the first draft, a single refinement
     event must appear between the discarded preamble and the refined draft.
     """
     agent = _ReflectionAgent(
@@ -157,9 +157,9 @@ async def test_reflection_refining_event_emitted_when_preamble_rejected():
         ):
             events.append(event)
 
-    refining_events = [e for e in events if e.type == EventType.REFLECTION_REFINING]
+    refining_events = [e for e in events if e.type == EventType.REFINEMENT]
     assert len(refining_events) == 1, (
-        f"Expected exactly one reflection_refining event, got {len(refining_events)} "
+        f"Expected exactly one refinement event, got {len(refining_events)} "
         f"(full types: {[e.type.value for e in events]})"
     )
     refining_event = refining_events[0]
@@ -192,12 +192,12 @@ async def test_reflection_refining_event_emitted_when_preamble_rejected():
         for i, e in enumerate(events)
         if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == "Refined draft — should be kept."
     )
-    assert refining_idx < refined_delta_idx, "reflection_refining must be emitted before the refined response starts"
+    assert refining_idx < refined_delta_idx, "refinement must be emitted before the refined response starts"
 
 
 @pytest.mark.asyncio
-async def test_reflection_refining_event_not_emitted_when_preamble_accepted():
-    """When reflection accepts the first draft, no reflection_refining
+async def test_refinement_event_not_emitted_when_preamble_accepted():
+    """When reflection accepts the first draft, no refinement
     event is emitted — otherwise the UI would flash a spurious hint every
     turn that reflection happens to run.
     """
@@ -225,9 +225,9 @@ async def test_reflection_refining_event_not_emitted_when_preamble_accepted():
         ):
             events.append(event)
 
-    refining_events = [e for e in events if e.type == EventType.REFLECTION_REFINING]
+    refining_events = [e for e in events if e.type == EventType.REFINEMENT]
     assert refining_events == [], (
-        f"Expected zero reflection_refining events on accepted reflection, got {len(refining_events)} "
+        f"Expected zero refinement events on accepted reflection, got {len(refining_events)} "
         f"(full types: {[e.type.value for e in events]})"
     )
 
@@ -241,7 +241,7 @@ async def test_reflection_refining_event_not_emitted_when_preamble_accepted():
 
 
 @pytest.mark.asyncio
-async def test_reflection_refining_event_payload_shape():
+async def test_refinement_event_payload_shape():
     """The event payload is intentionally tiny; UI engineers only need the
     type as a trigger. Include ``conversation_id`` when available so the
     frontend can scope the hint to the right conversation even before the
@@ -277,7 +277,7 @@ async def test_reflection_refining_event_payload_shape():
         ):
             events.append(event)
 
-    refining_event = next(e for e in events if e.type == EventType.REFLECTION_REFINING)
+    refining_event = next(e for e in events if e.type == EventType.REFINEMENT)
 
     # The payload should carry conversation_id so the frontend can scope the
     # hint without waiting for the next delta. It should NOT leak the
@@ -292,7 +292,49 @@ async def test_reflection_refining_event_payload_shape():
 
 
 @pytest.mark.asyncio
-async def test_reflection_refining_event_absent_when_reflection_disabled():
+async def test_refinement_event_omits_conversation_id_when_absent():
+    """When the run has no ``conversation_id``, the payload must be ``{}``,
+    NOT ``{"conversation_id": null}``. Frontend consumers treat key-absence
+    as "no conversation" — a stray null would break that contract.
+    """
+    agent = _ReflectionAgent(
+        reflect_outcomes=[
+            (False, "needs revision"),
+            (True, ""),
+        ]
+    )
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            # conversation_id deliberately omitted — relies on the Agent.run default (None).
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    refinement_event = next(e for e in events if e.type == EventType.REFINEMENT)
+    assert refinement_event.content == {}, (
+        f"expected empty content when conversation_id is absent, got {refinement_event.content!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_refinement_event_absent_when_reflection_disabled():
     """Reflection disabled means the reject branch is never entered, so no
     refining event can ever fire — guards against the event accidentally
     being emitted from somewhere else.
@@ -340,4 +382,4 @@ async def test_reflection_refining_event_absent_when_reflection_disabled():
         ):
             events.append(event)
 
-    assert [e for e in events if e.type == EventType.REFLECTION_REFINING] == []
+    assert [e for e in events if e.type == EventType.REFINEMENT] == []
