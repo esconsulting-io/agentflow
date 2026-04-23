@@ -21,7 +21,8 @@ app/endpoints/
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
-  emails.py              # Email endpoints (~1530 lines)
+  email_ai_drafting.py   # AI drafting endpoints under /emails (draft-reply, draft-email)
+  emails.py              # Email endpoints (send/draft/query + GraphQL helpers)
   meetings.py            # Meeting endpoints
   tasks.py               # Task endpoints
   questions.py           # Question endpoints
@@ -97,7 +98,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)
 
 ## Meetings Transcript Summary API
-- `/api/meetings/summarize-transcript` requires a user principal (`require_user_principal` guard).
+- `/api/v1/meetings/summarize-transcript` requires a user principal (`require_user_principal` guard).
 - Endpoint request model supports `force` to regenerate summaries.
 - Error semantics:
   - missing meeting -> `404` "Meeting not found."

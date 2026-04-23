@@ -114,7 +114,7 @@ Inspect what a given agent has registered:
 
 ```bash
 uv run python scripts/inspect_agent.py MainAgent
-# or: GET /agents/MainAgent/manifest
+# or: GET /api/v1/agents/MainAgent/manifest
 ```
 
 ## Further reading

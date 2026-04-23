@@ -79,7 +79,7 @@ examples/                  # SDK usage examples
 clients/                   # Client-specific integrations
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0025_unify_resources)
+migrations/versions/       # Alembic migrations (currently through 0029_llm_usage_events)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 assets/icons/              # Provider and tool icons (SVG)

@@ -199,7 +199,7 @@ async def render() -> str:           # name taken from folder (crm_context)
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; a customer entry whose name matches a framework entry is skipped with a WARN log (first-wins semantics). Rename to include the customer version alongside.
 
-**Introspection**: `GET /agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
+**Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 
 **Complete extension guide**: see `docs/extending.md`.
 

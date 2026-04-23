@@ -68,7 +68,7 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
 
-**Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /agents/MainAgent/manifest`.
+**Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 
 ## Common Commands
 ```bash
@@ -98,15 +98,15 @@ make db-shell     # psql shell
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
-| `framework/agents/agent.py` | Base Agent class (~2040 lines) |
+| `framework/agents/agent.py` | Base Agent class (~2125 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
-| `framework/knowledge/knowledge_base.py` | Core KB implementation (~1640 lines) |
-| `framework/database/postgresql.py` | PostgreSQL layer (~2770 lines) |
+| `framework/knowledge/knowledge_base.py` | Core KB implementation (~1626 lines) |
+| `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
-| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2490 lines) |
+| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2654 lines) |
 | `config/settings.py` | Centralized configuration |
 | `app/endpoints/__init__.py` | Router registration |
 | `pyproject.toml` | Ruff + pytest configuration |
@@ -116,15 +116,15 @@ make db-shell     # psql shell
 ## Large Files (Consider Refactoring)
 | File | Lines |
 |------|-------|
-| `framework/database/postgresql.py` | ~2770 |
-| `framework/llm/litellm_service.py` | ~2490 |
-| `tools/records/records_tools.py` | ~2440 |
-| `framework/agents/agent.py` | ~2040 |
-| `framework/knowledge/knowledge_base.py` | ~1640 |
-| `app/endpoints/execution.py` | ~1540 |
-| `app/endpoints/emails.py` | ~1520 |
-| `framework/knowledge/vectordb/pgvector_db.py` | ~1410 |
-| `app/endpoints/artifacts.py` | ~1220 |
+| `framework/database/postgresql.py` | ~2767 |
+| `framework/llm/litellm_service.py` | ~2654 |
+| `tools/records/records_tools.py` | ~2441 |
+| `framework/agents/agent.py` | ~2125 |
+| `framework/knowledge/knowledge_base.py` | ~1626 |
+| `framework/knowledge/vectordb/pgvector_db.py` | ~1607 |
+| `app/endpoints/execution.py` | ~1262 |
+| `app/endpoints/email_ai_drafting.py` | ~1044 |
+| `app/endpoints/artifacts.py` | ~1041 |
 
 These files have grown organically and are the main candidates for refactoring
 when adding new features in their neighborhood. The general splitting
