@@ -115,6 +115,10 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
 def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides."""
     effective = agent.tool_manager.get_effective_approval_config(tool.name)
+    get_examples = getattr(tool, "get_examples", None)
+    examples = get_examples() if callable(get_examples) else []
+    if not isinstance(examples, list):
+        examples = []
     return ToolInfo(
         id=tool.id,
         name=tool.name,
@@ -127,6 +131,7 @@ def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         icon_variant=tool.icon_variant,
         icon_color=tool.icon_color,
         animation_type=tool.animation_type,
+        examples=examples,
         requires_approval=bool(effective and effective.enabled),
         agent_id=agent_id,
         agent_name=agent.name,

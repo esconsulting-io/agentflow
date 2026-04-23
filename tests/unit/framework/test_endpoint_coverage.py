@@ -8,6 +8,7 @@ validation, and required field enforcement.
 from pydantic import ValidationError
 import pytest
 
+from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     BaseAgentRequest,
     CapabilityRequest,
@@ -15,6 +16,7 @@ from app.endpoints.shared import (
     ToolCallRequest,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -127,6 +129,29 @@ class TestRequiredFieldValidation:
 
         with pytest.raises(ValueError):
             BaseAgentRequest(message="Test", conversation_id="conv-123")
+
+
+class TestToolInfoSerialization:
+    """Regression tests for management endpoint tool metadata serialization."""
+
+    def test_build_tool_info_handles_tools_without_get_examples(self):
+        """Tools without get_examples() must still serialize without raising."""
+        tool = Tool(name="sample_tool", description="Sample tool", func=lambda: {"ok": True})
+
+        class _DummyToolManager:
+            @staticmethod
+            def get_effective_approval_config(_name: str):
+                return None
+
+        class _DummyAgent:
+            name = "DummyAgent"
+            tool_manager = _DummyToolManager()
+
+        info = _build_tool_info(tool, _DummyAgent(), "agent-123")
+
+        assert info.name == "sample_tool"
+        assert info.examples == []
+        assert info.agent_id == "agent-123"
 
 
 if __name__ == "__main__":
