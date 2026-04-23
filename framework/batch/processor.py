@@ -29,6 +29,7 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, Eve
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
@@ -127,15 +128,6 @@ async def process_batch_job(
         await deregister_call(batch_call_id)
 
 
-def _require_non_empty_str(value: Any, field_name: str) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{field_name} is required")
-    return normalized
-
-
 def _normalize_background_timeout_seconds(value: Any) -> float:
     if value is None:
         return BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
@@ -155,7 +147,7 @@ async def process_async_job(
     user_id: str | None,
 ) -> None:
     """Dispatch a persisted async tool/sub-agent job from worker state."""
-    operation = _require_non_empty_str(request_payload.get("operation"), "operation")
+    operation = require_non_empty_str(request_payload.get("operation"), "operation")
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
@@ -171,8 +163,8 @@ async def process_async_job(
     else:
         raise ValueError("agent_id or conversation_id is required for async job dispatch")
 
-    resolved_tenant_id = _require_non_empty_str(tenant_id, "tenant_id")
-    resolved_user_id = _require_non_empty_str(user_id, "user_id")
+    resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+    resolved_user_id = require_non_empty_str(user_id, "user_id")
     set_full_context(
         bearer_token=None,
         tenant_id=resolved_tenant_id,
@@ -183,14 +175,12 @@ async def process_async_job(
         from framework.agents.agent_factory import AgentFactory
 
         parent_agent = await AgentFactory.create_from_db(resolved_agent_id)
-        tool_call_id = _require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
-        tool_name = _require_non_empty_str(request_payload.get("tool_name"), "tool_name")
-        raw_args = _require_non_empty_str(request_payload.get("raw_args"), "raw_args")
-        parent_call_id = _require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
+        tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
+        tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
+        raw_args = require_non_empty_str(request_payload.get("raw_args"), "raw_args")
+        parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
         root_call_id_raw = request_payload.get("root_call_id")
-        root_call_id = (
-            _require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
-        )
+        root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         request_context = request_payload.get("request_context")
         if request_context is not None and not isinstance(request_context, dict):
