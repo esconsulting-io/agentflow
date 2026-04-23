@@ -1,6 +1,6 @@
 """
-Inspect an agent's content catalog — prompt blocks, artifacts, and skills
-targeted at the named agent.
+Inspect an agent's content catalog — prompt blocks, artifacts, skills,
+tools, and sub-agents targeted at the named agent.
 
 Usage::
 
@@ -15,6 +15,7 @@ data structure returned by the ``/agents/<name>/manifest`` HTTP endpoint.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from pathlib import Path
 import sys
@@ -40,15 +41,31 @@ def _print_section(title: str, rows: list[tuple[str, ...]], headers: tuple[str, 
         print(fmt.format(*(str(cell) for cell in row)))
 
 
-def _gather(agent_name: str) -> dict:
-    """Mirror of the ``/agents/<name>/manifest`` handler — keeps output identical."""
-    from app.endpoints.manifests import artifacts, prompts, skills
+async def _gather(agent_name: str) -> dict:
+    """Build the same shape as ``/agents/<name>/manifest``, with one
+    deliberate divergence: when the agent has no ``_db_agent_id`` (e.g. a
+    locally built agent that was never persisted), the HTTP handler returns
+    404 while this script returns empty ``artifacts`` / ``skills`` lists so
+    the remaining sections still render. Tools / sub-agents / prompts are
+    DB-independent and match the endpoint verbatim.
+    """
+    from app.endpoints.manifests import artifacts, prompts, skills, sub_agents, tools
+    from app.endpoints.shared import get_agent_registry
+    from framework.database.connection import get_database
 
+    registry = get_agent_registry()
+    agent = await registry.get_agent_by_name(agent_name)
+    if agent is None:
+        raise SystemExit(f"Agent '{agent_name}' not found")
+    db = await get_database()
+    agent_db_id = getattr(agent, "_db_agent_id", None)
     return {
         "agent": agent_name,
         "prompts": prompts(agent_name),
-        "artifacts": artifacts(agent_name),
-        "skills": skills(agent_name),
+        "artifacts": await artifacts(db, agent_db_id) if agent_db_id else [],
+        "skills": await skills(db, agent_db_id) if agent_db_id else [],
+        "tools": tools(agent),
+        "sub_agents": sub_agents(agent),
     }
 
 
@@ -63,7 +80,7 @@ def main() -> int:
     import framework.prompts  # noqa: F401
     import framework.skills  # noqa: F401
 
-    data = _gather(args.agent)
+    data = asyncio.run(_gather(args.agent))
 
     if args.json:
         print(json.dumps(data, indent=2))
@@ -88,15 +105,32 @@ def main() -> int:
     artifacts = data["artifacts"]
     _print_section(
         f"Artifacts ({len(artifacts)})",
-        [(a["type"], a["label"], a["icon"], ",".join(a["actions"]) or "-", a["display_mode"]) for a in artifacts],
-        headers=("type", "label", "icon", "actions", "display"),
+        [
+            (a["name"], a["id"], a["label"], a["icon"], ",".join(a["actions"]) or "-", a["display_mode"])
+            for a in artifacts
+        ],
+        headers=("name", "id", "label", "icon", "actions", "display"),
     )
 
     skills = data["skills"]
     _print_section(
         f"Skills ({len(skills)})",
-        [(s["name"], (s["description"] or "")[:80]) for s in skills],
-        headers=("name", "description"),
+        [(s["name"], s["id"], (s["description"] or "")[:80]) for s in skills],
+        headers=("name", "id", "description"),
+    )
+
+    tools = data["tools"]
+    _print_section(
+        f"Tools ({len(tools)})",
+        [(t["name"], t["id"], (t.get("description") or "")[:80]) for t in tools],
+        headers=("name", "id", "description"),
+    )
+
+    sub_agents = data["sub_agents"]
+    _print_section(
+        f"Sub-agents ({len(sub_agents)})",
+        [(s["name"], s["id"] or "-", (s.get("description") or "")[:80]) for s in sub_agents],
+        headers=("name", "id", "description"),
     )
 
     return 0

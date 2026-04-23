@@ -7,9 +7,12 @@ real DB and are exercised by component tests instead.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
-from app.endpoints.manifests import prompts
+from app.endpoints.manifests import prompts, sub_agents, tools
+from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -42,3 +45,74 @@ def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:
     assert "crm_context" in names
     assert "available_knowledge_bases" in names
     assert "tasks_overview" in names
+
+
+def test_tools_returns_id_name_description_shape() -> None:
+    """`tools(agent)` projects each registered tool to the {id, name, description} contract."""
+    # MagicMock treats `name=` as a special kwarg (sets the mock's repr name),
+    # so set .name via attribute assignment after construction.
+    tool_a = MagicMock(id="tool-uuid-a", description="Send an email", role=ExecutionType.TOOL)
+    tool_a.name = "send_email"
+    tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role"])  # no description attr
+    tool_b.name = "lookup_contact"
+    tool_b.role = ExecutionType.TOOL
+    fake_agent = MagicMock()
+    fake_agent.get_tools.return_value = [tool_a, tool_b]
+
+    result = tools(fake_agent)
+
+    assert result == [
+        {"id": "tool-uuid-a", "name": "send_email", "description": "Send an email"},
+        {"id": "tool-uuid-b", "name": "lookup_contact", "description": None},
+    ]
+
+
+def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
+    """Sub-agents share the ToolManager with Tools since #353; they must not
+    appear in the ``tools`` manifest section — they'd show up duplicated
+    under a per-process Tool UUID that isn't valid at any API boundary.
+    The dedicated ``sub_agents`` section surfaces them with the DB ID.
+    """
+    real_tool = MagicMock(id="real-uuid", description="Real tool", role=ExecutionType.TOOL)
+    real_tool.name = "send_email"
+    sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
+    sub_agent_entry.name = "EmailSubAgent"
+    fake_agent = MagicMock()
+    fake_agent.get_tools.return_value = [real_tool, sub_agent_entry]
+
+    result = tools(fake_agent)
+
+    assert result == [
+        {"id": "real-uuid", "name": "send_email", "description": "Real tool"},
+    ]
+
+
+def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
+    """Sub-agent IDs must be the DB UUID so the run endpoint can look them up.
+
+    The ``/agents/{id}/subagents/{subagent_id}/run`` handler calls
+    ``agent.get_sub_agent(subagent_id)`` which looks up by DB agent_id
+    (``_db_agent_id``), not the in-process runtime UUID. If the manifest
+    surfaced the runtime UUID as ``id``, clients would call run and hit 404.
+    """
+    db_backed = MagicMock()
+    db_backed._db_agent_id = "db-uuid-1"
+    db_backed.id = "runtime-uuid-1"
+    db_backed.name = "EmailAgent"
+    db_backed.description = "Writes emails"
+
+    runtime_only = MagicMock()
+    runtime_only._db_agent_id = None
+    runtime_only.id = "runtime-uuid-2"
+    runtime_only.name = "LocalSub"
+    runtime_only.description = None
+
+    fake_agent = MagicMock()
+    fake_agent.tool_manager.iter_sub_agents.return_value = [db_backed, runtime_only]
+
+    result = sub_agents(fake_agent)
+
+    assert result == [
+        {"id": "db-uuid-1", "name": "EmailAgent", "description": "Writes emails"},
+        {"id": "runtime-uuid-2", "name": "LocalSub", "description": None},
+    ]

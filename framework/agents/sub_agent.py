@@ -1,7 +1,16 @@
 """
-SubAgent class - agents that can be called as tools by parent agents.
+SubAgent: a full Agent that exposes a tool-calling schema so parent agents
+can delegate to it. Has its own tools, its own prompt, its own memory scope.
+The parent invokes via ``message`` (natural language) — business arguments
+belong inside the sub-agent's own tool calls, not on the delegation
+interface. Set ``blocking=False`` at the call site to run in the background
+(result routes back through the batch processor + outbox).
 
-Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
+Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
+- ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
+- 4-field ``args_schema`` (``message``, ``model``, ``temperature``, ``blocking``)
+- ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
+- ``parent_agent_id`` for multi-agent attribution
 """
 
 import asyncio

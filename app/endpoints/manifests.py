@@ -1,8 +1,10 @@
 """
 Agent manifest endpoint — what content is registered for this agent?
 
-Returns the prompt blocks, artifact types, skills, tools, sub-agents, and
-knowledge bases assigned to a given agent. Single-query introspection.
+Returns the prompt blocks, artifact types, skills, tools, and sub-agents
+assigned to a given agent. Single-query introspection. Tools and sub-agents
+are returned as ``[{name, id, description}]`` entries so external consumers
+(UI, tests) always get the canonical ID alongside the human-readable name.
 """
 
 from __future__ import annotations
@@ -10,9 +12,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.endpoints.shared import get_agent_registry
+from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import get_current_principal
+from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills import list_skills
 
@@ -22,21 +26,28 @@ router = APIRouter(tags=["manifests"])
 @router.get("/agents/{name}/manifest", dependencies=[Depends(get_current_principal)])
 async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
     """Return the content catalog assigned to ``name`` via the junction tables."""
-    agent_id = await _resolve_agent_id(name)
+    agent = await _resolve_agent(name)
+    agent_id = _require_db_agent_id(agent, name)
     db = await get_database()
     return {
         "agent": name,
         "prompts": prompts(name),
         "artifacts": await artifacts(db, agent_id),
         "skills": await skills(db, agent_id),
+        "tools": tools(agent),
+        "sub_agents": sub_agents(agent),
     }
 
 
-async def _resolve_agent_id(name: str) -> str:
+async def _resolve_agent(name: str) -> Agent:
     registry = get_agent_registry()
     agent = await registry.get_agent_by_name(name)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
+    return agent
+
+
+def _require_db_agent_id(agent: Agent, name: str) -> str:
     agent_id = getattr(agent, "_db_agent_id", None)
     if not agent_id:
         raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
@@ -98,4 +109,46 @@ async def skills(db, agent_id: str) -> list[dict]:
     return [
         {"id": skill.id, "name": skill.name, "description": skill.description}
         for skill in await list_skills(db=db, agent_id=agent_id)
+    ]
+
+
+def tools(agent: Agent) -> list[dict]:
+    """Return ``[{name, id, description}]`` for tools registered on the agent.
+
+    Filters out sub-agent entries: since #353, sub-agents and tools share
+    the same ``ToolManager`` registry and are discriminated by
+    ``role``. Sub-agents surface through :func:`sub_agents` with the
+    DB-canonical ID; including them here too would duplicate the entry
+    under a per-process ``Tool`` UUID that isn't valid at any API boundary.
+
+    Names stay as the LLM-facing dispatch key; IDs are the source-of-truth
+    for data crossing API boundaries.
+    """
+    return [
+        {
+            "id": tool.id,
+            "name": tool.name,
+            "description": getattr(tool, "description", None),
+        }
+        for tool in agent.get_tools()
+        if tool.role == ExecutionType.TOOL
+    ]
+
+
+def sub_agents(agent: Agent) -> list[dict]:
+    """Return ``[{name, id, description}]`` for sub-agents registered on the agent.
+
+    ``id`` is the sub-agent's tenant DB UUID (``_db_agent_id``) — the same
+    key the ``POST /agents/{id}/subagents/{subagent_id}/run`` endpoint
+    expects. Falls back to the in-process runtime UUID (``SubAgent.id``)
+    only when a sub-agent was registered without a DB backing (unusual in
+    production; test and script flows).
+    """
+    return [
+        {
+            "id": getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None),
+            "name": sub_agent.name,
+            "description": getattr(sub_agent, "description", None),
+        }
+        for sub_agent in agent.tool_manager.iter_sub_agents()
     ]
