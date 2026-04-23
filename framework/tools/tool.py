@@ -59,6 +59,9 @@ class _Sentinel:
 
 _UNSET = _Sentinel()
 
+# Events that suspend the tool async-generator timeout while the tool waits for a user
+# interaction (approval / question). Allocated once at module scope to avoid re-creating
+# the frozenset on every _emit_result_events invocation.
 _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset(
     {
         EventType.APPROVAL_REQUIRED,

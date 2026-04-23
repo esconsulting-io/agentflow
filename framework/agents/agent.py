@@ -248,7 +248,7 @@ class Agent(PromptMixin, Executable):
     @property
     def config_as_json(self) -> dict[str, Any] | None:
         """Cached JSON-serializable agent config. Stable per process lifetime."""
-        if self._config_json_cache is None and hasattr(self.config, "model_dump"):
+        if self._config_json_cache is None:
             self._config_json_cache = self.config.model_dump(mode="json", exclude_none=True)
         return self._config_json_cache
 
@@ -260,6 +260,7 @@ class Agent(PromptMixin, Executable):
     def _ensure_initialized(self) -> None:
         """Ensure agent is fully initialized before use, but don't require LLM service for basic operations."""
         if not self._initialized:
+            # Force construction of the ``tool_manager`` cached_property.
             _ = self.tool_manager
             self._register_capability_tools()
             self._initialized = True
@@ -348,7 +349,7 @@ class Agent(PromptMixin, Executable):
     @property
     def identifier(self) -> str:
         """Get the unique identifier for this agent from the registry."""
-        return getattr(self, "_registry_id", None) or f"agent_{self.name}"
+        return f"agent_{self.name}"
 
     @property
     def tool_retry_config(self) -> dict[str, Any]:

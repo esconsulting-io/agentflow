@@ -78,16 +78,6 @@ class KnowledgeBase:
     object is built internally; callers don't construct it themselves.
     """
 
-    # Registry state has moved to framework.knowledge.kb_registry.
-    # These class-level attributes are kept as aliases so that any remaining
-    # direct access (e.g. in tests) still works during the migration period.
-    # Prefer importing from kb_registry directly.
-    @staticmethod
-    def _tenant_key() -> str:  # noqa: D102
-        from framework.knowledge.kb_registry import _tenant_key
-
-        return _tenant_key()
-
     def __init__(
         self,
         name: str,
