@@ -60,15 +60,15 @@ class TestTenantContextIsolation:
         set_current_tenant(None)
 
         N = 100
-        barrier = asyncio.Event()
+        # ``asyncio.Barrier`` (Python 3.11+) blocks each arriver until all N
+        # participants reach ``wait()``. Unlike ``asyncio.Event``, which would
+        # unblock on the first ``set()``, this guarantees every task is inside
+        # its ``tenant_context`` simultaneously — maximising the window for a
+        # leaky ``set_current_tenant`` to corrupt a peer's view.
+        barrier = asyncio.Barrier(N)
 
         async def worker(tenant_name: str) -> tuple[str, str | None]:
             async with tenant_context(tenant_name):
-                # Release the barrier and wait for every sibling to reach
-                # the same point before reading back — this maximises the
-                # window for a leaky ``set_current_tenant`` to corrupt a
-                # peer's view.
-                barrier.set()
                 await barrier.wait()
                 for _ in range(3):
                     # Yield a few times to force interleaving with siblings.
