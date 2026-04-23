@@ -753,21 +753,25 @@ async def _seed_prompt_config(
 
 async def _seed_test_agents_in_both(
     tenants: tuple[str, str],
-) -> tuple[str, str]:
-    """Seed matching user-type agents in both tenants and return ``(id_a, id_b)``.
+) -> str:
+    """Seed matching user-type agents in both tenants under the *same* agent id.
 
     Using the same agent id string in both tenants lets the cross-tenant
     probe pass the agent-existence gate in tenant B (``get_agent_by_id``
     resolves) while the prompt_config row only exists in tenant A. A
     leak manifests as tenant B's endpoint returning tenant A's value;
     correct behaviour returns a default response.
+
+    With distinct ids, tenant B's lookup keys would never collide with
+    tenant A's seeded row and the assertions pass vacuously even if
+    tenant-scoping broke — exactly the bug Cursor Bugbot flagged on
+    PR #334.
     """
     tenant_a, tenant_b = tenants
-    agent_id_a = f"agent-{uuid.uuid4().hex[:10]}"
-    agent_id_b = f"agent-{uuid.uuid4().hex[:10]}"
-    await _seed_user_agent(tenant_a, agent_id=agent_id_a, name=f"test-agent-a-{agent_id_a[-6:]}")
-    await _seed_user_agent(tenant_b, agent_id=agent_id_b, name=f"test-agent-b-{agent_id_b[-6:]}")
-    return agent_id_a, agent_id_b
+    shared_agent_id = f"agent-{uuid.uuid4().hex[:10]}"
+    await _seed_user_agent(tenant_a, agent_id=shared_agent_id, name=f"test-agent-{shared_agent_id[-6:]}")
+    await _seed_user_agent(tenant_b, agent_id=shared_agent_id, name=f"test-agent-{shared_agent_id[-6:]}")
+    return shared_agent_id
 
 
 class TestPromptConfigIsolation:
@@ -782,16 +786,16 @@ class TestPromptConfigIsolation:
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
-        agent_id_a, agent_id_b = await _seed_test_agents_in_both(isolated_tenants)
+        agent_id = await _seed_test_agents_in_both(isolated_tenants)
         await _seed_prompt_config(
             tenant_a,
-            agent_id=agent_id_a,
+            agent_id=agent_id,
             user_id=None,
             custom_instructions="TENANT_A_ONLY_PROMPT_CONFIG",
         )
 
-        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id_a) == 1
-        assert await _count_rows(tenant_b, "prompt_configs", "agent_id", agent_id_b) == 0
+        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1
+        assert await _count_rows(tenant_b, "prompt_configs", "agent_id", agent_id) == 0
 
     async def test_cross_tenant_get_returns_defaults_not_tenant_a_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
@@ -799,19 +803,19 @@ class TestPromptConfigIsolation:
         """Tenant B's GET on its own agent must not see tenant A's custom_instructions."""
         tenant_a, tenant_b = isolated_tenants
         marker = f"TENANT_A_PROMPT_MARKER_{uuid.uuid4().hex[:8]}"
-        agent_id_a, agent_id_b = await _seed_test_agents_in_both(isolated_tenants)
+        agent_id = await _seed_test_agents_in_both(isolated_tenants)
         await _seed_prompt_config(
             tenant_a,
-            agent_id=agent_id_a,
+            agent_id=agent_id,
             user_id=None,  # Tenant-default config (highest-precedence fallback)
             custom_instructions=marker,
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/api/v1/agent/{agent_id_b}/prompts/config")
+        resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
         if resp.status_code != 200:
             pytest.skip(
-                f"GET /agent/{agent_id_b}/prompts/config returned {resp.status_code}; "
+                f"GET /agent/{agent_id}/prompts/config returned {resp.status_code}; "
                 "positive path unavailable so leak assertion is not meaningful"
             )
         payload = resp.json()
@@ -829,17 +833,17 @@ class TestPromptConfigIsolation:
         """
         tenant_a, tenant_b = isolated_tenants
         tenant_a_marker = f"TENANT_A_SURVIVES_{uuid.uuid4().hex[:8]}"
-        agent_id_a, agent_id_b = await _seed_test_agents_in_both(isolated_tenants)
+        agent_id = await _seed_test_agents_in_both(isolated_tenants)
         await _seed_prompt_config(
             tenant_a,
-            agent_id=agent_id_a,
+            agent_id=agent_id,
             user_id=None,
             custom_instructions=tenant_a_marker,
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.put(
-            f"/api/v1/agent/{agent_id_b}/prompts/config",
+            f"/api/v1/agent/{agent_id}/prompts/config",
             json={"block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
         )
         assert resp.status_code < 500, f"Tenant B PUT returned 5xx ({resp.status_code}) body={resp.text!r}"
@@ -852,7 +856,7 @@ class TestPromptConfigIsolation:
                     sa.text(
                         "SELECT custom_instructions FROM prompt_configs WHERE agent_id = :agent_id AND user_id IS NULL"
                     ),
-                    {"agent_id": agent_id_a},
+                    {"agent_id": agent_id},
                 )
                 row = result.first()
         finally:
@@ -868,21 +872,21 @@ class TestPromptConfigIsolation:
     ):
         """Tenant B's DELETE for their own agent must not delete tenant A's seeded config."""
         tenant_a, tenant_b = isolated_tenants
-        agent_id_a, agent_id_b = await _seed_test_agents_in_both(isolated_tenants)
+        agent_id = await _seed_test_agents_in_both(isolated_tenants)
         # Per-user config (DELETE endpoint operates on the caller's override).
         await _seed_prompt_config(
             tenant_a,
-            agent_id=agent_id_a,
+            agent_id=agent_id,
             user_id="auth0|user-b",
             custom_instructions="TENANT_A_SHOULD_SURVIVE",
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/api/v1/agent/{agent_id_b}/prompts/config")
+        resp = await client_b.delete(f"/api/v1/agent/{agent_id}/prompts/config")
         assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"
 
         # Tenant A's row must still exist.
-        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id_a) == 1, (
+        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1, (
             "Tenant B's DELETE deleted tenant A's prompt_configs row. Delete crossed the tenant boundary."
         )
 
