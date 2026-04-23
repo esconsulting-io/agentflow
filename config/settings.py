@@ -157,36 +157,13 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 # ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
 
-# Auth0 custom-claim namespace + key. Auth0 namespaces custom claims under a
-# URL-like prefix; ``AUTH0_CLAIM_KEY`` is the app-specific suffix the JWT
-# middleware uses to look up tenant assignment. Both must be set per
-# deployment — the defaults used to be Syncly-specific which silently broke
-# login for any other customer. In production we fail loud; in local/dev we
-# fall back to Syncly defaults with a warning so existing dev environments
-# keep booting while operators migrate their .env.
-AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE")
-AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY")
-_env = os.getenv("ENVIRONMENT", "dev").lower()
-_is_production = _env in {"prod", "production", "staging"}
-if not AUTH0_CLAIM_NAMESPACE or not AUTH0_CLAIM_KEY:
-    if _is_production:
-        raise RuntimeError(
-            "AUTH0_CLAIM_NAMESPACE and AUTH0_CLAIM_KEY must be set — see .env.sample. "
-            "These name the Auth0 custom-claim namespace and key the JWT middleware "
-            "uses to read tenant assignment from ID tokens."
-        )
-    # Dev fallback: keep historical Syncly defaults so local boots continue
-    # to work, but log a warning so operators notice.
-    AUTH0_CLAIM_NAMESPACE = AUTH0_CLAIM_NAMESPACE or "https://syncly.us/"
-    AUTH0_CLAIM_KEY = AUTH0_CLAIM_KEY or "syncly"
-    import warnings
-
-    warnings.warn(
-        "AUTH0_CLAIM_NAMESPACE/AUTH0_CLAIM_KEY not set; falling back to Syncly "
-        "defaults for ENVIRONMENT=" + _env + ". Set both in .env before deploying.",
-        RuntimeWarning,
-        stacklevel=2,
-    )
+# Auth0 custom-claim namespace + key. Defaults match Syncly's Auth0 tenant,
+# which is the only deployment today. Override via env vars when AgentFlow
+# is white-labeled with a different Auth0 configuration — at that point,
+# flip these defaults to ``None`` and add a fail-loud guard here so a
+# misconfigured white-label doesn't silently route login against Syncly.
+AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://syncly.us/")
+AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
 
 # ============ CUSTOMER CONTENT EXTENSION ============
 # Additional directories to scan for prompts/<name>/, artifacts/<type>/, and

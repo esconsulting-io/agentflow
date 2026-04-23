@@ -152,14 +152,18 @@ class EnhancedJSONFormatter(logging.Formatter):
             log_data["exception"] = self.formatException(record.exc_info)
 
         try:
-            return json.dumps(log_data, default=json_serialize_default)
+            # ensure_ascii=False keeps non-ASCII characters (em-dashes,
+            # curly quotes, emoji) readable in console/stderr output
+            # instead of escaping them as \uXXXX. The output is still
+            # valid JSON per RFC 8259, which mandates UTF-8.
+            return json.dumps(log_data, default=json_serialize_default, ensure_ascii=False)
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             fallback_log = log_data.copy()
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
             fallback_log["message"] = record.getMessage()
             if "data" in fallback_log:
                 fallback_log["data"] = f"<data serialization failed: {type(fallback_log.get('data'))}>"
-            return json.dumps(fallback_log, default=str)
+            return json.dumps(fallback_log, default=str, ensure_ascii=False)
 
 
 class DatadogHandler(logging.Handler):
@@ -277,7 +281,7 @@ class DatadogHandler(logging.Handler):
             requests.post(
                 self.INTAKE_URL,
                 headers=headers,
-                data=json.dumps(batch, default=json_serialize_default),
+                data=json.dumps(batch, default=json_serialize_default, ensure_ascii=False).encode("utf-8"),
                 timeout=10,
             )
 
