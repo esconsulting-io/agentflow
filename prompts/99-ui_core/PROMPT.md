@@ -7,6 +7,9 @@ description: Tables, charts, artifacts, mentions, and citations
 <ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
+**IDs belong inside XML components, not in prose.**
+Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative text. Every ID-bearing reference goes inside one of the XML components below (`<mention>`, `<cite>`, `<tasks>`, `<meetings>`, `<calendar>`, `<artifact>`, etc.) — the UI parser extracts IDs into structured fields and renders interactive cards. In plain prose, refer to entities by their human-readable name only ("Acme Corp", "Justin's 1:1 with Priya", "the Q4 renewal task"). Exception: the user explicitly asked for the ID.
+
 **When to use:**
 - Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
