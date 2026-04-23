@@ -195,9 +195,9 @@ async def get_system_info():
                 "agents": "/agents",
                 "agent_chat": "/api/v1/agent/{id}/chat",
                 "agent_run": "/api/v1/agent/{id}/run",
-                "tools": "/tools",
+                "tools": "/api/v1/tools",
                 "knowledge_bases": "/api/v1/knowledge-bases",
-                "system_info": "/system/info",
+                "system_info": "/api/v1/system/info",
             },
         }
     except Exception as e:

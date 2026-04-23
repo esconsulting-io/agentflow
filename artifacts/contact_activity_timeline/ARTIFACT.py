@@ -1,5 +1,6 @@
 from typing import Any
 
+from artifacts._activity_timeline_shared import summarize_activity_timeline
 from framework.artifacts import artifact
 from framework.tools.result_summarizers import register_cached_tool
 
@@ -20,18 +21,7 @@ def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
     `<contact_activity_timeline ref="CACHE_ID" />` — emit after `get_contact_activity_timeline` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    items = result.get("items", [])
-    return {
-        "scope": result.get("scope"),
-        "scope_id": result.get("scope_id"),
-        "total": result.get("total", len(items)),
-        "types": result.get("types", []),
-        "preview": [
-            {"type": it.get("type"), "title": it.get("title"), "timestamp": it.get("timestamp")}
-            for it in items[:3]
-            if isinstance(it, dict)
-        ],
-    }
+    return summarize_activity_timeline(result, _type)
 
 
 register_cached_tool(tool_name="get_contact_activity_timeline", summarizer=summarize)

@@ -72,7 +72,7 @@ Specifically for `/internal/evals`: read it once and classify — if it's for ev
 
 ## 4. Dead-endpoint candidates
 
-Endpoints to audit against the snc-spa codebase (`/Users/justinswansburg/Syncly/snc-spa`) and internal tools. Top candidates based on shape:
+Endpoints to audit against the snc-spa codebase (sibling repo `snc-spa/`) and internal tools. Top candidates based on shape:
 - `/api/llm/cache/clear`, `/api/llm/cache/stats` — admin-only, likely unused.
 - `/agent/{id}/prompt-configuration/set` — may be legacy given new prompt_configs table.
 - `/artifacts/{id}/schedule-meeting` — business logic endpoint; confirm it's still wired.

@@ -38,7 +38,7 @@
 **Verdict:** Excellent extension guide. Clear, concise, pattern-first. Accurately reflects both static + dynamic blocks.
 
 **Spot Checks:**
-- ✅ "prompts/<name>/PROMPT.md" pattern exists: `/Users/justinswansburg/Syncly/Agents/agentflow/prompts/10-soul/PROMPT.md` is a real static block
+- ✅ "prompts/<name>/PROMPT.md" pattern exists: `prompts/10-soul/PROMPT.md` is a real static block
 - ✅ "prompts/<name>/PROMPT.py" pattern exists: `/prompts/personalization/PROMPT.py` is a real dynamic block using `@prompt_block` decorator
 - ✅ Artifact example matches `/artifacts/report/ARTIFACT.py` signature
 - ✅ "Folder name is the canonical identifier" claim verified by numeric-prefix handling in `10-soul/` etc.
