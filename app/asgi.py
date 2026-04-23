@@ -1,9 +1,8 @@
-import asyncio
 from datetime import datetime
 import logging
 import os
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import psutil
@@ -29,6 +28,7 @@ from app.endpoints import (
     management_router,
     manifests_router,
     memory_router,
+    meta_router,
     prompts_router,
     s3_management_router,
     settings_router,
@@ -44,12 +44,8 @@ from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router, router as knowledge_bases_router
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
-from app.endpoints.shared import get_agent_registry
 from app.lifespan import lifespan
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
-from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import get_current_user
 from framework.middleware.compression_middleware import SelectiveGZipMiddleware
 from framework.middleware.tracing_middleware import TracingMiddleware
 
@@ -148,9 +144,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 #   * The Vapi webhook router keeps its fixed third-party paths
 #     (``/api/vapi/*``, ``/api/calls/*``) — Vapi calls the URLs we
 #     registered upstream, so versioning would desync the contract.
-#   * System probes (``/``, ``/health``, ``/ready``) and the top-level
-#     ``/agents``, ``/agents/stats``, ``/models`` admin endpoints stay at
-#     the root — ALB/k8s and the admin UI hit fixed paths.
+#   * System probes (``/``, ``/health``, ``/ready``) stay at the root —
+#     ALB/k8s health checks hit fixed paths, unversioned by design.
 # ---------------------------------------------------------------------------
 
 # Every customer-facing router. Mounted under ``/api/v1``; any per-router
@@ -179,6 +174,7 @@ _V1_ROUTERS = (
     manifests_router,
     meetings_router,
     memory_router,
+    meta_router,
     prompts_router,
     questions_router,
     s3_management_router,
@@ -257,98 +253,3 @@ async def readiness_check():
     if db_ok:
         return JSONResponse(content={"ready": True}, status_code=200)
     return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
-
-
-@app.get(
-    "/agents/stats",
-    tags=["system"],
-    summary="Get Agent Registry Statistics",
-    dependencies=[Depends(get_current_user)],
-)
-async def get_agent_stats():
-    registry = get_agent_registry()
-    agent_configs = await registry.list_active_agents()
-    return {
-        "total_agents": await registry.get_agent_count(),
-        "active_agents": len(agent_configs),
-        "agent_names": [config.name for config in agent_configs],
-        "cache_stats": registry.get_cache_stats(),
-        "source": "database",
-    }
-
-
-@app.get(
-    "/agents",
-    tags=["agents"],
-    summary="List All Agents",
-    dependencies=[Depends(get_current_user)],
-)
-async def list_agents():
-    registry = get_agent_registry()
-    response_agents = []
-
-    agent_configs = await registry.list_active_agents()
-    loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
-        return_exceptions=True,
-    )
-    # A single broken agent shouldn't 500 the whole listing — skip & log,
-    # so the admin UI still renders the agents that did load.
-    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-        if isinstance(agent, Exception):
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: {agent}")
-            continue
-        if agent is None:
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: registry returned None")
-            continue
-        try:
-            agent_dict = agent.to_dict()
-        except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
-            logger.warning(f"Skipping agent '{cfg.agent_id}' in /agents listing: to_dict failed: {exc}")
-            continue
-        agent_dict["id"] = cfg.agent_id
-        agent_dict["status"] = "active"
-        response_agents.append(agent_dict)
-
-    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
-    return response_agents
-
-
-@app.get(
-    "/models",
-    tags=["models"],
-    summary="List Available Models",
-    dependencies=[Depends(get_current_user)],
-)
-async def list_available_models():
-    available_models = []
-
-    for model_str in get_supported_model_ids():
-        spec = get_model_spec(model_str)
-        if not spec or "/" not in model_str:
-            continue
-
-        model_info = {
-            "id": model_str,
-            "name": spec.name,
-            "provider": extract_provider(model_str, default="unknown"),
-            "description": spec.description or f"{spec.name} model",
-            "capabilities": {
-                "contextWindow": spec.context_window,
-                "supportsVision": supports_vision(model_str),
-                "supportsStreaming": True,
-                "supportsTools": True,
-                "supportsReasoning": spec.supported_reasoning_efforts is not None,
-            },
-            "supportedReasoningEfforts": spec.supported_reasoning_efforts,
-            "available": True,
-        }
-        if spec.cost_per_1k_tokens is not None:
-            model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
-        if spec.max_tokens is not None:
-            model_info["maxTokens"] = spec.max_tokens
-
-        available_models.append(model_info)
-
-    logger.info(f"Returning {len(available_models)} available models")
-    return available_models

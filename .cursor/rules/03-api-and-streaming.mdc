@@ -27,7 +27,7 @@ app/endpoints/
   questions.py           # Question endpoints
   settings.py            # Settings endpoints
   subagents.py           # Sub-agent management
-  system.py              # System endpoints (currently unmounted — root/health defined directly in asgi.py)
+  meta.py                # /api/v1/agents (list), /api/v1/agents/stats, /api/v1/models
   activity.py            # Activity tracking
   artifacts.py           # Artifact streaming
   batches.py             # Batch job endpoints
@@ -46,35 +46,27 @@ app/endpoints/
 ```
 
 ## URL Patterns
-Three prefix groups:
 
-**Agent-scoped (no `/api/` prefix):**
-- **Agents**: `/agents` (list — defined in `asgi.py`), `/agent/{agent_id}/*` (management)
-- **Execution**: `/agent/{agent_id}/chat`
-- **Tools**: `/agent/{agent_id}/tools/{tool_name}/*`
-- **Sub-agents**: `/agent/{agent_id}/subagents/{subagent_id}/*`
-- **Agent KB assignment/search**: `/agents/{id}/knowledge-bases/*`
-- **Prompts**: `/agent/{agent_id}/prompts/*`
-- **Capabilities**: `/agent/{agent_id}/capability/*`
+Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/*`, `/api/<name>/*`, etc.) were removed in W2.9 (PR #342) along with the unversioned `/agents`, `/agents/stats`, `/models` endpoints (moved under `/api/v1/*` via `meta_router`).
 
-**Service routes (`/api/` prefix):**
-- **Attachments**: `/api/attachments/*`
-- **Approvals**: `/api/approvals/*`
-- **LLM**: `/api/llm/*`
-- **Conversations**: `/api/conversations/*`
-- **Meetings**: `/api/meetings/*`
-- **Emails**: `/api/emails/*`
-- **Questions**: `/api/questions/*`
-- **S3**: `/api/s3/*`
-- **Activity**: `/api/activity/*`
-- **Completions**: `/api/completions/*`
-- **Batches**: `/api/batches/*`
-- **Files**: `/api/files/*`
-- **VAPI webhook**: `/api/vapi/webhook`, `/api/calls/*`
-- **Journey webhook**: `/internal/journey/*`
+**Customer-facing (`/api/v1/*`):**
+- **Agents**: `/api/v1/agents` (list), `/api/v1/agents/stats`, `/api/v1/agent/{agent_id}/*` (management, per-agent execution)
+- **Models**: `/api/v1/models`
+- **Execution**: `/api/v1/agent/{agent_id}/chat`
+- **Tools**: `/api/v1/agent/{agent_id}/tools/{tool_id}/run`
+- **Sub-agents**: `/api/v1/agent/{agent_id}/subagents/{subagent_id}/*`
+- **Agent KB assignment/search**: `/api/v1/agents/{id}/knowledge-bases/*`
+- **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`
+- **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
+- **Manifest**: `/api/v1/agents/{name}/manifest`
+- **Service routes**: `/api/v1/{approvals,attachments,activity,batches,cancel,completions,conversations,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`
 
-**Root-level (no prefix):**
-- `/models`, `/cancel/*`, `/health`, `/ready`, `/`, `/artifacts/*`, `/settings/*`, `/tasks/*`, `/memory/*`, `/skills/*`, `/artifact-types/*`, `/knowledge-bases/*`, `/knowledge/*`, `/agents/{id}/knowledge-bases/*`, `/agents/{name}/manifest`
+**Machine/third-party (fixed paths, NOT under `/api/v1`):**
+- `/internal/evals/*`, `/internal/llm/*`, `/internal/journey/*` — server-to-server contracts
+- `/api/vapi/webhook`, `/api/calls/*` — Vapi calls URLs we registered upstream; versioning would desync
+
+**Infra (root, unversioned — ALB/k8s hit these):**
+- `/`, `/health`, `/ready` — liveness/readiness probes
 
 ## SSE Streaming
 - **Helper**: `framework/utils/sse.py` — `create_sse_response(async_gen)`

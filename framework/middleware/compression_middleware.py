@@ -5,7 +5,8 @@ Purpose
 
 FastAPI's default setup ships no compression — every JSON response leaves
 the server uncompressed, which is wasteful for endpoints that return large
-blobs (``/models``, ``/agents``, settings fetches, batch status pulls).
+blobs (``/api/v1/models``, ``/api/v1/agents``, settings fetches, batch
+status pulls).
 Starlette's built-in ``GZipMiddleware`` would solve this but doesn't let
 us opt streaming endpoints out, and compressing Server-Sent Events is a
 bad idea:

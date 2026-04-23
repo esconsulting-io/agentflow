@@ -3,8 +3,8 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 
 from app.endpoints.execution import router as execution_router
-from app.endpoints.system import router as system_router
-from framework.middleware.auth0_middleware import get_current_principal
+from app.endpoints.meta import router as meta_router
+from framework.middleware.auth0_middleware import get_current_principal, get_current_user
 
 
 def _get_route(router, path: str) -> APIRoute:
@@ -21,8 +21,11 @@ def test_chat_route_uses_current_principal_dependency() -> None:
     assert get_current_principal in dependency_calls
 
 
-def test_agents_route_uses_current_principal_dependency() -> None:
-    route = _get_route(system_router, "/agents")
+def test_agents_route_uses_current_user_dependency() -> None:
+    # /agents is mounted via meta_router (W2.9-era URL consolidation);
+    # it's a user-auth endpoint — m2m clients use /internal/evals/agents
+    # via the eval runner, not /api/v1/agents.
+    route = _get_route(meta_router, "/agents")
     dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
 
-    assert get_current_principal in dependency_calls
+    assert get_current_user in dependency_calls

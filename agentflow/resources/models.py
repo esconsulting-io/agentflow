@@ -8,7 +8,7 @@ from agentflow.resources._base import AsyncResource
 
 class AsyncModelsResource(AsyncResource):
     async def list(self) -> list[ModelInfo]:
-        data = await self._transport.get_json("/models")
+        data = await self._transport.get_json("/api/v1/models")
         return [ModelInfo.model_validate(item) for item in data]
 
 

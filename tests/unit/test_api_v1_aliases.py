@@ -67,6 +67,7 @@ class TestLegacyMountsDeleted:
             # Non-``/api`` router prefixes
             "/agent",
             "/agents",
+            "/models",
             "/artifacts",
             "/attachments",
             "/cancel",
@@ -96,12 +97,6 @@ class TestLegacyMountsDeleted:
     def test_legacy_prefix_has_no_routes(self, asgi_routes: set[str], legacy_prefix: str):
         """No route may start with a legacy prefix anymore."""
         bleed = [path for path in asgi_routes if path == legacy_prefix or path.startswith(f"{legacy_prefix}/")]
-        # Carve out the top-level ``/agents`` admin endpoints — they're system
-        # probes, not router mounts, and intentionally stay unversioned.
-        if legacy_prefix == "/agents":
-            bleed = [p for p in bleed if p not in {"/agents", "/agents/stats"}]
-        # The top-level ``/artifacts`` string doesn't exist as a route. But
-        # ``/artifacts/...`` would. The parametrize above covers both.
         assert not bleed, f"Legacy prefix {legacy_prefix!r} still has routes: {bleed[:5]}"
 
 

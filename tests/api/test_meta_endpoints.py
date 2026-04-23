@@ -1,0 +1,113 @@
+"""API tests for the meta_router — /api/v1/agents, /agents/stats, /models.
+
+Pins the post-consistency URL shape (all three moved under /api/v1 in
+the same change that relocated them from app-level @app.get decorators).
+A regression that re-adds a duplicate app-level mount, or renames the
+router prefix, will make these fail.
+"""
+
+from __future__ import annotations
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+from app.asgi import app
+from app.endpoints.shared import set_agent_registry
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+
+pytestmark = [pytest.mark.api]
+
+
+class _StubRegistry:
+    async def list_active_agents(self) -> list:
+        return []
+
+    async def get_agent_count(self) -> int:
+        return 0
+
+    def get_cache_stats(self) -> dict:
+        return {"hits": 0, "misses": 0}
+
+    async def get_agent_by_id(self, *args, **kwargs):  # noqa: ARG002
+        return None
+
+
+@pytest.fixture
+def client_with_stub_registry():
+    # Surgical teardown: pop only the override we installed so we don't
+    # clobber module/session-scoped overrides from sibling tests, and
+    # reset the tenant registry to None (tests/api/ has no autouse
+    # fixture that does this — tests/unit/conftest.py does).
+    set_agent_registry(_StubRegistry())
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|test",
+        email="test@example.com",
+        tenant_name="syncly",
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        set_agent_registry(None)
+
+
+@pytest.mark.asyncio
+async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        r = await client.get("/api/v1/agents")
+        assert r.status_code == 200
+        assert r.json() == []
+
+
+@pytest.mark.asyncio
+async def test_agents_list_not_mounted_at_root(client_with_stub_registry):
+    """Regression guard: /agents at root was moved under /api/v1 for
+    URL consistency. A duplicate app-level mount would shadow the
+    versioned one and let stale clients keep working silently.
+    """
+    async with client_with_stub_registry as client:
+        r = await client.get("/agents")
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        r = await client.get("/api/v1/agents/stats")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total_agents"] == 0
+        assert body["active_agents"] == 0
+        assert body["agent_names"] == []
+
+
+@pytest.mark.asyncio
+async def test_agents_stats_not_mounted_at_root(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        r = await client.get("/agents/stats")
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_models_mounted_under_api_v1(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        r = await client.get("/api/v1/models")
+        assert r.status_code == 200
+        # Model registry is populated via settings; list shape is stable
+        # even if the actual entries vary across environments.
+        assert isinstance(r.json(), list)
+
+
+@pytest.mark.asyncio
+async def test_models_not_mounted_at_root(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        r = await client.get("/models")
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_health_probes_stay_at_root():
+    """Infra contracts (ALB health checks) stay unversioned."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/")).status_code == 200
+        assert (await client.get("/health")).status_code in {200, 503}

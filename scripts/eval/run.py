@@ -426,7 +426,7 @@ async def _list_available_agents(
     auth_context: AuthContext,
     include_subagents: bool = False,
 ) -> list[AgentTarget]:
-    endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/agents"
+    endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/api/v1/agents"
     if auth_context.mode == "m2m" and include_subagents:
         endpoint = f"{endpoint}?include_subagents=true"
 
@@ -942,11 +942,11 @@ async def _replay_turn(
 
 def _headers_for_agent_lookup(auth: AuthContext | EvalRequestAuth | None) -> tuple[str, dict[str, str]]:
     if auth is None:
-        return "/agents", {}
+        return "/api/v1/agents", {}
     if isinstance(auth, AuthContext):
-        endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/agents"
+        endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/api/v1/agents"
         return endpoint, dict(auth.headers)
-    endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/agents"
+    endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/api/v1/agents"
     return endpoint, _build_request_headers(auth, content_type=None)
 
 
