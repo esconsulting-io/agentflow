@@ -1,6 +1,6 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
@@ -9,7 +9,10 @@ from framework.artifacts import artifact
     icon="description",
     default_status="Ready",
     streaming_status="Writing",
-    actions={"viewed": "viewed_at", "downloaded": "downloaded_at"},
+    actions={
+        "viewed": StateAction(timestamp_key="viewed_at"),
+        "downloaded": StateAction(timestamp_key="downloaded_at"),
+    },
     description="A standalone Markdown document the user can read, edit, and download.",
     agent=["MainAgent"],
 )

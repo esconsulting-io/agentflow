@@ -29,9 +29,14 @@ from collections.abc import Callable
 import inspect
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
+from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
 from framework.artifacts.defaults import ArtifactDefault, register_default
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
 
 # Snake-case, matching ``app/endpoints/artifact_types.py::_NAME_PATTERN``.
 # Artifact names double as XML tag names the LLM emits (``<my_type>...``)
@@ -40,17 +45,55 @@ from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summari
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
 
-# In-memory registry of per-event action names — separate from the DB-backed
-# ``actions`` dict which drives the state-diff path
-# (``_write_action_context_if_transitioned``). Multi-event artifacts (e.g.
-# ``tasks_table``) declare events here so the endpoint can allowlist them
-# without ever triggering the state-diff path on accidental state patches.
+# In-memory registries populated at import time by ``@artifact``. These are
+# the source of truth for the per-event contract (event action names + their
+# summary schemas) and for the content schema of the artifact's ``content``
+# dict. None of this is persisted to the per-tenant ``artifacts`` table —
+# the contract is code-owned, not tenant-configurable.
 _EVENT_ACTIONS: dict[str, frozenset[str]] = {}
+_EVENT_SCHEMAS: dict[str, dict[str, type[BaseModel]]] = {}
+_CONTENT_SCHEMAS: dict[str, type[BaseModel]] = {}
 
 
 def get_event_actions(type_name: str) -> frozenset[str]:
     """Event-only action names for a given artifact type (empty if none)."""
     return _EVENT_ACTIONS.get(type_name, frozenset())
+
+
+def get_event_schema(type_name: str, action_name: str) -> type[BaseModel] | None:
+    """Summary schema for a ``(type, event_action)`` pair, if one was declared."""
+    return _EVENT_SCHEMAS.get(type_name, {}).get(action_name)
+
+
+def get_content_schema(type_name: str) -> type[BaseModel] | None:
+    """Pydantic model describing the artifact's ``content`` dict, if declared."""
+    return _CONTENT_SCHEMAS.get(type_name)
+
+
+def get_all_schemas() -> dict[str, dict]:
+    """Aggregate all registered schemas as JSON Schema for the ``/schemas`` endpoint.
+
+    Shape::
+
+        {
+          "<type>": {
+            "content": <json_schema>?,
+            "events": {"<action_name>": <json_schema>, ...}?,
+          },
+          ...
+        }
+
+    Types with neither a content nor event schema are omitted so the endpoint
+    payload stays small.
+    """
+    result: dict[str, dict] = {}
+    for type_name, content_schema in _CONTENT_SCHEMAS.items():
+        result.setdefault(type_name, {})["content"] = content_schema.model_json_schema()
+    for type_name, events in _EVENT_SCHEMAS.items():
+        result.setdefault(type_name, {})["events"] = {
+            name: schema.model_json_schema() for name, schema in events.items()
+        }
+    return result
 
 
 def artifact(
@@ -60,8 +103,8 @@ def artifact(
     icon: str = "sparkles",
     default_status: str = "Draft",
     streaming_status: str = "",
-    actions: dict[str, str | None] | None = None,
-    event_actions: set[str] | frozenset[str] | None = None,
+    actions: dict[str, ActionSpec] | None = None,
+    content_schema: type[BaseModel] | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
     description: str = "",
@@ -76,17 +119,25 @@ def artifact(
         ``PROMPT.md`` in the same folder as the ARTIFACT.py if present,
         otherwise from the decorated function's docstring.
 
-    ``actions`` declares state-diff actions (fired by
-    ``_write_action_context_if_transitioned`` when a PATCH /state transitions
-    a flag from falsy to truthy). ``event_actions`` declares per-event action
-    names the ``POST /artifacts/{id}/action`` endpoint will allowlist — these
-    never fire via state-diff. The two sets must be disjoint.
+    ``actions`` maps action names to their spec:
+      - ``StateAction(timestamp_key=...)`` fires on ``PATCH /state``
+        falsy→truthy transitions (single slot per artifact/action).
+      - ``EventAction(summary_schema=...)`` fires per-event via
+        ``POST /artifacts/{id}/action`` (one slot per ``event_id``).
+    The two kinds coexist in one dict; mix freely.
+
+    ``content_schema`` optionally declares a Pydantic model describing the
+    artifact's ``content`` dict. When set, the schema is published via the
+    ``/artifacts/schemas`` endpoint so frontends can generate types or
+    runtime guards, and backends can validate content before calling the
+    summarizer.
 
     Parameters mirror ``ArtifactDefault`` minus ``name`` (taken from ``type``),
     ``body`` (resolved from PROMPT.md or docstring), and ``summarizer_name``
-    (always equal to ``type`` so the dict lookup is stable). ``event_actions``
-    is in-memory only — not persisted to the ``artifacts`` table — because
-    its contract is code-owned, not tenant-configurable.
+    (always equal to ``type`` so the dict lookup is stable).
+    ``content_schema`` and each ``EventAction.summary_schema`` are in-memory
+    only (not persisted) because their contract is code-owned, not
+    tenant-configurable.
     """
     if not type or not _NAME_PATTERN.match(type):
         raise ValueError(
@@ -98,19 +149,27 @@ def artifact(
     if not label:
         raise ValueError(f"@artifact(type={type!r}) requires a non-empty label.")
 
-    actions_dict = dict(actions or {})
-    events_set = frozenset(event_actions or ())
-    for name in events_set:
-        if not _NAME_PATTERN.match(name):
-            raise ValueError(
-                f"@artifact(type={type!r}) event_actions entry {name!r} must match {_NAME_PATTERN.pattern}."
+    # Split the unified ``actions`` dict into the two concrete trigger modes.
+    # State actions land in ``ArtifactDefault.actions`` (the DB-persisted
+    # flat dict the state-diff path reads). Event actions land in the
+    # in-memory registries; the ``/action`` endpoint consults both paths.
+    state_actions: dict[str, str | None] = {}
+    event_action_names: set[str] = set()
+    event_schemas: dict[str, type[BaseModel]] = {}
+    for action_name, spec in (actions or {}).items():
+        if not _NAME_PATTERN.match(action_name):
+            raise ValueError(f"@artifact(type={type!r}) actions[{action_name!r}] must match {_NAME_PATTERN.pattern}.")
+        if isinstance(spec, StateAction):
+            state_actions[action_name] = spec.timestamp_key
+        elif isinstance(spec, EventAction):
+            event_action_names.add(action_name)
+            if spec.summary_schema is not None:
+                event_schemas[action_name] = spec.summary_schema
+        else:
+            raise TypeError(
+                f"@artifact(type={type!r}) actions[{action_name!r}] must be StateAction(...) or "
+                f"EventAction(...); got {spec.__class__.__name__}."
             )
-    overlap = events_set & actions_dict.keys()
-    if overlap:
-        raise ValueError(
-            f"@artifact(type={type!r}) declares {sorted(overlap)!r} in both actions and event_actions; "
-            "each action name must belong to exactly one path."
-        )
 
     type_name = type  # ``type`` is shadowed by the kwarg below.
 
@@ -124,8 +183,12 @@ def artifact(
         teaching = _resolve_teaching_body(fn)
         _SUMMARIZERS[type_name] = fn
         _STRICT_TYPES.add(type_name)
-        if events_set:
-            _EVENT_ACTIONS[type_name] = events_set
+        if event_action_names:
+            _EVENT_ACTIONS[type_name] = frozenset(event_action_names)
+        if event_schemas:
+            _EVENT_SCHEMAS[type_name] = dict(event_schemas)
+        if content_schema is not None:
+            _CONTENT_SCHEMAS[type_name] = content_schema
         register_default(
             ArtifactDefault(
                 name=type_name,
@@ -135,7 +198,7 @@ def artifact(
                 icon=icon,
                 default_status=default_status,
                 streaming_status=streaming_status,
-                actions=actions_dict,
+                actions=state_actions,
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
                 summarizer_name=type_name,
@@ -181,4 +244,10 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-__all__ = ["artifact", "get_event_actions"]
+__all__ = [
+    "artifact",
+    "get_all_schemas",
+    "get_content_schema",
+    "get_event_actions",
+    "get_event_schema",
+]

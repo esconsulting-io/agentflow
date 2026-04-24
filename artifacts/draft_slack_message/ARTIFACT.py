@@ -1,13 +1,16 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
     type="draft_slack_message",
     label="Slack Message",
     icon="chat",
-    actions={"sent": "sent_at", "scheduled": "scheduled_at"},
+    actions={
+        "sent": StateAction(timestamp_key="sent_at"),
+        "scheduled": StateAction(timestamp_key="scheduled_at"),
+    },
     streaming_status="Composing",
     description="A Slack message draft the user can review and send/schedule.",
     agent=["MainAgent"],

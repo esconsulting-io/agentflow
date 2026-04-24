@@ -1,13 +1,13 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
     type="draft_email",
     label="Email",
     icon="email",
-    actions={"sent": "sent_at"},
+    actions={"sent": StateAction(timestamp_key="sent_at")},
     streaming_status="Composing",
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent"],

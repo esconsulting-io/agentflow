@@ -1,13 +1,13 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
     type="draft_task",
     label="Task",
     icon="checklist",
-    actions={"created": "created_at"},
+    actions={"created": StateAction(timestamp_key="created_at")},
     streaming_status="Composing",
     description="A task draft the user can review, edit, and save.",
     agent=["MainAgent"],

@@ -1,13 +1,13 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
     type="draft_scheduled_task",
     label="Scheduled Task",
     icon="schedule",
-    actions={"scheduled": None, "deleted": None},
+    actions={"scheduled": StateAction(), "deleted": StateAction()},
     streaming_status="Composing",
     description="A scheduled-task draft the user can review, edit, and save.",
     agent=["MainAgent"],

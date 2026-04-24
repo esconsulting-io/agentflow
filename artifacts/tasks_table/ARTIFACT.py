@@ -1,6 +1,7 @@
 from typing import Any
 
 from framework.artifacts import artifact
+from framework.artifacts.action_specs import EventAction
 
 
 @artifact(
@@ -12,13 +13,17 @@ from framework.artifacts import artifact
     streaming_status="Loading",
     supports_streaming=False,
     # Events are per-event, not state transitions: each user mutation posts
-    # to ``POST /artifacts/{id}/action`` with its own ``at``. Declared via
-    # ``event_actions`` so the state-diff path (``_write_action_context_if_transitioned``)
-    # never fires on them — even if a PATCH /state ever names one.
-    event_actions={"task_created", "task_updated", "task_deleted"},
+    # to ``POST /artifacts/{id}/action`` with its own ``at``. ``EventAction``
+    # routes them to the ``/action`` endpoint and away from the state-diff
+    # path (``_write_action_context_if_transitioned``).
+    actions={
+        "task_created": EventAction(),
+        "task_updated": EventAction(),
+        "task_deleted": EventAction(),
+    },
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Tasks Table:** `<tasks_table title="...">{"taskUuids":["uuid",...]}</tasks_table>`
     Required: taskUuids (non-empty array of existing task UUIDs). Optional: title.
     Use this to show the user a live, editable view of an existing set of tasks they care

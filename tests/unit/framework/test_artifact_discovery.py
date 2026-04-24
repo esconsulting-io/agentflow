@@ -43,11 +43,15 @@ def isolated_registries():
     so stray registrations don't leak between cases.
     """
     from framework.artifacts.defaults import _DEFAULTS
+    from framework.artifacts.specs import _CONTENT_SCHEMAS, _EVENT_ACTIONS, _EVENT_SCHEMAS
     from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
     saved_summarizers = dict(_SUMMARIZERS)
     saved_strict = set(_STRICT_TYPES)
     saved_defaults = dict(_DEFAULTS)
+    saved_event_actions = dict(_EVENT_ACTIONS)
+    saved_event_schemas = {k: dict(v) for k, v in _EVENT_SCHEMAS.items()}
+    saved_content_schemas = dict(_CONTENT_SCHEMAS)
     saved_discovered_modules = {
         name: mod for name, mod in sys.modules.items() if name.startswith("framework.artifacts._discovered.")
     }
@@ -60,6 +64,12 @@ def isolated_registries():
     _STRICT_TYPES.update(saved_strict)
     _DEFAULTS.clear()
     _DEFAULTS.update(saved_defaults)
+    _EVENT_ACTIONS.clear()
+    _EVENT_ACTIONS.update(saved_event_actions)
+    _EVENT_SCHEMAS.clear()
+    _EVENT_SCHEMAS.update(saved_event_schemas)
+    _CONTENT_SCHEMAS.clear()
+    _CONTENT_SCHEMAS.update(saved_content_schemas)
     for name in list(sys.modules):
         if name.startswith("framework.artifacts._discovered.") and name not in saved_discovered_modules:
             del sys.modules[name]
@@ -126,7 +136,7 @@ class TestArtifactDecorator:
         assert default.body == ""
 
     def test_metadata_kwargs_propagate(self, isolated_registries):
-        from framework.artifacts import artifact
+        from framework.artifacts import StateAction, artifact
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(
@@ -135,7 +145,7 @@ class TestArtifactDecorator:
             icon="sparkles",
             default_status="Ready",
             streaming_status="Loading",
-            actions={"viewed": "viewed_at"},
+            actions={"viewed": StateAction(timestamp_key="viewed_at")},
             supports_streaming=False,
             display_mode="inline",
             description="Explicit description overrides label fallback.",

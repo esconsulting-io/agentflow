@@ -1,13 +1,13 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
     type="draft_meeting_invite",
     label="Meeting Invitation",
     icon="calendar",
-    actions={"scheduled": "scheduled_at"},
+    actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
     streaming_status="Composing",
     description="A meeting invitation the user can review, edit, and schedule.",
     agent=["MainAgent"],

@@ -1,9 +1,20 @@
 """Artifact catalog — DB-backed lifecycle registry."""
 
+from framework.artifacts.action_specs import (
+    ActionSpec as ActionSpec,
+    EventAction as EventAction,
+    StateAction as StateAction,
+)
 from framework.artifacts.catalog import (
     Artifact as Artifact,
     derive_status as derive_status,
     get_artifact as get_artifact,
     list_artifacts as list_artifacts,
 )
-from framework.artifacts.specs import artifact as artifact
+from framework.artifacts.specs import (
+    artifact as artifact,
+    get_all_schemas as get_all_schemas,
+    get_content_schema as get_content_schema,
+    get_event_actions as get_event_actions,
+    get_event_schema as get_event_schema,
+)

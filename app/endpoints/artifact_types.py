@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.endpoints.shared import MessageResponse, get_agent_by_id
-from framework.artifacts import Artifact, get_artifact, list_artifacts
+from framework.artifacts import Artifact, get_all_schemas, get_artifact, list_artifacts
 from framework.database.connection import get_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -106,6 +106,35 @@ def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
 async def get_artifact_types():
     db = await get_database()
     return [_spec_to_dict(s) for s in await list_artifacts(db=db)]
+
+
+@router.get(
+    "/artifact-types/schemas",
+    summary="Get JSON Schemas for All Artifact Types",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_artifact_type_schemas() -> dict[str, dict]:
+    """Return JSON-Schema describing each artifact type's content + events.
+
+    Shape::
+
+        {
+          "tasks_table": {
+            "content": {"type": "object", "properties": {"taskUuids": ...}},
+            "events": {
+              "task_updated": {"type": "object", "properties": {...}},
+              ...
+            }
+          },
+          ...
+        }
+
+    Types that declare neither a ``content_schema`` nor an
+    ``EventAction(summary_schema=...)`` are omitted. Frontends consume this
+    to generate TypeScript types or to runtime-validate outgoing event
+    payloads before posting to ``/artifacts/{id}/action``.
+    """
+    return get_all_schemas()
 
 
 @router.get(

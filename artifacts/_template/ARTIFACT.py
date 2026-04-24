@@ -8,8 +8,17 @@ To add a new artifact:
      match or discovery will log a mismatch warning at startup.
   3. Fill in ``label`` (required, user-visible chip), ``description``
      (one-sentence summary shown in the /artifact-types catalog), and
-     optional ``icon``, ``actions``, etc.
-  4. Write the teaching prompt the LLM should see when it considers emitting
+     optional ``icon``.
+  4. Declare ``content_schema`` (a Pydantic model describing the content
+     dict) so the schema is published to the ``/artifacts/schemas``
+     endpoint — the frontend uses it for type generation and runtime
+     validation, and the summarizer receives validated input.
+  5. Declare ``actions`` as a dict keyed by action name. Use
+     ``StateAction(timestamp_key="...")`` for flags that fire on
+     ``PATCH /state`` transitions (e.g. ``sent``) and
+     ``EventAction(summary_schema=...)`` for multi-event actions that
+     post to ``/artifacts/{id}/action`` (e.g. ``task_updated``).
+  6. Write the teaching prompt the LLM should see when it considers emitting
      this artifact. Two equivalent options:
        - **``PROMPT.md`` alongside this file** (recommended for multi-line
          content) — cleaner to author, syntax-highlighted in editors, and
@@ -17,18 +26,35 @@ To add a new artifact:
        - **Docstring on ``summarize``** (below) — used when no ``PROMPT.md``
          is found. Handy for short one-liners.
      Either way, ``available_artifacts`` renders it verbatim.
-  5. Replace the function body with a summarizer that maps the artifact's
-     stored content to a compact preview dict (shown in message history).
-  6. Build the frontend component at
+  7. Replace the function body with a summarizer that maps the artifact's
+     validated content to a compact preview dict for message history.
+  8. Build the frontend component at
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/components/MyTypeTag.vue``
      and add a literal entry to ``ACTION_ARTIFACT_REGISTRY`` in
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/registry.ts``.
 
-Run ``python scripts/inspect_agent.py MainAgent`` to verify discovery picked
-it up and the teaching prompt resolves correctly.
+Run ``python scripts/inspect_artifact.py my_type`` to verify discovery
+picked it up and the schemas resolved correctly.
 """
 
-from framework.artifacts import artifact
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from framework.artifacts import EventAction, StateAction, artifact
+
+
+class MyTypeContent(BaseModel):
+    """Shape of ``<my_type>`` content the LLM emits."""
+
+    field: str = Field(description="What this field represents.")
+
+
+class MyTypeEventSummary(BaseModel):
+    """Summary payload the frontend sends on each user event."""
+
+    # Example: record what the user did for the agent's next turn.
+    field_changed: str
 
 
 @artifact(
@@ -37,10 +63,15 @@ from framework.artifacts import artifact
     description="One-sentence summary of what this artifact represents.",
     icon="sparkles",
     streaming_status="Composing",
-    actions={},  # e.g. {"sent": "sent_at", "deleted": None}
+    content_schema=MyTypeContent,
+    actions={
+        # Pick the trigger that fits each action:
+        #   "sent": StateAction(timestamp_key="sent_at"),
+        #   "item_added": EventAction(summary_schema=MyTypeEventSummary),
+    },
     agent=["MainAgent"],
 )
-def summarize(content):
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**My Type:** `<my_type><field>...</field></my_type>`
     Required: field.
     Use this when ... (describe when the LLM should emit this tag).
@@ -48,3 +79,7 @@ def summarize(content):
     the teaching content is longer than a few lines.
     """
     return {"field": content.get("field")}
+
+
+# Reference unused symbols so linters see them exported for copy targets.
+_ = EventAction, StateAction, MyTypeEventSummary
