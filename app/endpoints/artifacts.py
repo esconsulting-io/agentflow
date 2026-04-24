@@ -13,6 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
+from app.endpoints import _artifact_scheduled_task as _sched
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -98,50 +99,6 @@ mutation NewTask($input: NewTaskInput!) {
 }
 """
 
-UPSERT_AGENT_SCHEDULED_TASK_MUTATION = """
-mutation UpsertAgentScheduledTask($input: UpsertAgentScheduledTaskInput!) {
-  upsertAgentScheduledTask(input: $input) {
-    uuid
-    name
-    instructions
-    scheduleKind
-    runAt
-    schedule
-    timezone
-    active
-    lastRunAt
-    nextRunAt
-    lastError
-    updatedAt
-  }
-}
-"""
-
-TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION = """
-mutation ToggleAgentScheduledTaskActive($uuid: ID!, $active: Boolean!) {
-  toggleAgentScheduledTaskActive(uuid: $uuid, active: $active) {
-    uuid
-    name
-    instructions
-    scheduleKind
-    runAt
-    schedule
-    timezone
-    active
-    lastRunAt
-    nextRunAt
-    lastError
-    updatedAt
-  }
-}
-"""
-
-DELETE_AGENT_SCHEDULED_TASK_MUTATION = """
-mutation DeleteAgentScheduledTask($uuid: ID!) {
-  deleteAgentScheduledTask(uuid: $uuid)
-}
-"""
-
 
 class ArtifactStateUpdate(BaseModel):
     """Request body for updating artifact state."""
@@ -191,41 +148,6 @@ class CreateTaskFromArtifactResponse(BaseModel):
     message: str | None = None
     error: str | None = None
     task_uuid: str | None = None
-
-
-class UpsertScheduledTaskFromArtifactRequest(BaseModel):
-    """Request body for creating or updating a scheduled task artifact."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-
-    name: str
-    instructions: str
-    schedule_kind: str
-    run_at: str | None = None
-    schedule: str | None = None
-    timezone: str | None = None
-    active: bool | None = None
-
-
-class ToggleScheduledTaskActiveRequest(BaseModel):
-    """Request body for toggling scheduled task active state."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-
-    active: bool
-
-
-class ScheduledTaskFromArtifactResponse(BaseModel):
-    """Response for scheduled task artifact actions."""
-
-    success: bool
-    message: str | None = None
-    error: str | None = None
-    scheduled_task_uuid: str | None = None
-    active: bool | None = None
-    last_run_at: str | None = None
-    next_run_at: str | None = None
-    last_error: str | None = None
 
 
 class ArtifactResponse(BaseModel):
@@ -286,111 +208,6 @@ async def _get_create_task_lock(artifact_id: str) -> asyncio.Lock:
         created_lock = asyncio.Lock()
         _CREATE_TASK_LOCKS[artifact_id] = created_lock
         return created_lock
-
-
-def _require_draft_scheduled_task_artifact(artifact: ArtifactData, artifact_id: str) -> None:
-    if artifact.artifact_type != "draft_scheduled_task":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Artifact {artifact_id} is not a draft_scheduled_task artifact",
-        )
-
-
-def _normalize_required_text(value: str, field_name: str) -> str:
-    normalized = value.strip()
-    if not normalized:
-        raise HTTPException(status_code=400, detail=f"{field_name} is required")
-    return normalized
-
-
-def _normalize_schedule_kind(value: str) -> str:
-    normalized = value.strip().upper()
-    if normalized not in {"ONCE", "RECURRING"}:
-        raise HTTPException(
-            status_code=400,
-            detail="scheduleKind must be ONCE or RECURRING",
-        )
-    return normalized
-
-
-def _artifact_scheduled_task_uuid(artifact: ArtifactData) -> str | None:
-    state = artifact.state if isinstance(artifact.state, dict) else {}
-    value = state.get("scheduled_task_uuid")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return value.strip()
-
-
-def _scheduled_task_state_update(task: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "scheduled": True,
-        "deleted": False,
-        "scheduled_task_uuid": task.get("uuid"),
-        "active": bool(task.get("active")),
-        "last_run_at": task.get("lastRunAt"),
-        "next_run_at": task.get("nextRunAt"),
-        "last_error": task.get("lastError"),
-        "schedule_kind": task.get("scheduleKind"),
-        "scheduled_task_updated_at": task.get("updatedAt"),
-    }
-
-
-def _scheduled_task_response(
-    *,
-    success: bool,
-    message: str | None = None,
-    error: str | None = None,
-    task: dict[str, Any] | None = None,
-) -> ScheduledTaskFromArtifactResponse:
-    return ScheduledTaskFromArtifactResponse(
-        success=success,
-        message=message,
-        error=error,
-        scheduled_task_uuid=str(task.get("uuid")) if isinstance(task, dict) and task.get("uuid") else None,
-        active=bool(task.get("active")) if isinstance(task, dict) and task.get("active") is not None else None,
-        last_run_at=str(task.get("lastRunAt"))
-        if isinstance(task, dict) and task.get("lastRunAt") is not None
-        else None,
-        next_run_at=str(task.get("nextRunAt"))
-        if isinstance(task, dict) and task.get("nextRunAt") is not None
-        else None,
-        last_error=str(task.get("lastError")) if isinstance(task, dict) and task.get("lastError") is not None else None,
-    )
-
-
-def _build_scheduled_task_input(
-    *,
-    artifact: ArtifactData,
-    body: UpsertScheduledTaskFromArtifactRequest,
-) -> dict[str, Any]:
-    input_payload: dict[str, Any] = {
-        "conversationId": artifact.conversation_id,
-        "name": _normalize_required_text(body.name, "name"),
-        "instructions": _normalize_required_text(body.instructions, "instructions"),
-        "scheduleKind": _normalize_schedule_kind(body.schedule_kind),
-    }
-
-    existing_uuid = _artifact_scheduled_task_uuid(artifact)
-    if existing_uuid is not None:
-        input_payload["uuid"] = existing_uuid
-    if body.active is not None:
-        input_payload["active"] = body.active
-
-    if input_payload["scheduleKind"] == "ONCE":
-        if body.run_at is None or not body.run_at.strip():
-            raise HTTPException(status_code=400, detail="runAt is required")
-        input_payload["runAt"] = body.run_at.strip()
-        if body.timezone and body.timezone.strip():
-            input_payload["timezone"] = body.timezone.strip()
-        return input_payload
-
-    if body.schedule is None or not body.schedule.strip():
-        raise HTTPException(status_code=400, detail="schedule is required")
-    if body.timezone is None or not body.timezone.strip():
-        raise HTTPException(status_code=400, detail="timezone is required")
-    input_payload["schedule"] = body.schedule.strip()
-    input_payload["timezone"] = body.timezone.strip()
-    return input_payload
 
 
 @router.get("/types", dependencies=[Depends(get_current_user)])
@@ -765,246 +582,63 @@ async def create_task_from_artifact(
 
 @router.post(
     "/{artifact_id}/scheduled-task",
-    response_model=ScheduledTaskFromArtifactResponse,
+    response_model=_sched.ScheduledTaskFromArtifactResponse,
 )
 async def upsert_scheduled_task_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    body: UpsertScheduledTaskFromArtifactRequest = Body(...),
+    body: _sched.UpsertScheduledTaskFromArtifactRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> ScheduledTaskFromArtifactResponse:
+) -> _sched.ScheduledTaskFromArtifactResponse:
     """Create or update a scheduled task from a draft_scheduled_task artifact."""
-    artifact = await _require_artifact(artifact_id)
-
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.auth0_user_id,
+    return await _sched.upsert_scheduled_task(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
     )
-    _require_draft_scheduled_task_artifact(artifact, artifact_id)
-
-    try:
-        _set_request_tool_context(
-            current_user=current_user,
-            credentials=credentials,
-        )
-
-        input_payload = _build_scheduled_task_input(
-            artifact=artifact,
-            body=body,
-        )
-        result = await execute_graphql(
-            "UpsertAgentScheduledTask",
-            UPSERT_AGENT_SCHEDULED_TASK_MUTATION,
-            {"input": input_payload},
-            tool_name="upsert_scheduled_task_from_artifact",
-        )
-        task = result.get("upsertAgentScheduledTask") if isinstance(result, dict) else None
-        if not isinstance(task, dict):
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task save failed: invalid backend response",
-            )
-
-        scheduled_delta = _scheduled_task_state_update(task)
-        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-            artifact_id,
-            scheduled_delta,
-        )
-        if updated_artifact is None:
-            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-        await _write_action_context_if_transitioned(
-            updated_artifact,
-            previous_state,
-            updated_artifact.state,
-        )
-        return _scheduled_task_response(
-            success=True,
-            message="Scheduled task saved successfully",
-            task=task,
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Failed to upsert scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to save scheduled task") from None
 
 
 @router.post(
     "/{artifact_id}/scheduled-task/active",
-    response_model=ScheduledTaskFromArtifactResponse,
+    response_model=_sched.ScheduledTaskFromArtifactResponse,
 )
 async def toggle_scheduled_task_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    body: ToggleScheduledTaskActiveRequest = Body(...),
+    body: _sched.ToggleScheduledTaskActiveRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> ScheduledTaskFromArtifactResponse:
+) -> _sched.ScheduledTaskFromArtifactResponse:
     """Toggle scheduled task active state from a draft_scheduled_task artifact."""
-    artifact = await _require_artifact(artifact_id)
-
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.auth0_user_id,
+    return await _sched.toggle_scheduled_task(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
     )
-    _require_draft_scheduled_task_artifact(artifact, artifact_id)
-
-    scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)
-    if scheduled_task_uuid is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Artifact does not have a scheduled task to toggle",
-        )
-
-    try:
-        _set_request_tool_context(
-            current_user=current_user,
-            credentials=credentials,
-        )
-
-        result = await execute_graphql(
-            "ToggleAgentScheduledTaskActive",
-            TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
-            {"uuid": scheduled_task_uuid, "active": body.active},
-            tool_name="toggle_scheduled_task_from_artifact",
-        )
-        task = result.get("toggleAgentScheduledTaskActive") if isinstance(result, dict) else None
-        if not isinstance(task, dict):
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task toggle failed: invalid backend response",
-            )
-
-        toggle_delta = _scheduled_task_state_update(task)
-        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-            artifact_id,
-            toggle_delta,
-        )
-        if updated_artifact is None:
-            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-        await _write_action_context_if_transitioned(
-            updated_artifact,
-            previous_state,
-            updated_artifact.state,
-        )
-        return _scheduled_task_response(
-            success=True,
-            message="Scheduled task updated successfully",
-            task=task,
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Failed to toggle scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to toggle scheduled task") from None
 
 
 @router.delete(
     "/{artifact_id}/scheduled-task",
-    response_model=ScheduledTaskFromArtifactResponse,
+    response_model=_sched.ScheduledTaskFromArtifactResponse,
 )
 async def delete_scheduled_task_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> ScheduledTaskFromArtifactResponse:
+) -> _sched.ScheduledTaskFromArtifactResponse:
     """Delete a scheduled task from a draft_scheduled_task artifact."""
-    artifact = await _require_artifact(artifact_id)
-
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.auth0_user_id,
+    return await _sched.delete_scheduled_task(
+        artifact_id=artifact_id,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
     )
-    _require_draft_scheduled_task_artifact(artifact, artifact_id)
-
-    scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)
-    if scheduled_task_uuid is None:
-        delete_delta: dict[str, Any] = {
-            "scheduled": False,
-            "deleted": True,
-            "active": False,
-            "scheduled_task_uuid": None,
-            "last_run_at": None,
-            "next_run_at": None,
-            "last_error": None,
-        }
-        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-            artifact_id,
-            delete_delta,
-        )
-        if updated_artifact is None:
-            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-        await _write_action_context_if_transitioned(
-            updated_artifact,
-            previous_state,
-            updated_artifact.state,
-        )
-        return _scheduled_task_response(
-            success=True,
-            message="Scheduled task already deleted",
-        )
-
-    try:
-        _set_request_tool_context(
-            current_user=current_user,
-            credentials=credentials,
-        )
-
-        result = await execute_graphql(
-            "DeleteAgentScheduledTask",
-            DELETE_AGENT_SCHEDULED_TASK_MUTATION,
-            {"uuid": scheduled_task_uuid},
-            tool_name="delete_scheduled_task_from_artifact",
-        )
-        if not isinstance(result, dict) or result.get("deleteAgentScheduledTask") is not True:
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task delete failed: invalid backend response",
-            )
-
-        delete_delta_confirmed: dict[str, Any] = {
-            "scheduled": False,
-            "deleted": True,
-            "active": False,
-            "scheduled_task_uuid": None,
-            "last_run_at": None,
-            "next_run_at": None,
-            "last_error": None,
-        }
-        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-            artifact_id,
-            delete_delta_confirmed,
-        )
-        if updated_artifact is None:
-            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-        await _write_action_context_if_transitioned(
-            updated_artifact,
-            previous_state,
-            updated_artifact.state,
-        )
-        return _scheduled_task_response(
-            success=True,
-            message="Scheduled task deleted successfully",
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Failed to delete scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to delete scheduled task") from None
 
 
 class ArtifactInteractionRequest(BaseModel):

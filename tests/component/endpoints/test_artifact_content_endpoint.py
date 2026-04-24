@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app.endpoints import artifacts
+from app.endpoints import _artifact_scheduled_task, artifacts
 from framework.database.base import ArtifactData
 from framework.middleware.auth0_middleware import Auth0User
 
@@ -477,7 +477,7 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
             new=AsyncMock(return_value=draft),
         ),
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -487,7 +487,7 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
             new=AsyncMock(return_value=(draft, {})),
         ) as update_state_mock,
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "execute_graphql",
             new=AsyncMock(
                 return_value={
@@ -566,7 +566,7 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
             new=AsyncMock(return_value=draft),
         ),
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -576,7 +576,7 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
             new=AsyncMock(return_value=(draft, {})),
         ) as update_state_mock,
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "execute_graphql",
             new=AsyncMock(
                 return_value={
@@ -608,7 +608,7 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
     assert payload["active"] is False
     execute_graphql_mock.assert_awaited_once_with(
         "ToggleAgentScheduledTaskActive",
-        artifacts.TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
+        _artifact_scheduled_task.TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
         {"uuid": "sched_toggle_123", "active": False},
         tool_name="toggle_scheduled_task_from_artifact",
     )
@@ -633,7 +633,7 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             new=AsyncMock(return_value=draft),
         ),
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -643,7 +643,7 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             new=AsyncMock(return_value=(draft, {})),
         ) as update_state_mock,
         patch.object(
-            artifacts,
+            _artifact_scheduled_task,
             "execute_graphql",
             new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
         ) as execute_graphql_mock,
@@ -655,7 +655,7 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
     assert payload["success"] is True
     execute_graphql_mock.assert_awaited_once_with(
         "DeleteAgentScheduledTask",
-        artifacts.DELETE_AGENT_SCHEDULED_TASK_MUTATION,
+        _artifact_scheduled_task.DELETE_AGENT_SCHEDULED_TASK_MUTATION,
         {"uuid": "sched_delete_123"},
         tool_name="delete_scheduled_task_from_artifact",
     )
