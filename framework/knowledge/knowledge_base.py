@@ -1177,7 +1177,7 @@ class KnowledgeBase:
 
         _kb_search_type = params.search_type or "default"
 
-        from framework.models.executable import start_llmobs_span as _kb_start_llmobs_span
+        from framework.observability.llmobs import start_llmobs_span as _kb_start_llmobs_span
         from framework.observability.tracing import start_span as _kb_start_span
 
         _kb_llmobs_handle = _kb_start_llmobs_span(
@@ -1252,7 +1252,7 @@ class KnowledgeBase:
         # Annotate and close the LLMObs retrieval span
         if _kb_llmobs_handle is not None:
             try:
-                from framework.models.executable import annotate_llmobs_span as _kb_annotate_llmobs
+                from framework.observability.llmobs import annotate_llmobs_span as _kb_annotate_llmobs
 
                 _kb_annotate_llmobs(
                     span=_kb_llmobs_handle.span,

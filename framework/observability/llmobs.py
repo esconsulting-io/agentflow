@@ -8,18 +8,29 @@ unconditionally without paying a failure penalty in local/dev environments.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from dataclasses import dataclass
 import hashlib
 import json
 import os
-from typing import Any
+import re
+from typing import TYPE_CHECKING, Any
 
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
+
+if TYPE_CHECKING:
+    from framework.models.executable import ExecutionContext
 
 _LLMOBS = None
 _LLMOBS_LOAD_ERROR: Exception | None = None
 
 _NOOP_SPAN = NOOP_SPAN
+
+_SENSITIVE_LLMOBS_KEY_RE = re.compile(
+    r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|api[_-]?key|authorization|bearer|cookie|credential|passwd|private[_-]?key)",
+    re.IGNORECASE,
+)
 
 # Cached at module import — these env vars don't change during process lifetime.
 _DD_ML_APP_ENV = (os.environ.get("DD_LLMOBS_ML_APP") or "").strip() or None
@@ -30,11 +41,11 @@ def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = 
     """Return the ml_app name for LLMObs spans.
 
     Resolution is ``DD_LLMOBS_ML_APP`` → ``DD_SERVICE`` → caller's ``fallback``.
-    The ``DD_SERVICE`` step mirrors what agent.py, _capability_mixin.py,
-    tool_executor.py, and knowledge_base.py already did inline before the
-    helper existed — in prod (Dockerfile, docker-compose) ``DD_SERVICE`` is
-    set to ``agentflow`` and that's the value LLMObs.enable() uses, so
-    spans must line up with it to avoid fragmenting the ml_app dimension.
+    The ``DD_SERVICE`` step mirrors what agent.py, tool_executor.py, and
+    knowledge_base.py already did inline before the helper existed — in
+    prod (Dockerfile, docker-compose) ``DD_SERVICE`` is set to
+    ``agentflow`` and that's the value LLMObs.enable() uses, so spans
+    must line up with it to avoid fragmenting the ml_app dimension.
 
     Call sites that historically wrote ``os.environ.get("DD_LLMOBS_ML_APP")
     or None`` (litellm_service.py) should pass ``use_service_fallback=False``
@@ -49,7 +60,11 @@ def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = 
 
 
 def _llmobs_enabled() -> bool:
-    return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    # Keep this truthy set in sync with app/lifespan.py::_enable_llmobs.
+    # If this accepts a value lifespan doesn't, startup won't call
+    # LLMObs.enable() and per-call helpers would attempt spans against an
+    # uninitialized backend.
+    return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _load_llmobs() -> Any | None:
@@ -64,7 +79,7 @@ def _load_llmobs() -> Any | None:
         from ddtrace.llmobs import LLMObs
 
         _LLMOBS = LLMObs
-    except (ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - import path depends on environment
+    except (ImportError, ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
         _LLMOBS_LOAD_ERROR = exc
         _LLMOBS = None
     return _LLMOBS
@@ -84,6 +99,35 @@ def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: A
         return contextlib.nullcontext(default_span), default_span
 
 
+def _looks_like_signature_mismatch(error: TypeError) -> bool:
+    message = str(error).lower()
+    return "unexpected keyword" in message or "positional argument" in message or "required positional" in message
+
+
+def _open_llmobs_context_manager(factory: Any, candidate_kwargs: list[dict[str, Any]]) -> tuple[Any, Any]:
+    """Try factory(**kwargs) for each candidate-kwargs shape in order.
+
+    ``ddtrace``'s workflow/tool/agent span factories have evolved their
+    signatures across versions. Callers that want to stay compatible pass
+    a list of kwarg shapes in order of richness; we try each and fall
+    back on signature mismatch.
+    """
+    for kwargs in candidate_kwargs:
+        try:
+            cm = factory(**_filter_kwargs(kwargs))
+            if hasattr(cm, "__enter__"):
+                span = cm.__enter__()
+                return cm, span
+            return contextlib.nullcontext(cm), cm
+        except TypeError as exc:
+            if _looks_like_signature_mismatch(exc):
+                continue
+            break
+        except (ValueError, RuntimeError):
+            continue
+    return contextlib.nullcontext(_NOOP_SPAN), _NOOP_SPAN
+
+
 @dataclass(slots=True)
 class LLMObsSpanHandle:
     """Small wrapper around a managed LLM span."""
@@ -101,7 +145,7 @@ class LLMObsSpanHandle:
         metrics: dict[str, float] | None = None,
         tags: dict[str, Any] | None = None,
     ) -> None:
-        annotate_llm_span(
+        annotate_llmobs_span(
             span=self.span,
             input_data=input_data,
             output_data=output_data,
@@ -178,7 +222,77 @@ def annotation_context(
         yield _span
 
 
-def annotate_llm_span(
+def finish_llm_span(handle: LLMObsSpanHandle | None, exc_info: tuple[Any, Any, Any] | None = None) -> None:
+    """Finish a managed LLM span handle."""
+    if handle is None:
+        return
+    handle.close(exc_info=exc_info)
+
+
+def start_llmobs_span(
+    kind: str,
+    *,
+    name: str,
+    ml_app: str | None = None,
+    session_id: str | None = None,
+    input_data: Any | None = None,
+    output_data: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    metrics: dict[str, float] | None = None,
+    tags: dict[str, Any] | None = None,
+) -> LLMObsSpanHandle:
+    """Start a Datadog LLMObs span for an arbitrary span kind.
+
+    Pass ``kind`` as one of ddtrace's LLMObs span factories — ``workflow``,
+    ``tool``, ``agent``, ``retrieval``, etc. ``start_llm_span`` is the
+    sibling specialisation pinned to ``kind="llm"`` with model-name +
+    model-provider metadata.
+
+    Returns a no-op handle when ddtrace is unavailable, not enabled, or
+    the requested ``kind`` factory doesn't exist on the installed
+    version. Tries a ladder of kwarg shapes so callers don't have to
+    know exactly what the installed ddtrace accepts.
+    """
+    llmobs = _load_llmobs()
+    if llmobs is None:
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    factory = getattr(llmobs, kind, None)
+    if not callable(factory):
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    candidate_kwargs = [
+        {
+            "name": name,
+            "ml_app": ml_app,
+            "session_id": session_id,
+            "input_data": input_data,
+            "output_data": output_data,
+            "metadata": metadata,
+            "metrics": metrics,
+            "tags": tags,
+        },
+        {"name": name, "ml_app": ml_app, "session_id": session_id},
+        {"name": name, "ml_app": ml_app},
+        {"name": name, "session_id": session_id},
+        {"name": name},
+        {},
+    ]
+    cm, span = _open_llmobs_context_manager(factory, candidate_kwargs)
+    handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
+    if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
+        annotate_llmobs_span(
+            span=span,
+            input_data=input_data,
+            output_data=output_data,
+            metadata=metadata,
+            metrics=metrics,
+            tags=tags,
+        )
+    return handle
+
+
+def annotate_llmobs_span(
     *,
     span: Any | None = None,
     input_data: Any | None = None,
@@ -187,7 +301,14 @@ def annotate_llm_span(
     metrics: dict[str, float] | None = None,
     tags: dict[str, Any] | None = None,
 ) -> None:
-    """Annotate the active LLM span, or silently no-op if unavailable."""
+    """Annotate a Datadog LLMObs span, or no-op when unavailable.
+
+    Works for any span kind — ``llm`` from ``start_llm_span`` and
+    ``workflow`` / ``tool`` / ``agent`` / ``retrieval`` from
+    ``start_llmobs_span``. Falls back to direct ``span.set_tag`` /
+    ``span.set_metric`` calls when LLMObs isn't loaded or the
+    ``LLMObs.annotate`` call raises.
+    """
     llmobs = _load_llmobs()
     if llmobs is not None:
         annotate = getattr(llmobs, "annotate", None)
@@ -206,7 +327,6 @@ def annotate_llm_span(
 
     if span is None:
         return
-
     if metadata and hasattr(span, "set_tag"):
         for key, value in metadata.items():
             span.set_tag(f"metadata.{key}", value)
@@ -218,11 +338,171 @@ def annotate_llm_span(
             span.set_metric(key, float(value))
 
 
-def finish_llm_span(handle: LLMObsSpanHandle | None, exc_info: tuple[Any, Any, Any] | None = None) -> None:
-    """Finish a managed LLM span handle."""
-    if handle is None:
-        return
-    handle.close(exc_info=exc_info)
+# Legacy name for callers in litellm_service.py that pre-date the
+# subsystem consolidation. Same function under two names — keep the
+# alias to avoid touching the LLM-completion call sites.
+annotate_llm_span = annotate_llmobs_span
+
+
+def _stringify_llmobs_tag(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def sanitize_llmobs_value(
+    value: Any,
+    *,
+    max_depth: int = 4,
+    max_items: int = 25,
+    max_string: int = 4096,
+    _depth: int = 0,
+    _seen: set[int] | None = None,
+) -> Any:
+    """Best-effort redaction + truncation for LLMObs annotations.
+
+    Redacts values under keys matching ``_SENSITIVE_LLMOBS_KEY_RE``
+    (tokens, secrets, credentials). Truncates long strings and large
+    collections. Unwraps dataclasses / Pydantic models / objects with
+    ``__dict__``. Breaks cycles with an id-based visited set.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) <= max_string:
+            return value
+        return f"{value[:max_string]}…<truncated {len(value) - max_string} chars>"
+    if isinstance(value, (bytes, bytearray)):
+        decoded = bytes(value).decode("utf-8", errors="replace")
+        return sanitize_llmobs_value(decoded, max_depth=max_depth, max_items=max_items, max_string=max_string)
+    if _seen is None:
+        _seen = set()
+    if _depth >= max_depth:
+        return "<max_depth_exceeded>"
+
+    object_id = id(value)
+    if object_id in _seen:
+        return "<recursive>"
+    _seen.add(object_id)
+    try:
+        if isinstance(value, dict):
+            sanitized: dict[Any, Any] = {}
+            for index, (key, item) in enumerate(value.items()):
+                if index >= max_items:
+                    sanitized["<truncated>"] = f"{len(value) - max_items} additional items omitted"
+                    break
+                key_text = str(key)
+                if _SENSITIVE_LLMOBS_KEY_RE.search(key_text):
+                    sanitized[key] = "[REDACTED]"
+                else:
+                    sanitized[key] = sanitize_llmobs_value(
+                        item,
+                        max_depth=max_depth,
+                        max_items=max_items,
+                        max_string=max_string,
+                        _depth=_depth + 1,
+                        _seen=_seen,
+                    )
+            return sanitized
+        if isinstance(value, (list, tuple, set, frozenset)):
+            sanitized_items = [
+                sanitize_llmobs_value(
+                    item,
+                    max_depth=max_depth,
+                    max_items=max_items,
+                    max_string=max_string,
+                    _depth=_depth + 1,
+                    _seen=_seen,
+                )
+                for item in list(value)[:max_items]
+            ]
+            if len(value) > max_items:
+                sanitized_items.append(f"<truncated {len(value) - max_items} items>")
+            return sanitized_items
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return sanitize_llmobs_value(
+                dataclasses.asdict(value),
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            try:
+                dumped = model_dump(mode="json")
+            except TypeError:
+                dumped = model_dump()
+            return sanitize_llmobs_value(
+                dumped,
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        if hasattr(value, "__dict__") and value.__dict__:
+            return sanitize_llmobs_value(
+                dict(value.__dict__),
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        return _stringify_llmobs_tag(value)
+    finally:
+        _seen.discard(object_id)
+
+
+def build_llmobs_context_tags(
+    context: ExecutionContext,
+    *,
+    executable_name: str | None = None,
+    executable_role: str | None = None,
+    request_context: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Build flat tags for Datadog LLM Observability and APM spans.
+
+    Pulls call_id / root_call_id / parent_call_id / conversation_id /
+    message_id / session_id / tenant_id / user_id / depth from the
+    ``ExecutionContext`` and splats user fields from ``request_context``
+    if provided. Empty / None values are dropped.
+    """
+    tags: dict[str, str] = {}
+
+    def _set(key: str, value: Any | None) -> None:
+        if value is None:
+            return
+        text = _stringify_llmobs_tag(value).strip()
+        if text:
+            tags[key] = text
+
+    _set("call_id", context.call_id)
+    _set("root_call_id", context.root_call_id)
+    _set("parent_call_id", context.parent_call_id)
+    _set("conversation_id", context.conversation_id)
+    _set("message_id", context.message_id)
+    _set("session_id", context.conversation_id or context.root_call_id or context.call_id)
+    _set("tenant_id", context.tenant_id or get_tenant_id())
+    _set("user_id", context.user_id or get_user_id())
+    _set("execution.depth", context.depth)
+    if executable_name:
+        _set("executable.name", executable_name)
+    if executable_role:
+        _set("executable.role", executable_role)
+
+    if isinstance(request_context, dict):
+        for key in ("user_name", "user_email", "user_company", "user_title", "user_department", "user_timezone"):
+            _set(key, request_context.get(key))
+        _set("request_context.session_id", request_context.get("session_id"))
+        _set("request_context.user_id", request_context.get("user_id"))
+        _set("request_context.tenant_id", request_context.get("tenant_id"))
+
+    return tags
 
 
 def build_prompt_metadata(

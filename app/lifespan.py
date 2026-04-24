@@ -15,7 +15,7 @@ logger = get_logger()
 
 def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
-    if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
+    if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
         return
     try:
         from ddtrace.llmobs import LLMObs

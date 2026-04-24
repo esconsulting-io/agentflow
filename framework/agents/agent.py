@@ -53,10 +53,12 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
     ExecutionMetrics,
+)
+from framework.observability.llmobs import (
     annotate_llmobs_span,
+    resolve_ml_app,
     start_llmobs_span,
 )
-from framework.observability.llmobs import resolve_ml_app
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
@@ -1353,7 +1355,7 @@ class Agent(PromptMixin, Executable):
                 "tools": cached_tools,
             }
 
-            from framework.models.executable import (
+            from framework.observability.llmobs import (
                 annotate_llmobs_span as _do_annotate_llmobs,
                 start_llmobs_span as _do_start_llmobs,
             )

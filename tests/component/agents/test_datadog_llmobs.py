@@ -12,8 +12,9 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
-    sanitize_llmobs_value,
 )
+from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 
 
 class _FakeSpan:
@@ -129,6 +130,18 @@ class _DummyMetrics:
         return None
 
 
+def _complete_execution_part_payload(enqueue_mock: AsyncMock) -> dict[str, object]:
+    handler, payload = enqueue_mock.await_args.args
+    assert handler == HANDLER_COMPLETE_EXECUTION_PART
+    return payload
+
+
+def test_llmobs_enabled_accepts_on(monkeypatch):
+    monkeypatch.setenv("DD_LLMOBS_ENABLED", "on")
+
+    assert _llmobs_enabled()
+
+
 @pytest.mark.asyncio
 async def test_sanitize_llmobs_value_redacts_sensitive_keys_and_truncates_strings():
     payload = {
@@ -181,8 +194,8 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     try:
         with (
             patch("framework.observability.tracing.start_span", new=fake_start_span),
-            patch("framework.models.executable.start_llmobs_span", new=fake_start_llmobs_span),
-            patch("framework.models.executable.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+            patch("framework.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
+            patch("framework.observability.llmobs.annotate_llmobs_span", new=fake_annotate_llmobs_span),
             patch("framework.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
         ):
             events = [
@@ -336,9 +349,9 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
         patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.services.execution_service.ExecutionService.complete_execution_part",
-            new=AsyncMock(),
-        ) as complete_part,
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox-row"),
+        ) as enqueue_mock,
     ):
         events = [
             event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
@@ -354,8 +367,9 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     assert output_data["status"] == "cancelled"
     assert output_data["result"]["error_type"] == "OperationCancelled"
     assert output_data["result"]["error_message"]
-    complete_kwargs = complete_part.await_args.kwargs
-    assert complete_kwargs["status"] == "cancelled"
+    enqueue_mock.assert_awaited_once()
+    payload = _complete_execution_part_payload(enqueue_mock)
+    assert payload["status"] == "cancelled"
 
 
 # ---------------------------------------------------------------------------
@@ -557,10 +571,10 @@ class _FakeCapabilityToolManager:
 
 
 class _CapabilityMixinHost:
-    """Minimal host class that combines CapabilityMixin with required attributes."""
+    """Minimal host class that binds Agent capability methods with required attributes."""
 
     def __init__(self):
-        from framework.agents._capability_mixin import CapabilityMixin
+        from framework.agents.agent import Agent
 
         self.name = "TestAgent"
         self._registered_knowledge_bases: list[str] = []
@@ -571,11 +585,11 @@ class _CapabilityMixinHost:
                 "reflection": _FakeCapabilityTool("reflection"),
             }
         )
-        # Dynamically bind CapabilityMixin methods to this instance
+        # Dynamically bind Agent capability methods to this instance
         for method_name in ("plan", "retrieve", "reflect", "_run_capability"):
             import types
 
-            method = getattr(CapabilityMixin, method_name)
+            method = getattr(Agent, method_name)
             setattr(self, method_name, types.MethodType(method, self))
 
     def _ensure_initialized(self):
@@ -601,8 +615,8 @@ async def test_plan_creates_task_llmobs_span():
         annotate_calls.append(dict(kwargs))
 
     with (
-        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
     ):
         events = [event async for event in host.plan("What should I do?", conversation_id="conv-plan")]
 
@@ -633,8 +647,8 @@ async def test_retrieve_creates_retrieval_llmobs_span():
         annotate_calls.append(dict(kwargs))
 
     with (
-        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
     ):
         events = [event async for event in host.retrieve("Find relevant docs", conversation_id="conv-ret")]
 
@@ -664,8 +678,8 @@ async def test_reflect_creates_task_llmobs_span():
         annotate_calls.append(dict(kwargs))
 
     with (
-        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
     ):
         events = [
             event

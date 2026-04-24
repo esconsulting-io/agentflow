@@ -23,12 +23,14 @@ from framework.models.executable import (
     EventMetadata,
     EventType,
     ExecutionContext,
+)
+from framework.observability.llmobs import (
     annotate_llmobs_span,
     build_llmobs_context_tags,
+    resolve_ml_app,
     sanitize_llmobs_value,
     start_llmobs_span,
 )
-from framework.observability.llmobs import resolve_ml_app
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART

@@ -9,15 +9,13 @@ from abc import ABC, abstractmethod
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
-import dataclasses
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 import os
-import re
 import sys
 import time
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
@@ -28,6 +26,11 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
+
+if TYPE_CHECKING:
+    # Runtime imports live inside Executable.execute() to break the
+    # observability → trajectory → executable import cycle. See there.
+    from framework.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()
 
@@ -219,354 +222,6 @@ class ExecutionContext:
 
     def get_custom_metrics(self) -> dict[str, Any]:
         return self.custom_metrics
-
-
-_LLMOBS: Any | None = None
-_LLMOBS_LOAD_ERROR: Exception | None = None
-_SENSITIVE_LLMOBS_KEY_RE = re.compile(
-    r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|api[_-]?key|authorization|bearer|cookie|credential|passwd|private[_-]?key)",
-    re.IGNORECASE,
-)
-
-
-class _NoOpLLMObsSpan:
-    trace_id: int = 0
-    span_id: int = 0
-
-    def __enter__(self) -> "_NoOpLLMObsSpan":
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:  # noqa: ARG002
-        return None
-
-    def set_tag(self, key: str, value: Any) -> None:  # noqa: ARG002
-        pass
-
-    def set_metric(self, key: str, value: float) -> None:  # noqa: ARG002
-        pass
-
-    def finish(self) -> None:
-        pass
-
-
-_NOOP_LLMOBS_SPAN = _NoOpLLMObsSpan()
-
-
-@dataclass(slots=True)
-class LLMObsSpanHandle:
-    span: Any
-    _context_manager: Any
-    active: bool = True
-
-    def close(self, exc_info: tuple[Any, Any, Any] | None = None) -> None:
-        if not self.active:
-            return
-        self.active = False
-        if exc_info is None:
-            exc_info = (None, None, None)
-        with contextlib.suppress(Exception):
-            self._context_manager.__exit__(*exc_info)
-
-
-def _llmobs_enabled() -> bool:
-    return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _load_llmobs() -> Any | None:
-    global _LLMOBS, _LLMOBS_LOAD_ERROR
-    if _LLMOBS_LOAD_ERROR is not None:
-        return None
-    if _LLMOBS is not None:
-        return _LLMOBS
-    if not _llmobs_enabled():
-        return None
-    try:
-        from ddtrace.llmobs import LLMObs
-
-        _LLMOBS = LLMObs
-    except (ImportError, ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
-        _LLMOBS_LOAD_ERROR = exc
-        _LLMOBS = None
-    return _LLMOBS
-
-
-def _filter_none(kwargs: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in kwargs.items() if value is not None}
-
-
-def _looks_like_signature_mismatch(error: TypeError) -> bool:
-    message = str(error).lower()
-    return "unexpected keyword" in message or "positional argument" in message or "required positional" in message
-
-
-def _open_llmobs_context_manager(factory: Any, candidate_kwargs: list[dict[str, Any]]) -> tuple[Any, Any]:
-    for kwargs in candidate_kwargs:
-        try:
-            cm = factory(**_filter_none(kwargs))
-            if hasattr(cm, "__enter__"):
-                span = cm.__enter__()
-                return cm, span
-            return contextlib.nullcontext(cm), cm
-        except TypeError as exc:
-            if _looks_like_signature_mismatch(exc):
-                continue
-            break
-        except (ValueError, RuntimeError):
-            continue
-    return contextlib.nullcontext(_NOOP_LLMOBS_SPAN), _NOOP_LLMOBS_SPAN
-
-
-def _stringify_llmobs_tag(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    return str(value)
-
-
-def sanitize_llmobs_value(
-    value: Any,
-    *,
-    max_depth: int = 4,
-    max_items: int = 25,
-    max_string: int = 4096,
-    _depth: int = 0,
-    _seen: set[int] | None = None,
-) -> Any:
-    """Best-effort redaction and truncation for LLMObs annotations."""
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        if len(value) <= max_string:
-            return value
-        return f"{value[:max_string]}…<truncated {len(value) - max_string} chars>"
-    if isinstance(value, (bytes, bytearray)):
-        decoded = bytes(value).decode("utf-8", errors="replace")
-        return sanitize_llmobs_value(decoded, max_depth=max_depth, max_items=max_items, max_string=max_string)
-    if _seen is None:
-        _seen = set()
-    if _depth >= max_depth:
-        return "<max_depth_exceeded>"
-
-    object_id = id(value)
-    if object_id in _seen:
-        return "<recursive>"
-    _seen.add(object_id)
-    try:
-        if isinstance(value, dict):
-            sanitized: dict[Any, Any] = {}
-            for index, (key, item) in enumerate(value.items()):
-                if index >= max_items:
-                    sanitized["<truncated>"] = f"{len(value) - max_items} additional items omitted"
-                    break
-                key_text = str(key)
-                if _SENSITIVE_LLMOBS_KEY_RE.search(key_text):
-                    sanitized[key] = "[REDACTED]"
-                else:
-                    sanitized[key] = sanitize_llmobs_value(
-                        item,
-                        max_depth=max_depth,
-                        max_items=max_items,
-                        max_string=max_string,
-                        _depth=_depth + 1,
-                        _seen=_seen,
-                    )
-            return sanitized
-        if isinstance(value, (list, tuple, set, frozenset)):
-            sanitized_items = [
-                sanitize_llmobs_value(
-                    item,
-                    max_depth=max_depth,
-                    max_items=max_items,
-                    max_string=max_string,
-                    _depth=_depth + 1,
-                    _seen=_seen,
-                )
-                for item in list(value)[:max_items]
-            ]
-            if len(value) > max_items:
-                sanitized_items.append(f"<truncated {len(value) - max_items} items>")
-            return sanitized_items
-        if dataclasses.is_dataclass(value):
-            return sanitize_llmobs_value(
-                dataclasses.asdict(value),
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        model_dump = getattr(value, "model_dump", None)
-        if callable(model_dump):
-            try:
-                dumped = model_dump(mode="json")
-            except TypeError:
-                dumped = model_dump()
-            return sanitize_llmobs_value(
-                dumped,
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        if hasattr(value, "__dict__") and value.__dict__:
-            return sanitize_llmobs_value(
-                dict(value.__dict__),
-                max_depth=max_depth,
-                max_items=max_items,
-                max_string=max_string,
-                _depth=_depth + 1,
-                _seen=_seen,
-            )
-        return _stringify_llmobs_tag(value)
-    finally:
-        _seen.discard(object_id)
-
-
-def build_llmobs_context_tags(
-    context: ExecutionContext,
-    *,
-    executable_name: str | None = None,
-    executable_role: str | None = None,
-    request_context: dict[str, Any] | None = None,
-) -> dict[str, str]:
-    """Build flat tags for Datadog LLM Observability and APM spans."""
-    tags: dict[str, str] = {}
-
-    def _set(key: str, value: Any | None) -> None:
-        if value is None:
-            return
-        text = _stringify_llmobs_tag(value).strip()
-        if text:
-            tags[key] = text
-
-    _set("call_id", context.call_id)
-    _set("root_call_id", context.root_call_id)
-    _set("parent_call_id", context.parent_call_id)
-    _set("conversation_id", context.conversation_id)
-    _set("message_id", context.message_id)
-    _set("session_id", context.conversation_id or context.root_call_id or context.call_id)
-    _set("tenant_id", context.tenant_id or get_tenant_id())
-    _set("user_id", context.user_id or get_user_id())
-    _set("execution.depth", context.depth)
-    if executable_name:
-        _set("executable.name", executable_name)
-    if executable_role:
-        _set("executable.role", executable_role)
-
-    if isinstance(request_context, dict):
-        for key in ("user_name", "user_email", "user_company", "user_title", "user_department", "user_timezone"):
-            _set(key, request_context.get(key))
-        _set("request_context.session_id", request_context.get("session_id"))
-        _set("request_context.user_id", request_context.get("user_id"))
-        _set("request_context.tenant_id", request_context.get("tenant_id"))
-
-    return tags
-
-
-def start_llmobs_span(
-    kind: str,
-    *,
-    name: str,
-    ml_app: str | None = None,
-    session_id: str | None = None,
-    input_data: Any | None = None,
-    output_data: Any | None = None,
-    metadata: dict[str, Any] | None = None,
-    metrics: dict[str, float] | None = None,
-    tags: dict[str, Any] | None = None,
-) -> LLMObsSpanHandle:
-    """Start a Datadog LLMObs span, or return a no-op handle when unavailable."""
-    llmobs = _load_llmobs()
-    if llmobs is None:
-        return LLMObsSpanHandle(
-            span=_NOOP_LLMOBS_SPAN,
-            _context_manager=contextlib.nullcontext(_NOOP_LLMOBS_SPAN),
-            active=False,
-        )
-
-    factory = getattr(llmobs, kind, None)
-    if not callable(factory):
-        return LLMObsSpanHandle(
-            span=_NOOP_LLMOBS_SPAN,
-            _context_manager=contextlib.nullcontext(_NOOP_LLMOBS_SPAN),
-            active=False,
-        )
-
-    candidate_kwargs = [
-        {
-            "name": name,
-            "ml_app": ml_app,
-            "session_id": session_id,
-            "input_data": input_data,
-            "output_data": output_data,
-            "metadata": metadata,
-            "metrics": metrics,
-            "tags": tags,
-        },
-        {"name": name, "ml_app": ml_app, "session_id": session_id},
-        {"name": name, "ml_app": ml_app},
-        {"name": name, "session_id": session_id},
-        {"name": name},
-        {},
-    ]
-    cm, span = _open_llmobs_context_manager(factory, candidate_kwargs)
-    handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
-    if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
-        annotate_llmobs_span(
-            span=span,
-            input_data=input_data,
-            output_data=output_data,
-            metadata=metadata,
-            metrics=metrics,
-            tags=tags,
-        )
-    return handle
-
-
-def annotate_llmobs_span(
-    *,
-    span: Any | None = None,
-    input_data: Any | None = None,
-    output_data: Any | None = None,
-    metadata: dict[str, Any] | None = None,
-    metrics: dict[str, float] | None = None,
-    tags: dict[str, Any] | None = None,
-) -> None:
-    """Annotate a Datadog LLMObs span, or no-op when unavailable."""
-    llmobs = _load_llmobs()
-    if llmobs is not None:
-        annotate = getattr(llmobs, "annotate", None)
-        if callable(annotate):
-            kwargs = {
-                "span": span,
-                "input_data": input_data,
-                "output_data": output_data,
-                "metadata": metadata,
-                "metrics": metrics,
-                "tags": tags,
-            }
-            try:
-                annotate(**_filter_none(kwargs))
-                return
-            except TypeError:
-                pass
-            except (ValueError, RuntimeError):
-                pass
-
-    if span is None:
-        return
-
-    if metadata and hasattr(span, "set_tag"):
-        for key, value in metadata.items():
-            span.set_tag(f"metadata.{key}", value)
-    if tags and hasattr(span, "set_tag"):
-        for key, value in tags.items():
-            span.set_tag(key, value)
-    if metrics and hasattr(span, "set_metric"):
-        for key, value in metrics.items():
-            span.set_metric(key, float(value))
 
 
 @dataclass
@@ -894,6 +549,14 @@ class Executable(ABC):
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
 
+        # Function-local imports to break the
+        # observability.__init__ → trajectory → executable import cycle.
+        from framework.observability.llmobs import (
+            annotate_llmobs_span,
+            build_llmobs_context_tags,
+            sanitize_llmobs_value,
+            start_llmobs_span,
+        )
         from framework.observability.metrics import MetricsClient
         from framework.observability.tracing import start_span, tag_span as _tag_span
 
@@ -1324,9 +987,4 @@ __all__ = [
     "ExecutionMetrics",
     "Event",
     "Executable",
-    "LLMObsSpanHandle",
-    "annotate_llmobs_span",
-    "build_llmobs_context_tags",
-    "sanitize_llmobs_value",
-    "start_llmobs_span",
 ]
