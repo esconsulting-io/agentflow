@@ -51,6 +51,10 @@ venv.bak/
 *.md
 !README.md
 !CLAUDE.md
+# Runtime content primitives are loaded from Markdown at startup.
+!prompts/**/PROMPT.md
+!skills/**/SKILL.md
+!skills/**/*.md
 CHANGELOG*
 LICENSE*
 
@@ -137,6 +141,7 @@ models/
 .huggingface/
 
 # Secrets and sensitive files
+credentials/
 secrets/
 *.key
 *.pem
@@ -146,4 +151,4 @@ secrets/
 docker/
 k8s/
 helm/
-terraform/ 
+terraform/

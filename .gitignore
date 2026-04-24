@@ -135,6 +135,9 @@ knowledge_bases/stratas_dsr_*.docx
 # Client env files
 clients/**/.env.*
 
+# Local service-account and provider credentials
+credentials/
+
 # Local eval runtime artifacts (not tracked)
 tmp/evals/
 eval_datasets/
