@@ -51,21 +51,26 @@ class PromptBlockRegistration:
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
     depends on stable per-request scope — the scope hash becomes part of the
     cache key so the block caches correctly across calls that share the same
-    scope."""
+    scope. Cannot be combined with ``scope_key`` (registration raises)."""
     scope_key: ScopeKeyGetter | None = None
     """Optional callable returning a short string summarizing the per-call
     scope that affects this block's rendered output (e.g. a hash of the
     allowed-KB-ids contextvar). When set, its value is appended to the cache
     key so blocks that vary with request-scoped allowlists can still be cached
-    without returning stale content for a differently-scoped call.
-    Mutually exclusive with ``no_cache=True`` — if both are set, ``no_cache``
-    wins."""
+    without returning stale content for a differently-scoped call. Cannot be
+    combined with ``no_cache=True`` (registration raises)."""
 
     def __post_init__(self) -> None:
         if self.category not in _VALID_CATEGORIES:
             raise ValueError(
                 f"Invalid category {self.category!r} for block {self.name!r}. "
                 f"Expected one of: {sorted(_VALID_CATEGORIES)}"
+            )
+        if self.no_cache and self.scope_key is not None:
+            raise ValueError(
+                f"Block {self.name!r} sets both ``no_cache=True`` and ``scope_key``. "
+                "Pick one: ``no_cache`` bypasses the cache entirely, ``scope_key`` "
+                "caches per-scope. Combining them has no useful meaning."
             )
 
 
