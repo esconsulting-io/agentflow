@@ -2,10 +2,17 @@ from collections.abc import AsyncGenerator
 import logging
 
 import aiohttp
+from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.sources.url_safety import (
+    PublicNetworkResolver,
+    UnsafeUrlError,
+    fetch_text_with_safe_redirects,
+    parse_http_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +29,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         enrichment_schema=None,
         kb_metadata: dict | None = None,
     ):
-        self.urls = urls
+        self.urls = [parse_http_url(url).geturl() for url in urls]
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -31,88 +38,90 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
     async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
         try:
-            async with session.get(url) as response:
-                if response.status != 200:
-                    logger.warning(f"Failed to fetch {url}: HTTP {response.status}")
-                    return "", {}
+            response = await fetch_text_with_safe_redirects(session, url)
+            if response.status != 200:
+                logger.warning(f"Failed to fetch {response.url}: HTTP {response.status}")
+                return "", {}
 
-                content = await response.text()
-                soup = BeautifulSoup(content, "html.parser")
+            content = response.text
+            soup = BeautifulSoup(content, "html.parser")
 
-                # Extract metadata
-                metadata = {
-                    "url": url,
-                    "status_code": response.status,
-                    "content_type": response.headers.get("content-type", ""),
-                    "content_length": len(content),
-                    "title": "",
-                    "description": "",
-                    "keywords": "",
-                    "author": "",
-                    "published_date": "",
-                }
+            # Extract metadata
+            metadata = {
+                "url": response.url,
+                "status_code": response.status,
+                "content_type": response.headers.get("content-type", ""),
+                "content_length": len(content),
+                "title": "",
+                "description": "",
+                "keywords": "",
+                "author": "",
+                "published_date": "",
+            }
 
-                # Extract page metadata
-                title_tag = soup.find("title")
-                if title_tag:
-                    metadata["title"] = title_tag.get_text().strip()
+            # Extract page metadata
+            title_tag = soup.find("title")
+            if title_tag:
+                metadata["title"] = title_tag.get_text().strip()
 
-                # Meta tags
-                meta_description = soup.find("meta", attrs={"name": "description"})
-                if meta_description:
-                    metadata["description"] = meta_description.get("content", "")
+            # Meta tags
+            meta_description = soup.find("meta", attrs={"name": "description"})
+            if meta_description:
+                metadata["description"] = meta_description.get("content", "")
 
-                meta_keywords = soup.find("meta", attrs={"name": "keywords"})
-                if meta_keywords:
-                    metadata["keywords"] = meta_keywords.get("content", "")
+            meta_keywords = soup.find("meta", attrs={"name": "keywords"})
+            if meta_keywords:
+                metadata["keywords"] = meta_keywords.get("content", "")
 
-                meta_author = soup.find("meta", attrs={"name": "author"})
-                if meta_author:
-                    metadata["author"] = meta_author.get("content", "")
+            meta_author = soup.find("meta", attrs={"name": "author"})
+            if meta_author:
+                metadata["author"] = meta_author.get("content", "")
 
-                # Remove unwanted elements
-                for element in soup(["script", "style", "nav", "footer", "header", "aside"]):
-                    element.decompose()
+            # Remove unwanted elements
+            for element in soup(["script", "style", "nav", "footer", "header", "aside"]):
+                element.decompose()
 
-                # Extract main content with structure
-                text_parts = []
+            # Extract main content with structure
+            text_parts = []
 
-                # Add title if available
-                if metadata["title"]:
-                    text_parts.append(f"# {metadata['title']}\n\n")
+            # Add title if available
+            if metadata["title"]:
+                text_parts.append(f"# {metadata['title']}\n\n")
 
-                # Extract headings and content
-                for element in soup.find_all(
-                    [
-                        "h1",
-                        "h2",
-                        "h3",
-                        "h4",
-                        "h5",
-                        "h6",
-                        "p",
-                        "div",
-                        "article",
-                        "section",
-                    ]
-                ):
-                    text = element.get_text().strip()
-                    if not text:
-                        continue
+            # Extract headings and content
+            for element in soup.find_all(
+                [
+                    "h1",
+                    "h2",
+                    "h3",
+                    "h4",
+                    "h5",
+                    "h6",
+                    "p",
+                    "div",
+                    "article",
+                    "section",
+                ]
+            ):
+                text = element.get_text().strip()
+                if not text:
+                    continue
 
-                    # Format headings
-                    if element.name.startswith("h"):
-                        level = int(element.name[1])
-                        text_parts.append(f"\n{'#' * level} {text}\n\n")
-                    elif len(text) > 20:  # Only include substantial paragraphs
-                        text_parts.append(f"{text}\n\n")
+                # Format headings
+                if element.name.startswith("h"):
+                    level = int(element.name[1])
+                    text_parts.append(f"\n{'#' * level} {text}\n\n")
+                elif len(text) > 20:  # Only include substantial paragraphs
+                    text_parts.append(f"{text}\n\n")
 
-                # If no structured content found, fall back to all text
-                if not text_parts:
-                    text_parts.append(soup.get_text())
+            # If no structured content found, fall back to all text
+            if not text_parts:
+                text_parts.append(soup.get_text())
 
-                return "\n".join(text_parts), metadata
+            return "\n".join(text_parts), metadata
 
+        except UnsafeUrlError:
+            raise
         except Exception as e:  # noqa: BLE001 — HTTP fetch; various network errors
             logger.error(f"Error fetching {url}: {e}")
             return "", {}
@@ -124,7 +133,8 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         # Step 1: Fetch all URLs and prepare metadata
         urls_to_process = []
 
-        async with aiohttp.ClientSession() as session:
+        connector = TCPConnector(resolver=PublicNetworkResolver())
+        async with aiohttp.ClientSession(connector=connector) as session:
             for url in self.urls:
                 try:
                     # Fetch content asynchronously
@@ -154,6 +164,8 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         }
                     )
 
+                except UnsafeUrlError:
+                    raise
                 except Exception as e:  # noqa: BLE001 — per-URL isolation; continue to next URL
                     logger.error(f"Error fetching URL {url}: {e}")
                     continue

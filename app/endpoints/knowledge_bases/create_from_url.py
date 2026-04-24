@@ -5,10 +5,11 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
+import contextlib
 import json
-import re
 
 from fastapi import Depends, Form, HTTPException
+import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -22,7 +23,58 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+
+
+async def _delete_failed_kb_record(
+    kb_id: str,
+    *,
+    kb_name: str | None = None,
+    tenant_name: str | None = None,
+) -> None:
+    """Remove KB artifacts created before synchronous URL ingestion failed safety validation."""
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KnowledgeBaseModel
+
+    if kb_name:
+        from framework.knowledge import kb_registry
+
+        with contextlib.suppress(Exception):
+            kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb_id})
+        await session.execute(
+            sa.text("DELETE FROM agent_knowledge_bases WHERE knowledge_base_id = CAST(:kb_id AS uuid)"),
+            {"kb_id": kb_id},
+        )
+        await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+        await session.commit()
+
+    if tenant_name:
+        try:
+            from framework.services.s3_service import get_s3_service
+
+            deleted = await get_s3_service(tenant_name).delete_kb_files(kb_id)
+            if deleted:
+                logger.info(f"Deleted {deleted} S3 files for failed URL KB '{kb_id}'")
+        except (ConnectionError, TimeoutError, OSError, ValueError, TypeError, RuntimeError) as e:
+            logger.warning(f"Could not delete S3 files for failed URL KB '{kb_id}': {e}")
+
+    if kb_name:
+        try:
+            from framework.utils.file_utils import cleanup_kb_data
+
+            await cleanup_kb_data(kb_name)
+        except (OSError, ValueError, TypeError, RuntimeError) as e:
+            logger.warning(f"Could not clean local files for failed URL KB '{kb_name}': {e}")
+
+    if tenant_name:
+        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+        invalidate_tenant_prompt_block_cache(tenant_name)
 
 
 @router.post("/create-from-url", status_code=201)
@@ -80,8 +132,10 @@ async def create_kb_from_url(
         if not website_url or not website_url.strip():
             raise HTTPException(status_code=400, detail="website_url is required")
 
-        if not re.match(r"^https?://", website_url):
-            raise HTTPException(status_code=400, detail="Website URL must start with http:// or https://")
+        try:
+            website_url = await assert_url_fetch_allowed(website_url)
+        except UnsafeUrlError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
         # Validate configuration
         await validate_kb_config(
@@ -167,8 +221,16 @@ async def create_kb_from_url(
 
         # For websites, we process synchronously since crawling is typically fast
         # Save to database and initialize
-        await kb.save_to_database()
-        await kb.initialize()
+        try:
+            await kb.save_to_database()
+            await kb.initialize()
+        except UnsafeUrlError as e:
+            await _delete_failed_kb_record(
+                kb.id,
+                kb_name=kb.name,
+                tenant_name=current_user.tenant_name,
+            )
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
