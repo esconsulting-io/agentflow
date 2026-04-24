@@ -227,7 +227,7 @@ class SearchExecutor:
     - Managing search concurrency with semaphores
     - Generating query embeddings via the KB's embedder
     - Supporting semantic, keyword, and hybrid search modes
-    - Applying metadata filters and SQL filters
+    - Applying metadata filters
     - Handling context window expansion for surrounding chunks
     - Multi-vector search (title embeddings, field embeddings)
 

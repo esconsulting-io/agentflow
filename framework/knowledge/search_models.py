@@ -87,7 +87,7 @@ class SearchParams:
 
     # Filtering
     metadata_filters: dict[str, Any] | None = None
-    filters_sql: str | None = None
+    filters_sql: str | None = None  # Deprecated compatibility field; non-empty values are rejected.
 
     # Fusion tuning
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
@@ -111,6 +111,11 @@ class SearchParams:
         if self.limit is not None:
             self.top_k = self.limit
             self.limit = None  # Clear the alias
+
+        if self.filters_sql:
+            if self.filters_sql.strip():
+                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
+            self.filters_sql = None
 
         # Normalize search_type to SearchType enum
         if isinstance(self.search_type, str):

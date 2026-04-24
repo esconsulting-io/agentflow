@@ -112,25 +112,17 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         resource_manager.register_resource("pgvector_db", self)
 
-    _SQL_BLOCKLIST = frozenset(
-        [";", " drop ", " delete ", " update ", " insert ", " truncate ", " alter ", " grant ", "--", "/*", "*/"]
-    )
-
     @staticmethod
     def _sanitize_filters_sql(raw: str | None) -> str | None:
-        """Validate and return a filters_sql clause, or None if unsafe."""
-        if not raw:
-            return None
-        fs = raw.strip()
-        # Normalize all whitespace to spaces so tabs/newlines can't bypass the blocklist
-        import re
+        """Reject legacy raw SQL filters.
 
-        collapsed = re.sub(r"\s+", " ", fs.lower())
-        normalized = f" {collapsed} "
-        if any(tok in normalized for tok in PGVectorDB._SQL_BLOCKLIST):
-            logger.warning("filters_sql rejected due to potentially unsafe content")
+        Public search APIs and ``SearchParams`` reject ``filters_sql`` before
+        query execution. This remains as a final guard for direct vector DB
+        calls so raw predicates are never spliced into SQL.
+        """
+        if not raw or not raw.strip():
             return None
-        return fs
+        raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
 
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
@@ -447,7 +439,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         for _i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
             md = doc.metadata or {}
             # Normalize metadata to a JSON-serializable dict
-            # Prefer flattened mapping so custom fields are top-level (for filters_sql)
+            # Prefer flattened mapping so custom fields are top-level for metadata filtering.
             if hasattr(md, "_to_mapping"):
                 md = md._to_mapping()
             elif hasattr(md, "model_dump"):
@@ -1125,7 +1117,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             top_k: Number of results to return
             metadata_filters: Optional metadata filters (pushed into the SQL
                 WHERE clause so they apply before ``LIMIT top_k``)
-            filters_sql: Optional raw SQL filter clause
+            filters_sql: Deprecated raw SQL filter clause; non-empty values are rejected.
 
         Returns:
             List of (document, score) tuples from keyword search

@@ -10,7 +10,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 #!/usr/bin/env python3
 """
 PGVector filter tests
-Validates JSON DSL filtering and filters_sql pushdown for the PGVector backend.
+Validates JSON DSL filtering for the PGVector backend.
 Skips when DATABASE_URL is not configured.
 """
 # Mark all tests in this module
@@ -28,7 +28,7 @@ def _pg_available() -> bool:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_json_dsl_and_filters_sql(_tmp_path):
+async def test_pgvector_json_dsl_filters(_tmp_path):
     # Create a KB configured for pgvector
     kb = KnowledgeBase(
         name=f"test_pg_kb_{uuid.uuid4().hex[:8]}",
@@ -100,14 +100,13 @@ async def test_pgvector_json_dsl_and_filters_sql(_tmp_path):
     assert any("Q1 2023" in c for c in contents1), "Should find Q1 2023 finance doc"
     assert not any("Q2 2024" in c for c in contents1), "Should NOT find 2024 doc (date filter)"
 
-    # filters_sql pushdown: region = 'EU'
+    # JSON DSL filter: region = EU
     res2 = await kb.search(
         query="financial",
         params=SearchParams(
             top_k=5,
             similarity_threshold=0.0,
-            metadata_filters={"category": "finance"},
-            filters_sql="chunk_metadata->>'region' = 'EU'",
+            metadata_filters={"category": "finance", "region": "EU"},
         ),
     )
     contents2 = [r.content for r in res2]

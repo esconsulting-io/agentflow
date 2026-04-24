@@ -13,7 +13,7 @@ unscoped search) live under ``/knowledge-bases/*`` in
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.endpoints.knowledge_bases.helpers import (
     get_kb_from_database,
@@ -52,6 +52,14 @@ class KBSearchRequest(BaseModel):
     field_alphas: dict | None = None
     rerank: bool | None = None
     conversation_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_raw_sql_filters(self) -> KBSearchRequest:
+        if self.filters_sql:
+            if self.filters_sql.strip():
+                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
+            self.filters_sql = None
+        return self
 
 
 def _kb_to_dict(kb: KnowledgeBase) -> dict:

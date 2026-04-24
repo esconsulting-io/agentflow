@@ -423,9 +423,9 @@ class ComprehensiveAPITests:
     # ========================================
 
     @measure_time
-    def test_kb_search_with_filters_sql(self) -> bool:
-        """Create a KB (pgvector if available) and test filters_sql pushdown via REST search endpoint."""
-        print_section("KB SEARCH WITH filters_sql")
+    def test_kb_search_rejects_filters_sql(self) -> bool:
+        """Create a KB and verify raw SQL search filters are rejected."""
+        print_section("KB SEARCH rejects filters_sql")
 
         # Check DATABASE_URL availability; if not present, skip gracefully
         pg_available = bool(os.environ.get("DATABASE_URL"))
@@ -442,8 +442,8 @@ class ComprehensiveAPITests:
         per_file_meta = {"doc2.txt": {"section": "finance"}}
 
         data = {
-            "name": f"kb_filters_sql_{uuid.uuid4().hex[:8]}",
-            "description": "KB for filters_sql test",
+            "name": f"kb_rejects_filters_sql_{uuid.uuid4().hex[:8]}",
+            "description": "KB for rejected filters_sql test",
             "tags": "test,filters",
             "group": "Tests",
             "search_type": "semantic",
@@ -475,78 +475,21 @@ class ComprehensiveAPITests:
                 break
         assert created_id, "Created KB not found in list"
 
-        # Search with filters_sql to target finance doc
+        # Search with filters_sql should be rejected; clients should use metadata_filters.
         search_body = {
             "query": "report",
             "search_type": "semantic",
-            "top_k": 5,
+            "limit": 5,
             "similarity_threshold": 0.0,
-            # On pgvector this pushes down; on faiss it will fallback to app-side filtering
             "filters_sql": "metadata->>'section' = 'finance'",
         }
 
-        print_test("Search KB with filters_sql predicate")
+        print_test("Search KB with rejected filters_sql predicate")
         search_result = self.client.post(f"/api/v1/knowledge-bases/{created_id}/search", json=search_body)
-        print_result(search_result)
-        self.record_result(search_result)
-        assert search_result.success
-
-        # COMPREHENSIVE ACCURACY VALIDATION
-        data_json = search_result.response_data or {}
-        results = data_json.get("documents", [])
-        assert isinstance(results, list)
-
-        # Validate search result accuracy with quantitative metrics
-        accuracy_metrics = self.validate_search_result_accuracy(
-            results=results,
-            query="report",  # The search query
-            relevant_keywords=[
-                "finance",
-                "quarterly",
-                "report",
-                "q1",
-                "2023",
-            ],  # Should find finance content
-            irrelevant_keywords=[
-                "ai",
-                "roadmap",
-                "release",
-            ],  # Should NOT find AI content
-        )
-
-        print("📊 Search Accuracy Metrics:")
-        print(f"   Precision: {accuracy_metrics['precision']:.3f}")
-        print(f"   Recall: {accuracy_metrics['recall']:.3f}")
-        print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
-        print(f"   Ranking Quality: {accuracy_metrics['ranking_quality']}")
-        print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
-        print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
-        print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
-
-        # STRICT ACCURACY REQUIREMENTS
-        assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics["content_integrity"]["valid"], (
-            f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-        )
-        assert accuracy_metrics["irrelevance_check"], (
-            f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
-        )
-
-        # Verify filters_sql worked correctly (should find finance doc)
-        found_finance = False
-        for r in results:
-            chunk = r.get("chunk") or {}
-            src = chunk.get("source_file") or chunk.get("metadata", {}).get("source_file", "")
-            if src.endswith("doc2.txt"):
-                found_finance = True
-                break
-        assert found_finance, "Expected finance doc (doc2.txt) in results when using filters_sql"
-
-        # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert accuracy_metrics["overall_accuracy"] in [
-            "good",
-            "excellent",
-        ], f"Search accuracy failed: {accuracy_metrics['overall_accuracy']}"
+        print_result(search_result, expected_status=422)
+        self.record_result(search_result, expected_status=422)
+        assert search_result.status_code == 422
+        assert "metadata_filters" in str(search_result.response_data)
 
         return True
 

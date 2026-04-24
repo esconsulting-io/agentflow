@@ -72,7 +72,11 @@ class KBSearchRequest(BaseModel):
 
     # Filtering
     metadata_filters: dict[str, Any] | None = Field(default=None)
-    filters_sql: str | None = Field(default=None, max_length=1000)
+    filters_sql: str | None = Field(
+        default=None,
+        max_length=1000,
+        description="Deprecated. Raw SQL filters are rejected; use metadata_filters instead.",
+    )
 
     # Fusion / scoring
     alpha: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -109,6 +113,11 @@ class KBSearchRequest(BaseModel):
         if not q:
             raise ValueError("query cannot be empty")
         self.query = q
+
+        if self.filters_sql:
+            if self.filters_sql.strip():
+                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
+            self.filters_sql = None
 
         # Treat a non-zero neighboring_chunks_count as enabling surrounding chunks.
         if self.neighboring_chunks_count > 0:

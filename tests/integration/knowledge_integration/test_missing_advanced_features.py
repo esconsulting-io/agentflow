@@ -171,14 +171,14 @@ class TestMissingAdvancedFeatures:
 
     @pytest.mark.asyncio
     async def test_sql_filtering_effectiveness(self):
-        """Test SQL-style filtering functionality."""
+        """Test that legacy SQL-style filtering is rejected."""
         test_kb_ids = await self.get_current_kb_ids()
         kb_id = test_kb_ids[0]
 
         async with httpx.AsyncClient(timeout=60.0) as client:
-            print("🔍 Testing SQL-style Filtering...")
+            print("🔍 Testing rejected SQL-style Filtering...")
 
-            # Test SQL-style metadata filtering
+            # Raw SQL-style filtering is intentionally rejected; metadata_filters is the supported path.
             sql_search = {
                 "query": "customer management",
                 "search_type": "hybrid",
@@ -188,26 +188,11 @@ class TestMissingAdvancedFeatures:
 
             sql_response = await client.post(f"{self.BASE_URL}/knowledge-bases/{kb_id}/search", json=sql_search)
 
-            print("📊 SQL Filtering Test Results:")
+            print("📊 SQL Filtering Rejection Test Results:")
             print(f"   Response status: {sql_response.status_code}")
 
-            if sql_response.status_code == 200:
-                sql_data = sql_response.json()
-                results = sql_data.get("documents", [])
-                processing_time = sql_data.get("search_metadata", {}).get("processing_time_ms", 0)
-
-                print(f"   Results: {len(results)}")
-                print(f"   Processing time: {processing_time}ms")
-                print("   ✅ SQL filtering accepted by API")
-
-                # Check if results actually match the filter
-                if results:
-                    compliant_results = sum(
-                        1 for r in results if "customer" in r.get("metadata", {}).get("source_file", "").lower()
-                    )
-                    print(f"   Filter compliance: {compliant_results}/{len(results)} results match filter")
-            else:
-                print(f"   ⚠️  SQL filtering failed: {sql_response.status_code}")
+            assert sql_response.status_code == 422
+            assert "metadata_filters" in sql_response.text
 
     @pytest.mark.asyncio
     async def test_mmr_diversification(self):

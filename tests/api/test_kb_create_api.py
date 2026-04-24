@@ -8,6 +8,8 @@ import zipfile
 from fastapi.testclient import TestClient  # type: ignore
 import pytest
 
+from framework.database.connection import set_current_tenant
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from main import app
 
 # Mark all tests in this module
@@ -21,6 +23,24 @@ if str(AGENTFLOW_ROOT) not in sys.path:
     sys.path.append(str(AGENTFLOW_ROOT))
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _auth_user_override():
+    async def _current_user():
+        set_current_tenant("test")
+        return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name="test")
+
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = _current_user
+    try:
+        yield
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
+        set_current_tenant(None)
 
 
 def _kb_name(prefix: str) -> str:
@@ -127,51 +147,17 @@ def test_create_kb_with_zip_archive():
     assert del_resp.status_code in (200, 404)
 
 
-def test_retrieval_filters_with_metadata_and_sql_on_faiss():
-    kb_name = _kb_name("kb_filters")
-    # Create a KB with default metadata to filter on
-    files = {"files": ("dept.txt", b"Department file", "text/plain")}
-    default_metadata = json.dumps({"department": "sales"})
-    data = {
-        "name": kb_name,
-        "description": "filters test",
-        "vector_db_type": "pgvector",
-        "user_metadata": default_metadata,
-    }
-    create_resp = client.post(
-        "/api/v1/knowledge-bases",
-        files={"files": files["files"]},
-        data=data,
-    )
-    assert create_resp.status_code == 201, create_resp.text
-
-    # metadata_filters
-    search_body = {
-        "query": "Department",
-        "search_type": "semantic",
-        "top_k": 3,
-        "metadata_filters": {"department": "sales"},
-    }
-    sr = client.post(f"/api/v1/knowledge-bases/{kb_name}/search", json=search_body)
-    assert sr.status_code == 200, sr.text
-    res = sr.json()
-    assert isinstance(res.get("documents"), list)
-
-    # filters_sql (FAISS path uses DuckDB prefilter)
+def test_retrieval_rejects_filters_sql_before_kb_lookup():
+    # Raw SQL filters are rejected; use metadata_filters instead.
     search_body_sql = {
         "query": "Department",
         "search_type": "semantic",
-        "top_k": 3,
+        "limit": 3,
         "filters_sql": "metadata->>'department'='sales'",
     }
-    sr2 = client.post(f"/api/v1/knowledge-bases/{kb_name}/search", json=search_body_sql)
-    assert sr2.status_code == 200, sr2.text
-    res2 = sr2.json()
-    assert isinstance(res2.get("documents"), list)
-
-    # Cleanup
-    del_resp = client.delete(f"/api/v1/knowledge-bases/{kb_name}")
-    assert del_resp.status_code in (200, 404)
+    sr2 = client.post("/api/v1/knowledge-bases/dummy-kb/search", json=search_body_sql)
+    assert sr2.status_code == 422, sr2.text
+    assert "metadata_filters" in sr2.text
 
 
 def test_manifest_persistence_after_remove(_monkeypatch):

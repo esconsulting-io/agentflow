@@ -5,11 +5,31 @@ from fastapi.testclient import TestClient  # type: ignore
 import pytest
 
 from app.asgi import app
+from framework.database.connection import set_current_tenant
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _auth_user_override():
+    async def _current_user():
+        set_current_tenant("test")
+        return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name="test")
+
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = _current_user
+    try:
+        yield
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
+        set_current_tenant(None)
 
 
 def validate_search_result_accuracy(
@@ -176,51 +196,12 @@ def test_search_with_metadata_filters():
     ], f"Search accuracy failed: {accuracy_metrics['overall_accuracy']}"
 
 
-def test_search_with_filters_sql():
-    name = _kb_name("test_sql")
-    _create_simple_kb(name)
-    # Basic SQL predicate; backend may downgrade for FAISS
+def test_search_rejects_filters_sql():
     body = {
         "query": "hello",
         "filters_sql": "metadata->>'department'='general'",
         "limit": 5,
     }
-    resp = client.post(f"/api/v1/knowledge-bases/{name}/search", json=body)
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    assert "documents" in data
-
-    # COMPREHENSIVE ACCURACY VALIDATION
-    results = data.get("documents", [])
-
-    # For filters_sql test, we expect results from both docs since filters_sql
-    # should match the user_metadata "general" at KB level
-    accuracy_metrics = validate_search_result_accuracy(
-        results=results,
-        query="hello",  # The search query
-        relevant_keywords=[
-            "hello",
-            "sales",
-            "hr",
-        ],  # Should find content from both docs
-        irrelevant_keywords=[],  # No irrelevant keywords for this test
-    )
-
-    print("📊 SQL Filters Search Accuracy:")
-    print(f"   Precision: {accuracy_metrics['precision']:.3f}")
-    print(f"   Recall: {accuracy_metrics['recall']:.3f}")
-    print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
-    print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
-    print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
-
-    # STRICT ACCURACY REQUIREMENTS
-    assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-    assert accuracy_metrics["content_integrity"]["valid"], (
-        f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-    )
-
-    # SUCCESS CRITERIA: Must pass all accuracy thresholds
-    assert accuracy_metrics["overall_accuracy"] in [
-        "good",
-        "excellent",
-    ], f"Search accuracy failed: {accuracy_metrics['overall_accuracy']}"
+    resp = client.post("/api/v1/knowledge-bases/dummy-kb/search", json=body)
+    assert resp.status_code == 422, resp.text
+    assert "metadata_filters" in resp.text

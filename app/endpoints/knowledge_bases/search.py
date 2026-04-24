@@ -66,7 +66,7 @@ async def search_knowledge_base(
     - **Advanced features**: Query rewriting, HyDE, surrounding chunks, and more
 
     Search results are ranked by relevance and can be filtered using metadata
-    or SQL-style filters for precise control over returned documents.
+    with metadata filters for precise control over returned documents.
     """
     # Get KB from database and ensure it's initialized
     kb = await get_kb_from_database(id)
