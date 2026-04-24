@@ -58,14 +58,19 @@ Define these CSS variables in `:root` so SVG charts theme correctly: `--text-pri
 
 Self-contained HTML. All CSS/JS inline, no external deps except the Google Fonts `<link>`. Each page is a `<section class="page">` inside `<div class="magazine">`. Emit pages in order, cover first. If content overflows a page, drop lowest-priority items — never cram, never scroll within a page.
 
+The Google Fonts `<link>` MUST always include `Inter` (alongside the display+body pair you picked) so chart text renders in the same typeface as charts elsewhere in the snc-spa app. Example: `https://fonts.googleapis.com/css2?family=<Display>:wght@400;700&family=<Body>:wght@400&family=Inter:wght@400;700;900&display=swap`.
+
 ### Data Visualizations
 
-Include 2-3 inline SVG data visualizations where you have the data (health gauge for health score, bar chart for pipeline stages, sparkline for meeting trends, donut for engagement breakdown, word cloud for contact titles). Two paths:
+Include 2-3 inline SVG data visualizations where you have the data (health gauge for health score, bar chart for pipeline stages, sparkline for meeting trends, donut for engagement breakdown, word cloud for contact titles).
 
-- **Inline**: load the template via `load_skill("account-magazine", file_path="charts/gauge.svg")` and substitute `DATA_*` placeholders yourself. Use for gauges and small hand-picked donuts/bars where the math is trivial.
-- **Cache-ref**: emit `<div class="chart-slot" data-chart="sparkline" data-ref="cr_..."></div>`. The backend resolves the cache, computes geometry, and replaces the div with inline SVG before the HTML reaches the iframe. Use for sparklines, word clouds, and any chart whose values came from a `cache_id`.
+Emit a `chart-slot` div referencing a cached tool result:
 
-See [charts/README.md](charts/README.md) for the decision table and expected cache shapes.
+```html
+<div class="chart-slot" data-chart="sparkline" data-ref="cr_abc123"></div>
+```
+
+The backend resolves the cache, computes geometry deterministically, and replaces the div with inline SVG before the HTML reaches the iframe. See [charts/README.md](charts/README.md) for the chart types and expected cache shapes.
 
 ### Spread Catalog
 
@@ -96,7 +101,7 @@ Give each of the ~10 pages its own distinct spread — different background colo
 - No floating cards. No padding boxes
 - No small fonts anywhere — minimum body text 16px (1rem), labels 14px+
 - All font sizes use `clamp()` — never fixed px/rem
-- Never use: Inter/Roboto/Arial for display, pure #000 backgrounds, purple gradients, bounce easing, gradient text on headings
+- Never use: Inter/Roboto/Arial for display *(charts excepted — see [charts/README.md](charts/README.md))*, pure #000 backgrounds, purple gradients, bounce easing, gradient text on headings
 - CSS gotcha: `-clamp()` is silently ignored — use `calc(-1 * clamp(...))`
 
 ### Base CSS (include in every magazine `<style>`)

@@ -1,72 +1,50 @@
 """
 Server-side chart renderer for the ``<magazine>`` artifact's ``chart-slot`` divs.
 
-The account-magazine skill teaches two paths for embedding SVG charts:
+The account-magazine skill emits
 
-1. **Inline data** — the LLM loads a template from ``skills/account-magazine/charts/``
-   and substitutes ``DATA_*`` placeholders itself. Used for trivial charts where
-   the geometry math is obvious (single-value gauges, ≤3-segment donuts).
+    <div class="chart-slot" data-chart="<type>" data-ref="cr_..."></div>
 
-2. **Cache-ref data** — the LLM emits
-   ``<div class="chart-slot" data-chart="<type>" data-ref="cr_..."></div>``
-   and this module resolves the cache ref to real values and substitutes them
-   into the same SVG templates. Used for anything where the LLM shouldn't
-   be doing arithmetic (sparklines, word clouds, computed proportions).
+for every chart on a page. The middleware resolves the cache ref, calls
+:func:`render_chart`, and splices the returned SVG string back in. Output is
+self-contained: no ``<script>``, no external references beyond the magazine's
+own Google Fonts ``<link>``. A downloaded magazine works offline.
 
-The SVG templates under ``skills/account-magazine/charts/*.svg`` are the single
-source of truth for geometry and styling — this module only computes values
-and substitutes placeholders.
+Each renderer is a small pure function returning an SVG string composed with
+an f-string. No template files, no placeholder syntax, no load-time caching —
+the chart geometry and styling live next to the math that drives them.
+
+Typography is locked to ``Inter, Arial, sans-serif`` so magazine charts read
+as the same object as charts elsewhere in the snc-spa app (SRevenueRiskChart,
+RevenueMetricTrend, the report-card renderers). Colors and text fills inherit
+from the magazine theme via CSS variables so charts stay cohesive with the
+spread they appear on.
 """
 
 from __future__ import annotations
 
+import html
 import math
-from pathlib import Path
-import re
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_CHARTS_DIR = Path(__file__).resolve().parents[2] / "skills" / "account-magazine" / "charts"
-_HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
+_FONT_STACK = "Inter, Arial, sans-serif"
 
 
-def _load_template(filename: str) -> str:
-    # Strip documentation comments so substitutions don't leak ``DATA_*``
-    # placeholders into the final SVG (the templates show the formulas in
-    # comments, which otherwise get rewritten to computed values).
-    raw = (_CHARTS_DIR / filename).read_text(encoding="utf-8")
-    return _HTML_COMMENT.sub("", raw).strip()
+def _esc(value: str) -> str:
+    """Escape a string for safe interpolation into SVG text / attribute values.
 
-
-# Templates are read once at import. They live in the repo and don't change
-# between requests — re-reading per chart would be wasted syscalls.
-_SPARKLINE_TEMPLATE = _load_template("sparkline.svg")
-_DONUT_TEMPLATE = _load_template("donut-chart.svg")
-_BAR_TEMPLATE = _load_template("bar-chart.svg")
-_GAUGE_TEMPLATE = _load_template("gauge.svg")
-_WORD_CLOUD_TEMPLATE = _load_template("word-cloud.svg")
-
-
-_SPARKLINE_VIEW_WIDTH = 300.0
-_SPARKLINE_Y_TOP = 5.0
-_SPARKLINE_Y_BOTTOM = 70.0
-
-_DONUT_CIRCUMFERENCE = 440.0
-
-_BAR_Y_TOP = 20.0
-_BAR_Y_BOTTOM = 180.0
-_BAR_MAX_HEIGHT = _BAR_Y_BOTTOM - _BAR_Y_TOP  # 160
-
-_GAUGE_HALF_CIRCUMFERENCE = 251.0
-
-# Default gauge palette — the skill can override via the ``color`` argument.
-# Thresholds match the three-tier health convention used elsewhere in the app.
-_GAUGE_COLOR_GOOD = "#22c55e"
-_GAUGE_COLOR_WARN = "#f59e0b"
-_GAUGE_COLOR_RISK = "#ef4444"
+    Caller-supplied labels, colors, and text (from cached tool results that
+    ultimately come from CRM data) are interpolated raw into the SVG. Without
+    escaping, a label containing ``</text><foreignObject>...`` could break
+    out of its element and inject active content inside the sandboxed
+    iframe. ``html.escape`` with ``quote=True`` covers both text and
+    attribute contexts.
+    """
+    return html.escape(value, quote=True)
 
 
 def _require_finite(value: Any, field: str) -> float:
@@ -89,9 +67,9 @@ def _fmt(value: float) -> str:
 def render_sparkline(values: list[float]) -> str:
     """Render a sparkline SVG with one polyline point per value.
 
-    Geometry (from sparkline.svg): viewBox 0 0 300 80, y spans 5-70.
-    For N points, x spacing = 300 / (N - 1). When every value is identical,
-    the line draws flat across the vertical midpoint.
+    Geometry: viewBox 0 0 300 80, y spans 5-70. For N points x spacing is
+    300 / (N - 1). A single point centers at x=150; a flat series draws at
+    the vertical midpoint.
     """
     if not isinstance(values, list):
         raise ValueError(f"sparkline values must be a list, got {type(values).__name__}")
@@ -100,41 +78,45 @@ def render_sparkline(values: list[float]) -> str:
 
     numeric = [_require_finite(v, f"values[{i}]") for i, v in enumerate(values)]
 
+    view_w, y_top, y_bot = 300.0, 5.0, 70.0
+    y_range = y_bot - y_top
+
     if len(numeric) == 1:
-        x_positions = [_SPARKLINE_VIEW_WIDTH / 2]
+        xs = [view_w / 2]
     else:
-        step = _SPARKLINE_VIEW_WIDTH / (len(numeric) - 1)
-        x_positions = [step * i for i in range(len(numeric))]
+        step = view_w / (len(numeric) - 1)
+        xs = [step * i for i in range(len(numeric))]
 
-    v_min = min(numeric)
-    v_max = max(numeric)
-    value_range = v_max - v_min
-    y_range = _SPARKLINE_Y_BOTTOM - _SPARKLINE_Y_TOP
-
-    if value_range == 0:
-        mid_y = _SPARKLINE_Y_TOP + y_range / 2
-        y_positions = [mid_y] * len(numeric)
+    v_min, v_max = min(numeric), max(numeric)
+    if v_max == v_min:
+        ys = [y_top + y_range / 2] * len(numeric)
     else:
-        y_positions = [_SPARKLINE_Y_BOTTOM - ((v - v_min) / value_range) * y_range for v in numeric]
+        ys = [y_bot - ((v - v_min) / (v_max - v_min)) * y_range for v in numeric]
 
-    points_str = " ".join(f"{_fmt(x)},{_fmt(y)}" for x, y in zip(x_positions, y_positions, strict=True))
-    last_x = x_positions[-1]
-    last_y = y_positions[-1]
+    points = " ".join(f"{_fmt(x)},{_fmt(y)}" for x, y in zip(xs, ys, strict=True))
+    last_x = _fmt(xs[-1])
+    last_y = _fmt(ys[-1])
 
-    return (
-        _SPARKLINE_TEMPLATE.replace("DATA_POINTS", points_str)
-        .replace("DATA_LAST_X", _fmt(last_x))
-        .replace("DATA_LAST_Y", _fmt(last_y))
-    )
+    return f"""<svg viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:300px;">
+  <defs>
+    <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--accent, #4361ee)" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="var(--accent, #4361ee)" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <polygon points="{points} 300,75 0,75" fill="url(#sparkFill)" />
+  <polyline points="{points}" fill="none" stroke="var(--accent, #4361ee)"
+    stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="{last_x}" cy="{last_y}" r="4" fill="var(--accent, #4361ee)" />
+</svg>"""
 
 
 def render_donut(segments: list[dict]) -> str:
-    """Render a three-segment donut SVG.
+    """Render a donut SVG with up to 3 segments.
 
-    Geometry (from donut-chart.svg): r=70, circumference 440.
-    Accepts 1-3 segments — fewer segments leave the later slots at zero dash.
-    Values are normalized to a total, so callers can pass absolute counts
-    or already-computed percentages.
+    Geometry: r=70, circumference 440. Fewer than 3 segments leaves later
+    slots at zero dash. Values are normalized to the total so callers can
+    pass absolute counts or already-computed percentages.
     """
     if not isinstance(segments, list):
         raise ValueError(f"donut segments must be a list, got {type(segments).__name__}")
@@ -163,35 +145,54 @@ def render_donut(segments: list[dict]) -> str:
     offsets: list[float] = []
     cumulative = 0.0
     for seg in normalized:
-        dash = (seg["value"] / total_value) * _DONUT_CIRCUMFERENCE
+        dash = (seg["value"] / total_value) * 440.0
         dashes.append(dash)
         offsets.append(-cumulative)
         cumulative += dash
-
-    # Pad missing segments with zero dash so later DATA_DASH* slots resolve cleanly.
     while len(dashes) < 3:
         dashes.append(0.0)
         offsets.append(0.0)
 
     total_int = int(round(total_value))
-    primary_label = normalized[0]["label"]
-    unit = primary_label if primary_label else "total"
+    # Draw in reverse so seg-1 paints last (on top). SVG is painter's-order.
+    segment_svg = "\n".join(
+        f'  <circle class="donut-segment seg-{i}" cx="100" cy="100" r="70"\n'
+        f'    stroke-dasharray="{_fmt(dashes[i - 1])} 440" stroke-dashoffset="{_fmt(offsets[i - 1])}"\n'
+        f'    transform="rotate(-90 100 100)" />'
+        for i in (3, 2, 1)
+    )
 
-    out = _DONUT_TEMPLATE
-    for i, (dash, offset) in enumerate(zip(dashes, offsets, strict=True), start=1):
-        out = out.replace(f"DATA_DASH{i}", _fmt(dash))
-        out = out.replace(f"DATA_OFFSET{i}", _fmt(offset))
-    out = out.replace("DATA_TOTAL", str(total_int))
-    out = out.replace("DATA_UNIT", unit)
-    return out
+    return f"""<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:200px;">
+  <style>
+    .donut-segment {{ fill: none; stroke-width: 28; }}
+    .seg-1 {{ stroke: var(--accent, #4361ee); }}
+    .seg-2 {{ stroke: var(--accent-muted, rgba(67,97,238,0.4)); }}
+    .seg-3 {{ stroke: var(--text-secondary, #6b7280); opacity: 0.5; }}
+    .donut-center {{
+      fill: var(--text-primary, #fff); font-family: {_FONT_STACK};
+      font-size: 28px; font-weight: 900;
+      text-anchor: middle; dominant-baseline: central;
+    }}
+    .donut-label {{
+      fill: var(--text-secondary, #9ca3af); font-family: {_FONT_STACK};
+      font-size: 10px; text-anchor: middle;
+    }}
+  </style>
+  <circle cx="100" cy="100" r="70" fill="none"
+    stroke="var(--text-secondary, #6b7280)" stroke-width="28" opacity="0.1" />
+{segment_svg}
+  <text class="donut-center" x="100" y="96">{total_int}</text>
+  <text class="donut-label" x="100" y="116">total</text>
+</svg>"""
 
 
 def render_bar(items: list[dict]) -> str:
-    """Render a 4-bar chart SVG.
+    """Render a bar chart with up to 4 bars.
 
-    Geometry (from bar-chart.svg): four fixed bar slots, y range 20-180,
-    max bar height 160. Accepts 1-4 items — fewer items leave trailing slots
-    at zero height. Values are scaled against the tallest bar.
+    Geometry: four fixed slots at rect-x = 30, 120, 210, 300 (each 60px
+    wide). Y range 20-180, max bar height 160. Values scaled against the
+    tallest bar. Fewer than 4 items leaves trailing slots at zero height
+    with empty labels.
     """
     if not isinstance(items, list):
         raise ValueError(f"bar items must be a list, got {type(items).__name__}")
@@ -216,24 +217,46 @@ def render_bar(items: list[dict]) -> str:
     if max_value == 0:
         raise ValueError("bar items must include at least one value > 0")
 
-    out = _BAR_TEMPLATE
-    for slot in range(1, 5):
-        if slot <= len(normalized):
-            item = normalized[slot - 1]
-            height = (item["value"] / max_value) * _BAR_MAX_HEIGHT
-            y_pos = _BAR_Y_BOTTOM - height
-            value_str = _fmt(item["value"])
-            label = item["label"]
+    slots: list[tuple[str, str, str, str]] = []  # (y_pos, height, value_text, label)
+    for slot in range(4):
+        if slot < len(normalized):
+            item = normalized[slot]
+            height = (item["value"] / max_value) * 160.0
+            slots.append((_fmt(180.0 - height), _fmt(height), _fmt(item["value"]), _esc(item["label"])))
         else:
-            height = 0.0
-            y_pos = _BAR_Y_BOTTOM
-            value_str = ""
-            label = ""
-        out = out.replace(f"DATA_Y{slot}", _fmt(y_pos))
-        out = out.replace(f"DATA_H{slot}", _fmt(height))
-        out = out.replace(f"DATA_V{slot}", value_str)
-        out = out.replace(f"DATA_L{slot}", label)
-    return out
+            slots.append(("180", "0", "", ""))
+
+    rect_xs = (30, 120, 210, 300)
+    text_xs = (60, 150, 240, 330)
+    bars = "\n".join(
+        f'  <rect class="bar" x="{rect_xs[i]}" y="{slots[i][0]}" width="60" height="{slots[i][1]}" rx="4" />\n'
+        f'  <text class="bar-value" x="{text_xs[i]}" y="{slots[i][0]}" dy="-6">{slots[i][2]}</text>\n'
+        f'  <text class="bar-label" x="{text_xs[i]}" y="195">{slots[i][3]}</text>'
+        for i in range(4)
+    )
+
+    return f"""<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:400px;">
+  <style>
+    .bar {{ fill: var(--accent, #4361ee); opacity: 0.85; }}
+    .bar:hover {{ opacity: 1; }}
+    .bar-label {{
+      fill: var(--text-secondary, #9ca3af); font-family: {_FONT_STACK};
+      font-size: 11px; text-anchor: middle;
+    }}
+    .bar-value {{
+      fill: var(--text-primary, #ffffff); font-family: {_FONT_STACK};
+      font-size: 14px; font-weight: 700; text-anchor: middle;
+    }}
+  </style>
+{bars}
+</svg>"""
+
+
+# Default gauge color bands — callers can override via the ``color`` arg.
+# Thresholds match the three-tier health convention used elsewhere in the app.
+_GAUGE_COLOR_GOOD = "#22c55e"
+_GAUGE_COLOR_WARN = "#f59e0b"
+_GAUGE_COLOR_RISK = "#ef4444"
 
 
 def render_gauge(
@@ -244,15 +267,14 @@ def render_gauge(
 ) -> str:
     """Render a semi-circular gauge SVG.
 
-    Geometry (from gauge.svg): half-circumference 251. The arc length is
-    ``(percent / 100) * 251``. ``value`` is the central display number
-    (defaults to a rounded percent), ``label`` is the uppercase tagline,
-    ``color`` is a CSS color string (defaults based on the percent value).
+    Geometry: half-circumference 251. Arc length is ``(percent/100) * 251``.
+    ``value`` is the central display number (defaults to a rounded percent).
+    ``label`` is the uppercase caption (defaults to "Score"). ``color`` is
+    a CSS color string — defaults to a band based on the percent value.
     """
     pct = _require_finite(percent, "percent")
     if pct < 0 or pct > 100:
         raise ValueError(f"percent must be in [0, 100], got {pct}")
-
     if value is not None and not isinstance(value, str):
         raise ValueError(f"value must be a string, got {type(value).__name__}")
     if label is not None and not isinstance(label, str):
@@ -260,10 +282,9 @@ def render_gauge(
     if color is not None and not isinstance(color, str):
         raise ValueError(f"color must be a string, got {type(color).__name__}")
 
-    dash = (pct / 100.0) * _GAUGE_HALF_CIRCUMFERENCE
+    dash = _fmt((pct / 100.0) * 251.0)
     display_value = value if value is not None else str(int(round(pct)))
     display_label = label if label is not None else "Score"
-
     if color is not None:
         arc_color = color
     elif pct >= 70:
@@ -273,22 +294,53 @@ def render_gauge(
     else:
         arc_color = _GAUGE_COLOR_RISK
 
-    return (
-        _GAUGE_TEMPLATE.replace("DATA_DASH", _fmt(dash))
-        .replace("DATA_VALUE", display_value)
-        .replace("DATA_LABEL", display_label)
-        .replace("DATA_COLOR", arc_color)
-    )
+    return f"""<svg viewBox="0 0 200 130" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:200px;">
+  <style>
+    .gauge-bg {{
+      fill: none; stroke: var(--text-secondary, #6b7280);
+      stroke-width: 16; opacity: 0.15;
+    }}
+    .gauge-fill {{
+      fill: none; stroke-width: 16; stroke-linecap: round;
+      transition: stroke-dasharray 1s ease;
+    }}
+    .gauge-value {{
+      fill: var(--text-primary, #fff); font-family: {_FONT_STACK};
+      font-size: 36px; font-weight: 900; text-anchor: middle;
+    }}
+    .gauge-label {{
+      fill: var(--text-secondary, #9ca3af); font-family: {_FONT_STACK};
+      font-size: 11px; text-anchor: middle;
+      text-transform: uppercase; letter-spacing: 0.1em;
+    }}
+  </style>
+  <path class="gauge-bg" d="M 20 110 A 80 80 0 0 1 180 110" />
+  <path class="gauge-fill" d="M 20 110 A 80 80 0 0 1 180 110"
+    stroke="{_esc(arc_color)}" stroke-dasharray="{dash} 251" />
+  <text class="gauge-value" x="100" y="100">{_esc(display_value)}</text>
+  <text class="gauge-label" x="100" y="122">{_esc(display_label)}</text>
+</svg>"""
+
+
+# Staggered 3-row grid for word-cloud positions (up to 6 slots).
+_WORD_CLOUD_LAYOUT = (
+    (80.0, 30.0),
+    (220.0, 30.0),
+    (340.0, 30.0),
+    (120.0, 75.0),
+    (280.0, 75.0),
+    (200.0, 115.0),
+)
+_WORD_CLOUD_CLASSES = ("wc-exec", "wc-ic", "wc-exec", "wc-ic", "wc-ic", "wc-exec")
 
 
 def render_word_cloud(words: list[dict]) -> str:
     """Render a word cloud SVG with up to 6 positioned text elements.
 
-    Geometry (from word-cloud.svg): viewBox 0 0 400 140, laid out as a
-    staggered 3-row grid. Font sizes scale within 14-32 px based on the
-    relative ``size`` field (defaults to equal weighting). The ``fill`` key
-    lets callers mark executives with the accent color; IC roles fall back
-    to ``var(--text-secondary)``.
+    Geometry: viewBox 0 0 400 140, staggered 3-row grid. Font sizes scale
+    within 14-32 px based on the relative ``size`` field (defaults to equal
+    weighting). ``fill`` lets callers mark executives with the accent color;
+    IC roles fall back to ``var(--text-secondary)``.
     """
     if not isinstance(words, list):
         raise ValueError(f"word_cloud words must be a list, got {type(words).__name__}")
@@ -314,52 +366,51 @@ def render_word_cloud(words: list[dict]) -> str:
         normalized.append({"text": text.strip(), "size": size, "fill": fill})
 
     sizes = [w["size"] for w in normalized]
-    max_size = max(sizes)
-    min_size = min(sizes)
-    # Scale each weight into the 14-32 px font range. Equal weights collapse
-    # to the midpoint so the cloud doesn't look lopsided.
-    font_min = 14.0
-    font_max = 32.0
+    max_size, min_size = max(sizes), min(sizes)
+    font_min, font_max = 14.0, 32.0
     if max_size == min_size:
         font_sizes = [font_min + (font_max - font_min) / 2] * len(normalized)
     else:
         font_sizes = [font_min + ((s - min_size) / (max_size - min_size)) * (font_max - font_min) for s in sizes]
 
-    # Staggered 3-row layout from the template comment.
-    layout = [
-        (80.0, 30.0),
-        (220.0, 30.0),
-        (340.0, 30.0),
-        (120.0, 75.0),
-        (280.0, 75.0),
-        (200.0, 115.0),
-    ]
+    lines: list[str] = []
+    for i, word in enumerate(normalized):
+        x, y = _WORD_CLOUD_LAYOUT[i]
+        fill = word["fill"] if word["fill"] is not None else "var(--text-secondary, #9ca3af)"
+        cls = _WORD_CLOUD_CLASSES[i]
+        lines.append(
+            f'  <text class="wc-word {cls}" x="{_fmt(x)}" y="{_fmt(y)}" '
+            f'font-size="{_fmt(font_sizes[i])}" fill="{_esc(fill)}">{_esc(word["text"])}</text>'
+        )
+    text_elements = "\n".join(lines)
 
-    out = _WORD_CLOUD_TEMPLATE
-    for i in range(1, 7):
-        if i <= len(normalized):
-            word = normalized[i - 1]
-            x, y = layout[i - 1]
-            fill = word["fill"] if word["fill"] is not None else "var(--text-secondary, #9ca3af)"
-            out = out.replace(f"DATA_X{i}", _fmt(x))
-            out = out.replace(f"DATA_Y{i}", _fmt(y))
-            out = out.replace(f"DATA_SIZE{i}", _fmt(font_sizes[i - 1]))
-            out = out.replace(f"DATA_FILL{i}", fill)
-            out = out.replace(f"DATA_TEXT{i}", word["text"])
-        else:
-            out = out.replace(f"DATA_X{i}", "0")
-            out = out.replace(f"DATA_Y{i}", "0")
-            out = out.replace(f"DATA_SIZE{i}", "0")
-            out = out.replace(f"DATA_FILL{i}", "transparent")
-            out = out.replace(f"DATA_TEXT{i}", "")
-    return out
+    return f"""<svg viewBox="0 0 400 140" xmlns="http://www.w3.org/2000/svg" style="width:100%; max-width:400px;">
+  <style>
+    .wc-word {{ font-family: {_FONT_STACK}; text-anchor: middle; dominant-baseline: central; opacity: 0.9; }}
+    .wc-word:hover {{ opacity: 1; }}
+    .wc-exec {{ font-weight: 700; }}
+    .wc-ic {{ font-weight: 400; }}
+  </style>
+{text_elements}
+</svg>"""
+
+
+_GAUGE_KWARGS = ("percent", "value", "label", "color")
+
+
+def _gauge_dispatch(data: Any) -> str:
+    # Tool results feeding a gauge commonly carry extra metadata (timestamps,
+    # source attribution). Filter to the kwargs render_gauge accepts so the
+    # chart renders instead of disappearing on an unexpected-keyword error.
+    kwargs = {k: data[k] for k in _GAUGE_KWARGS if k in data} if isinstance(data, dict) else {"percent": data}
+    return render_gauge(**kwargs)
 
 
 _RENDERERS = {
     "sparkline": lambda data: render_sparkline(data if isinstance(data, list) else data["values"]),
     "donut": lambda data: render_donut(data if isinstance(data, list) else data["segments"]),
     "bar": lambda data: render_bar(data if isinstance(data, list) else data["items"]),
-    "gauge": lambda data: render_gauge(**(data if isinstance(data, dict) else {"percent": data})),
+    "gauge": _gauge_dispatch,
     "word_cloud": lambda data: render_word_cloud(data if isinstance(data, list) else data["words"]),
 }
 
@@ -367,12 +418,11 @@ SUPPORTED_CHART_TYPES = frozenset(_RENDERERS.keys())
 
 
 def render_chart(chart_type: str, data: Any) -> str | None:
-    """Dispatch to the right renderer based on chart_type.
+    """Dispatch to the right renderer based on ``chart_type``.
 
-    Returns the rendered SVG string on success. Returns None and logs a
-    warning when the chart_type is unknown or when the underlying renderer
-    raises ``ValueError`` because of bad data shape. Callers are expected
-    to substitute a placeholder when None is returned.
+    Returns the rendered SVG string on success, or ``None`` (with a warning
+    log) when the chart_type is unknown or the underlying renderer raises
+    because of bad data shape. Callers substitute a placeholder for None.
     """
     renderer = _RENDERERS.get(chart_type)
     if renderer is None:

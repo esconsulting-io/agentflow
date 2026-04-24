@@ -1,8 +1,7 @@
 """Unit tests for the magazine chart renderer.
 
-All renderers are pure: they validate input, substitute computed values into
-the SVG templates under ``skills/account-magazine/charts/``, and return an
-SVG string. Tests exercise the real templates — there is no mocking.
+All renderers are pure functions returning SVG strings composed with Python
+f-strings. Tests exercise real output — there is no mocking.
 """
 
 from __future__ import annotations
@@ -26,9 +25,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def _assert_valid_svg(svg: str) -> ET.Element:
     """Parse the SVG and return the root element. Raises on invalid XML."""
-    assert "DATA_" not in svg, f"Unsubstituted DATA_ placeholder remains:\n{svg}"
-    # ElementTree needs a namespace mapping or a wrapped root to parse raw SVG
-    # directly; the templates declare the svg xmlns so parse works out of the box.
     return ET.fromstring(svg)
 
 
@@ -96,6 +92,17 @@ class TestDonut:
         assert "110 440" in svg
         # Center total text reflects the summed integer value.
         assert ">100<" in svg
+
+    def test_label_is_total_not_first_segment(self):
+        """The label under the center number describes the pie as a whole.
+
+        Using the first segment's label would misread the donut — "100 /
+        meetings" implies the total is 100 meetings when really it's
+        100 mixed items.
+        """
+        svg = render_donut([{"label": "meetings", "value": 45}, {"label": "emails", "value": 55}])
+        assert ">total<" in svg
+        assert ">meetings<" not in svg
 
     def test_single_segment(self):
         svg = render_donut([{"label": "complete", "value": 1}])
@@ -263,6 +270,45 @@ class TestWordCloud:
             render_word_cloud([{"text": "X", "size": float("nan")}])
 
 
+class TestSvgInjectionIsEscaped:
+    """Labels, text, and colors come from cached tool results that ultimately
+    originate from CRM data. If any of that ever carries ``</text><script>``
+    style payloads, we need it rendered as inert character data inside the
+    sandboxed iframe, not parsed as active markup."""
+
+    def test_bar_label_is_escaped(self):
+        svg = render_bar([{"label": "<script>alert(1)</script>", "value": 10}])
+        assert "<script>" not in svg
+        assert "&lt;script&gt;" in svg
+
+    def test_gauge_label_is_escaped(self):
+        svg = render_gauge(50, label='"><script>alert(1)</script>')
+        assert "<script>" not in svg
+        assert "&lt;script&gt;" in svg
+        assert "&quot;" in svg  # the opening quote-break attempt
+
+    def test_gauge_value_is_escaped(self):
+        svg = render_gauge(50, value="<evil>")
+        assert "<evil>" not in svg
+        assert "&lt;evil&gt;" in svg
+
+    def test_gauge_color_is_escaped(self):
+        # Attacker tries to break out of the stroke="..." attribute.
+        svg = render_gauge(50, color='red"><script>x</script>')
+        assert "<script>" not in svg
+        assert "&quot;" in svg
+
+    def test_word_cloud_text_is_escaped(self):
+        svg = render_word_cloud([{"text": "<script>alert(1)</script>"}])
+        assert "<script>" not in svg
+        assert "&lt;script&gt;" in svg
+
+    def test_word_cloud_fill_is_escaped(self):
+        svg = render_word_cloud([{"text": "VP", "fill": 'red"><script>x</script>'}])
+        assert "<script>" not in svg
+        assert "&quot;" in svg
+
+
 class TestRenderChartDispatch:
     def test_supported_types_cover_all_renderers(self):
         assert {"sparkline", "donut", "bar", "gauge", "word_cloud"} == SUPPORTED_CHART_TYPES
@@ -290,6 +336,18 @@ class TestRenderChartDispatch:
     def test_gauge_dispatch_from_dict(self):
         svg = render_chart("gauge", {"percent": 65, "value": "65", "label": "Score"})
         assert svg is not None and "<svg" in svg
+
+    def test_gauge_dispatch_ignores_extra_fields(self):
+        """Tool results commonly carry metadata (timestamps, sources). Extra
+        keys must not crash the gauge — a ``**data`` unpack would raise
+        ``TypeError: unexpected keyword argument`` and the whole chart would
+        silently disappear."""
+        svg = render_chart(
+            "gauge",
+            {"percent": 75, "label": "Health", "computed_at": "2026-04-24", "source": "healthCheck"},
+        )
+        assert svg is not None
+        assert ">Health<" in svg
 
     def test_word_cloud_dispatch_from_list(self):
         svg = render_chart("word_cloud", [{"text": "VP"}])
