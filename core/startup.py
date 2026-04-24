@@ -16,7 +16,7 @@ import os
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
@@ -106,51 +106,57 @@ class Application:
         self._log_startup_summary()
 
     async def _prewarm_tenant(self, tenant_name: str) -> None:
-        """Pre-warm caches for a specific tenant. Non-fatal — failures are logged."""
+        """Pre-warm caches for a specific tenant. Non-fatal — failures are logged.
+
+        Uses ``tenant_context`` so the ContextVar is reset before this returns.
+        Background tasks spawned later in the lifespan (``_run_expired_cache_cleanup``,
+        outbox worker, etc.) inherit the lifespan coroutine's context via
+        ``asyncio.create_task(...)``; a leaked tenant here pollutes every
+        background loop that asserts a clean baseline between iterations.
+        """
         self._startup_tenant = tenant_name
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:
-            set_current_tenant(tenant_name)
+            async with tenant_context(tenant_name):
+                self.db = await get_database()
+                if not self.db:
+                    logger.error("Failed to connect to database during pre-warming — continuing with lazy loading")
+                    return
 
-            self.db = await get_database()
-            if not self.db:
-                logger.error("Failed to connect to database during pre-warming — continuing with lazy loading")
-                return
+                if not await self.db.health_check():
+                    logger.error("Database health check failed during pre-warming — continuing with lazy loading")
+                    return
 
-            if not await self.db.health_check():
-                logger.error("Database health check failed during pre-warming — continuing with lazy loading")
-                return
+                from core.tenant_bootstrap import bootstrap_tenant
 
-            from core.tenant_bootstrap import bootstrap_tenant
+                await bootstrap_tenant(self.db)
 
-            await bootstrap_tenant(self.db)
+                self.registry._bootstrapped_tenants.add(tenant_name)
 
-            self.registry._bootstrapped_tenants.add(tenant_name)
+                await self.registry.initialize()
+                agent_count = await self.registry.get_agent_count()
+                logger.info(f"Registry initialized with {agent_count} agents")
 
-            await self.registry.initialize()
-            agent_count = await self.registry.get_agent_count()
-            logger.info(f"Registry initialized with {agent_count} agents")
+                # Pre-warm tenant tool state
+                try:
+                    from framework.registry import tool_registry
 
-            # Pre-warm tenant tool state
-            try:
-                from framework.registry import tool_registry
+                    tenant_state = await tool_registry.get_tenant_state()
+                    assignment_count = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
+                    user_tool_count = len(tenant_state.list_user_tools())
+                    logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
+                except (ImportError, RuntimeError, ValueError) as e:
+                    logger.warning(f"Error pre-warming tenant tool state: {e}")
 
-                tenant_state = await tool_registry.get_tenant_state()
-                assignment_count = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
-                user_tool_count = len(tenant_state.list_user_tools())
-                logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
-            except (ImportError, RuntimeError, ValueError) as e:
-                logger.warning(f"Error pre-warming tenant tool state: {e}")
+                self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
-            self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
-
-            if self.main_agent:
-                logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
-                tool_count = len(self.main_agent.get_tools())
-                logger.debug(f"Main agent loaded with {tool_count} tools")
-            else:
-                logger.warning("Main agent 'MainAgent' not found during pre-warming — will load lazily")
+                if self.main_agent:
+                    logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
+                    tool_count = len(self.main_agent.get_tools())
+                    logger.debug(f"Main agent loaded with {tool_count} tools")
+                else:
+                    logger.warning("Main agent 'MainAgent' not found during pre-warming — will load lazily")
 
         except (ImportError, RuntimeError, ValueError, OSError) as e:
             logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e} — continuing with lazy loading")
