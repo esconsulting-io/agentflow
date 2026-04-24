@@ -43,10 +43,13 @@ async def _write_action_context_if_transitioned(
     old_state: dict[str, Any],
     new_state: dict[str, Any],
 ) -> None:
-    """Write system_context parts for any artifact actions that just transitioned.
+    """Write system_context parts for any artifact actions whose truthiness flipped.
 
-    Compares old_state vs new_state; only writes when a spec-defined action
-    field transitions from falsy to truthy (first occurrence).
+    Compares old_state vs new_state and writes on EITHER direction — falsy
+    to truthy (the user did X) and truthy to falsy (the user undid X). The
+    summary records the new value under ``value`` so the agent can tell
+    which transition it was. One slot per (artifact, action): repeated
+    flips overwrite, so the context always reflects the current state.
 
     Raises on write failure: the action history is part of the artifact
     contract, so a DB/runtime error persisting it is surfaced to the request
@@ -59,24 +62,28 @@ async def _write_action_context_if_transitioned(
         return
     summarizer = get_summarizer(spec.summarizer_name)
     for action_name, timestamp_key in spec.actions.items():
-        if new_state.get(action_name) and not old_state.get(action_name):
-            content_dict = artifact.content if isinstance(artifact.content, dict) else {}
-            summary_dict = summarizer(content_dict, artifact.artifact_type)
-            timestamp = new_state.get(timestamp_key) if timestamp_key else None
-            if summary_dict and isinstance(summary_dict, dict):
-                summary_dict["action"] = action_name
-                if timestamp:
-                    summary_dict["at"] = str(timestamp)
-            summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
-            await write_artifact_action_part(
-                conversation_id=artifact.conversation_id,
-                artifact_id=artifact.id,
-                artifact_type=artifact.artifact_type,
-                label=spec.label,
-                action_name=action_name,
-                timestamp=str(timestamp) if timestamp else None,
-                summary=summary,
-            )
+        new_value = new_state.get(action_name)
+        old_value = old_state.get(action_name)
+        if bool(new_value) == bool(old_value):
+            continue
+        content_dict = artifact.content if isinstance(artifact.content, dict) else {}
+        summary_dict = summarizer(content_dict, artifact.artifact_type)
+        timestamp = new_state.get(timestamp_key) if timestamp_key else None
+        if summary_dict and isinstance(summary_dict, dict):
+            summary_dict["action"] = action_name
+            summary_dict["value"] = bool(new_value)
+            if timestamp:
+                summary_dict["at"] = str(timestamp)
+        summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
+        await write_artifact_action_part(
+            conversation_id=artifact.conversation_id,
+            artifact_id=artifact.id,
+            artifact_type=artifact.artifact_type,
+            label=spec.label,
+            action_name=action_name,
+            timestamp=str(timestamp) if timestamp else None,
+            summary=summary,
+        )
 
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])

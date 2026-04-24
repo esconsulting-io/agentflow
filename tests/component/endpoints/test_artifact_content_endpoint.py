@@ -246,6 +246,136 @@ def test_write_action_context_propagates_persistence_errors():
         )
 
 
+def test_write_action_context_fires_on_truthy_to_falsy_transition():
+    """An undo-transition (truthy→falsy) must also write a system_context part.
+
+    Example: user marks a draft as sent, then unsends it. The agent needs
+    to see both flips so its model of ``state.sent`` stays accurate.
+    """
+    import asyncio
+
+    from framework.artifacts import Artifact as ArtifactEntry
+
+    updated = _artifact(
+        artifact_id="art_state_unsent",
+        content={"subject": "Hello"},
+        state={"sent": False, "sent_at": None},
+    )
+
+    spec = ArtifactEntry(
+        id="draft_email",
+        name="draft_email",
+        description="Email draft",
+        label="Email draft",
+        icon="mail",
+        body="",
+        default_status="draft",
+        streaming_status="",
+        actions={"sent": "sent_at"},
+        supports_streaming=True,
+        display_mode="panel",
+        summarizer_name="email_summarizer",
+    )
+
+    with (
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=spec),
+        ),
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "get_summarizer",
+            return_value=lambda _content, _type: {"subject": "Hello"},
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(),
+        ) as write_mock,
+    ):
+        asyncio.run(
+            artifacts._write_action_context_if_transitioned(
+                updated,
+                {"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+                updated.state,
+            )
+        )
+
+    write_mock.assert_awaited_once()
+    call_kwargs = write_mock.await_args.kwargs
+    assert call_kwargs["action_name"] == "sent"
+    assert '"value": false' in call_kwargs["summary"]
+    assert call_kwargs["timestamp"] is None  # new_state has sent_at=None → no at="" attr
+
+
+def test_write_action_context_skips_no_change():
+    """When nothing flipped, no write fires — guards against noise in the
+    context timeline when a PATCH updates unrelated state fields.
+    """
+    import asyncio
+
+    from framework.artifacts import Artifact as ArtifactEntry
+
+    updated = _artifact(
+        artifact_id="art_state_noop",
+        content={"subject": "Hello"},
+        state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+    )
+
+    spec = ArtifactEntry(
+        id="draft_email",
+        name="draft_email",
+        description="Email draft",
+        label="Email draft",
+        icon="mail",
+        body="",
+        default_status="draft",
+        streaming_status="",
+        actions={"sent": "sent_at"},
+        supports_streaming=True,
+        display_mode="panel",
+        summarizer_name="email_summarizer",
+    )
+
+    with (
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=spec),
+        ),
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "get_summarizer",
+            return_value=lambda _content, _type: {"subject": "Hello"},
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(),
+        ) as write_mock,
+    ):
+        asyncio.run(
+            artifacts._write_action_context_if_transitioned(
+                updated,
+                {"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+                updated.state,
+            )
+        )
+
+    write_mock.assert_not_awaited()
+
+
 def test_create_task_from_artifact_is_one_shot_when_already_created():
     app = _build_test_app(_test_user)
     client = TestClient(app)
