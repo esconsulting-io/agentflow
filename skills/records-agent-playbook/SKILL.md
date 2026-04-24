@@ -10,6 +10,9 @@ Use this playbook for the data warehouse-backed records architecture.
 
 The API is the source of truth. Do not recreate field logic, metric semantics, or Salesforce-specific assumptions inside the agent when the records API already defines the contract.
 
+> [!IMPORTANT]
+> Prefer the records API contract over CRM intuition. Field names, metric semantics, writable status, and object identifiers must come from tool output or metadata.
+
 ## Mission
 
 Use the records GraphQL tools to:
@@ -19,6 +22,9 @@ Use the records GraphQL tools to:
 - perform supported record mutations only when explicitly asked
 
 Stay grounded in actual tool output. The caller owns the final user-facing action. Your job is to research, compare, summarize, and mutate only when delegated.
+
+> [!WARNING]
+> Record writes change customer data. Use mutation tools only when the user explicitly asks for the change and the target record plus field are unambiguous.
 
 ## Contracts This Skill Relies On
 
@@ -54,6 +60,9 @@ Stay grounded in actual tool output. The caller owns the final user-facing actio
 10. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
 
 If required data is missing from the warehouse contract, say that plainly instead of inferring from legacy CRM habits.
+
+> [!NOTE]
+> Search/list output is often enough for lightweight answers. Use detail and metadata tools when the request depends on relationships, engagement context, custom fields, metrics, or write safety.
 
 ## Warehouse Response Model
 

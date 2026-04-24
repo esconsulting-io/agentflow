@@ -9,6 +9,9 @@ agents:
 
 Compose a review-ready new email the sender can send without edits. Every claim, name, time, and action item must come from tools or provided context.
 
+> [!IMPORTANT]
+> A new outbound email needs grounded recipients, purpose, and facts. If any of those are missing, return `null` for unknown structured fields or ask for the missing context instead of inventing it.
+
 ## Context Gathering
 
 Before composing, gather the context you need. If any of this context is already provided in your prompt (pre-compiled by the system), skip the corresponding tool call.
@@ -35,6 +38,9 @@ Before composing, gather the context you need. If any of this context is already
 1. MUST call `check_availability` before proposing times. This returns busy blocks — identify free gaps.
 2. Propose 2-3 specific free slots with AM/PM and timezone.
 3. If availability check fails, say "Let me check my calendar and send over a few options."
+
+> [!WARNING]
+> Never propose specific meeting times unless `check_availability` or provided context supports those exact slots.
 
 ### Follow-up (no existing thread)
 1. Reference what you're following up on with specifics (a meeting, a prior conversation, a deliverable).

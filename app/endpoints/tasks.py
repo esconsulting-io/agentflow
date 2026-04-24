@@ -9,7 +9,7 @@ to the core GraphQL API, automatically filtering tasks by the logged-in user.
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from framework.exceptions import ToolError
@@ -108,7 +108,10 @@ def extract_bearer_token(request: Request) -> str:
 async def list_tasks(
     completed: bool | None = None,
     offset: int = 0,
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
+    task_uuids: list[str] | None = Query(None, description="Restrict results to these task UUIDs"),
+    sort_field: Literal["name", "createdAt", "record", "dueDate", "priority"] | None = None,
+    sort_order: Literal["asc", "desc"] = "asc",
     request: Request = None,
     user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -139,14 +142,18 @@ async def list_tasks(
         # Extract Auth0 token from request
         bearer_token = extract_bearer_token(request)
 
-        # Build query payload - NO automatic user filtering (like the core API)
-        # The core API shows all tasks by default and lets the frontend apply filters
+        # Build paginated query payload without automatic user filtering; callers opt into narrower filters.
         query_payload: dict[str, Any] = {
             "offset": offset,
+            "limit": limit,
         }
 
         if completed is not None:
             query_payload["completed"] = completed
+        if task_uuids is not None:
+            query_payload["uuids"] = task_uuids
+        if sort_field is not None:
+            query_payload["sorting"] = {"field": sort_field, "order": sort_order}
 
         # Execute GraphQL query
         response = await client.execute(

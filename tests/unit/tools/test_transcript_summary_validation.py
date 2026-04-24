@@ -103,8 +103,178 @@ def test_normalize_action_items_accepts_name_alias(ts):
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
+        }
+    ]
+
+
+def test_normalize_action_items_keeps_valid_linked_account(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": "2026-04-20",
+                "priority": "high",
+                "linked_account_id": "acct-1",
+            }
+        ],
+        "meeting-linked-account",
+        linked_accounts_context={"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]},
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": "2026-04-20",
+            "priority": "high",
+            "linked_account_id": "acct-1",
+            "linked_account_name": "Acme",
+        }
+    ]
+
+
+def test_normalize_action_items_overrides_valid_linked_account_name_from_context(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": None,
+                "priority": "high",
+                "linked_account_id": "acct-1",
+                "linked_account_name": "Stale name",
+            }
+        ],
+        "meeting-linked-account-stale-name",
+        linked_accounts_context={"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]},
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "high",
+            "linked_account_id": "acct-1",
+            "linked_account_name": "Acme",
+        }
+    ]
+
+
+def test_normalize_action_items_drops_unknown_linked_account(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": None,
+                "priority": "medium",
+                "linked_account_id": "acct-unknown",
+                "linked_account_name": "Unknown",
+            }
+        ],
+        "meeting-linked-account",
+        linked_accounts_context={"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]},
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+        }
+    ]
+
+
+def test_normalize_action_items_drops_linked_account_without_authoritative_name(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": None,
+                "priority": "medium",
+                "linked_account_id": "acct-1",
+                "linked_account_name": "Model supplied name",
+            }
+        ],
+        "meeting-linked-account-missing-name",
+        linked_accounts_context={"accounts": [{"accountId": "acct-1"}]},
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+        }
+    ]
+
+
+def test_normalize_action_items_drops_ungrounded_linked_account_without_context(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": None,
+                "priority": "medium",
+                "linked_account_id": "acct-hallucinated",
+                "linked_account_name": "Acme",
+            }
+        ],
+        "meeting-no-linked-account-context",
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+        }
+    ]
+
+
+def test_normalize_action_items_can_preserve_cached_linked_account_without_context(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Send renewal plan",
+                "owner": "Sam",
+                "description": "Send the renewal plan to Acme.",
+                "due": None,
+                "priority": "medium",
+                "linked_account_id": "acct-1",
+                "linked_account_name": "Acme",
+            }
+        ],
+        "meeting-cached-linked-account",
+        preserve_linked_account_fields_without_context=True,
+    )
+
+    assert result == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+            "linked_account_id": "acct-1",
+            "linked_account_name": "Acme",
         }
     ]
 
@@ -127,8 +297,6 @@ def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
         }
     ]
 
@@ -164,97 +332,58 @@ def test_build_summary_prompt_content_prefixes_context(ts, monkeypatch):
         lambda *_args, **_kwargs: "Reference date context (UTC):\n- current_date: 2026-04-10 (Friday)",
     )
 
-    content, allowed_account_ids = ts._build_summary_prompt_content("Speaker: Update was shipped.")
+    content = ts._build_summary_prompt_content("Speaker: Update was shipped.")
 
     assert content.startswith("Reference date context (UTC):")
     assert "\n\nTranscript:\nSpeaker: Update was shipped." in content
-    assert allowed_account_ids == set()
 
 
-def test_build_summary_prompt_content_includes_linked_account_context(ts, monkeypatch):
-    monkeypatch.setattr(
-        ts,
-        "_build_due_date_context",
-        lambda *_args, **_kwargs: "Reference date context (UTC)",
+def test_build_summary_prompt_content_includes_linked_accounts(ts, monkeypatch):
+    monkeypatch.setattr(ts, "_build_due_date_context", lambda *_args, **_kwargs: "date context")
+
+    content = ts._build_summary_prompt_content(
+        "Speaker: Send Acme the renewal plan.",
+        linked_accounts_context={"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]},
     )
-    linked_accounts_context = {
+
+    assert "Linked account context:" in content
+    assert '"accountId":"acct-1"' in content
+    assert "action_items[].linked_account_id" in content
+
+
+def test_build_linked_accounts_context_prompt_applies_size_guard(ts):
+    context = {
         "accounts": [
             {
-                "account_id": "acc-nvidia",
-                "account_name": "Nvidia",
+                "accountId": f"acct-{index}",
+                "accountName": "A" * 500,
                 "contacts": [
-                    {"contact_id": "con-jw", "full_name": "James White", "email": "james@nvidia.com"},
+                    {
+                        "contactId": f"contact-{index}-{contact_index}",
+                        "fullName": "B" * 500,
+                        "email": ("c" * 500) + "@example.com",
+                        "title": "D" * 500,
+                    }
+                    for contact_index in range(20)
                 ],
             }
+            for index in range(20)
         ]
     }
 
-    content, allowed_account_ids = ts._build_summary_prompt_content(
-        "Speaker: Email James White about revenue.",
-        linked_accounts_context=linked_accounts_context,
-    )
+    content = ts._build_linked_accounts_context_prompt(context)
 
-    assert "Linked account context for optional task linking" in content
-    assert '"account_id": "acc-nvidia"' in content
-    assert '"full_name": "James White"' in content
-    assert allowed_account_ids == {"acc-nvidia"}
+    payload = content.splitlines()[1]
+    assert len(payload) <= ts.LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP
+    assert "A" * (ts.LINKED_ACCOUNT_NAME_MAX_CHARS + 1) not in payload
 
 
-def test_build_summary_prompt_content_truncates_linked_account_context(ts, monkeypatch):
-    monkeypatch.setattr(ts, "LINKED_ACCOUNTS_CONTEXT_CAP", 140)
-    linked_accounts_context = {
-        "accounts": [
-            {
-                "account_id": "acc-one",
-                "account_name": "Account One",
-                "contacts": [{"contact_id": "c1", "full_name": "Contact One", "email": "one@example.com"}],
-            },
-            {
-                "account_id": "acc-two",
-                "account_name": "Account Two",
-                "contacts": [{"contact_id": "c2", "full_name": "Contact Two", "email": "two@example.com"}],
-            },
-        ]
-    }
+def test_build_linked_accounts_context_prompt_returns_empty_when_cap_is_too_small(ts, monkeypatch):
+    monkeypatch.setattr(ts, "LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP", 5)
 
-    content, allowed_account_ids = ts._build_summary_prompt_content(
-        "Speaker: Follow up with Contact Two.",
-        linked_accounts_context=linked_accounts_context,
-    )
+    content = ts._build_linked_accounts_context_prompt({"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]})
 
-    assert "truncated to fit prompt budget" in content
-    assert allowed_account_ids == {"acc-one", "acc-two"}
-
-
-def test_normalize_action_items_keeps_only_allowed_linked_accounts(ts):
-    result = ts._normalize_action_items(
-        [
-            {
-                "title": "Email contact",
-                "owner": "Alec",
-                "description": "Email James White about revenue",
-                "due": None,
-                "priority": "high",
-                "linked_account_id": "acc-allowed",
-                "linked_account_name": "Nvidia",
-            },
-            {
-                "title": "Schedule follow-up",
-                "owner": "Alec",
-                "description": "Schedule follow-up call",
-                "due": None,
-                "priority": "medium",
-                "linked_account_id": "acc-hallucinated",
-            },
-        ],
-        "meeting-link-filter",
-        allowed_linked_account_ids={"acc-allowed"},
-    )
-
-    assert result[0]["linked_account_id"] == "acc-allowed"
-    assert result[0]["linked_account_name"] == "Nvidia"
-    assert result[1]["linked_account_id"] is None
-    assert result[1]["linked_account_name"] is None
+    assert content == ""
 
 
 @pytest.mark.asyncio
@@ -370,7 +499,120 @@ async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_ti
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_cached_summary_preserves_linked_account_fields(ts, monkeypatch):
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached-linked-account",
+                    "transcriptSummary": "Cached summary",
+                    "transcriptActionItems": [
+                        {
+                            "title": "Send renewal plan",
+                            "owner": "Sam",
+                            "description": "Send the renewal plan to Acme.",
+                            "due": None,
+                            "priority": "medium",
+                            "linked_account_id": "acct-1",
+                            "linked_account_name": "Acme",
+                        }
+                    ],
+                    "transcriptRisks": [],
+                    "transcripts": [{"raw": "speaker: hello world"}],
+                }
+            }
+        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+
+    result = await ts.summarize_transcript("meeting-cached-linked-account", force=False)
+
+    assert result["action_items"] == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+            "linked_account_id": "acct-1",
+            "linked_account_name": "Acme",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_persists_linked_accounts_in_agentflow_writeback(ts, monkeypatch):
+    saved_inputs: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, _query, variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-generated-linked-account",
+                    "transcriptSummary": None,
+                    "transcriptActionItems": None,
+                    "transcriptRisks": None,
+                    "transcripts": [{"raw": "Sam: Send Acme the renewal plan."}],
+                }
+            }
+        if operation_name == "SaveTranscriptSummary":
+            saved_inputs.append(variables["input"])
+            return {"saveTranscriptSummary": {"success": True, "meetingUuid": variables["input"]["meetingUuid"]}}
+        raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
+
+    async def fake_execute_operation(_config, tenant_id=None):  # noqa: ARG001
+        return [
+            {
+                "id": "meeting-generated-linked-account",
+                "result": {
+                    "summary": "Acme renewal planning was discussed.",
+                    "action_items": [
+                        {
+                            "title": "Send renewal plan",
+                            "owner": "Sam",
+                            "description": "Send the renewal plan to Acme.",
+                            "due": None,
+                            "priority": "high",
+                            "linked_account_id": "acct-1",
+                            "linked_account_name": "Acme",
+                        }
+                    ],
+                    "risks": [],
+                },
+            }
+        ]
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ts, "execute_operation", fake_execute_operation)
+
+    result = await ts.summarize_transcript(
+        "meeting-generated-linked-account",
+        force=True,
+        linked_accounts_context={"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]},
+    )
+
+    assert result["action_items"][0]["linked_account_id"] == "acct-1"
+    assert saved_inputs == [
+        {
+            "meetingUuid": "meeting-generated-linked-account",
+            "summary": "Acme renewal planning was discussed.",
+            "actionItems": [
+                {
+                    "title": "Send renewal plan",
+                    "owner": "Sam",
+                    "description": "Send the renewal plan to Acme.",
+                    "due": None,
+                    "priority": "high",
+                    "linked_account_id": "acct-1",
+                    "linked_account_name": "Acme",
+                }
+            ],
+            "risks": [],
+            "model": ts.DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
         }
     ]

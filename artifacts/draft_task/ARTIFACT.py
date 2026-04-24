@@ -14,8 +14,8 @@ from framework.artifacts import artifact
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Task Draft:**
-    `<draft_task>{"name":"...","description":"...","dueAt":"ISO","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
-    Required: name. Optional: description, dueAt, assignees, record.
+    `<draft_task>{"name":"...","description":"...","dueAt":"ISO","priority":"medium","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
+    Required: name. Optional: description, dueAt, priority, assignees, record.
     If `record` is included, `record.id` is required.
     The user can review, edit, and save the task.
     Use this only for a normal task the user or team should track.
@@ -27,6 +27,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": content.get("name", "?"),
         "due_at": content.get("dueAt") or None,
+        "priority": content.get("priority") or "medium",
         "assignee_count": len(assignees) if isinstance(assignees, list) else 0,
         "description_preview": desc[:200] if isinstance(desc, str) else None,
     }

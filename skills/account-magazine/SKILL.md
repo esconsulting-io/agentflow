@@ -8,6 +8,9 @@ agents:
 
 Create a roughly 10-page horizontal-swipe editorial magazine as a single self-contained HTML file. Renders in an isolated iframe — Google Fonts, viewport units, horizontal scroll-snap all work.
 
+> [!IMPORTANT]
+> Treat the magazine as a visual artifact backed by account data. Resolve the account first, then design around the data that actually exists.
+
 ## Phase 1: Data Gathering
 
 Resolve the account first, then gather data. Not all calls are required — adapt based on what data exists and skip tools that return empty results.
@@ -36,6 +39,9 @@ Resolve the account first, then gather data. Not all calls are required — adap
 Some tools return a `cache_id` — reference them in charts with `data-ref="CACHE_ID"` instead of inlining raw data. `get_account_information` does not produce a cache_id — inline its data directly.
 
 Adjust page count based on available data. Never pad with empty content.
+
+> [!WARNING]
+> Do not cram content to hit a page count. Drop low-value material before allowing overflow, overlap, fake stats, or empty decorative pages.
 
 ## Phase 2: Choose a Visual Direction
 

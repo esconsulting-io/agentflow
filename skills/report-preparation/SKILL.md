@@ -8,6 +8,9 @@ agents:
 
 Create a well-structured, data-backed report the user can review, edit, and download as PDF or DOCX. Every claim must come from tools or provided context. Follow three stages in order: Gather, Plan, Draft.
 
+> [!IMPORTANT]
+> Use `<report>` only for standalone documents. For brief conversational answers, answer inline instead of creating an artifact.
+
 ## When to Use a Report
 
 Use `<report>` when the user wants a **standalone document** — something they would download, share, print, or reference later. Do not use `<report>` for short answers, quick summaries in chat, or conversational responses. If the answer fits in a few paragraphs of chat, answer inline instead.
@@ -30,6 +33,9 @@ Before writing anything, gather the data you need. Skip tool calls for context a
 | Industry or company intel | `search_web`, `get_company_news`, `get_sec_filings` |
 
 For comprehensive reports, gather from multiple sources. Cross-reference data points across tools. Do not start writing until you have enough data to support every section.
+
+> [!WARNING]
+> Never invent metrics, percentages, trends, or placeholder values to make a report feel complete. State unavailable data plainly.
 
 ## Stage 2: Plan the Report
 

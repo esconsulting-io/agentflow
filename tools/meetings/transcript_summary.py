@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from config.settings import (
@@ -69,7 +70,12 @@ _TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
 logger = get_logger()
 
 TRANSCRIPT_INPUT_CAP = 250_000
-LINKED_ACCOUNTS_CONTEXT_CAP = 12_000
+LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP = 12_000
+LINKED_ACCOUNT_ID_MAX_CHARS = 128
+LINKED_ACCOUNT_NAME_MAX_CHARS = 160
+LINKED_CONTACT_NAME_MAX_CHARS = 160
+LINKED_CONTACT_EMAIL_MAX_CHARS = 254
+LINKED_CONTACT_TITLE_MAX_CHARS = 160
 ALLOWED_RISK_SEVERITIES = {"low", "medium", "high", "critical"}
 ALLOWED_TASK_PRIORITIES = {"high", "medium", "low"}
 
@@ -112,14 +118,13 @@ Return valid JSON with these keys:
 - "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
 - "action_items": array of {{"title": "short task name", "owner": "name",
   "description": "task details", "due": "YYYY-MM-DD or null",
-  "priority": "high|medium|low", "linked_account_id": "string|null",
-  "linked_account_name": "string|null"}}.
+  "priority": "high|medium|low", "linked_account_id": "accountId or null",
+  "linked_account_name": "accountName or null"}}.
   "title" must be concise (3-8 words) and distinct from "description".
   Only items explicitly assigned.
-  When linked account context is provided, populate linked_account_id (and optionally
-  linked_account_name) only when the transcript clearly ties the action item to that
-  account or one of its contacts. Leave these fields null when uncertain.
-  Never assign every action item to an account by default.
+  If linked account context is provided and the action item clearly belongs
+  to one listed account, use that exact accountId and accountName; otherwise
+  set both linked account fields to null.
 - "risks": array of {{"description": "concern or blocker",
   "severity": "high|medium|low"}}. Concerns, blockers, or
   unresolved issues raised."""
@@ -152,6 +157,105 @@ def _coerce_non_empty_string(value: Any) -> str | None:
     return normalized or None
 
 
+def _truncate_text(value: str | None, max_chars: int) -> str | None:
+    if value is None:
+        return None
+    return value[:max_chars]
+
+
+def _normalize_linked_accounts_context(context: Any) -> list[dict[str, Any]]:
+    if not isinstance(context, dict):
+        return []
+
+    raw_accounts = context.get("accounts")
+    if not isinstance(raw_accounts, list):
+        return []
+
+    normalized_accounts: list[dict[str, Any]] = []
+    for account in raw_accounts:
+        if not isinstance(account, dict):
+            continue
+
+        account_id = _coerce_non_empty_string(account.get("accountId")) or _coerce_non_empty_string(
+            account.get("account_id")
+        )
+        if not account_id or len(account_id) > LINKED_ACCOUNT_ID_MAX_CHARS:
+            continue
+
+        account_name = _truncate_text(
+            _coerce_non_empty_string(account.get("accountName"))
+            or _coerce_non_empty_string(account.get("account_name"))
+            or _coerce_non_empty_string(account.get("name")),
+            LINKED_ACCOUNT_NAME_MAX_CHARS,
+        )
+        if not account_name:
+            continue
+
+        contacts: list[dict[str, str | None]] = []
+        raw_contacts = account.get("contacts")
+        if isinstance(raw_contacts, list):
+            for contact in raw_contacts[:8]:
+                if not isinstance(contact, dict):
+                    continue
+                contact_id = _coerce_non_empty_string(contact.get("contactId")) or _coerce_non_empty_string(
+                    contact.get("contact_id")
+                )
+                full_name = _coerce_non_empty_string(contact.get("fullName")) or _coerce_non_empty_string(
+                    contact.get("full_name")
+                )
+                email = _coerce_non_empty_string(contact.get("email"))
+                title = _coerce_non_empty_string(contact.get("title"))
+                if contact_id or full_name or email or title:
+                    contacts.append(
+                        {
+                            "contactId": _truncate_text(contact_id, LINKED_ACCOUNT_ID_MAX_CHARS),
+                            "fullName": _truncate_text(full_name, LINKED_CONTACT_NAME_MAX_CHARS),
+                            "email": _truncate_text(email, LINKED_CONTACT_EMAIL_MAX_CHARS),
+                            "title": _truncate_text(title, LINKED_CONTACT_TITLE_MAX_CHARS),
+                        }
+                    )
+
+        normalized_accounts.append(
+            {
+                "accountId": account_id,
+                "accountName": account_name,
+                "contacts": contacts,
+            }
+        )
+
+    return normalized_accounts[:10]
+
+
+def _build_linked_accounts_context_prompt(linked_accounts_context: Any) -> str:
+    accounts = _normalize_linked_accounts_context(linked_accounts_context)
+    if not accounts:
+        return ""
+
+    payload_json = json.dumps({"accounts": accounts}, ensure_ascii=True, separators=(",", ":"))
+    if len(payload_json) > LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP:
+        trimmed_accounts = [
+            {"accountId": account["accountId"], "accountName": account.get("accountName")} for account in accounts
+        ]
+        while trimmed_accounts:
+            payload_json = json.dumps({"accounts": trimmed_accounts}, ensure_ascii=True, separators=(",", ":"))
+            if len(payload_json) <= LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP:
+                break
+            trimmed_accounts.pop()
+        if len(payload_json) > LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP:
+            payload_json = json.dumps({"accounts": []}, ensure_ascii=True, separators=(",", ":"))
+            if len(payload_json) > LINKED_ACCOUNTS_CONTEXT_PROMPT_CAP:
+                return ""
+
+    return (
+        "Linked account context:\n"
+        f"{payload_json}\n"
+        "For action_items[].linked_account_id and action_items[].linked_account_name, use only an exact "
+        "accountId from the accounts above together with its corresponding authoritative accountName. "
+        "If you cannot confidently match an action item to one of those accounts, set both "
+        "action_items[].linked_account_id and action_items[].linked_account_name to null."
+    )
+
+
 def _build_due_date_context(now_utc: datetime | None = None) -> str:
     reference_now = now_utc or datetime.now(timezone.utc)
     reference_date = reference_now.date().isoformat()
@@ -166,125 +270,14 @@ def _build_due_date_context(now_utc: datetime | None = None) -> str:
     )
 
 
-def _normalize_linked_accounts_context(
-    linked_accounts_context: dict[str, Any] | None,
-) -> tuple[list[dict[str, Any]], set[str]]:
-    if not isinstance(linked_accounts_context, dict):
-        return [], set()
-
-    raw_accounts = linked_accounts_context.get("accounts")
-    if not isinstance(raw_accounts, list):
-        return [], set()
-
-    normalized_accounts: list[dict[str, Any]] = []
-    allowed_account_ids: set[str] = set()
-    for account in raw_accounts:
-        if not isinstance(account, dict):
-            continue
-
-        account_id = _coerce_non_empty_string(account.get("account_id")) or _coerce_non_empty_string(
-            account.get("accountId")
-        )
-        if not account_id:
-            continue
-
-        account_name = _coerce_non_empty_string(account.get("account_name")) or _coerce_non_empty_string(
-            account.get("accountName")
-        )
-        contacts: list[dict[str, str | None]] = []
-        raw_contacts = account.get("contacts")
-        if isinstance(raw_contacts, list):
-            for contact in raw_contacts:
-                if not isinstance(contact, dict):
-                    continue
-                contact_id = _coerce_non_empty_string(contact.get("contact_id")) or _coerce_non_empty_string(
-                    contact.get("contactId")
-                )
-                full_name = _coerce_non_empty_string(contact.get("full_name")) or _coerce_non_empty_string(
-                    contact.get("fullName")
-                )
-                email = _coerce_non_empty_string(contact.get("email"))
-                title = _coerce_non_empty_string(contact.get("title"))
-                if not any([contact_id, full_name, email]):
-                    continue
-                contacts.append(
-                    {
-                        "contact_id": contact_id,
-                        "full_name": full_name,
-                        "email": email,
-                        "title": title,
-                    }
-                )
-
-        normalized_accounts.append(
-            {
-                "account_id": account_id,
-                "account_name": account_name,
-                "contacts": contacts,
-            }
-        )
-        allowed_account_ids.add(account_id)
-
-    return normalized_accounts, allowed_account_ids
-
-
-def _build_linked_accounts_context_block(normalized_accounts: list[dict[str, Any]]) -> str:
-    if not normalized_accounts:
-        return ""
-
-    import json as _json
-
-    trimmed_accounts: list[dict[str, Any]] = []
-    did_truncate = False
-    for account in normalized_accounts:
-        candidate_account = {
-            "account_id": account.get("account_id"),
-            "account_name": account.get("account_name"),
-            "contacts": [],
-        }
-        candidate_accounts = [*trimmed_accounts, candidate_account]
-        if len(_json.dumps(candidate_accounts, ensure_ascii=True)) > LINKED_ACCOUNTS_CONTEXT_CAP:
-            did_truncate = True
-            break
-
-        for contact in account.get("contacts", []):
-            candidate_account_with_contact = {
-                **candidate_account,
-                "contacts": [*candidate_account["contacts"], contact],
-            }
-            candidate_accounts = [*trimmed_accounts, candidate_account_with_contact]
-            if len(_json.dumps(candidate_accounts, ensure_ascii=True)) > LINKED_ACCOUNTS_CONTEXT_CAP:
-                did_truncate = True
-                break
-            candidate_account = candidate_account_with_contact
-
-        trimmed_accounts.append(candidate_account)
-        if did_truncate:
-            break
-
-    accounts_payload = _json.dumps(trimmed_accounts, ensure_ascii=True)
-    truncation_note = "\nNote: linked account context is truncated to fit prompt budget." if did_truncate else ""
-    return (
-        "Linked account context for optional task linking:\n"
-        f"{accounts_payload}\n"
-        "Use linked_account_id only when transcript evidence clearly points to one "
-        f"of these accounts or one of these contacts.{truncation_note}"
-    )
-
-
-def _build_summary_prompt_content(
-    transcript_text: str,
-    *,
-    linked_accounts_context: dict[str, Any] | None = None,
-) -> tuple[str, set[str]]:
+def _build_summary_prompt_content(transcript_text: str, linked_accounts_context: Any | None = None) -> str:
     date_context = _build_due_date_context()
-    normalized_accounts, allowed_account_ids = _normalize_linked_accounts_context(linked_accounts_context)
-    accounts_context = _build_linked_accounts_context_block(normalized_accounts)
-    parts = [date_context]
-    if accounts_context:
-        parts.append(accounts_context)
-    parts.append(f"Transcript:\n{transcript_text}")
-    return "\n\n".join(parts), allowed_account_ids
+    account_context = _build_linked_accounts_context_prompt(linked_accounts_context)
+    sections = [date_context]
+    if account_context:
+        sections.append(account_context)
+    sections.append(f"Transcript:\n{transcript_text}")
+    return "\n\n".join(sections)
 
 
 def _value_preview(value: Any, *, max_len: int = 200) -> str:
@@ -343,10 +336,18 @@ def _normalize_action_items(
     meeting_id: str,
     *,
     allow_legacy_description_title_fallback: bool = False,
-    allowed_linked_account_ids: set[str] | None = None,
+    linked_accounts_context: Any | None = None,
+    preserve_linked_account_fields_without_context: bool = False,
 ) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     parsed_items = _coerce_array_payload(raw_items, field_name="action_items", meeting_id=meeting_id)
+    linked_accounts = _normalize_linked_accounts_context(linked_accounts_context)
+    account_name_by_id = {account["accountId"]: account.get("accountName") for account in linked_accounts}
+    account_ids_by_normalized_name: dict[str, list[str]] = {}
+    for account in linked_accounts:
+        account_name = account.get("accountName")
+        if isinstance(account_name, str) and account_name.strip():
+            account_ids_by_normalized_name.setdefault(account_name.strip().lower(), []).append(account["accountId"])
     if raw_items is not None and not isinstance(raw_items, list | str):
         logger.warning(
             f"Transcript summary action_items type mismatch for meeting {meeting_id} "
@@ -386,33 +387,45 @@ def _normalize_action_items(
         priority = (_coerce_non_empty_string(item.get("priority")) or "medium").lower()
         if priority not in ALLOWED_TASK_PRIORITIES:
             priority = "medium"
-        linked_account_id = _coerce_non_empty_string(item.get("linked_account_id")) or _coerce_non_empty_string(
-            item.get("linkedAccountId")
+        linked_account_id = (
+            _coerce_non_empty_string(item.get("linked_account_id"))
+            or _coerce_non_empty_string(item.get("linkedAccountId"))
+            or _coerce_non_empty_string(item.get("account_id"))
+            or _coerce_non_empty_string(item.get("accountId"))
         )
-        if (
-            linked_account_id
-            and allowed_linked_account_ids is not None
-            and linked_account_id not in allowed_linked_account_ids
-        ):
-            linked_account_id = None
         linked_account_name = (
             _coerce_non_empty_string(item.get("linked_account_name"))
             or _coerce_non_empty_string(item.get("linkedAccountName"))
-            if linked_account_id
-            else None
+            or _coerce_non_empty_string(item.get("account_name"))
+            or _coerce_non_empty_string(item.get("accountName"))
         )
 
-        normalized.append(
-            {
-                "title": title,
-                "owner": owner or "",
-                "description": description,
-                "due": due,
-                "priority": priority,
-                "linked_account_id": linked_account_id,
-                "linked_account_name": linked_account_name,
-            }
-        )
+        if not linked_accounts and not preserve_linked_account_fields_without_context:
+            linked_account_id = None
+            linked_account_name = None
+        elif not linked_account_id and linked_account_name:
+            candidate_ids = account_ids_by_normalized_name.get(linked_account_name.strip().lower(), [])
+            if len(candidate_ids) == 1:
+                linked_account_id = candidate_ids[0]
+
+        if linked_accounts and linked_account_id not in account_name_by_id:
+            linked_account_id = None
+            linked_account_name = None
+        elif linked_account_id and linked_accounts:
+            linked_account_name = account_name_by_id.get(linked_account_id)
+
+        normalized_item = {
+            "title": title,
+            "owner": owner or "",
+            "description": description,
+            "due": due,
+            "priority": priority,
+        }
+        if linked_account_id:
+            normalized_item["linked_account_id"] = linked_account_id
+            normalized_item["linked_account_name"] = linked_account_name
+
+        normalized.append(normalized_item)
 
     if dropped_count > 0:
         logger.warning(
@@ -496,10 +509,7 @@ def _normalize_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
 
 
 def _normalize_llm_summary_payload(
-    parsed: dict[str, Any],
-    meeting_id: str,
-    *,
-    allowed_linked_account_ids: set[str] | None = None,
+    parsed: dict[str, Any], meeting_id: str, linked_accounts_context: Any | None = None
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     summary = _coerce_non_empty_string(parsed.get("summary"))
     if not summary:
@@ -518,9 +528,7 @@ def _normalize_llm_summary_payload(
     raw_risks = parsed.get("risks")
 
     action_items = _normalize_action_items(
-        raw_action_items,
-        meeting_id,
-        allowed_linked_account_ids=allowed_linked_account_ids,
+        raw_action_items, meeting_id, linked_accounts_context=linked_accounts_context
     )
     risks = _normalize_risks(raw_risks, meeting_id)
 
@@ -598,7 +606,7 @@ async def summarize_transcript(
     meeting_id: str,
     *,
     force: bool = False,
-    linked_accounts_context: dict[str, Any] | None = None,
+    linked_accounts_context: Any | None = None,
 ) -> dict[str, Any]:
     """
     Summarize a meeting transcript. Returns persisted summary if already
@@ -628,6 +636,8 @@ async def summarize_transcript(
                 meeting.get("transcriptActionItems"),
                 meeting_id,
                 allow_legacy_description_title_fallback=True,
+                linked_accounts_context=linked_accounts_context,
+                preserve_linked_account_fields_without_context=True,
             )
             action_items = await _enrich_action_item_owners(action_items)
             return {
@@ -647,7 +657,7 @@ async def summarize_transcript(
         raise TranscriptPendingError(f"Transcript text not yet available for meeting {meeting_id}")
     transcript_char_count = len(transcript_text)
     truncated_transcript_text = transcript_text[:TRANSCRIPT_INPUT_CAP]
-    prompt_content, allowed_linked_account_ids = _build_summary_prompt_content(
+    prompt_content = _build_summary_prompt_content(
         truncated_transcript_text,
         linked_accounts_context=linked_accounts_context,
     )
@@ -723,7 +733,7 @@ async def summarize_transcript(
         summary, action_items, risks = _normalize_llm_summary_payload(
             parsed,
             meeting_id,
-            allowed_linked_account_ids=allowed_linked_account_ids,
+            linked_accounts_context=linked_accounts_context,
         )
     except ValueError as exc:
         logger.warning(f"Transcript summary payload validation failed for meeting {meeting_id}: {exc}")

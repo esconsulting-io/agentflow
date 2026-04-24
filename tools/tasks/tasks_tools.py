@@ -14,6 +14,8 @@ from framework.utils.graphql_helper import execute_graphql
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
 TaskPriority = Literal["high", "medium", "low"]
+TaskSortField = Literal["name", "createdAt", "record", "dueDate", "priority"]
+SortOrder = Literal["asc", "desc"]
 
 logger = get_logger()
 
@@ -510,9 +512,9 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
     name="list_tasks",
     label="List Tasks",
     description=(
-        "Retrieve tasks from Syncly. Call without parameters to get all tasks. "
+        "Retrieve tasks from Syncly. Call without parameters to get the first page of tasks. "
         "Use completed=false to filter for outstanding/incomplete tasks only. "
-        "Returns {tasks: [...], total: int}. Each task has id, name, status, dueAt, assignees."
+        "Returns paginated tasks. Each task has uuid, name, status, dueAt, priority, and assignees."
     ),
     tags=["tasks", "list", "graphql"],
     group="Tasks",
@@ -522,6 +524,7 @@ async def list_tasks(
     completed: bool | None = None,
     assignee_user_ids: list[str] | None = None,
     created_by_user_ids: list[str] | None = None,
+    task_uuids: list[str] | None = None,
     meeting_uuid: str | None = None,
     account_id: str | None = None,
     opportunity_uuid: str | None = None,
@@ -529,7 +532,10 @@ async def list_tasks(
     due_at: str | None = None,
     due_at_end: str | None = None,
     due_at_operator: DueAtOperator | None = None,
+    sort_field: TaskSortField | None = None,
+    sort_order: SortOrder = "asc",
     offset: int = 0,
+    limit: int = 50,
 ) -> dict[str, Any]:
     """
     Query tasks with flexible filtering options.
@@ -542,6 +548,7 @@ async def list_tasks(
         completed: Filter by completion status. false=incomplete, true=completed, null=all.
         assignee_user_ids: Filter by assignee user IDs.
         created_by_user_ids: Filter by creator user IDs.
+        task_uuids: Restrict to an exact set of task UUIDs. Intersects with all other filters.
         meeting_uuid: Filter to tasks linked to a specific meeting.
         account_id: Filter to tasks linked to a specific account.
         opportunity_uuid: Filter to tasks linked to a specific opportunity.
@@ -549,9 +556,13 @@ async def list_tasks(
         due_at: ISO 8601 date for due date filtering. Used with due_at_operator.
         due_at_end: End date for "between" operator. Required when due_at_operator is "between".
         due_at_operator: How to apply the due date filter: "on", "before", "after", or "between".
+        sort_field: Field to sort by: name, createdAt, record, dueDate, or priority.
+        sort_order: Sort direction. For priority, asc means high -> medium -> low.
         offset: Pagination offset.
+        limit: Page size. The API caps this at 200.
     """
-    query_payload: dict[str, Any] = {"offset": offset}
+    bounded_limit = min(max(limit, 1), 200)
+    query_payload: dict[str, Any] = {"offset": offset, "limit": bounded_limit}
 
     if completed is not None:
         query_payload["completed"] = completed
@@ -559,6 +570,8 @@ async def list_tasks(
         query_payload["assignees"] = assignee_user_ids
     if created_by_user_ids is not None:
         query_payload["createdBy"] = created_by_user_ids
+    if task_uuids is not None:
+        query_payload["uuids"] = task_uuids
     if meeting_uuid is not None:
         query_payload["meetingUuid"] = meeting_uuid
     if account_id is not None:
@@ -573,6 +586,8 @@ async def list_tasks(
         query_payload["dueAtEnd"] = due_at_end
     if due_at_operator is not None:
         query_payload["dueAtOperator"] = due_at_operator
+    if sort_field is not None:
+        query_payload["sorting"] = {"field": sort_field, "order": sort_order}
 
     return await execute_graphql(
         "TasksQuery",

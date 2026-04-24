@@ -56,7 +56,11 @@ async def summarize_transcript_endpoint(
     except (NoTranscriptError, TranscriptPendingError) as exc:
         raise HTTPException(status_code=404, detail="No transcript available for this meeting.") from exc
     except Exception as exc:
-        logger.exception("Transcript summarization failed for meeting %s", request.meeting_id)
+        logger.exception(
+            "Transcript summarization failed",
+            event="transcript_summarization_failed",
+            data={"meeting_id": request.meeting_id},
+        )
         raise HTTPException(status_code=502, detail="Transcript summarization failed.") from exc
 
     return SummarizeTranscriptResponse(
