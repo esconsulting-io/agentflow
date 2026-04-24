@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from pathlib import Path as FilesystemPath
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -31,6 +33,7 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
+from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -44,7 +47,11 @@ from framework.utils.datetime_utils import utc_now_naive
 router = APIRouter(
     prefix="/agent",
     tags=["agent-management"],
+    dependencies=[Depends(get_current_user)],
 )
+
+_SAFE_TOOL_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESERVED_TOOL_MODULE_NAMES = {"__init__"}
 
 
 def _tool_error_http_detail(error: ToolError) -> dict:
@@ -63,6 +70,53 @@ def _tool_error_http_detail(error: ToolError) -> dict:
 def _get_tool_by_identifier(agent, tool_identifier: str):
     """Look up a tool by ID first, then by name."""
     return agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
+
+
+def _is_non_production_environment() -> bool:
+    """Return true for local/test/staging environments where source persistence is allowed."""
+    return settings.ENVIRONMENT.lower() in NON_PRODUCTION_ENVIRONMENTS
+
+
+def _tool_module_name(request: ToolPersistenceRequest) -> str:
+    """Build a safe Python module stem for a persisted user tool."""
+    if request.module_name:
+        module_name = request.module_name.strip()
+        if module_name.endswith(".py"):
+            module_name = module_name[:-3]
+        if not _SAFE_TOOL_MODULE_RE.fullmatch(module_name):
+            raise HTTPException(
+                status_code=422,
+                detail="module_name must be a Python identifier without path separators",
+            )
+        if module_name in _RESERVED_TOOL_MODULE_NAMES:
+            raise HTTPException(status_code=422, detail=f"module_name {module_name!r} is reserved")
+        return module_name
+
+    normalized = re.sub(r"[^A-Za-z0-9_]+", "_", request.name.strip().lower()).strip("_")
+    if not normalized:
+        normalized = "user_tool"
+    if normalized[0].isdigit():
+        normalized = f"user_{normalized}"
+    return normalized
+
+
+def _resolve_user_tool_path(request: ToolPersistenceRequest) -> FilesystemPath:
+    """Resolve the destination for a persisted tool and keep it inside tools/user."""
+    tools_user_dir = (FilesystemPath(__file__).resolve().parents[2] / "tools" / "user").resolve()
+    path = (tools_user_dir / f"{_tool_module_name(request)}.py").resolve()
+    try:
+        path.relative_to(tools_user_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="module_name resolves outside tools/user") from exc
+    return path
+
+
+def _ensure_user_tool_package(tools_user_dir: FilesystemPath) -> None:
+    """Create the user tools package so persisted modules are auto-discovered on restart."""
+    tools_user_dir.mkdir(parents=True, exist_ok=True)
+    init_path = tools_user_dir / "__init__.py"
+    if not init_path.exists():
+        init_path.write_text('"""User-created tool modules."""\n', encoding="utf-8")
 
 
 def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigResponse:
@@ -783,25 +837,33 @@ async def persist_tool(
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     try:
-        import os
+        if not _is_non_production_environment():
+            raise HTTPException(
+                status_code=403,
+                detail="Persisting tool source files is disabled outside non-production environments",
+            )
 
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        tools_user_dir = os.path.join(base_dir, "tools", "user")
-        os.makedirs(tools_user_dir, exist_ok=True)
-        filename = (request.module_name or request.name.lower().replace(" ", "_")) + ".py"
-        path = os.path.join(tools_user_dir, filename)
+        path = _resolve_user_tool_path(request)
+        _ensure_user_tool_package(path.parent)
+
+        code = request.function_code.strip()
+        ast.parse(code)
 
         decorator_lines = [
             "from framework.decorators import tool",
             "",
-            f'@tool(name="{request.name}", description="{request.description}",'
-            f' icon="{request.icon or ""}", icon_color="{request.icon_color or ""}")',
+            (
+                f"@tool(name={request.name!r}, description={request.description!r},"
+                f" icon={request.icon or ''!r}, icon_color={request.icon_color or ''!r},"
+                f" require_approval={request.require_approval!r})"
+            ),
         ]
-        code = request.function_code.strip()
         contents = "\n".join(decorator_lines) + "\n" + code + "\n"
         with open(path, "w", encoding="utf-8") as f:
             f.write(contents)
-        return {"message": "Tool persisted", "path": path}
+        return {"message": "Tool persisted", "path": str(path)}
+    except SyntaxError as e:
+        raise HTTPException(status_code=422, detail=f"function_code is not valid Python: {e.msg}") from e
     except HTTPException:
         raise
     except Exception as e:

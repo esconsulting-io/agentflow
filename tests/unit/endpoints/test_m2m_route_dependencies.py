@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 
 from app.endpoints.execution import router as execution_router
+from app.endpoints.management import router as management_router
 from app.endpoints.meta import router as meta_router
 from framework.middleware.auth0_middleware import get_current_principal, get_current_user
 
@@ -29,3 +30,15 @@ def test_agents_route_uses_current_user_dependency() -> None:
     dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
 
     assert get_current_user in dependency_calls
+
+
+def test_management_routes_require_current_user_dependency() -> None:
+    missing_auth = []
+    for route in management_router.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+        if get_current_user not in dependency_calls:
+            missing_auth.append(f"{sorted(route.methods)} {route.path}")
+
+    assert missing_auth == []
