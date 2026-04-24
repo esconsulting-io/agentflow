@@ -78,10 +78,11 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
 ### 1) List outstanding tasks
 
 Preferred path:
-1. `list_tasks(completed=false)` for all incomplete tasks.
-2. Add `assignee_user_ids` if the request is about "my tasks."
-3. Add `account_id` if the request is scoped to a specific account.
-4. Present results concisely: name, status, priority, due date, assignees, UUID.
+1. `list_tasks(completed=false, limit=...)` for the first page of incomplete tasks.
+2. Page with `offset` when the caller needs a complete outstanding-task sweep.
+3. Add `assignee_user_ids` if the request is about "my tasks."
+4. Add `account_id` if the request is scoped to a specific account.
+5. Present results concisely: name, status, priority, due date, assignees, UUID.
 
 ### 2) Create a task from a meeting or request
 

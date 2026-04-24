@@ -337,7 +337,7 @@ def _normalize_action_items(
     *,
     allow_legacy_description_title_fallback: bool = False,
     linked_accounts_context: Any | None = None,
-    preserve_linked_account_fields_without_context: bool = False,
+    preserve_existing_linked_account_fields: bool = False,
 ) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     parsed_items = _coerce_array_payload(raw_items, field_name="action_items", meeting_id=meeting_id)
@@ -400,7 +400,7 @@ def _normalize_action_items(
             or _coerce_non_empty_string(item.get("accountName"))
         )
 
-        if not linked_accounts and not preserve_linked_account_fields_without_context:
+        if not linked_accounts and not preserve_existing_linked_account_fields:
             linked_account_id = None
             linked_account_name = None
         elif not linked_account_id and linked_account_name:
@@ -409,8 +409,9 @@ def _normalize_action_items(
                 linked_account_id = candidate_ids[0]
 
         if linked_accounts and linked_account_id not in account_name_by_id:
-            linked_account_id = None
-            linked_account_name = None
+            if not preserve_existing_linked_account_fields or not linked_account_id:
+                linked_account_id = None
+                linked_account_name = None
         elif linked_account_id and linked_accounts:
             linked_account_name = account_name_by_id.get(linked_account_id)
 
@@ -420,10 +421,9 @@ def _normalize_action_items(
             "description": description,
             "due": due,
             "priority": priority,
+            "linked_account_id": linked_account_id,
+            "linked_account_name": linked_account_name,
         }
-        if linked_account_id:
-            normalized_item["linked_account_id"] = linked_account_id
-            normalized_item["linked_account_name"] = linked_account_name
 
         normalized.append(normalized_item)
 
@@ -637,7 +637,7 @@ async def summarize_transcript(
                 meeting_id,
                 allow_legacy_description_title_fallback=True,
                 linked_accounts_context=linked_accounts_context,
-                preserve_linked_account_fields_without_context=True,
+                preserve_existing_linked_account_fields=True,
             )
             action_items = await _enrich_action_item_owners(action_items)
             return {

@@ -3,7 +3,8 @@
 Tasks endpoints - Proxy layer for the core GraphQL Tasks API.
 
 This module provides REST-style endpoints that forward authenticated requests
-to the core GraphQL API, automatically filtering tasks by the logged-in user.
+to the core GraphQL API. List callers provide filters explicitly; the endpoint
+does not inject an automatic current-user task filter.
 """
 
 import asyncio
@@ -116,15 +117,18 @@ async def list_tasks(
     user: Auth0User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
-    List tasks filtered by current user.
+    List tasks by explicit filters.
 
-    By default, returns tasks assigned to the current user.
-    Use `completed` parameter to filter by completion status.
+    By default, returns the first page from the upstream task API. Use query
+    parameters to narrow by completion status, UUID, or sorting.
 
     Args:
         completed: Filter by completion status (None=all, False=incomplete, True=completed)
         offset: Number of tasks to skip (for pagination)
         limit: Maximum number of tasks to return
+        task_uuids: Optional task UUIDs to include
+        sort_field: Optional field to sort by
+        sort_order: Sort direction when sort_field is set
         request: FastAPI request object (for extracting token)
         user: Current authenticated user
 

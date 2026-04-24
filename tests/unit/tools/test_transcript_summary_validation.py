@@ -103,6 +103,8 @@ def test_normalize_action_items_accepts_name_alias(ts):
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -190,6 +192,8 @@ def test_normalize_action_items_drops_unknown_linked_account(ts):
             "description": "Send the renewal plan to Acme.",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -218,6 +222,8 @@ def test_normalize_action_items_drops_linked_account_without_authoritative_name(
             "description": "Send the renewal plan to Acme.",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -245,11 +251,13 @@ def test_normalize_action_items_drops_ungrounded_linked_account_without_context(
             "description": "Send the renewal plan to Acme.",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
 
-def test_normalize_action_items_can_preserve_cached_linked_account_without_context(ts):
+def test_normalize_action_items_can_preserve_existing_linked_account_fields(ts):
     result = ts._normalize_action_items(
         [
             {
@@ -263,7 +271,7 @@ def test_normalize_action_items_can_preserve_cached_linked_account_without_conte
             }
         ],
         "meeting-cached-linked-account",
-        preserve_linked_account_fields_without_context=True,
+        preserve_existing_linked_account_fields=True,
     )
 
     assert result == [
@@ -297,6 +305,8 @@ def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -499,6 +509,8 @@ async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_ti
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -531,6 +543,55 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
 
     result = await ts.summarize_transcript("meeting-cached-linked-account", force=False)
+
+    assert result["action_items"] == [
+        {
+            "title": "Send renewal plan",
+            "owner": "Sam",
+            "description": "Send the renewal plan to Acme.",
+            "due": None,
+            "priority": "medium",
+            "linked_account_id": "acct-1",
+            "linked_account_name": "Acme",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_cached_summary_preserves_linked_account_fields_with_unrelated_context(
+    ts,
+    monkeypatch,
+):
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached-linked-account",
+                    "transcriptSummary": "Cached summary",
+                    "transcriptActionItems": [
+                        {
+                            "title": "Send renewal plan",
+                            "owner": "Sam",
+                            "description": "Send the renewal plan to Acme.",
+                            "due": None,
+                            "priority": "medium",
+                            "linked_account_id": "acct-1",
+                            "linked_account_name": "Acme",
+                        }
+                    ],
+                    "transcriptRisks": [],
+                    "transcripts": [{"raw": "speaker: hello world"}],
+                }
+            }
+        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+
+    result = await ts.summarize_transcript(
+        "meeting-cached-linked-account",
+        force=False,
+        linked_accounts_context={"accounts": [{"accountId": "acct-2", "accountName": "Beta"}]},
+    )
 
     assert result["action_items"] == [
         {
