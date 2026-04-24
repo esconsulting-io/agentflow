@@ -388,6 +388,35 @@ async def test_budget_scoped_to_caller_tenant_not_cross_tenant(authed_client):
 
 
 @pytest.mark.asyncio
+async def test_budget_reflects_per_tenant_override_not_env_default(authed_client):
+    """Setting a per-tenant cap via /admin/budget must surface in the dashboard."""
+    from framework.services.tenant_config_service import (
+        invalidate_tenant_cache,
+        set_tenant_monthly_budget,
+    )
+
+    await set_tenant_monthly_budget(250.0, updated_by="auth0|test")
+    invalidate_tenant_cache()  # belt-and-braces; set_* already busts
+    try:
+        await record_tenant_spend(TENANT, 50.0)
+
+        async with authed_client as client:
+            r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+        budget = r.json()["budget"]
+        assert r.status_code == 200
+        assert budget["limit_usd"] == 250.0  # per-tenant override, not env default 100.0
+        assert budget["current_spend_usd"] == pytest.approx(50.0)
+        assert budget["remaining_usd"] == pytest.approx(200.0)
+        assert budget["percent_used"] == pytest.approx(20.0)
+    finally:
+        # Always clear the override so sibling tests (e.g. empty-state) that
+        # assert ``limit_usd == 100.0`` don't fail with a confusing leak when
+        # one of the above assertions throws.
+        await set_tenant_monthly_budget(None, updated_by="auth0|test")
+
+
+@pytest.mark.asyncio
 async def test_failed_requests_counted_but_cost_still_rolls_into_total(authed_client):
     """``success=false`` rows bump ``failed_requests`` and still contribute cost."""
     await _insert_event(success=True, total_cost_usd=1.0)

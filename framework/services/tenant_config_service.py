@@ -102,7 +102,7 @@ async def get_effective_monthly_budget() -> float:
     return override if override is not None else LLM_BUDGET_PER_TENANT
 
 
-async def get_tenant_monthly_budget(*, bypass_cache: bool = False) -> float | None:
+async def get_tenant_monthly_budget() -> float | None:
     """Return the per-tenant monthly LLM budget, or ``None`` when unset.
 
     ``None`` means "inherit the env default" (see
@@ -110,14 +110,12 @@ async def get_tenant_monthly_budget(*, bypass_cache: bool = False) -> float | No
     use :func:`get_effective_monthly_budget` instead so the fallback
     stays centralised.
 
-    Reads the short-TTL cache first; falls through to the DB on miss or
-    when ``bypass_cache=True``.
+    Reads the short-TTL cache first; falls through to the DB on miss.
     """
     tenant = _cache_key()
-    if not bypass_cache:
-        hit, cached = _cache_get(tenant)
-        if hit:
-            return cached
+    hit, cached = _cache_get(tenant)
+    if hit:
+        return cached
 
     db = await get_database()
     async with db.async_session_factory() as session:

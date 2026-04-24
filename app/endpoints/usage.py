@@ -30,11 +30,11 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
 
-from config.settings import LLM_BUDGET_PER_TENANT
 from framework.database.connection import get_database
 from framework.llm.litellm_service import get_tenant_spend
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.tenant_config_service import get_effective_monthly_budget
 
 logger = get_logger()
 
@@ -307,11 +307,16 @@ async def get_usage_summary(
     ]
 
     current_spend = await get_tenant_spend(tenant)
+    # Use the effective per-tenant cap (admin override or env fallback) so
+    # the dashboard reflects what enforcement actually uses. Reading
+    # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
+    # /admin/budget.
+    cap = await get_effective_monthly_budget()
     budget = UsageBudget(
-        limit_usd=LLM_BUDGET_PER_TENANT,
+        limit_usd=cap,
         current_spend_usd=current_spend,
-        remaining_usd=max(LLM_BUDGET_PER_TENANT - current_spend, 0.0),
-        percent_used=(current_spend / LLM_BUDGET_PER_TENANT * 100.0) if LLM_BUDGET_PER_TENANT > 0 else 0.0,
+        remaining_usd=max(cap - current_spend, 0.0),
+        percent_used=(current_spend / cap * 100.0) if cap > 0 else 0.0,
     )
 
     logger.info(
