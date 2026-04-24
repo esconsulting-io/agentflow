@@ -854,6 +854,21 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
     return updated
 
 
+# Identity-keyed cache for ``_apply_anthropic_tool_cache``. Same shape as
+# ``_TOOLS_TO_RESPONSES_CACHE`` — strong ``tools_ref`` in the value keeps
+# the key alive, ``is tools`` check on hit guards against id recycling.
+# The cache_control marker (5m vs 1h ephemeral) is folded into the key as
+# a tuple so a mid-process TTL rotation (``ANTHROPIC_CACHE_TTL`` env flip)
+# misses this cache and rebuilds — the whole point of making
+# ``_cache_control_marker`` read env every call. Model name is NOT in the
+# key because the output is byte-identical across Anthropic models.
+_ANTHROPIC_TOOL_CACHE_OUTPUTS: dict[
+    tuple[int, tuple[tuple[str, Any], ...]],
+    tuple[list[dict[str, Any]], list[dict[str, Any]]],
+] = {}
+_ANTHROPIC_TOOL_CACHE_OUTPUTS_MAX = 32
+
+
 def _apply_anthropic_tool_cache(
     tools: list[dict[str, Any]] | None,
     model_name: str,
@@ -867,30 +882,42 @@ def _apply_anthropic_tool_cache(
     field when translating through the ``anthropic/*`` bridge in both the
     chat-completions and Responses-API code paths.
 
-    The input list must be shape-agnostic (OpenAI chat-completions
-    ``{"type": "function", "function": {...}}`` and the Responses API
-    ``{"type": "function", "name": ..., ...}`` shapes both work): we add
-    ``cache_control`` to the top-level tool dict without touching the nested
-    ``function`` sub-dict, which matches LiteLLM's expected location.
+    The input list is shape-agnostic (OpenAI chat-completions
+    ``{"type": "function", "function": {...}}`` and Responses-API
+    ``{"type": "function", "name": ..., ...}`` both work): we add
+    ``cache_control`` to the top-level tool dict without touching the
+    nested ``function`` sub-dict, which matches LiteLLM's expected
+    location.
 
-    Tool-definition caching is especially valuable because the tool block is
-    typically the *largest* stable segment of the request (often 10-25k
-    tokens for a full agent) — the biggest win after caching the system
-    prompt in ``_apply_anthropic_prompt_cache``.
+    Tool-definition caching is especially valuable because the tool block
+    is typically the *largest* stable segment of the request (often
+    10-25k tokens for a full agent) — the biggest win after caching the
+    system prompt in ``_apply_anthropic_prompt_cache``.
 
-    Never mutates the input list or shared ``Tool._tool_definition``
-    references: the last entry is shallow-copied into a fresh dict with
-    ``cache_control`` added. Earlier entries keep their original references.
-    Returns ``None`` / empty lists unchanged; returns the input reference
-    unchanged for non-Anthropic models.
+    Output is memoized by (id(tools), marker) — see
+    ``_ANTHROPIC_TOOL_CACHE_OUTPUTS``. Never mutates the input list or
+    shared ``Tool._tool_definition`` references.
     """
     if not tools or not _is_anthropic_model(model_name):
         return tools
+
+    marker = _cache_control_marker()
+    cache = _ANTHROPIC_TOOL_CACHE_OUTPUTS
+    # dict isn't hashable; freeze it as sorted tuple items for the key.
+    key = (id(tools), tuple(sorted(marker.items())))
+    cached = cache.get(key)
+    if cached is not None and cached[0] is tools:
+        return cached[1]
+
     updated = list(tools)
     last = updated[-1]
     if not isinstance(last, dict):
         return tools
-    updated[-1] = {**last, "cache_control": _cache_control_marker()}
+    updated[-1] = {**last, "cache_control": marker}
+
+    if len(cache) >= _ANTHROPIC_TOOL_CACHE_OUTPUTS_MAX and key not in cache:
+        cache.pop(next(iter(cache)))
+    cache[key] = (tools, updated)
     return updated
 
 
