@@ -661,18 +661,15 @@ async def _persist_background_interaction_event(
         return
     interaction_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
     interaction_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
-    await ExecutionService.record_text_segment(
+    await ExecutionService.record_interaction_event(
         conversation_id=conversation_id,
         call_id=event.call_id,
-        parent_call_id=event.call_id,
         root_call_id=root_call_id,
-        content="",
+        event_type=event.type.value,
+        payload=interaction_payload,
         seq=interaction_seq,
-        extra_metadata={
-            "interaction_event_type": event.type.value,
-            "interaction_payload": interaction_payload,
-            "background": True,
-        },
+        parent_call_id=event.call_id,
+        background=True,
         part_id=f"bg_interaction_{event.call_id}_{interaction_seq}",
     )
 
@@ -694,10 +691,10 @@ async def _consume_background_runner_events(
                     root_call_id=root_call_id,
                     event=event,
                 )
-            except (ValueError, TypeError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001 — interaction projection is best-effort
                 logger.error(
                     f"Failed to persist background {role} interaction event",
-                    extra={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
+                    data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )
         if event.type == EventType.END and isinstance(event.content, dict):
             background_result = event.content.get("result")
@@ -818,10 +815,17 @@ async def _finalize_background_job(
     if conversation_id and not is_cancelled:
         try:
             normalized_role = role.replace("-", "_")
-            db = await get_database()
-            parts = await db.get_parts_by_call_id(tool_call_id)
-            request_part = next((p for p in parts if p.id == tool_call_id), None)
-            display_label = (request_part.display_metadata or {}).get("label") if request_part else None
+            display_label = None
+            try:
+                db = await get_database()
+                parts = await db.get_parts_by_call_id(tool_call_id)
+                request_part = next((p for p in parts if p.id == tool_call_id), None)
+                display_label = (request_part.display_metadata or {}).get("label") if request_part else None
+            except Exception as exc:  # noqa: BLE001 - display label lookup must not block follow-up
+                logger.warning(
+                    f"Failed to load display metadata for background {role} follow-up",
+                    data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+                )
             await _trigger_agent_background_followup(
                 job_id=job_id,
                 conversation_id=conversation_id,

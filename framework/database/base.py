@@ -120,7 +120,7 @@ class ConversationPartData(BaseModel):
     input_data: dict[str, Any] | None = None
     output_data: dict[str, Any] | None = None
     error_info: dict[str, Any] | None = None
-    status: str | None = None  # running, completed, failed, cancelled
+    status: str | None = None  # queued, running, completed, failed, cancelled
 
     started_at: datetime | None = None
     completed_at: datetime | None = None

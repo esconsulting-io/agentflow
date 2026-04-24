@@ -7,23 +7,28 @@ from typing import Any
 import uuid
 
 from framework.database.base import (
-    EXECUTION_REQUEST_PART_TYPES,
     ConversationPartData,
     ExecutionMetricData,
-    is_execution_request_part_type,
-    response_part_type_for_request,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
+from framework.services.execution_contract import (
+    build_execution_response_part_id,
+    is_execution_request_part_type,
+    is_pending_status,
+    is_terminal_status,
+    response_part_type_for_request,
+    validate_execution_status,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
 
 def _build_execution_response_part_id(call_id: str) -> str:
-    return f"{call_id}__response"
+    return build_execution_response_part_id(call_id)
 
 
 class ExecutionService:
@@ -51,9 +56,8 @@ class ExecutionService:
             missing_keys = [k for k in required_keys if custom_metrics.get(k) is None]
             if missing_keys:
                 logger.warning(
-                    "Missing primary custom metrics for call_id=%s: %s — metric row will be persisted without them",
-                    call_id,
-                    missing_keys,
+                    f"Missing primary custom metrics for call_id={call_id}: {missing_keys} "
+                    "— metric row will be persisted without them"
                 )
 
         metric_data = ExecutionMetricData(
@@ -111,8 +115,11 @@ class ExecutionService:
         status: str = "running",
     ) -> ConversationPartData:
         """Write an execution request row to conversation_parts with the supplied status."""
-        if part_type not in EXECUTION_REQUEST_PART_TYPES:
+        if not is_execution_request_part_type(part_type):
             raise ValueError(f"Unsupported execution request part_type: {part_type}")
+        validate_execution_status(status)
+        if not is_pending_status(status):
+            raise ValueError(f"Execution start requires a pending status, got {status!r}")
         db = await get_database()
         return await db.create_conversation_part(
             ConversationPartData(
@@ -137,6 +144,7 @@ class ExecutionService:
         status: str,
     ) -> ConversationPartData | None:
         """Update only the lifecycle status for an existing execution part."""
+        validate_execution_status(status)
         db = await get_database()
         return await db.update_conversation_part(part_id, {"status": status})
 
@@ -156,6 +164,9 @@ class ExecutionService:
         connection drop mid-completion can never leave a request marked
         ``completed`` without a matching response row.
         """
+        validate_execution_status(status)
+        if not is_terminal_status(status):
+            raise ValueError(f"Execution completion requires a terminal status, got {status!r}")
         db = await get_database()
         completed_at = utc_now_naive()
 
@@ -173,7 +184,7 @@ class ExecutionService:
         if original.started_at:
             duration_ms = int((completed_at - original.started_at).total_seconds() * 1000)
 
-        response_part_id = _build_execution_response_part_id(part_id)
+        response_part_id = build_execution_response_part_id(part_id)
         response_part_type = response_part_type_for_request(original.part_type)
         response_seq = seq if isinstance(seq, int) else original.seq
 
@@ -247,6 +258,55 @@ class ExecutionService:
                 started_at=utc_now_naive(),
                 extra_metadata=extra_metadata,
                 status=status,
+            )
+        )
+
+    @staticmethod
+    async def record_interaction_event(
+        conversation_id: str,
+        call_id: str,
+        root_call_id: str | None,
+        event_type: str,
+        payload: dict[str, Any] | None,
+        seq: int,
+        *,
+        part_id: str | None = None,
+        parent_call_id: str | None = None,
+        background: bool = False,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData:
+        """Persist a user-interaction event as a timeline-only agent part.
+
+        Approval/question events are already represented in the stream. This
+        helper records the durable projection in ``conversation_parts`` using
+        the metadata keys consumed by ``TimelineService``.
+        """
+        if not event_type:
+            raise ValueError("event_type is required")
+
+        metadata: dict[str, Any] = {
+            "interaction_event_type": event_type,
+            "interaction_payload": payload or {},
+        }
+        if background:
+            metadata["background"] = True
+        if extra_metadata:
+            metadata.update(extra_metadata)
+
+        db = await get_database()
+        generated_part_id = part_id or f"interaction_{uuid.uuid4().hex[:12]}"
+        return await db.create_conversation_part(
+            ConversationPartData(
+                id=generated_part_id,
+                conversation_id=conversation_id,
+                part_type="agent",
+                seq=seq,
+                content="",
+                call_id=call_id,
+                parent_call_id=parent_call_id if parent_call_id is not None else call_id,
+                root_call_id=root_call_id,
+                started_at=utc_now_naive(),
+                extra_metadata=metadata,
             )
         )
 

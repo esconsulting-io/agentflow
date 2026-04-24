@@ -218,7 +218,7 @@ class ConversationPart(Base):
     input_data = Column(JSON)
     output_data = Column(JSON)
     error_info = Column(JSON)
-    status = Column(String(50))  # running, completed, failed, cancelled (NULL for user/system/agent text)
+    status = Column(String(50))  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
 
     started_at = Column(DateTime, default=func.now(), nullable=False)
     completed_at = Column(DateTime)

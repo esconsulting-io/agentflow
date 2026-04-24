@@ -32,6 +32,7 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import request_part_type_for_kind
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -545,32 +546,24 @@ class ToolExecutor:
         display_metadata: dict[str, Any] | None,
         extra_config: dict[str, Any] | None = None,
         extra_additional_data: dict[str, Any] | None = None,
+        existing_job_checked: bool = False,
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
         job_id = f"{job_id_prefix}_{tool_call_id}"
-        existing_job = await get_status(job_id)
-        if existing_job:
-            existing_status = _normalize_background_status(existing_job.get("status"))
-            await _emit_non_blocking_start(
-                event_queue=batch.event_queue,
-                context=context,
+        if not existing_job_checked:
+            existing_result = await self._resume_existing_non_blocking(
+                batch,
                 role=role,
+                job_id_prefix=job_id_prefix,
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 tool_args=tool_args,
                 display_metadata=display_metadata,
-                execution_status=existing_status,
                 extra_additional_data=extra_additional_data,
             )
-            result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
-            batch.tool_results[tool_call_id] = {
-                "tool_name": tool_name,
-                "result": result,
-                "success": existing_status not in {"failed", "cancelled"},
-            }
-            _record_background_task(context, result, tool_name)
-            return result
+            if existing_result is not None:
+                return existing_result
         config_payload = {
             "operation": operation,
             "mode": "non_blocking",
@@ -624,6 +617,46 @@ class ToolExecutor:
         _record_background_task(context, result, tool_name)
         return result
 
+    async def _resume_existing_non_blocking(
+        self,
+        batch: _ToolCallBatch,
+        *,
+        role: str,
+        job_id_prefix: str,
+        tool_call_id: str,
+        tool_name: str,
+        tool_args: dict[str, Any],
+        display_metadata: dict[str, Any] | None,
+        extra_additional_data: dict[str, Any] | None = None,
+    ) -> dict[str, str] | None:
+        """Return an existing non-blocking job handle without inserting execution rows."""
+        context = batch.context
+        job_id = f"{job_id_prefix}_{tool_call_id}"
+        existing_job = await get_status(job_id)
+        if not existing_job:
+            return None
+
+        existing_status = _normalize_background_status(existing_job.get("status"))
+        await _emit_non_blocking_start(
+            event_queue=batch.event_queue,
+            context=context,
+            role=role,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            display_metadata=display_metadata,
+            execution_status=existing_status,
+            extra_additional_data=extra_additional_data,
+        )
+        result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
+        batch.tool_results[tool_call_id] = {
+            "tool_name": tool_name,
+            "result": result,
+            "success": existing_status not in {"failed", "cancelled"},
+        }
+        _record_background_task(context, result, tool_name)
+        return result
+
     async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
         context = batch.context
@@ -664,6 +697,7 @@ class ToolExecutor:
             request_context=self._request_context,
         )
         terminal_error_result: dict[str, Any] | None = None
+        execution_part_started = False
 
         try:
             if not tool_name or not tool_call_id:
@@ -678,6 +712,8 @@ class ToolExecutor:
             tool_blocking = tool_args.get("blocking", True)
             if not isinstance(tool_blocking, bool):
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
+            if tool_obj is not None:
+                display_metadata = tool_obj.get_display_metadata()
 
             try:
                 annotate_llmobs_span(
@@ -700,15 +736,33 @@ class ToolExecutor:
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
                 logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
 
+            if not tool_blocking and tool_obj is not None:
+                extra_additional_data: dict[str, Any] | None = None
+                if not is_sub_agent:
+                    effective_approval = self.tool_manager.get_effective_approval_config(tool_name)
+                    if effective_approval and effective_approval.enabled:
+                        extra_additional_data = {"require_approval": True}
+                existing_result = await self._resume_existing_non_blocking(
+                    batch,
+                    role="sub_agent" if is_sub_agent else "tool",
+                    job_id_prefix="sub_agent" if is_sub_agent else "tool",
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    display_metadata=display_metadata,
+                    extra_additional_data=extra_additional_data,
+                )
+                if existing_result is not None:
+                    final_result = existing_result
+                    return
+
             # Record execution start in database
             _start_part_coro = None
             if context.conversation_id:
                 try:
-                    if tool_obj is not None:
-                        display_metadata = tool_obj.get_display_metadata()
                     tool_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_seq
-                    part_type = "sub_agent_request" if is_sub_agent else "tool_request"
+                    part_type = request_part_type_for_kind("sub_agent" if is_sub_agent else "tool")
                     _start_part_coro = ExecutionService.start_execution_part(
                         call_id=tool_call_id,
                         conversation_id=context.conversation_id,
@@ -725,18 +779,15 @@ class ToolExecutor:
                         # For sub-agents, defer the await — run in parallel below.
                         pass
                     else:
-                        # Fire-and-forget for regular tools: this write is
-                        # observability-only and the complete_execution_part
-                        # call after tool completion ensures eventual consistency.
-                        fire_and_forget(
-                            _start_part_coro,
-                            description="start_execution_part",
-                            on_error=lambda exc: _record_context_error(
-                                context, "ExecutionService.start_execution_part (background)", exc
-                            ),
-                        )
-                        _start_part_coro = None  # already scheduled
-                except (ValueError, TypeError, RuntimeError) as e:
+                        # Try to persist the request row before running
+                        # foreground tool code. Direct executor tests and
+                        # some internal callers may pass synthetic
+                        # conversation ids, so projection failures are
+                        # recorded but do not suppress execution.
+                        await _start_part_coro
+                        execution_part_started = True
+                        _start_part_coro = None
+                except Exception as e:  # noqa: BLE001 — persistence projection must not suppress execution
                     _record_context_error(context, "ExecutionService.start_execution_part", e)
                     _start_part_coro = None
 
@@ -801,6 +852,18 @@ class ToolExecutor:
 
                     try:
                         results = await asyncio.gather(*_gather_coros, return_exceptions=True)
+                        start_result_index = 0 if _start_part_coro is not None else None
+                        if start_result_index is not None:
+                            start_result = results[start_result_index]
+                            if isinstance(start_result, BaseException):
+                                _record_context_error(
+                                    context,
+                                    "ExecutionService.start_execution_part",
+                                    start_result,
+                                )
+                            else:
+                                execution_part_started = True
+
                         # The history result is always the last coroutine.
                         history_result = results[-1]
                         if isinstance(history_result, BaseException):
@@ -810,15 +873,12 @@ class ToolExecutor:
 
                             scoped_history = Agent._build_sub_agent_scoped_history(history_result)
 
-                        # Log errors from the write operations.
+                        # Log non-fatal errors from the remaining setup writes.
                         for i, res in enumerate(results[:-1]):
+                            if start_result_index is not None and i == start_result_index:
+                                continue
                             if isinstance(res, BaseException):
-                                label = (
-                                    "ExecutionService.start_execution_part"
-                                    if i == 0 and _start_part_coro is not None
-                                    else "ExecutionService.record_delegated_query"
-                                )
-                                _record_context_error(context, label, res)
+                                _record_context_error(context, "ExecutionService.record_delegated_query", res)
                     except (ValueError, TypeError, RuntimeError) as e:
                         _record_context_error(context, "sub-agent DB setup gather", e)
 
@@ -866,6 +926,7 @@ class ToolExecutor:
                             "temperature": sa_temperature_override,
                             "reasoning_effort": sa_reasoning_effort,
                         },
+                        existing_job_checked=True,
                     )
                     return
                 else:
@@ -908,6 +969,7 @@ class ToolExecutor:
                         raw_args=raw_args,
                         display_metadata=display_metadata,
                         extra_additional_data=_extra_data,
+                        existing_job_checked=True,
                     )
                     return
                 else:
@@ -987,17 +1049,14 @@ class ToolExecutor:
                             async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir, iseq=_iseq) -> None:
                                 try:
                                     payload = ie.content if isinstance(ie.content, dict) else {"value": ie.content}
-                                    await ExecutionService.record_text_segment(
+                                    await ExecutionService.record_interaction_event(
                                         conversation_id=ic,
                                         call_id=ie.call_id,
-                                        parent_call_id=ie.call_id,
                                         root_call_id=ir,
-                                        content="",
+                                        event_type=ie.type.value,
+                                        payload=payload,
                                         seq=iseq,
-                                        extra_metadata={
-                                            "interaction_event_type": ie.type.value,
-                                            "interaction_payload": payload,
-                                        },
+                                        parent_call_id=ie.call_id,
                                         part_id=f"fg_interaction_{ie.call_id}_{iseq}",
                                     )
                                 except (ValueError, TypeError, RuntimeError):
@@ -1007,7 +1066,7 @@ class ToolExecutor:
                                 _persist_interaction(),
                                 description="persist interaction event",
                                 on_error=lambda exc, _ctx=context: _record_context_error(
-                                    _ctx, "ExecutionService.record_text_segment (interaction, background)", exc
+                                    _ctx, "ExecutionService.record_interaction_event (background)", exc
                                 ),
                             )
 
@@ -1169,7 +1228,7 @@ class ToolExecutor:
                     logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
                 tool_llmobs_handle.close()
 
-            if context.conversation_id and tool_call_id:
+            if context.conversation_id and tool_call_id and execution_part_started:
                 try:
                     if not is_background_pending or is_cancelled:
                         if terminal_part_seq is None:

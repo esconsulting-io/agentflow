@@ -48,6 +48,25 @@ class _FakeToolManager:
         return None
 
 
+class _OrderingTool(_FakeTool):
+    def __init__(self, order):
+        self._order = order
+
+    async def run(self, **kwargs):
+        self._order.append("tool_run")
+        yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+
+class _OrderingToolManager(_FakeToolManager):
+    def __init__(self, order):
+        self._order = order
+
+    def get_tool(self, name):
+        if name == "search_web":
+            return _OrderingTool(self._order)
+        return None
+
+
 def _outbox_payload(enqueue_mock):
     """Return the payload dict passed to the first ``enqueue_outbox`` await.
 
@@ -112,6 +131,52 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
 
 
 @pytest.mark.asyncio
+async def test_blocking_tool_awaits_execution_start_before_running_tool():
+    order: list[str] = []
+    executor = ToolExecutor(
+        tool_manager=_OrderingToolManager(order),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(
+        call_id="agent_root_start_gate",
+        root_call_id="agent_root_start_gate",
+        conversation_id="conv_start_gate",
+        message_id="msg_start_gate",
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_start_gate",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+
+    async def _start_part(**_kwargs):
+        await asyncio.sleep(0)
+        order.append("start_persisted")
+
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.start_execution_part",
+            new=AsyncMock(side_effect=_start_part),
+        ) as start_part,
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_start_gate"),
+        ),
+    ):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+            pass
+
+    start_part.assert_awaited_once()
+    assert order == ["start_persisted", "tool_run"]
+
+
+@pytest.mark.asyncio
 async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
@@ -138,7 +203,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
 
     with (
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
         patch(
             "framework.services.execution_service.ExecutionService.start_execution_part",
             new=AsyncMock(),
@@ -151,6 +216,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
         events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
     metadata = create_job_mock.await_args.kwargs["metadata"]
+    get_status_mock.assert_awaited_once_with("tool_tool_call_2")
     assert metadata.config["operation"] == "tool_async"
     assert metadata.config["agent_id"] == "agent_db_1"
     assert metadata.config["tool_call_id"] == "tool_call_2"
@@ -178,6 +244,70 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     start_event = next(event for event in events if event.type == EventType.START and event.call_id == "tool_call_2")
     assert start_event.metadata is not None
     assert start_event.metadata.additional_data["execution_status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_non_blocking_tool_returns_existing_handle_without_new_execution_part():
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager(),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    context = ExecutionContext(
+        call_id="agent_root_existing",
+        root_call_id="agent_root_existing",
+        conversation_id="conv_existing",
+        message_id="msg_existing",
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_existing",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":false}',
+            },
+        }
+    ]
+
+    with (
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
+        patch(
+            "framework.agents.tool_executor.get_status", new=AsyncMock(return_value={"status": "running"})
+        ) as get_status_mock,
+        patch(
+            "framework.services.execution_service.ExecutionService.start_execution_part",
+            new=AsyncMock(),
+        ) as start_part,
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_existing"),
+        ) as enqueue_mock,
+    ):
+        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    create_job_mock.assert_not_awaited()
+    get_status_mock.assert_awaited_once_with("tool_tool_call_existing")
+    start_part.assert_not_awaited()
+    enqueue_mock.assert_not_awaited()
+
+    background_tasks = context.get_custom_metrics().get("background_tasks") or []
+    assert background_tasks == [
+        {
+            "task_id": "tool_tool_call_existing",
+            "tool_call_id": "tool_call_existing",
+            "tool_name": "search_web",
+            "status": "running",
+            "mode": "non_blocking",
+        }
+    ]
+
+    start_event = next(
+        event for event in events if event.type == EventType.START and event.call_id == "tool_call_existing"
+    )
+    assert start_event.metadata is not None
+    assert start_event.metadata.additional_data["execution_status"] == "running"
 
 
 @pytest.mark.asyncio

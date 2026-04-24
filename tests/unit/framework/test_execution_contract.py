@@ -1,0 +1,62 @@
+import pytest
+
+from framework.services.execution_contract import (
+    build_execution_response_part_id,
+    execution_kind_for_part_type,
+    is_pending_status,
+    is_terminal_status,
+    request_part_type_for_kind,
+    response_part_type_for_kind,
+    validate_execution_status,
+    validate_request_response_pair,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def test_build_execution_response_part_id_appends_stable_suffix():
+    assert build_execution_response_part_id("tool_call_1") == "tool_call_1__response"
+
+
+def test_build_execution_response_part_id_rejects_empty_call_id():
+    with pytest.raises(ValueError, match="call_id is required"):
+        build_execution_response_part_id("")
+
+
+@pytest.mark.parametrize(
+    ("kind", "request_part_type", "response_part_type"),
+    [
+        ("tool", "tool_request", "tool_response"),
+        ("sub_agent", "sub_agent_request", "sub_agent_response"),
+    ],
+)
+def test_execution_kind_part_type_mappings(kind, request_part_type, response_part_type):
+    assert request_part_type_for_kind(kind) == request_part_type
+    assert response_part_type_for_kind(kind) == response_part_type
+    assert execution_kind_for_part_type(request_part_type) == kind
+    assert execution_kind_for_part_type(response_part_type) == kind
+    validate_request_response_pair(request_part_type, response_part_type)
+
+
+def test_validate_request_response_pair_rejects_crossed_kind():
+    with pytest.raises(ValueError, match="does not match"):
+        validate_request_response_pair("tool_request", "sub_agent_response")
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_pending_statuses(status):
+    assert is_pending_status(status)
+    assert not is_terminal_status(status)
+    assert validate_execution_status(status) == status
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_terminal_statuses(status):
+    assert is_terminal_status(status)
+    assert not is_pending_status(status)
+    assert validate_execution_status(status) == status
+
+
+def test_validate_execution_status_rejects_processing_for_conversation_parts():
+    with pytest.raises(ValueError, match="Unsupported execution status"):
+        validate_execution_status("processing")

@@ -244,6 +244,34 @@ async def test_start_execution_part_rejects_response_part_types(mock_db):
     mock_db.create_conversation_part.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_start_execution_part_rejects_invalid_status(mock_db):
+    with pytest.raises(ValueError, match="Unsupported execution status"):
+        await ExecutionService.start_execution_part(
+            call_id="call_1",
+            conversation_id="conv_1",
+            tool_name="calc",
+            part_type="tool_request",
+            input_data={},
+            status="processing",
+        )
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_start_execution_part_rejects_terminal_status(mock_db):
+    with pytest.raises(ValueError, match="requires a pending status"):
+        await ExecutionService.start_execution_part(
+            call_id="call_1",
+            conversation_id="conv_1",
+            tool_name="calc",
+            part_type="tool_request",
+            input_data={},
+            status="completed",
+        )
+    mock_db.create_conversation_part.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # complete_execution_part
 # ---------------------------------------------------------------------------
@@ -284,6 +312,14 @@ async def test_complete_execution_part_rejects_non_request_row(mock_db):
 
     with pytest.raises(ValueError, match="Execution completion requires a request row"):
         await ExecutionService.complete_execution_part("call_1", output_data={})
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_rejects_non_terminal_status(mock_db):
+    with pytest.raises(ValueError, match="requires a terminal status"):
+        await ExecutionService.complete_execution_part("call_1", output_data={}, status="running")
+    mock_db.get_parts_by_call_id.assert_not_called()
+    mock_db.complete_execution_part_atomic.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -392,6 +428,84 @@ async def test_record_text_segment_uses_supplied_part_id(mock_db):
     assert result.id == "fixed_part_id"
     assert result.status == "completed"
     assert result.extra_metadata == {"origin": "test"}
+
+
+# ---------------------------------------------------------------------------
+# record_interaction_event
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_record_interaction_event_persists_timeline_projection(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.record_interaction_event(
+        conversation_id="conv_1",
+        call_id="tool_1",
+        root_call_id="root_1",
+        event_type="approval_required",
+        payload={"approval_id": "appr_1"},
+        seq=9,
+        part_id="interaction_part_1",
+    )
+
+    assert result.id == "interaction_part_1"
+    assert result.part_type == "agent"
+    assert result.content == ""
+    assert result.call_id == "tool_1"
+    assert result.parent_call_id == "tool_1"
+    assert result.root_call_id == "root_1"
+    assert result.seq == 9
+    assert result.extra_metadata == {
+        "interaction_event_type": "approval_required",
+        "interaction_payload": {"approval_id": "appr_1"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_record_interaction_event_marks_background_events(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.record_interaction_event(
+        conversation_id="conv_1",
+        call_id="tool_1",
+        root_call_id="root_1",
+        event_type="approval_required",
+        payload=None,
+        seq=10,
+        parent_call_id="parent_override",
+        background=True,
+        extra_metadata={"source": "test"},
+    )
+
+    assert result.id.startswith("interaction_")
+    assert result.parent_call_id == "parent_override"
+    assert result.extra_metadata == {
+        "interaction_event_type": "approval_required",
+        "interaction_payload": {},
+        "background": True,
+        "source": "test",
+    }
+
+
+@pytest.mark.asyncio
+async def test_record_interaction_event_rejects_blank_event_type(mock_db):
+    with pytest.raises(ValueError, match="event_type is required"):
+        await ExecutionService.record_interaction_event(
+            conversation_id="conv_1",
+            call_id="tool_1",
+            root_call_id="root_1",
+            event_type="",
+            payload={},
+            seq=1,
+        )
+    mock_db.create_conversation_part.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

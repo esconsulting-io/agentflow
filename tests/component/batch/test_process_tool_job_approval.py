@@ -46,7 +46,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         patch("framework.batch.processor.mark_completed", new=AsyncMock()),
         patch("framework.batch.processor.mark_failed", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
-        patch("framework.batch.processor.ExecutionService.record_text_segment", new=AsyncMock()) as record_text_segment,
+        patch("framework.batch.processor.ExecutionService.record_interaction_event", new=AsyncMock()) as record_event,
         patch(
             "framework.batch.processor.ConversationService.reserve_seq_block",
             new=AsyncMock(side_effect=_reserve_seq_block),
@@ -66,10 +66,80 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
             request_context=None,
         )
 
-    calls = record_text_segment.await_args_list
+    calls = record_event.await_args_list
     assert calls, "Expected approval/completion timeline persistence calls"
     has_approval_segment = any(
-        (kwargs.get("extra_metadata") or {}).get("interaction_event_type") == "approval_required" for _, kwargs in calls
+        kwargs.get("event_type") == "approval_required" and kwargs.get("background") is True for _, kwargs in calls
     )
     assert has_approval_segment, "Expected persisted approval_required segment for background tool"
+    trigger_followup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_process_tool_job_continues_when_interaction_projection_fails():
+    tool = ApprovalThenSuccessTool()
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch(
+            "framework.batch.processor.ExecutionService.record_interaction_event",
+            new=AsyncMock(side_effect=Exception("projection unavailable")),
+        ),
+        patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(return_value=10)),
+        patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
+    ):
+        await process_tool_job(
+            job_id="tool_t1",
+            tool_obj=tool,
+            raw_args='{"to":"x@example.com","blocking":false}',
+            tool_call_id="t1",
+            tool_name="sendEmail",
+            conversation_id="conv_test",
+            message_id="msg_1",
+            parent_call_id="a1",
+            root_call_id="a1",
+            request_context=None,
+        )
+
+    save_results.assert_awaited_once()
+    mark_completed.assert_awaited_once()
+    mark_failed.assert_not_awaited()
+    trigger_followup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_process_tool_job_triggers_followup_when_display_label_lookup_fails():
+    tool = ApprovalThenSuccessTool()
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.record_interaction_event", new=AsyncMock()),
+        patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(return_value=10)),
+        patch("framework.batch.processor.get_database", new=AsyncMock(side_effect=ConnectionError("db down"))),
+        patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
+    ):
+        await process_tool_job(
+            job_id="tool_t1",
+            tool_obj=tool,
+            raw_args='{"to":"x@example.com","blocking":false}',
+            tool_call_id="t1",
+            tool_name="sendEmail",
+            conversation_id="conv_test",
+            message_id="msg_1",
+            parent_call_id="a1",
+            root_call_id="a1",
+            request_context=None,
+        )
+
+    save_results.assert_awaited_once()
+    mark_completed.assert_awaited_once()
+    mark_failed.assert_not_awaited()
     trigger_followup.assert_awaited_once()
