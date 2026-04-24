@@ -30,6 +30,7 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
 
 
 @prompt_block(
+    name="available_knowledge_bases",
     agent=[],
     tier="session",
     category="capabilities",

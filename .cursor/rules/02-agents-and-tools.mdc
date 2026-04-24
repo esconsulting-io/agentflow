@@ -190,8 +190,8 @@ Prompt blocks live in per-folder directories at the repo root:
 # prompts/crm_context/PROMPT.py
 from framework.prompts.block_registry import prompt_block
 
-@prompt_block(agent=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
-async def render() -> str:           # name taken from folder (crm_context)
+@prompt_block(name="crm_context", agent=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
+async def render() -> str:
     ...
 ```
 

@@ -472,7 +472,7 @@ def static_block(
 
 
 def prompt_block(
-    name: str | None = None,
+    name: str,
     *,
     agent: str | list[str] | None = None,
     tier: Tier = "session",
@@ -485,11 +485,10 @@ def prompt_block(
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
-    Name resolution, in order of preference:
-      1. Explicit ``name=`` kwarg.
-      2. The enclosing folder name when called from a PROMPT.py file during
-         filesystem discovery (set by ``framework.prompts.discovery``).
-      3. The decorated function's own name, as a last-resort fallback.
+    ``name`` is the canonical block identifier — required and explicit. For
+    blocks in ``prompts/<name>/PROMPT.py``, pass the folder name so the
+    decorator is self-describing regardless of whether the module is loaded
+    through filesystem discovery or imported directly (e.g. in a test).
 
     If the decorated function has an ``agent_name`` parameter, the current
     agent's name is passed at build time (detected via ``inspect.signature``).
@@ -502,20 +501,16 @@ def prompt_block(
 
     Usage::
 
-        # In a PROMPT.py file — name inferred from the folder:
-        @prompt_block(agent=["MainAgent", "RecordsAgent"], ttl=1800)
+        @prompt_block(name="crm_context", agent=["MainAgent"], ttl=1800)
         async def render() -> str:
             ...
-
-        # Standalone (not discovered from a folder) — explicit name:
-        @prompt_block(name="crm_context", agent=[...], ttl=1800)
-        async def build_crm_context() -> str:
-            ...
     """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("prompt_block(name=...) must be a non-empty string")
     agents = normalize_agents(agent)
+    resolved = name.strip()
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
-        resolved = name or _folder_name_from_discovery() or fn.__name__
         registration = PromptBlockRegistration(
             name=resolved,
             tier=tier,
@@ -532,12 +527,3 @@ def prompt_block(
         return fn
 
     return decorator
-
-
-def _folder_name_from_discovery() -> str | None:
-    """Local import to avoid the ``prompts.discovery → prompts.block_registry`` cycle at import time."""
-    try:
-        from framework.prompts.discovery import current_discovery_folder_name
-    except ImportError:
-        return None
-    return current_discovery_folder_name()

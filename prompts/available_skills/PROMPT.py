@@ -29,6 +29,7 @@ def _render_xml(skills: Sequence[Skill]) -> str:
 
 
 @prompt_block(
+    name="available_skills",
     agent=[],
     tier="session",
     category="capabilities",

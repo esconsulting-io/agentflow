@@ -50,7 +50,7 @@ from framework.prompts.block_registry import prompt_block
 from framework.context.tool_context import get_user_id
 
 
-@prompt_block(agent=["MainAgent"], tier="session", ttl=300)
+@prompt_block(name="active_deals", agent=["MainAgent"], tier="session", ttl=300)
 async def render() -> str:
     user_id = get_user_id()
     if not user_id:
@@ -63,7 +63,7 @@ async def _fetch_top_deals(user_id: str) -> str:
     ...
 ```
 
-Convention: the decorated function is named `render`. The folder name becomes the block name — no need to repeat it in the decorator. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
+Convention: the decorated function is named `render`, and `name=` matches the folder name. Naming the block explicitly means the decorator still works correctly when the module is imported directly (e.g. in a test) — there's no filesystem-discovery magic to rely on. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
 
 If you need per-agent variation, add an `agent_name: str` parameter — the framework detects it via `inspect.signature` and passes the current agent's name at build time.
 

@@ -19,7 +19,6 @@ exist for copy-from-template workflows.
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
@@ -32,19 +31,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import Category
 
 logger = get_logger()
-
-# Set by discovery before importing a folder's PROMPT.py so that
-# ``@prompt_block`` (when called without an explicit ``name=`` kwarg) can
-# resolve the block name from the enclosing folder. This lets a PROMPT.py
-# author declare only ``@prompt_block(agent=[...])`` without repeating the
-# folder name in the decorator — one source of truth per block.
-_CURRENT_FOLDER_NAME: ContextVar[str | None] = ContextVar("prompt_folder_name", default=None)
-
-
-def current_discovery_folder_name() -> str | None:
-    """Return the folder name of the PROMPT.py currently being imported, if any."""
-    return _CURRENT_FOLDER_NAME.get()
-
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
@@ -144,10 +130,6 @@ def _import_prompt_module(path: Path, *, name: str) -> None:
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
 
-    # Make the folder name available to any ``@prompt_block`` inside the file
-    # so it doesn't have to repeat ``name="<folder_name>"`` — folder is the
-    # single source of truth.
-    token = _CURRENT_FOLDER_NAME.set(name)
     try:
         spec.loader.exec_module(module)
     except BaseException:
@@ -155,8 +137,6 @@ def _import_prompt_module(path: Path, *, name: str) -> None:
         # or a direct import would see a half-initialized module.
         sys.modules.pop(module_name, None)
         raise
-    finally:
-        _CURRENT_FOLDER_NAME.reset(token)
 
 
 def _validate_frontmatter_keys(metadata: dict[str, Any], path: Path) -> None:
