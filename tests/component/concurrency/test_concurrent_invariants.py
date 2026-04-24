@@ -243,7 +243,16 @@ class TestBudgetEnforcementRace:
         # both paths but the in-memory branch is deterministic to test.
         monkeypatch.setattr(litsvc, "_budget_redis", None)
         monkeypatch.setattr(litsvc, "_budget_redis_checked", True)
-        monkeypatch.setattr(litsvc, "LLM_BUDGET_PER_TENANT", 100.0)
+
+        # Short-circuit the DB-backed effective-cap resolver so the test
+        # doesn't require a tenant DB or a populated ContextVar — we're
+        # exercising the check-then-act race on the spend counter, not
+        # the cap resolution path. With this patch the env-default cap
+        # is never consulted on this code path.
+        async def _fake_cap(_tenant_id: str) -> float:
+            return 100.0
+
+        monkeypatch.setattr(litsvc, "_effective_budget_cap", _fake_cap)
 
         # Reset the in-memory spend dict for this test tenant. We monkeypatch
         # rather than mutate the live dict so state from a prior test run is

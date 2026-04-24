@@ -1,6 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
+import math
 import os
+import re
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +15,7 @@ from app.endpoints import (
     artifact_types_router,
     attachments_router,
     batches_router,
+    budget_router,
     cancellation_router,
     capabilities_router,
     completions_router,
@@ -47,6 +50,7 @@ from app.endpoints.knowledge_bases import doc_router, router as knowledge_bases_
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
+from framework.llm.litellm_service import TenantBudgetExceeded
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.compression_middleware import SelectiveGZipMiddleware
 from framework.middleware.tracing_middleware import TracingMiddleware
@@ -122,6 +126,109 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+# Compiled copy of the CORS origin regex used by CORSMiddleware above. Kept
+# in sync with ``_CORS_ORIGIN_REGEX`` so exception handlers can mirror the
+# caller's ``Origin`` header directly on error responses — defending against
+# cases where an exception path somehow bypasses the middleware layer
+# (the SPA will silently drop the response body without ``Access-Control-Allow-Origin``).
+_CORS_ORIGIN_REGEX_COMPILED = re.compile(_CORS_ORIGIN_REGEX)
+
+# Mirror the CORSMiddleware ``allow_credentials`` decision so the defensive
+# header set below stays consistent with what the middleware would emit.
+# When a wildcard origin is configured the spec forbids
+# ``Access-Control-Allow-Credentials: true`` paired with
+# ``Access-Control-Allow-Origin: *`` — and the middleware itself disables
+# credentials in that case.
+_CORS_ALLOW_WILDCARD = "*" in _cors_origins
+_CORS_ALLOW_CREDENTIALS = not _CORS_ALLOW_WILDCARD
+
+
+def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONResponse:
+    """Mirror the caller's ``Origin`` header on an error response when allowed.
+
+    The CORSMiddleware normally does this on the way out, but explicit
+    exception handlers can occasionally emit a response that doesn't
+    cleanly round-trip through the middleware chain (observed with
+    server crashes prior to PR #378 on ``/artifacts/types``). Setting
+    the header here is defensive: benign when the middleware would have
+    set it anyway (idempotent — same value), critical when it wouldn't.
+    """
+    origin = request.headers.get("origin")
+    if not origin:
+        return response
+    # Wildcard config short-circuits the allowlist check. Without this,
+    # ``origin in _cors_origins`` would compare the request origin
+    # against the literal "*" string and never match — silently
+    # disabling the entire defensive layer in the very deployment mode
+    # it's most likely to be needed.
+    if _CORS_ALLOW_WILDCARD:
+        # Spec forbids pairing the wildcard with credentials, and the
+        # middleware disables credentials accordingly — emit the literal
+        # "*" rather than the request origin to match.
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
+    allowed = origin in _cors_origins or bool(_CORS_ORIGIN_REGEX_COMPILED.fullmatch(origin))
+    if not allowed:
+        return response
+    response.headers["Access-Control-Allow-Origin"] = origin
+    # Browsers cache the ``Access-Control-Allow-Origin`` response keyed by
+    # ``Vary: Origin`` — without this, a same-proxy request from a
+    # different tenant origin would get a wrongly-cached header.
+    existing_vary = response.headers.get("vary")
+    response.headers["Vary"] = f"{existing_vary}, Origin" if existing_vary else "Origin"
+    # Browser blocks the body of a credentialed cross-origin response unless
+    # this header is present. The CORSMiddleware sets it when configured with
+    # allow_credentials=True; mirror the same decision here so the defensive
+    # path doesn't silently drop credentialed responses (e.g. fetch with
+    # ``credentials: 'include'``) when the middleware is bypassed.
+    if _CORS_ALLOW_CREDENTIALS:
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+    return response
+
+
+@app.exception_handler(TenantBudgetExceeded)
+async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
+    """Map per-tenant LLM budget exhaustion to an HTTP 429 with a structured body.
+
+    The SPA relies on the shape documented in ``framework.llm.litellm_service.TenantBudgetExceeded``
+    — fields must stay stable so the client-side error toast can render
+    the remaining spend and reset date. ``Retry-After`` is the standard
+    hint browsers and proxies use to back off; we set it to the seconds
+    until the monthly window rolls over.
+    """
+    now = datetime.now(timezone.utc)
+    retry_after_seconds = max(int(math.ceil((exc.period_resets_at - now).total_seconds())), 1)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    logger.warning(
+        f"Tenant budget exceeded: tenant={exc.tenant_id} spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
+        event="tenant_budget.exceeded",
+        data={
+            "tenant_id": exc.tenant_id,
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+            "path": request.url.path,
+        },
+    )
+    response = JSONResponse(
+        status_code=429,
+        content={
+            "error": "tenant_budget_exceeded",
+            "message": (
+                f"Monthly LLM budget reached. Contact your admin or wait until "
+                f"{exc.period_resets_at.date().isoformat()} for the next reset."
+            ),
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+        },
+        headers={"Retry-After": str(retry_after_seconds)},
+    )
+    return _attach_cors_headers(request, response)
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
@@ -160,6 +267,7 @@ _V1_ROUTERS = (
     artifacts_router,
     attachments_router,
     batches_router,
+    budget_router,
     cancellation_router,
     capabilities_router,
     completions_router,

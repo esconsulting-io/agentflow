@@ -366,16 +366,27 @@ async def test_temperature_normalization_applied():
 
 @pytest.mark.asyncio
 async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit():
-    """Budget checks should reject requests before any provider call is attempted."""
-    from framework.llm.litellm_service import check_tenant_budget
+    """Budget checks should reject requests before any provider call is attempted.
+
+    Raises the typed :class:`TenantBudgetExceeded` exception (not a bare
+    ``RuntimeError``) — the FastAPI exception handler in ``app/asgi.py``
+    maps that exact type to a structured HTTP 429.
+    """
+    from framework.llm.litellm_service import TenantBudgetExceeded, check_tenant_budget
+
+    async def _fake_cap(_tenant_id: str) -> float:
+        return 100.0
 
     with (
-        patch("framework.llm.litellm_service.LLM_BUDGET_PER_TENANT", 100.0),
+        patch("framework.llm.litellm_service._effective_budget_cap", _fake_cap),
         patch("framework.llm.litellm_service._tenant_spend", {"budget:tenant-123:2026-04": 100.0}),
         patch("framework.llm.litellm_service._budget_key", return_value="budget:tenant-123:2026-04"),
-        pytest.raises(RuntimeError, match="LLM budget exceeded"),
+        pytest.raises(TenantBudgetExceeded) as excinfo,
     ):
         await check_tenant_budget("tenant-123")
+    assert excinfo.value.tenant_id == "tenant-123"
+    assert excinfo.value.current_spend == 100.0
+    assert excinfo.value.limit == 100.0
 
 
 # ---------------------------------------------------------------------------

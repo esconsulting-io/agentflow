@@ -17,6 +17,10 @@ without a migration — other modules (and customer extensions) catch by type.
 - :class:`framework.cancellation.OperationCancelled` — the request was
   cancelled mid-flight (client disconnect, admin cancel). Callers should
   treat this as a benign termination, not a failure.
+- :class:`TenantBudgetExceeded` — the caller's tenant has exceeded its
+  monthly LLM spend cap (per-tenant override or env fallback). A FastAPI
+  exception handler in ``app/asgi.py`` maps this to an HTTP 429 with a
+  structured JSON body and a ``Retry-After`` header.
 """
 
 from __future__ import annotations
@@ -38,7 +42,6 @@ from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
-    LLM_BUDGET_PER_TENANT,
     REDIS_URL,
 )
 from framework.billing.pricing import compute_cost
@@ -281,6 +284,114 @@ def _budget_key(tenant_id: str) -> str:
     return f"budget:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
+def next_month_reset_utc(now: datetime | None = None) -> datetime:
+    """First instant of the next calendar month in UTC — when the monthly
+    budget window rolls over and ``_budget_key`` starts using a new key.
+
+    Handles the Dec → Jan year boundary explicitly rather than relying on
+    ``timedelta`` arithmetic (which would need a month-length lookup).
+    Month boundaries are calendar-aligned, not 30-day rolling, so there
+    are no leap-year edge cases — February simply ends on the 28th or
+    29th and the next reset is always ``YYYY-03-01 00:00:00 UTC``.
+    """
+    reference = now or datetime.now(timezone.utc)
+    year = reference.year + (1 if reference.month == 12 else 0)
+    month = 1 if reference.month == 12 else reference.month + 1
+    return datetime(year, month, 1, tzinfo=timezone.utc)
+
+
+class TenantBudgetExceeded(Exception):
+    """Raised by :func:`check_tenant_budget` when a tenant hits its monthly cap.
+
+    **Public contract.** Callers (and the FastAPI exception handler in
+    ``app/asgi.py``) inspect attributes on this class to build the 429
+    response. Do not rename fields or swap the exception type without a
+    coordinated migration.
+
+    Attributes:
+        tenant_id: Tenant whose cap was hit.
+        current_spend: Month-to-date spend in USD at check time.
+        limit: Effective cap in USD (per-tenant override or env fallback).
+        period: Budget window label — always ``"month"`` today.
+        period_resets_at: UTC datetime when the window rolls over.
+    """
+
+    def __init__(
+        self,
+        *,
+        tenant_id: str,
+        current_spend: float,
+        limit: float,
+        period: str = "month",
+        period_resets_at: datetime | None = None,
+    ) -> None:
+        self.tenant_id = tenant_id
+        self.current_spend = current_spend
+        self.limit = limit
+        self.period = period
+        self.period_resets_at = period_resets_at or next_month_reset_utc()
+        super().__init__(
+            f"Tenant '{tenant_id}' LLM budget exceeded: "
+            f"${current_spend:.2f} of ${limit:.2f} "
+            f"(resets {self.period_resets_at.isoformat()})"
+        )
+
+
+async def _effective_budget_cap(tenant_id: str) -> float:
+    """Resolve the per-tenant monthly LLM cap, falling back to the env default.
+
+    Single source of truth lives in
+    :func:`framework.services.tenant_config_service.get_effective_monthly_budget`
+    so admin-dashboard reporting and enforcement can't drift apart.
+    Reads go through a short-TTL cache because this runs in the LLM
+    hot path.
+
+    Tenant resolution: ``tenant_id`` is what the caller resolved from
+    :func:`framework.context.tool_context.get_tenant_id` (the
+    ``current_tenant_id`` ContextVar). The ``tenant_config`` DB read
+    goes through :func:`framework.database.connection.get_database`,
+    which keys on the sibling ``_current_tenant`` ContextVar. Auth
+    middleware and background workers set both together — but rather
+    than trust that invariant silently, fail loudly when they diverge:
+    the budget cap could otherwise be looked up from the wrong
+    tenant's DB and silently bill spend for tenant A against the cap
+    for tenant B.
+    """
+    # Import locally to avoid a module-load cycle: tenant_config_service
+    # imports from framework.database.connection, which (indirectly, via
+    # lifespan startup) imports from framework.llm.litellm_service.
+    from config.settings import LLM_BUDGET_PER_TENANT
+    from framework.database.connection import get_current_tenant
+    from framework.services.tenant_config_service import get_effective_monthly_budget
+
+    db_tenant = get_current_tenant()
+    if db_tenant != tenant_id:
+        raise RuntimeError(
+            f"Tenant ContextVar mismatch resolving budget cap: "
+            f"tool_context tenant_id={tenant_id!r} but db connection tenant={db_tenant!r}. "
+            "A code path set one ContextVar without the other; refusing to look up the "
+            "cap from the wrong tenant's DB."
+        )
+
+    # Fail open on DB failure — the cap was a hard-coded constant before
+    # PR #379 and could never raise, so an unreachable tenant DB or a
+    # rolling deployment that hasn't yet run migration 0030_tenant_config
+    # would otherwise 500 every LLM call. Mirror the resilience pattern
+    # used by the Redis spend-tracking path: log a warning and fall back
+    # to the env default. Admin endpoints intentionally do NOT swallow —
+    # they surface the failure so an operator notices.
+    try:
+        return await get_effective_monthly_budget()
+    except Exception as e:  # noqa: BLE001 — DB failure must not block LLM calls
+        logger.warning(
+            f"Budget cap DB lookup failed for tenant {tenant_id}; "
+            f"falling back to env default ${LLM_BUDGET_PER_TENANT:.2f}: {e}",
+            event="budget.cap.db_fallback",
+            data={"tenant": tenant_id, "fallback_cap": LLM_BUDGET_PER_TENANT, "error": str(e)},
+        )
+        return LLM_BUDGET_PER_TENANT
+
+
 async def check_tenant_budget(tenant_id: str | None) -> None:
     # Check-then-act race: concurrent requests can overspend up to
     # concurrent_requests * max_request_cost before any records spend.
@@ -296,9 +407,12 @@ async def check_tenant_budget(tenant_id: str | None) -> None:
             current = _tenant_spend.get(key, 0.0)
     else:
         current = _tenant_spend.get(key, 0.0)
-    if current >= LLM_BUDGET_PER_TENANT:
-        raise RuntimeError(
-            f"Tenant '{tenant_id}' LLM budget exceeded: ${current:.2f} spent of ${LLM_BUDGET_PER_TENANT:.2f} limit"
+    cap = await _effective_budget_cap(tenant_id)
+    if current >= cap:
+        raise TenantBudgetExceeded(
+            tenant_id=tenant_id,
+            current_spend=current,
+            limit=cap,
         )
 
 

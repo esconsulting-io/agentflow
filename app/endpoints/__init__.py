@@ -4,6 +4,7 @@ from app.endpoints.activity import router as activity_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
+from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.completions import router as completions_router
@@ -34,6 +35,7 @@ from app.endpoints.vapi_webhook import router as vapi_webhook_router
 
 # Export all routers
 __all__ = [
+    "budget_router",
     "management_router",
     "manifests_router",
     "meta_router",

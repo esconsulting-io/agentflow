@@ -1,0 +1,322 @@
+"""Integration tests for the per-tenant LLM budget cap.
+
+Exercises the admin budget API (``GET/PUT /api/v1/admin/budget``) and the
+enforcement path that reads the same per-tenant cap
+(:func:`framework.llm.litellm_service.check_tenant_budget`). Runs against
+a real tenant Postgres — skipped when ``DATABASE_URL`` is unset.
+
+Coverage:
+
+- GET returns the env fallback when no DB override is set.
+- PUT stores a value, GET reflects it, enforcement uses it.
+- PUT null clears the override.
+- PUT zero / negative → HTTP 400.
+- Enforcement: cap=$5 with spend=$5 → ``TenantBudgetExceeded`` carrying
+  ``tenant_id``, ``current_spend``, ``limit``, ``period``, and
+  ``period_resets_at``; the FastAPI handler maps it to 429 with the
+  structured body.
+- Cache invalidation: PUT busts the in-process TTL cache so the next
+  enforcement check sees the new cap within the same test run.
+- Tenant isolation: a PUT on tenant A doesn't change tenant B's cap.
+
+``tenant_config`` is wiped between tests so each case starts from the
+seeded NULL row.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.asgi import app
+from config.settings import LLM_BUDGET_PER_TENANT
+from framework.database.connection import get_database, set_current_tenant
+from framework.llm import litellm_service
+from framework.llm.litellm_service import (
+    TenantBudgetExceeded,
+    _budget_key,
+    check_tenant_budget,
+    record_tenant_spend,
+)
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services import tenant_config_service
+from framework.services.tenant_config_service import (
+    _SINGLETON_ID,
+    get_tenant_monthly_budget,
+    set_tenant_monthly_budget,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
+
+TENANT = os.getenv("TENANT", "syncly")
+OTHER_TENANT = "other-tenant"
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    """Populate the tenant ContextVar for the duration of the test.
+
+    The budget accessors and the tenant_config service both resolve the
+    current tenant from this ContextVar; running outside a request means
+    we need to set it explicitly.
+    """
+    set_current_tenant(TENANT)
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
+
+
+@pytest.fixture(autouse=True)
+async def _reset_tenant_config():
+    """Clear the tenant_config override + invalidate the cache around each test.
+
+    The singleton row is seeded at migration time with NULL; resetting to
+    NULL between tests avoids cross-test contamination when a prior test
+    sets an override.
+    """
+    await _reset_budget_row()
+    tenant_config_service._cache.clear()
+    yield
+    await _reset_budget_row()
+    tenant_config_service._cache.clear()
+
+
+@pytest.fixture(autouse=True)
+async def _reset_tenant_spend():
+    """Reset the monthly spend counter backends so enforcement tests are deterministic."""
+    await _clear_budget_state()
+    yield
+    await _clear_budget_state()
+
+
+async def _reset_budget_row() -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE tenant_config SET monthly_budget_usd = NULL, updated_by_user_id = NULL "
+                "WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": _SINGLETON_ID},
+        )
+        await session.commit()
+
+
+async def _clear_budget_state() -> None:
+    litellm_service._tenant_spend.clear()
+    r = litellm_service._get_budget_redis()
+    if r is not None:
+        for tenant in (TENANT, OTHER_TENANT):
+            with contextlib.suppress(Exception):
+                await r.delete(_budget_key(tenant))
+
+
+@pytest.fixture
+def authed_client():
+    """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``."""
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|admin",
+        email="admin@example.com",
+        tenant_name=TENANT,
+        principal_type="user",
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture
+def machine_client():
+    """AsyncClient authenticated as a machine principal — PUT must be rejected."""
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="svc|robot",
+        email="robot@example.com",
+        tenant_name=TENANT,
+        principal_type="machine",
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+# ---------------------------------------------------------------------------
+# GET / PUT / validation
+# ---------------------------------------------------------------------------
+
+
+async def test_get_returns_env_fallback_when_no_override(authed_client):
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/budget")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["monthly_budget_usd"] is None
+    assert body["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+    assert body["period_resets_at"].endswith("Z")
+
+
+async def test_put_sets_value_and_get_reflects(authed_client):
+    async with authed_client as client:
+        put_resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 42.5})
+        assert put_resp.status_code == 200, put_resp.text
+        assert put_resp.json()["monthly_budget_usd"] == pytest.approx(42.5)
+        assert put_resp.json()["effective_monthly_budget_usd"] == pytest.approx(42.5)
+
+        get_resp = await client.get("/api/v1/admin/budget")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["monthly_budget_usd"] == pytest.approx(42.5)
+
+
+async def test_put_null_clears_override(authed_client):
+    # Seed an override then clear it.
+    await set_tenant_monthly_budget(25.0, updated_by="auth0|admin")
+    async with authed_client as client:
+        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": None})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["monthly_budget_usd"] is None
+    assert body["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+
+
+@pytest.mark.parametrize("bad_value", [0, 0.0, -1, -0.01])
+async def test_put_zero_or_negative_is_400(authed_client, bad_value):
+    async with authed_client as client:
+        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": bad_value})
+    assert resp.status_code == 400, resp.text
+
+
+async def test_put_machine_principal_is_403(machine_client):
+    async with machine_client as client:
+        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 50.0})
+    assert resp.status_code == 403, resp.text
+
+
+# ---------------------------------------------------------------------------
+# Enforcement — the test that was missing
+# ---------------------------------------------------------------------------
+
+
+async def test_enforcement_raises_tenant_budget_exceeded():
+    """Cap=$5, spend=$5 → next check raises with the structured payload."""
+    await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
+    await record_tenant_spend(TENANT, 5.0)
+
+    with pytest.raises(TenantBudgetExceeded) as exc_info:
+        await check_tenant_budget(TENANT)
+
+    exc = exc_info.value
+    assert exc.tenant_id == TENANT
+    assert exc.current_spend == pytest.approx(5.0)
+    assert exc.limit == pytest.approx(5.0)
+    assert exc.period == "month"
+    assert exc.period_resets_at is not None
+    # Reset is always the first instant of some future month, UTC-aligned.
+    assert exc.period_resets_at.day == 1
+    assert exc.period_resets_at.hour == 0
+    assert exc.period_resets_at.tzinfo is not None
+
+
+async def test_enforcement_via_http_returns_structured_429(authed_client):
+    """End-to-end: hit a route that triggers the budget check and assert the 429 shape.
+
+    We invoke the exception handler directly by raising inside a test
+    route override — the admin budget endpoints don't call
+    ``check_tenant_budget`` themselves, so piggybacking on them wouldn't
+    exercise the handler.
+    """
+    from fastapi import APIRouter
+
+    probe = APIRouter()
+
+    @probe.get("/_test/budget-probe")
+    async def _probe() -> dict[str, str]:  # pragma: no cover — purpose is to raise
+        await check_tenant_budget(TENANT)
+        return {"ok": "true"}
+
+    app.include_router(probe)
+    try:
+        await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
+        await record_tenant_spend(TENANT, 5.0)
+        async with authed_client as client:
+            resp = await client.get("/_test/budget-probe")
+    finally:
+        # The test router doesn't have a clean removal API; clearing
+        # dependency_overrides is enough for subsequent tests since this
+        # probe path is unique.
+        pass
+
+    assert resp.status_code == 429, resp.text
+    body = resp.json()
+    assert body["error"] == "tenant_budget_exceeded"
+    assert body["current_spend_usd"] == pytest.approx(5.0)
+    assert body["limit_usd"] == pytest.approx(5.0)
+    assert body["period"] == "month"
+    assert body["period_resets_at"].endswith("Z")
+    assert "message" in body and body["message"]
+    # Retry-After must be a positive integer (seconds until reset).
+    retry_after = resp.headers.get("retry-after")
+    assert retry_after is not None
+    assert int(retry_after) >= 1
+
+
+# ---------------------------------------------------------------------------
+# Cache invalidation
+# ---------------------------------------------------------------------------
+
+
+async def test_put_busts_cache_so_new_cap_is_live_immediately():
+    """After a PUT, the very next :func:`check_tenant_budget` must use the new cap."""
+    await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
+    # Prime the cache with the current value.
+    assert await get_tenant_monthly_budget() == pytest.approx(100.0)
+
+    # Now lower the cap to $5 and rack up $5 of spend.
+    await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
+    await record_tenant_spend(TENANT, 5.0)
+
+    # If the cache wasn't busted, check_tenant_budget would still see $100
+    # and let the call through. It should see $5 and raise.
+    with pytest.raises(TenantBudgetExceeded):
+        await check_tenant_budget(TENANT)
+
+
+# ---------------------------------------------------------------------------
+# Tenant isolation
+# ---------------------------------------------------------------------------
+
+
+async def test_tenant_isolation_put_on_a_does_not_affect_b_cache():
+    """Setting tenant A's cap doesn't change tenant B's cached effective cap.
+
+    Per-tenant isolation is architecturally enforced by the database-per-
+    tenant model — the ``tenant_config`` row lives in tenant A's DB and
+    can't physically leak into tenant B's DB. What we CAN test here
+    without provisioning a second real Postgres is that the in-process
+    TTL cache is keyed by tenant name, so a write in tenant A's context
+    doesn't evict or corrupt tenant B's cached value.
+    """
+    # Seed tenant A's cache with a cap.
+    await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
+    assert await get_tenant_monthly_budget() == pytest.approx(5.0)
+    assert TENANT in tenant_config_service._cache
+
+    # Populate a hand-set entry for tenant B directly in the cache —
+    # simulates tenant B having previously read its own (different) value
+    # without needing to hit a second DB.
+    tenant_config_service._cache_put(OTHER_TENANT, 999.0)
+
+    # Another write on tenant A busts tenant A's cache entry only.
+    await set_tenant_monthly_budget(10.0, updated_by="auth0|admin")
+    assert TENANT not in tenant_config_service._cache, "tenant A's cache should be busted on PUT"
+    assert tenant_config_service._cache[OTHER_TENANT][0] == 999.0, (
+        "tenant B's cache entry must survive a PUT against tenant A"
+    )
