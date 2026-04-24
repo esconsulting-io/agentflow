@@ -23,6 +23,7 @@ logger = get_logger()
 class SummarizeTranscriptRequest(BaseModel):
     meeting_id: str
     force: bool = False
+    linked_accounts_context: dict | None = None
 
 
 class SummarizeTranscriptResponse(BaseModel):
@@ -45,7 +46,11 @@ async def summarize_transcript_endpoint(
     set_request_tool_context(current_user=user, credentials=credentials)
 
     try:
-        result = await summarize_transcript(request.meeting_id, force=request.force)
+        result = await summarize_transcript(
+            request.meeting_id,
+            force=request.force,
+            linked_accounts_context=request.linked_accounts_context,
+        )
     except TranscriptNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Meeting not found.") from exc
     except (NoTranscriptError, TranscriptPendingError) as exc:

@@ -71,7 +71,11 @@ def test_summarize_transcript_allows_user_principal(monkeypatch):
     assert response.status_code == 200
     assert response.json()["success"] is True
     assert response.json()["summary"] == "ok"
-    summarize_mock.assert_awaited_once_with("meeting-123", force=False)
+    summarize_mock.assert_awaited_once_with(
+        "meeting-123",
+        force=False,
+        linked_accounts_context=None,
+    )
 
 
 def test_summarize_transcript_maps_missing_meeting_to_404(monkeypatch):
@@ -89,7 +93,11 @@ def test_summarize_transcript_maps_missing_meeting_to_404(monkeypatch):
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Meeting not found."}
-    summarize_mock.assert_awaited_once_with("meeting-404", force=False)
+    summarize_mock.assert_awaited_once_with(
+        "meeting-404",
+        force=False,
+        linked_accounts_context=None,
+    )
 
 
 def test_summarize_transcript_maps_missing_transcript_to_404(monkeypatch):
@@ -107,7 +115,11 @@ def test_summarize_transcript_maps_missing_transcript_to_404(monkeypatch):
 
     assert response.status_code == 404
     assert response.json() == {"detail": "No transcript available for this meeting."}
-    summarize_mock.assert_awaited_once_with("meeting-no-transcript", force=False)
+    summarize_mock.assert_awaited_once_with(
+        "meeting-no-transcript",
+        force=False,
+        linked_accounts_context=None,
+    )
 
 
 def test_summarize_transcript_maps_pending_transcript_to_404(monkeypatch):
@@ -125,7 +137,11 @@ def test_summarize_transcript_maps_pending_transcript_to_404(monkeypatch):
 
     assert response.status_code == 404
     assert response.json() == {"detail": "No transcript available for this meeting."}
-    summarize_mock.assert_awaited_once_with("meeting-pending", force=False)
+    summarize_mock.assert_awaited_once_with(
+        "meeting-pending",
+        force=False,
+        linked_accounts_context=None,
+    )
 
 
 def test_summarize_transcript_maps_unexpected_error_to_502(monkeypatch):
@@ -143,4 +159,8 @@ def test_summarize_transcript_maps_unexpected_error_to_502(monkeypatch):
 
     assert response.status_code == 502
     assert response.json() == {"detail": "Transcript summarization failed."}
-    summarize_mock.assert_awaited_once_with("meeting-500", force=False)
+    summarize_mock.assert_awaited_once_with(
+        "meeting-500",
+        force=False,
+        linked_accounts_context=None,
+    )

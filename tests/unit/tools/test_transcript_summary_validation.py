@@ -103,6 +103,8 @@ def test_normalize_action_items_accepts_name_alias(ts):
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -125,6 +127,8 @@ def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
 
@@ -160,10 +164,97 @@ def test_build_summary_prompt_content_prefixes_context(ts, monkeypatch):
         lambda *_args, **_kwargs: "Reference date context (UTC):\n- current_date: 2026-04-10 (Friday)",
     )
 
-    content = ts._build_summary_prompt_content("Speaker: Update was shipped.")
+    content, allowed_account_ids = ts._build_summary_prompt_content("Speaker: Update was shipped.")
 
     assert content.startswith("Reference date context (UTC):")
     assert "\n\nTranscript:\nSpeaker: Update was shipped." in content
+    assert allowed_account_ids == set()
+
+
+def test_build_summary_prompt_content_includes_linked_account_context(ts, monkeypatch):
+    monkeypatch.setattr(
+        ts,
+        "_build_due_date_context",
+        lambda *_args, **_kwargs: "Reference date context (UTC)",
+    )
+    linked_accounts_context = {
+        "accounts": [
+            {
+                "account_id": "acc-nvidia",
+                "account_name": "Nvidia",
+                "contacts": [
+                    {"contact_id": "con-jw", "full_name": "James White", "email": "james@nvidia.com"},
+                ],
+            }
+        ]
+    }
+
+    content, allowed_account_ids = ts._build_summary_prompt_content(
+        "Speaker: Email James White about revenue.",
+        linked_accounts_context=linked_accounts_context,
+    )
+
+    assert "Linked account context for optional task linking" in content
+    assert '"account_id": "acc-nvidia"' in content
+    assert '"full_name": "James White"' in content
+    assert allowed_account_ids == {"acc-nvidia"}
+
+
+def test_build_summary_prompt_content_truncates_linked_account_context(ts, monkeypatch):
+    monkeypatch.setattr(ts, "LINKED_ACCOUNTS_CONTEXT_CAP", 140)
+    linked_accounts_context = {
+        "accounts": [
+            {
+                "account_id": "acc-one",
+                "account_name": "Account One",
+                "contacts": [{"contact_id": "c1", "full_name": "Contact One", "email": "one@example.com"}],
+            },
+            {
+                "account_id": "acc-two",
+                "account_name": "Account Two",
+                "contacts": [{"contact_id": "c2", "full_name": "Contact Two", "email": "two@example.com"}],
+            },
+        ]
+    }
+
+    content, allowed_account_ids = ts._build_summary_prompt_content(
+        "Speaker: Follow up with Contact Two.",
+        linked_accounts_context=linked_accounts_context,
+    )
+
+    assert "truncated to fit prompt budget" in content
+    assert allowed_account_ids == {"acc-one", "acc-two"}
+
+
+def test_normalize_action_items_keeps_only_allowed_linked_accounts(ts):
+    result = ts._normalize_action_items(
+        [
+            {
+                "title": "Email contact",
+                "owner": "Alec",
+                "description": "Email James White about revenue",
+                "due": None,
+                "priority": "high",
+                "linked_account_id": "acc-allowed",
+                "linked_account_name": "Nvidia",
+            },
+            {
+                "title": "Schedule follow-up",
+                "owner": "Alec",
+                "description": "Schedule follow-up call",
+                "due": None,
+                "priority": "medium",
+                "linked_account_id": "acc-hallucinated",
+            },
+        ],
+        "meeting-link-filter",
+        allowed_linked_account_ids={"acc-allowed"},
+    )
+
+    assert result[0]["linked_account_id"] == "acc-allowed"
+    assert result[0]["linked_account_name"] == "Nvidia"
+    assert result[1]["linked_account_id"] is None
+    assert result[1]["linked_account_name"] is None
 
 
 @pytest.mark.asyncio
@@ -279,5 +370,7 @@ async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_ti
             "description": "Prepare draft for review",
             "due": None,
             "priority": "medium",
+            "linked_account_id": None,
+            "linked_account_name": None,
         }
     ]
