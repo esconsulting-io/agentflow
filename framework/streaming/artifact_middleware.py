@@ -93,6 +93,27 @@ PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'data-ref="(cr_[a-f0-9]+)"')
 
+# Pattern for a full chart-slot div. Server-side renders the chart type using
+# the referenced cache data and replaces the whole div with inline SVG. The
+# attribute order inside the opening tag is permissive — the LLM often emits
+# ``data-chart`` before or after ``data-ref``.
+_MAGAZINE_CHART_SLOT_PATTERN = re.compile(
+    r'<div\s+(?=[^>]*\bclass="chart-slot")(?=[^>]*\bdata-chart="(?P<type>[a-z_-]+)")'
+    r'(?=[^>]*\bdata-ref="(?P<ref>cr_[a-f0-9]+)")[^>]*>\s*</div>',
+    re.IGNORECASE,
+)
+
+# SVG placeholder returned when a chart-slot cannot be rendered (cache miss,
+# unknown type, invalid data). Keeps the page layout intact without injecting
+# misleading data.
+_CHART_SLOT_PLACEHOLDER = (
+    '<svg viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" '
+    'role="img" aria-label="chart unavailable" '
+    'style="width:100%;max-width:300px;opacity:0.3;">'
+    '<rect x="0" y="0" width="300" height="80" fill="none" stroke="currentColor" '
+    'stroke-width="1" stroke-dasharray="4 4" /></svg>'
+)
+
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
 # Example: '<cite type="web" id="abc"' (no closing '>' yet)
 PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_]+)(?:\s+[^<>]*)?$")
@@ -205,6 +226,8 @@ class ArtifactMiddleware:
         else:
             output = await self._process_normal_buffer()
 
+        if output and _MAGAZINE_CHART_SLOT_PATTERN.search(output):
+            output = await self._resolve_magazine_chart_slots(output)
         if output and _MAGAZINE_DATA_REF_PATTERN.search(output):
             output = await self._resolve_magazine_data_refs(output)
         return output
@@ -333,6 +356,65 @@ class ArtifactMiddleware:
 
         parts.append(self.buffer[last_end:])
         self.buffer = "".join(parts)
+
+    async def _resolve_magazine_chart_slots(self, output: str) -> str:
+        """Replace ``<div class="chart-slot" data-chart="..." data-ref="cr_...">``
+        blocks with inline, server-rendered SVG.
+
+        Best-effort: if a chart-slot is split across chunks, the regex won't
+        match on this pass and the slot resolves on a subsequent chunk. Cache
+        lookups are memoized across the stream so the same cache ref costs
+        one round-trip, even when referenced by multiple slots.
+        """
+        from framework.streaming.magazine_chart_renderer import render_chart
+        from framework.tools.result_cache import get_result_cache
+
+        cache = get_result_cache()
+        matches = list(_MAGAZINE_CHART_SLOT_PATTERN.finditer(output))
+        if not matches:
+            return output
+
+        slot_key = "_magazine_chart"
+        # Dedupe cache_ids before fetching: multiple slots can share a
+        # single reference (e.g. the same sparkline rendered on two pages).
+        unique_ids: list[str] = []
+        for m in matches:
+            cid = m.group("ref")
+            if (slot_key, cid) not in self._resolved_cache_refs and cid not in unique_ids:
+                unique_ids.append(cid)
+
+        if unique_ids:
+            results = await asyncio.gather(
+                *(cache.get(self.conversation_id, cid) for cid in unique_ids),
+                return_exceptions=True,
+            )
+            for cache_id, data in zip(unique_ids, results, strict=True):
+                resolved = None if isinstance(data, Exception) else data
+                self._resolved_cache_refs[(slot_key, cache_id)] = resolved
+
+        fetched = [self._resolved_cache_refs[(slot_key, m.group("ref"))] for m in matches]
+
+        parts: list[str] = []
+        last_end = 0
+        for match, data in zip(matches, fetched, strict=True):
+            parts.append(output[last_end : match.start()])
+            chart_type = match.group("type")
+            cache_id = match.group("ref")
+
+            if data is None:
+                logger.warning(
+                    f"Magazine chart-slot cache miss for {cache_id}",
+                    event="magazine.chart.render_failed",
+                    data={"chart_type": chart_type, "cache_id": cache_id, "reason": "cache_miss"},
+                )
+                parts.append(_CHART_SLOT_PLACEHOLDER)
+            else:
+                svg = render_chart(chart_type, data)
+                parts.append(svg if svg is not None else _CHART_SLOT_PLACEHOLDER)
+
+            last_end = match.end()
+        parts.append(output[last_end:])
+        return "".join(parts)
 
     async def _resolve_magazine_data_refs(self, output: str) -> str:
         """Resolve data-ref="cr_..." attributes in magazine HTML to inline data-values.

@@ -60,7 +60,12 @@ Self-contained HTML. All CSS/JS inline, no external deps except the Google Fonts
 
 ### Data Visualizations
 
-Include 2-3 inline SVG data visualizations where you have the data (health gauge for health score, bar chart for pipeline stages, sparkline for meeting trends, donut for engagement breakdown, word cloud for contact titles). Load templates via `load_skill("account-magazine", file_path="charts/gauge.svg")` — each has `DATA_*` placeholders. See [charts/README.md](charts/README.md).
+Include 2-3 inline SVG data visualizations where you have the data (health gauge for health score, bar chart for pipeline stages, sparkline for meeting trends, donut for engagement breakdown, word cloud for contact titles). Two paths:
+
+- **Inline**: load the template via `load_skill("account-magazine", file_path="charts/gauge.svg")` and substitute `DATA_*` placeholders yourself. Use for gauges and small hand-picked donuts/bars where the math is trivial.
+- **Cache-ref**: emit `<div class="chart-slot" data-chart="sparkline" data-ref="cr_..."></div>`. The backend resolves the cache, computes geometry, and replaces the div with inline SVG before the HTML reaches the iframe. Use for sparklines, word clouds, and any chart whose values came from a `cache_id`.
+
+See [charts/README.md](charts/README.md) for the decision table and expected cache shapes.
 
 ### Spread Catalog
 

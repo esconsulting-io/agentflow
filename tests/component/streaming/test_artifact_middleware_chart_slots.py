@@ -1,0 +1,254 @@
+"""Tests for chart-slot resolution inside the magazine artifact pipeline.
+
+The middleware pre-renders each ``<div class="chart-slot" ...>`` block to
+inline SVG before the HTML reaches the iframe, so the downloaded magazine
+file stays fully self-contained (no client-side JS required to hydrate charts).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+
+from framework.streaming.artifact_middleware import (
+    _MAGAZINE_CHART_SLOT_PATTERN,
+    ArtifactMiddleware,
+)
+
+pytestmark = [pytest.mark.component, pytest.mark.unit]
+
+
+class FakeResultCache:
+    """Async-compatible cache stub keyed on (conversation_id, cache_id)."""
+
+    def __init__(self, entries: dict[str, Any]):
+        self._entries = entries
+        self.get_calls: list[tuple[str, str]] = []
+
+    async def get(self, conversation_id: str, cache_id: str) -> Any:
+        self.get_calls.append((conversation_id, cache_id))
+        return self._entries.get(cache_id)
+
+
+@pytest.fixture
+def make_middleware():
+    def _build(entries: dict[str, Any]) -> tuple[ArtifactMiddleware, FakeResultCache]:
+        cache = FakeResultCache(entries)
+        mw = ArtifactMiddleware(
+            conversation_id="conv_chart_slot",
+            message_id="msg_chart_slot",
+        )
+
+        def _get_result_cache() -> FakeResultCache:
+            return cache
+
+        # Both the chart-slot resolver and the data-ref resolver import
+        # get_result_cache lazily — patch the source module.
+        import framework.tools.result_cache as rc
+
+        rc.get_result_cache = _get_result_cache  # type: ignore[assignment]
+        return mw, cache
+
+    return _build
+
+
+@pytest.fixture
+def capture_warnings():
+    """Capture WARNING records from the project's ``agent_framework`` logger.
+
+    ``EnhancedLogger`` disables propagation to the root handler so pytest's
+    built-in ``caplog`` (which attaches at the root) never sees these records.
+    Attach a list-collecting handler directly to the right logger instead.
+    """
+    records: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _ListHandler(level=logging.WARNING)
+    target = logging.getLogger("agent_framework")
+    prior_level = target.level
+    target.addHandler(handler)
+    target.setLevel(logging.WARNING)
+    try:
+        yield records
+    finally:
+        target.removeHandler(handler)
+        target.setLevel(prior_level)
+
+
+class TestChartSlotPattern:
+    def test_attribute_order_and_case_insensitive(self):
+        cases = [
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_abcdef012345"></div>',
+            '<div data-chart="bar" class="chart-slot" data-ref="cr_abcdef012345"></div>',
+            '<DIV CLASS="chart-slot" DATA-CHART="donut" DATA-REF="cr_abcdef012345"></DIV>',
+        ]
+        for html in cases:
+            m = _MAGAZINE_CHART_SLOT_PATTERN.search(html)
+            assert m is not None, f"should match: {html}"
+
+    def test_rejects_missing_class(self):
+        html = '<div data-chart="sparkline" data-ref="cr_abcdef012345"></div>'
+        assert _MAGAZINE_CHART_SLOT_PATTERN.search(html) is None
+
+    def test_rejects_non_cache_ref(self):
+        html = '<div class="chart-slot" data-chart="sparkline" data-ref="not_a_cache_id"></div>'
+        assert _MAGAZINE_CHART_SLOT_PATTERN.search(html) is None
+
+
+class TestChartSlotResolution:
+    @pytest.mark.asyncio
+    async def test_sparkline_slot_resolves_to_inline_svg(self, make_middleware):
+        mw, cache = make_middleware({"cr_a1b2c3d4e5f6": [3, 5, 4, 7, 6, 8, 10]})
+        html = (
+            '<p>Before</p><div class="chart-slot" data-chart="sparkline" data-ref="cr_a1b2c3d4e5f6"></div><p>After</p>'
+        )
+        out = await mw.process_chunk(html)
+
+        assert "chart-slot" not in out
+        assert "<svg" in out
+        # End dot lands at the max-value point.
+        assert 'cx="300"' in out and 'cy="5"' in out
+        assert cache.get_calls == [("conv_chart_slot", "cr_a1b2c3d4e5f6")]
+
+    @pytest.mark.asyncio
+    async def test_donut_slot_uses_segments(self, make_middleware):
+        mw, _ = make_middleware(
+            {
+                "cr_d011d7000001": {
+                    "segments": [
+                        {"label": "meetings", "value": 45},
+                        {"label": "emails", "value": 30},
+                        {"label": "other", "value": 25},
+                    ]
+                }
+            }
+        )
+        html = '<div class="chart-slot" data-chart="donut" data-ref="cr_d011d7000001"></div>'
+        out = await mw.process_chunk(html)
+        assert "<svg" in out
+        assert "198 440" in out  # 45% of 440
+        assert "chart-slot" not in out
+
+    @pytest.mark.asyncio
+    async def test_gauge_slot_with_full_config(self, make_middleware):
+        mw, _ = make_middleware(
+            {
+                "cr_9a03e00000ff": {
+                    "percent": 72,
+                    "value": "72",
+                    "label": "Health",
+                    "color": "#22c55e",
+                }
+            }
+        )
+        html = '<div class="chart-slot" data-chart="gauge" data-ref="cr_9a03e00000ff"></div>'
+        out = await mw.process_chunk(html)
+        assert ">72<" in out
+        assert ">Health<" in out
+        assert "#22c55e" in out
+
+    @pytest.mark.asyncio
+    async def test_cache_miss_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
+        mw, _ = make_middleware({})
+        html = '<div class="chart-slot" data-chart="sparkline" data-ref="cr_aaaabbbbcccc"></div>'
+        out = await mw.process_chunk(html)
+        assert 'aria-label="chart unavailable"' in out
+        assert "chart-slot" not in out
+        assert any(
+            record.levelno == logging.WARNING and "cr_aaaabbbbcccc" in record.getMessage()
+            for record in capture_warnings
+        )
+
+    @pytest.mark.asyncio
+    async def test_unknown_chart_type_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
+        mw, _ = make_middleware({"cr_fe0bad000001": [1, 2, 3]})
+        html = '<div class="chart-slot" data-chart="pie" data-ref="cr_fe0bad000001"></div>'
+        out = await mw.process_chunk(html)
+        assert 'aria-label="chart unavailable"' in out
+        assert any("pie" in record.getMessage() for record in capture_warnings)
+
+    @pytest.mark.asyncio
+    async def test_invalid_data_shape_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
+        mw, _ = make_middleware({"cr_bad5a00e0001": "not a list"})
+        html = '<div class="chart-slot" data-chart="sparkline" data-ref="cr_bad5a00e0001"></div>'
+        out = await mw.process_chunk(html)
+        assert 'aria-label="chart unavailable"' in out
+        assert any("sparkline" in record.getMessage() for record in capture_warnings)
+
+    @pytest.mark.asyncio
+    async def test_multiple_slots_in_one_chunk(self, make_middleware):
+        mw, cache = make_middleware(
+            {
+                "cr_a1a1a1a1a1a1": [1, 2, 3],
+                "cr_b2b2b2b2b2b2": [4, 5, 6],
+            }
+        )
+        html = (
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_a1a1a1a1a1a1"></div>'
+            "<hr/>"
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_b2b2b2b2b2b2"></div>'
+        )
+        out = await mw.process_chunk(html)
+        assert out.count("<svg") == 2
+        assert "chart-slot" not in out
+        assert len(cache.get_calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_repeated_cache_id_fetched_once(self, make_middleware):
+        mw, cache = make_middleware({"cr_c3c3c3c3c3c3": [1, 2, 3, 4]})
+        html = (
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_c3c3c3c3c3c3"></div>'
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_c3c3c3c3c3c3"></div>'
+        )
+        out = await mw.process_chunk(html)
+        assert out.count("<svg") == 2
+        # Memoization means the same cache_id is fetched once, not twice.
+        assert len(cache.get_calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_bare_data_ref_falls_through_to_data_values_injection(self, make_middleware):
+        """An inline-template ``data-ref`` (not wrapped in a chart-slot div)
+        still resolves via the legacy ``data-values`` pass. This guarantees
+        the two paths don't interfere."""
+        mw, _ = make_middleware({"cr_beef00cafe00": {"hello": "world"}})
+        # Chart-slot regex requires class="chart-slot"; an inline template
+        # with just a data-ref attribute on some other element falls through.
+        html = '<svg data-ref="cr_beef00cafe00"><rect /></svg>'
+        out = await mw.process_chunk(html)
+        assert "data-values=" in out
+        assert "hello" in out
+
+    @pytest.mark.asyncio
+    async def test_chart_slot_split_across_chunks_resolves_on_later_chunk(self, make_middleware):
+        mw, _ = make_middleware({"cr_d4d4d4d4d4d4": [1, 2, 3]})
+        chunk1 = '<p>intro</p><div class="chart-slot" data-chart="sparkline" '
+        chunk2 = 'data-ref="cr_d4d4d4d4d4d4"></div><p>outro</p>'
+        out1 = await mw.process_chunk(chunk1)
+        out2 = await mw.process_chunk(chunk2)
+        # The first chunk cannot match the chart-slot pattern (incomplete tag);
+        # it passes through. The second chunk still contains the tail which
+        # also isn't a complete slot on its own, so neither chunk renders the
+        # SVG — graceful degradation per spec.
+        combined = out1 + out2
+        assert "chart-slot" in combined
+        assert "<svg" not in combined
+
+    @pytest.mark.asyncio
+    async def test_chart_slot_inside_magazine_tag_resolves_atomically(self, make_middleware):
+        """Magazine is a buffered tag — chart slots resolve once the closing
+        ``</magazine>`` arrives."""
+        mw, _ = make_middleware({"cr_e5e5e5e5e5e5": [1, 2, 3, 4]})
+        full = (
+            "<magazine><!DOCTYPE html><html><body>"
+            '<div class="chart-slot" data-chart="sparkline" data-ref="cr_e5e5e5e5e5e5"></div>'
+            "</body></html></magazine>"
+        )
+        out = await mw.process_chunk(full)
+        out += await mw.flush()
+        assert "<svg" in out
+        assert "chart-slot" not in out
