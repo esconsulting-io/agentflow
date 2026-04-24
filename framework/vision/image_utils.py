@@ -124,14 +124,16 @@ def get_image_size(file_path: str) -> tuple[int, int]:
     """
     try:
         from PIL import Image
-
-        with Image.open(file_path) as img:
-            return img.size
     except ImportError:
         logger.debug("PIL not available for image dimension detection")
         return (1024, 1024)
-    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
-        logger.debug(f"Could not get image dimensions: {e}")
+    try:
+        with Image.open(file_path) as img:
+            return img.size
+    except (OSError, ValueError) as e:
+        # Real decode/read failure — surface so it's diagnosable rather than
+        # silently pretending the image is 1024x1024.
+        logger.warning(f"Could not read image dimensions for {file_path}: {e}")
         return (1024, 1024)
 
 
@@ -155,37 +157,30 @@ def determine_detail_level(file_path: str, force_detail: str | None = None) -> s
 
     Args:
         file_path: Path to the image file
-        force_detail: Force a specific detail level ("low", "high", "auto")
+        force_detail: "low" or "high" to force; "auto" / None / anything
+            else triggers size-based auto-detection.
 
     Returns:
         "low" or "high" detail level for OpenAI vision API
     """
-    if force_detail and force_detail in ["low", "high"]:
+    if force_detail in ("low", "high"):
         return force_detail
 
-    if force_detail == "auto" or force_detail is None:
-        # Auto-determine based on image size and file size
-        try:
-            width, height = get_image_size(file_path)
-            file_size = os.path.getsize(file_path)
+    try:
+        width, height = get_image_size(file_path)
+        file_size = os.path.getsize(file_path)
+    except OSError:
+        return "low"
 
-            # Use high detail for:
-            # - Large images (>1024x1024)
-            # - Small file sizes (likely simple images that benefit from high detail)
-            # - Images with fine details that might need closer inspection
-            if (
-                width > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
-                or height > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
-                or file_size < AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD
-            ):
-                return "high"
-            else:
-                return "low"
-        except (ConnectionError, TimeoutError, ValueError, OSError):
-            # Default to low detail if we can't determine
-            return "low"
-
-    return "low"  # Default fallback
+    # Use high detail for large images or very small files (which are
+    # likely simple graphics that benefit from closer inspection).
+    if (
+        width > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
+        or height > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
+        or file_size < AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD
+    ):
+        return "high"
+    return "low"
 
 
 def is_image_url(url: str) -> bool:
