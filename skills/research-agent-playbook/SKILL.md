@@ -1,5 +1,4 @@
 ---
-name: research-agent-playbook
 description: Use this skill for web and account intelligence research in CSM workflows. Activate whenever the task involves company research, competitive intelligence, industry news, SEC filings, Reddit sentiment, corporate registry lookups, web search for account context, or deep multi-source research. Use it even when the request is framed as background check, due diligence, account prep, market research, or news monitoring instead of explicitly saying "research."
 agents:
   - ResearchAgent

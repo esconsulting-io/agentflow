@@ -1,0 +1,101 @@
+"""Tests for static ``PROMPT.md`` discovery — frontmatter parsing and folder
+name handling. Dynamic ``PROMPT.py`` discovery is exercised indirectly by the
+integration-level prompt-block-cache tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_prompt_block_registry():
+    """Snapshot the global block registry so ``discover_prompts`` side-effects
+    don't leak between tests — discovery calls ``static_block`` which writes
+    into the process-wide registry, and we don't want test fixture blocks
+    hanging around for any downstream test that iterates ``get_all_blocks()``.
+    """
+    from framework.prompts.block_registry import prompt_block_registry
+
+    snapshot = dict(prompt_block_registry._blocks)
+    yield
+    prompt_block_registry._blocks = snapshot
+
+
+def _write_prompt_md(dir_path: Path, folder_name: str, frontmatter: str, body: str = "Body text.") -> Path:
+    folder = dir_path / folder_name
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "PROMPT.md"
+    path.write_text(f"---\n{frontmatter}\n---\n{body}\n", encoding="utf-8")
+    return path
+
+
+def test_valid_static_block_is_registered(tmp_path: Path):
+    _write_prompt_md(tmp_path, "plain-block", "agents: [MainAgent]\ndescription: test\ncategory: context")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert "plain-block" in result.static
+    assert result.errors == {}
+
+
+def test_numeric_prefix_is_stripped_from_block_name(tmp_path: Path):
+    _write_prompt_md(tmp_path, "10-soul", "agents: [MainAgent]\ndescription: soul\ncategory: core")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert result.static == ["soul"]
+
+
+def test_agent_singular_alias_is_rejected(tmp_path: Path):
+    # ``agent:`` (singular) used to be an accepted alias. Plural ``agents:``
+    # is now the only supported form; a singular key is flagged as an
+    # unexpected frontmatter field so typos don't silently lose targeting.
+    path = _write_prompt_md(tmp_path, "singular-alias", "agent: MainAgent\ndescription: bad\ncategory: context")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert "singular-alias" not in result.static
+    assert str(path.parent) in result.errors
+    assert "Unexpected frontmatter fields" in result.errors[str(path.parent)]
+
+
+def test_unknown_field_is_rejected(tmp_path: Path):
+    _write_prompt_md(tmp_path, "bad-field", "agents: [MainAgent]\ndescription: x\nicon: star")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert "bad-field" not in result.static
+    assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
+
+
+def test_underscore_folder_is_skipped(tmp_path: Path):
+    _write_prompt_md(tmp_path, "_template", "agents: [MainAgent]\ndescription: x\ncategory: context")
+    _write_prompt_md(tmp_path, "real-block", "agents: [MainAgent]\ndescription: x\ncategory: context")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert "_template" not in result.static
+    assert "real-block" in result.static
+
+
+def test_both_md_and_py_in_same_folder_is_error(tmp_path: Path):
+    folder = tmp_path / "dual-file"
+    folder.mkdir()
+    (folder / "PROMPT.md").write_text(
+        "---\nagents: [MainAgent]\ndescription: x\ncategory: context\n---\nBody", encoding="utf-8"
+    )
+    (folder / "PROMPT.py").write_text("# placeholder\n", encoding="utf-8")
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert "dual-file" not in result.static
+    assert "dual-file" not in result.dynamic
+    assert any("both PROMPT.md and PROMPT.py" in msg for msg in result.errors.values())

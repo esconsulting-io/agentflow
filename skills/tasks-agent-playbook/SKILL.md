@@ -1,5 +1,4 @@
 ---
-name: tasks-agent-playbook
 description: Use this skill for task management in CSM workflows. Activate whenever the task involves creating, listing, updating, completing, deleting, or organizing tasks — including action items from meetings, follow-ups linked to accounts or opportunities, agenda items, due date management, or assignee changes. Use it even when the request is framed as to-do tracking, action items, follow-up reminders, or accountability tracking instead of explicitly saying "task."
 agents:
   - TasksAgent

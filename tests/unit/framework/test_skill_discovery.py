@@ -6,6 +6,8 @@ Covers:
 - Name collision between framework and customer keeps the framework version
   and logs a WARN — first-wins semantics matching ``register_default`` for
   artifacts.
+- Folder name (not frontmatter) is the canonical skill identifier.
+- Numeric ``N-`` prefixes on folder names are stripped.
 """
 
 from __future__ import annotations
@@ -15,12 +17,12 @@ from pathlib import Path
 import pytest
 
 
-def _write_skill(dir_path: Path, name: str, description: str, body: str = "Body text.") -> None:
-    """Create a minimal valid SKILL.md fixture under ``dir_path/<name>/``."""
-    skill_dir = dir_path / name
+def _write_skill(dir_path: Path, folder_name: str, description: str, body: str = "Body text.") -> None:
+    """Create a minimal valid SKILL.md fixture under ``dir_path/<folder_name>/``."""
+    skill_dir = dir_path / folder_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n---\n{body}\n",
+        f"---\ndescription: {description}\n---\n{body}\n",
         encoding="utf-8",
     )
 
@@ -47,6 +49,35 @@ class TestExplicitRoot:
         names = {s.name for s in skills}
         assert "standalone-skill" in names
 
+    def test_name_comes_from_folder_not_frontmatter(self, tmp_path: Path):
+        _write_skill(tmp_path, "folder-is-name", "Name must come from folder.")
+
+        from framework.skills.defaults import load_skill_defaults
+
+        skills = load_skill_defaults(root=tmp_path)
+        assert [s.name for s in skills] == ["folder-is-name"]
+
+    def test_numeric_prefix_is_stripped_from_name(self, tmp_path: Path):
+        _write_skill(tmp_path, "10-ordered-skill", "Numeric prefix is stripped.")
+
+        from framework.skills.defaults import load_skill_defaults
+
+        skills = load_skill_defaults(root=tmp_path)
+        assert [s.name for s in skills] == ["ordered-skill"]
+
+    def test_folder_name_is_nfkc_normalized(self, tmp_path: Path):
+        # A filesystem can hand us a decomposed form (``e`` + combining acute)
+        # while a user types the precomposed form (``é``). NFKC normalization
+        # makes the canonical name stable across those two spellings so
+        # ``skill_id_for`` produces the same UUID either way.
+        decomposed = "café-skill"  # "café-skill" with combining acute
+        _write_skill(tmp_path, decomposed, "NFKC stability.")
+
+        from framework.skills.defaults import load_skill_defaults
+
+        skills = load_skill_defaults(root=tmp_path)
+        assert [s.name for s in skills] == ["café-skill"]
+
     def test_underscore_folders_are_skipped(self, tmp_path: Path):
         _write_skill(tmp_path, "real-skill", "Real.")
         _write_skill(tmp_path, "_template", "Template copy-starting-point.")
@@ -66,9 +97,6 @@ class TestExplicitRoot:
 
 class TestCustomerRoots:
     def test_default_call_unions_framework_and_customer(self, monkeypatch, tmp_path: Path):
-        # Wire a single customer root that adds a never-before-seen skill.
-        # The framework roots load unchanged — we just verify the customer
-        # skill appears alongside them.
         customer_root = tmp_path / "customer" / "skills"
         _write_skill(customer_root, "customer-unique-skill", "A skill the customer shipped.")
 
@@ -82,9 +110,6 @@ class TestCustomerRoots:
         assert "customer-unique-skill" in names, "Customer skill should appear in the default (no-arg) load"
 
     def test_framework_wins_on_name_collision(self, monkeypatch, tmp_path: Path):
-        # Fake a framework skill by making the framework scan return a known name,
-        # then have the customer root attempt to shadow it. The customer version
-        # must be dropped with a WARN.
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 
@@ -150,9 +175,6 @@ class TestCustomerRoots:
         assert {"skill-from-a", "skill-from-b"} <= names
 
     def test_no_customer_roots_matches_framework_only(self, monkeypatch):
-        # With an empty customer list, the default call returns the same set
-        # as a direct framework-root scan. Guards against a regression where
-        # the customer-union path accidentally filters the framework set.
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
@@ -165,17 +187,20 @@ class TestCustomerRoots:
 
 
 @pytest.mark.parametrize(
-    "bad_yaml",
+    ("folder_name", "frontmatter", "body"),
     [
-        "---\nname: Bad-Case\ndescription: Uppercase name.\n---\nBody",  # uppercase rejected
-        "---\nname: ok\n---\nMissing description.",  # missing description
-        "---\ndescription: No name.\n---\nBody",  # missing name
+        ("Bad-Case", "description: Uppercase folder.", "Body"),
+        ("ok-folder", "name: something\ndescription: Has redundant name.", "Body"),
+        ("ok-folder", "agents: [MainAgent]", "Body"),
     ],
+    ids=["uppercase-folder", "frontmatter-name-rejected", "missing-description"],
 )
-def test_invalid_skill_is_skipped_with_warning(monkeypatch, tmp_path: Path, bad_yaml: str):
-    skill_dir = tmp_path / "broken-skill"
+def test_invalid_skill_is_skipped_with_warning(
+    monkeypatch, tmp_path: Path, folder_name: str, frontmatter: str, body: str
+):
+    skill_dir = tmp_path / folder_name
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(bad_yaml, encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(f"---\n{frontmatter}\n---\n{body}\n", encoding="utf-8")
 
     from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import load_skill_defaults

@@ -249,7 +249,7 @@ skills/tasks-agent-playbook/
 skills/syncly-application-context/
 skills/customer-communications-playbook/
 skills/email-reply-drafting/
-skills/_example-skill/
+skills/_template/
 ```
 Registry: `framework/skills/`
 

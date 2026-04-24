@@ -21,6 +21,7 @@ import inspect
 import time
 from typing import Any, Literal, get_args
 
+from framework.content_layout import normalize_agents
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -454,7 +455,7 @@ def static_block(
             order=85,
         )
     """
-    agents = _normalize_agents(agent)
+    agents = normalize_agents(agent)
     prompt_block_registry._register_static_block(
         name,
         content,
@@ -507,7 +508,7 @@ def prompt_block(
         async def build_crm_context() -> str:
             ...
     """
-    agents = _normalize_agents(agent)
+    agents = normalize_agents(agent)
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
         resolved = name or _folder_name_from_discovery() or fn.__name__
@@ -536,30 +537,3 @@ def _folder_name_from_discovery() -> str | None:
     except ImportError:
         return None
     return current_discovery_folder_name()
-
-
-def normalize_agents(agent: str | list[str] | None) -> list[str]:
-    """Normalize ``agent=`` / ``agents:`` input to a clean list of names.
-
-    Accepts ``None``, an empty string, a single agent name, or a list of
-    names. Whitespace is stripped; empty strings are dropped; duplicates
-    are deduplicated (first occurrence wins). Anything else raises
-    ``TypeError``.
-
-    Single normalization used by ``@prompt_block``, ``@artifact``,
-    ``static_block``, ``@tool``, and YAML-frontmatter discovery. Keeping one
-    function prevents subtle divergence in what each kind of registration
-    accepts.
-    """
-    if agent is None or agent == "":
-        return []
-    if isinstance(agent, str):
-        name = agent.strip()
-        return [name] if name else []
-    if isinstance(agent, list):
-        return list(dict.fromkeys(a.strip() for a in agent if isinstance(a, str) and a.strip()))
-    raise TypeError(f"agent must be str | list[str] | None, got {type(agent).__name__}")
-
-
-# Backwards-compat alias — internal callers previously used the private name.
-_normalize_agents = normalize_agents

@@ -1,5 +1,4 @@
 ---
-name: email-reply-drafting
 description: Use this skill when explicitly asked to draft an email reply on behalf of the user. Covers context gathering, standard email types, tool usage, voice and tone, hallucination prevention, and quality checks. Activate whenever the task involves replying to, following up on, or responding to an existing email thread.
 agents:
   - MainAgent

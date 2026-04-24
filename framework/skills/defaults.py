@@ -3,8 +3,10 @@ Framework-shipped skill defaults — read at bootstrap time and upserted into
 each tenant's ``skills`` + ``skill_files`` tables.
 
 Authoring lives in ``skills/<name>/SKILL.md`` (frontmatter + body) at the repo
-root, with optional support files alongside. The agent runtime never reads
-these files; bootstrap converts them to DB rows.
+root, with optional support files alongside. The folder name is the canonical
+skill identifier — frontmatter carries description and optional agent
+targeting only. Numeric prefixes (``10-foo``) are stripped from the name the
+same way prompts handle ordering.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import unicodedata
 import uuid
 
 from framework.content_frontmatter import parse_frontmatter
+from framework.content_layout import normalize_agents, split_order_prefix
 from framework.content_paths import customer_skill_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -22,7 +25,7 @@ logger = get_logger()
 
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
-ALLOWED_FRONTMATTER_FIELDS = {"name", "description", "agents"}
+ALLOWED_FRONTMATTER_FIELDS = {"description", "agents"}
 
 # Stable namespace so the same skill name always maps to the same UUID
 # across processes and tenants.
@@ -70,11 +73,6 @@ def load_skill_defaults(root: Path | None = None) -> list[SkillDefault]:
     for customer_root in customer_skill_roots():
         for skill in _scan_skill_root(customer_root):
             if skill.name in seen:
-                # Distinguish framework-shadow (most common) from
-                # customer-shadow (two customer roots with the same
-                # skill name). The second is unusual but not impossible —
-                # the previous log incorrectly blamed "framework" in
-                # both cases.
                 source = "framework skill" if skill.name in framework_names else "earlier customer skill"
                 logger.warning(
                     f"Customer skill {skill.name!r} at {customer_root} shadows a {source}; "
@@ -116,15 +114,14 @@ def _load_one(skill_dir: Path) -> SkillDefault:
     if skill_md is None:
         raise ValueError(f"Missing SKILL.md in {skill_dir}")
 
+    name, _ = split_order_prefix(unicodedata.normalize("NFKC", skill_dir.name))
     metadata, raw_body = parse_frontmatter(skill_md)
-    errors = _validate(metadata, skill_dir)
+    errors = _validate(metadata, name)
     if errors:
         raise ValueError("; ".join(errors))
 
-    name = unicodedata.normalize("NFKC", str(metadata["name"]).strip())
     description = str(metadata["description"]).strip()
-    raw_agents = metadata.get("agents") or []
-    default_agents = list(dict.fromkeys(str(a).strip() for a in raw_agents if str(a).strip()))
+    default_agents = normalize_agents(metadata.get("agents"))
 
     files: dict[str, str] = {}
     for path in sorted(skill_dir.rglob("*")):
@@ -153,7 +150,13 @@ def _find_skill_md(skill_dir: Path) -> Path | None:
     return None
 
 
-def _validate(metadata: dict, skill_dir: Path) -> list[str]:
+def _validate(metadata: dict, folder_name: str) -> list[str]:
+    """Validate frontmatter and the folder-derived canonical name.
+
+    ``folder_name`` is already NFKC-normalized and prefix-stripped. Rejecting
+    ``name:`` in frontmatter keeps the folder as the single source of truth
+    for the canonical identifier.
+    """
     errors: list[str] = []
 
     extras = set(metadata) - ALLOWED_FRONTMATTER_FIELDS
@@ -162,21 +165,14 @@ def _validate(metadata: dict, skill_dir: Path) -> list[str]:
             f"Unexpected frontmatter fields: {sorted(extras)}. Allowed: {sorted(ALLOWED_FRONTMATTER_FIELDS)}."
         )
 
-    name = metadata.get("name")
-    if not isinstance(name, str) or not name.strip():
-        errors.append("Field 'name' must be a non-empty string")
-    else:
-        normalized = unicodedata.normalize("NFKC", name.strip())
-        if len(normalized) > MAX_SKILL_NAME_LENGTH:
-            errors.append(f"Skill name '{normalized}' exceeds {MAX_SKILL_NAME_LENGTH} chars")
-        if normalized != normalized.lower():
-            errors.append(f"Skill name '{normalized}' must be lowercase")
-        if normalized.startswith("-") or normalized.endswith("-") or "--" in normalized:
-            errors.append(f"Invalid hyphen placement in skill name '{normalized}'")
-        if not all(c.isalnum() or c == "-" for c in normalized):
-            errors.append(f"Skill name '{normalized}' contains invalid characters")
-        if unicodedata.normalize("NFKC", skill_dir.name) != normalized:
-            errors.append(f"Directory '{skill_dir.name}' must match skill name '{normalized}'")
+    if len(folder_name) > MAX_SKILL_NAME_LENGTH:
+        errors.append(f"Skill folder '{folder_name}' exceeds {MAX_SKILL_NAME_LENGTH} chars")
+    if folder_name != folder_name.lower():
+        errors.append(f"Skill folder '{folder_name}' must be lowercase")
+    if folder_name.startswith("-") or folder_name.endswith("-") or "--" in folder_name:
+        errors.append(f"Invalid hyphen placement in skill folder '{folder_name}'")
+    if not all(c.isalnum() or c == "-" for c in folder_name):
+        errors.append(f"Skill folder '{folder_name}' contains invalid characters")
 
     description = metadata.get("description")
     if not isinstance(description, str) or not description.strip():
@@ -185,11 +181,10 @@ def _validate(metadata: dict, skill_dir: Path) -> list[str]:
         errors.append(f"Description exceeds {MAX_DESCRIPTION_LENGTH} chars ({len(description)})")
 
     agents = metadata.get("agents")
-    if agents is not None:
-        if not isinstance(agents, list):
-            errors.append("Field 'agents' must be a list of agent names")
-        elif not all(isinstance(a, str) and a.strip() for a in agents):
-            errors.append("Field 'agents' must contain only non-empty strings")
+    if agents is not None and not isinstance(agents, str | list):
+        errors.append("Field 'agents' must be a string or list of strings")
+    elif isinstance(agents, list) and not all(isinstance(a, str) and a.strip() for a in agents):
+        errors.append("Field 'agents' must contain only non-empty strings")
 
     return errors
 

@@ -434,7 +434,7 @@ def tool(
         # "register globally"; normalize_agents returns [] for None, which we
         # coerce back to None so the registry knows to skip agent-scoping.
         approval_config = _process_approval_config(require_approval, func_name)
-        from framework.prompts.block_registry import normalize_agents
+        from framework.content_layout import normalize_agents
 
         target_agents = normalize_agents(agent) or None
 

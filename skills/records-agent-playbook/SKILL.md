@@ -1,5 +1,4 @@
 ---
-name: records-agent-playbook
 description: Use this skill for warehouse-backed CRM record work across accounts, opportunities, and contacts. Activate whenever the task involves the records table, data warehouse record lookup, custom fields, metrics, rep-scoped record search, account/contact/opportunity detail, or supported record mutations through the GraphQL records tools.
 agents:
   - RecordsAgent

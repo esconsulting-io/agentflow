@@ -1,5 +1,4 @@
 ---
-name: email-composition
 description: Use this skill when composing a new email (not a reply) on behalf of the user. Covers context gathering, recipient resolution, subject line writing, structured output, and quality checks. Activate whenever the task involves writing, composing, or drafting a fresh outbound email — even when phrased as outreach, introduction, check-in, scheduling request, or follow-up where no existing thread is being continued.
 agents:
   - MainAgent

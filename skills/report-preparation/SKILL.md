@@ -1,5 +1,4 @@
 ---
-name: report-preparation
 description: Use this skill when the user asks for a report, summary document, analysis, quarterly review, performance report, or any structured document intended for reading, review, or export. Activate for requests like "write a report", "prepare an analysis", "create a summary document", "generate a QBR", "put together a review", or "build a deck on".
 agents:
   - MainAgent

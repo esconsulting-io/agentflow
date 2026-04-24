@@ -23,11 +23,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
-import re
 import sys
 from typing import Any
 
 from framework.content_frontmatter import parse_frontmatter
+from framework.content_layout import split_order_prefix
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import Category
 
@@ -48,8 +48,7 @@ def current_discovery_folder_name() -> str | None:
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
-_NUMERIC_PREFIX = re.compile(r"^(\d+)-(.+)$")
-_ALLOWED_FRONTMATTER = frozenset(("agents", "agent", "order", "category", "description"))
+_ALLOWED_FRONTMATTER = frozenset(("agents", "order", "category", "description"))
 
 
 @dataclass(slots=True)
@@ -98,7 +97,7 @@ def _register_folder(folder: Path) -> tuple[str, str]:
             "Exactly one is expected — static content uses .md, dynamic content uses .py."
         )
 
-    name, order = _split_prefix(folder.name)
+    name, order = split_order_prefix(folder.name)
     if md.exists():
         _register_static_from_md(md, name=name, order=order)
         return "static", name
@@ -108,14 +107,6 @@ def _register_folder(folder: Path) -> tuple[str, str]:
     raise ValueError(f"Folder {folder.name!r} has no {_PROMPT_MD} or {_PROMPT_PY}")
 
 
-def _split_prefix(folder_name: str) -> tuple[str, int | None]:
-    """Strip a leading ``N-`` prefix; return (canonical_name, order or None)."""
-    match = _NUMERIC_PREFIX.match(folder_name)
-    if not match:
-        return folder_name, None
-    return match.group(2), int(match.group(1))
-
-
 def _register_static_from_md(path: Path, *, name: str, order: int | None) -> None:
     frontmatter, raw_body = parse_frontmatter(path)
     body = raw_body.lstrip("\n").rstrip()
@@ -123,7 +114,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
         raise ValueError(f"{path} has empty body — a PROMPT.md without content is not useful")
     _validate_frontmatter_keys(frontmatter, path)
 
-    raw_agents = frontmatter.get("agents") or frontmatter.get("agent")
+    raw_agents = frontmatter.get("agents")
     category: Category = frontmatter.get("category", "context")
     description = frontmatter.get("description", "") or ""
     explicit_order = frontmatter.get("order")

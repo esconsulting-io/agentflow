@@ -1,5 +1,4 @@
 ---
-name: meetings-agent-playbook
 description: Use this skill for customer meeting support in CSM workflows. Activate whenever the task involves checking whether an account has recent or upcoming customer meetings, finding the right meeting for an account or contact, validating invite coverage, recommending who to invite or confirm, proposing open time blocks, or using meeting transcripts for prep and follow-up. Use it even when the request is framed as account touchpoints, stakeholder coverage, cadence gaps, scheduling coordination, or placeholder holds instead of explicitly saying "calendar" or "meeting."
 agents:
   - MeetingsAgent
