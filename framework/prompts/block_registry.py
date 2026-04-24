@@ -102,9 +102,8 @@ class PromptBlockRegistry:
         existing = self._blocks.get(registration.name)
         if existing is not None and existing != registration:
             logger.warning(
-                "Replacing prompt block '%s' — second registration takes over. "
-                "Common cause: two folders (framework + customer) with the same name.",
-                registration.name,
+                f"Replacing prompt block '{registration.name}' — second registration takes over. "
+                "Common cause: two folders (framework + customer) with the same name."
             )
         self._blocks[registration.name] = registration
 

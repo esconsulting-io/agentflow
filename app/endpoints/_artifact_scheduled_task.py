@@ -313,9 +313,8 @@ async def upsert_scheduled_task(
         raise
     except Exception:
         logger.error(
-            "Failed to upsert scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
+            f"Failed to upsert scheduled task from artifact artifact_id={artifact_id} "
+            f"user_id={current_user.auth0_user_id}",
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to save scheduled task") from None
@@ -371,9 +370,8 @@ async def toggle_scheduled_task(
         raise
     except Exception:
         logger.error(
-            "Failed to toggle scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
+            f"Failed to toggle scheduled task from artifact artifact_id={artifact_id} "
+            f"user_id={current_user.auth0_user_id}",
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to toggle scheduled task") from None
@@ -431,9 +429,8 @@ async def delete_scheduled_task(
         raise
     except Exception:
         logger.error(
-            "Failed to delete scheduled task from artifact artifact_id=%s user_id=%s",
-            artifact_id,
-            current_user.auth0_user_id,
+            f"Failed to delete scheduled task from artifact artifact_id={artifact_id} "
+            f"user_id={current_user.auth0_user_id}",
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to delete scheduled task") from None

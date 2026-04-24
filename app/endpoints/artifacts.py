@@ -452,9 +452,8 @@ async def create_task_from_artifact(
                         task_uuid=artifact_state.get("task_uuid"),
                     )
                 logger.warning(
-                    "Stale creating state for artifact_id=%s (creating_at=%s), allowing re-creation",
-                    artifact_id,
-                    creating_at,
+                    f"Stale creating state for artifact_id={artifact_id} "
+                    f"(creating_at={creating_at}), allowing re-creation"
                 )
 
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -479,8 +478,7 @@ async def create_task_from_artifact(
                     )
                 except (RuntimeError, OSError):
                     logger.warning(
-                        "Failed to clear creating state for artifact_id=%s",
-                        artifact_id,
+                        f"Failed to clear creating state for artifact_id={artifact_id}",
                         exc_info=True,
                     )
 
@@ -572,9 +570,8 @@ async def create_task_from_artifact(
                 if created_task_uuid is None:
                     await _clear_creating_flag()
                 logger.error(
-                    "Failed to create task from artifact artifact_id=%s user_id=%s",
-                    artifact_id,
-                    current_user.auth0_user_id,
+                    f"Failed to create task from artifact artifact_id={artifact_id} "
+                    f"user_id={current_user.auth0_user_id}",
                     exc_info=True,
                 )
                 raise HTTPException(status_code=500, detail="Failed to create task from artifact") from None
