@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 import asyncpg
 
+from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import BaseVectorDB, Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
@@ -152,7 +153,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 with contextlib.suppress(Exception):
                     await cached.close()
 
-            pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=_SHARED_POOL_MAX_SIZE)
+            pool = await asyncpg.create_pool(
+                dsn=dsn,
+                min_size=1,
+                max_size=_SHARED_POOL_MAX_SIZE,
+                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+            )
             _shared_pools[dsn] = pool
             _shared_pool_loops[dsn] = current_loop
             self._pool = pool

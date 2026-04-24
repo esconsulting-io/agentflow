@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.orm import sessionmaker
 
 from framework.database.base import (
+    ASYNCPG_PGBOUNCER_CONNECT_ARGS,
     ArtifactData,
     AttachmentData,
     ConversationData,
@@ -33,6 +34,7 @@ from framework.database.base import (
     MemoryBlockData,
     PromptConfigData,
     UserSettingsData,
+    with_pgbouncer_dialect_args,
 )
 from framework.database.migration_models import (
     Agent,
@@ -72,15 +74,15 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def initialize(self) -> None:
         """Initialize the PostgreSQL connection and schema."""
         try:
-            # Create async engine
             self.engine = create_async_engine(
-                self.config.connection_string,
+                with_pgbouncer_dialect_args(self.config.connection_string),
                 pool_size=self.config.pool_size,
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
                 pool_recycle=self.config.pool_recycle,
                 pool_pre_ping=True,
                 echo=self.config.echo,
+                connect_args=ASYNCPG_PGBOUNCER_CONNECT_ARGS,
             )
 
             # Create session factory

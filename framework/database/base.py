@@ -17,6 +17,30 @@ if TYPE_CHECKING:
     from framework.models.agent_models import AgentConfig
 
 
+# asyncpg connect_args required behind pgbouncer in transaction pool mode:
+# pgbouncer rebinds the server connection between transactions, so asyncpg's
+# per-connection prepared-statement cache can land on a backend that has
+# never seen the cached name (or has an unrelated one under the same name)
+# and fail with 'prepared statement "__asyncpg_stmt_xxx" already exists'.
+# Pass as connect_args for SQLAlchemy's create_async_engine, or splat into
+# asyncpg.connect() / asyncpg.create_pool() as kwargs.
+ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
+
+
+def with_pgbouncer_dialect_args(url: str) -> str:
+    """Append SQLAlchemy's asyncpg-dialect prepared-statement cache disable to a URL.
+
+    SQLAlchemy maintains its own prepared-statement cache (default 100) on
+    top of asyncpg's; both must be disabled for pgbouncer transaction-pool
+    mode. The dialect reads ``prepared_statement_cache_size`` from the URL
+    query string at ``create_connect_args`` time — passing it as a
+    ``create_async_engine(...)`` kwarg gets silently absorbed by ``**kwargs``
+    in the dialect ctor and has no effect, so the URL is the safe channel.
+    """
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}prepared_statement_cache_size=0"
+
+
 class DatabaseConfig(BaseModel):
     """Configuration for database connections."""
 

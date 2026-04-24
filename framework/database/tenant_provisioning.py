@@ -22,6 +22,7 @@ from urllib.parse import quote_plus
 
 import asyncpg
 
+from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -60,6 +61,7 @@ class TenantProvisioner:
                 user=self.username,
                 password=self.password,
                 database=self.admin_database,
+                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
             )
             try:
                 result = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", tenant)
@@ -100,6 +102,7 @@ class TenantProvisioner:
                 user=self.username,
                 password=self.password,
                 database=self.admin_database,
+                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
             )
             try:
                 # Create database with proper escaping
@@ -277,6 +280,7 @@ class TenantProvisioner:
                 user=self.username,
                 password=self.password,
                 database=self.admin_database,
+                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
             )
             try:
                 if force:
