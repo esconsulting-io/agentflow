@@ -300,8 +300,14 @@ def next_month_reset_utc(now: datetime | None = None) -> datetime:
     return datetime(year, month, 1, tzinfo=timezone.utc)
 
 
-class TenantBudgetExceeded(Exception):
+class TenantBudgetExceeded(RuntimeError):
     """Raised by :func:`check_tenant_budget` when a tenant hits its monthly cap.
+
+    Inherits from :class:`RuntimeError` (not bare :class:`Exception`) so that
+    pre-existing call sites that catch ``RuntimeError`` for the over-budget
+    case keep working — the budget check raised plain ``RuntimeError`` before
+    the typed exception landed, and any catcher that hadn't migrated to the
+    new type would silently start propagating uncaught 500s.
 
     **Public contract.** Callers (and the FastAPI exception handler in
     ``app/asgi.py``) inspect attributes on this class to build the 429
@@ -351,11 +357,11 @@ async def _effective_budget_cap(tenant_id: str) -> float:
     ``current_tenant_id`` ContextVar). The ``tenant_config`` DB read
     goes through :func:`framework.database.connection.get_database`,
     which keys on the sibling ``_current_tenant`` ContextVar. Auth
-    middleware and background workers set both together — but rather
-    than trust that invariant silently, fail loudly when they diverge:
-    the budget cap could otherwise be looked up from the wrong
-    tenant's DB and silently bill spend for tenant A against the cap
-    for tenant B.
+    middleware sets both together; some background workers and ingestion
+    flows only set one. When they diverge we fall back to the env
+    default rather than risk looking up the cap from the wrong tenant's
+    DB (cross-tenant leak) — and rather than raise (which would 500
+    every LLM call from the affected code path).
     """
     # Import locally to avoid a module-load cycle: tenant_config_service
     # imports from framework.database.connection, which (indirectly, via
@@ -366,12 +372,24 @@ async def _effective_budget_cap(tenant_id: str) -> float:
 
     db_tenant = get_current_tenant()
     if db_tenant != tenant_id:
-        raise RuntimeError(
-            f"Tenant ContextVar mismatch resolving budget cap: "
-            f"tool_context tenant_id={tenant_id!r} but db connection tenant={db_tenant!r}. "
-            "A code path set one ContextVar without the other; refusing to look up the "
-            "cap from the wrong tenant's DB."
+        # Don't raise — pre-PR the cap was a constant and any caller could
+        # resolve it without a tenant ContextVar. Background workers and
+        # attachment ingestion flows that set only one of the two
+        # ContextVars would otherwise hard-fail on every LLM call.
+        # Falling back to the env default is safe (no cross-tenant DB
+        # query) and operationally visible via the warning.
+        logger.warning(
+            f"Tenant ContextVar mismatch resolving budget cap; "
+            f"falling back to env default ${LLM_BUDGET_PER_TENANT:.2f}. "
+            f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
+            event="budget.cap.context_mismatch",
+            data={
+                "tool_context_tenant": tenant_id,
+                "db_connection_tenant": db_tenant,
+                "fallback_cap": LLM_BUDGET_PER_TENANT,
+            },
         )
+        return LLM_BUDGET_PER_TENANT
 
     # Fail open on DB failure — the cap was a hard-coded constant before
     # PR #379 and could never raise, so an unreachable tenant DB or a
