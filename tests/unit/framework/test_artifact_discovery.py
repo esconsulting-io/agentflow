@@ -219,6 +219,77 @@ class TestArtifactDecorator:
 
 
 # ---------------------------------------------------------------------------
+# Teaching-body resolution: PROMPT.md beats docstring; docstring is fallback.
+# ---------------------------------------------------------------------------
+
+
+class TestTeachingBodyResolution:
+    def test_prompt_md_sibling_becomes_teaching_body(self, isolated_registries, tmp_path: Path):
+        _write_artifact_py(
+            tmp_path / "fromfile_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="fromfile_type", label="FromFile")
+def summarize(content, _type):
+    """docstring should be ignored when PROMPT.md is present."""
+    return {}
+''',
+        )
+        (tmp_path / "fromfile_type" / "PROMPT.md").write_text(
+            "**From File:** `<fromfile_type><x>...</x></fromfile_type>` — authored in PROMPT.md.\n",
+            encoding="utf-8",
+        )
+
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        defaults = load_artifact_defaults(root=tmp_path)
+        fixture = next(d for d in defaults if d.name == "fromfile_type")
+        assert "authored in PROMPT.md" in fixture.body
+        assert "docstring should be ignored" not in fixture.body
+
+    def test_docstring_is_fallback_when_prompt_md_missing(self, isolated_registries, tmp_path: Path):
+        _write_artifact_py(
+            tmp_path / "doconly_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="doconly_type", label="DocOnly")
+def summarize(content, _type):
+    """**DocOnly:** docstring used when no PROMPT.md."""
+    return {}
+''',
+        )
+
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        defaults = load_artifact_defaults(root=tmp_path)
+        fixture = next(d for d in defaults if d.name == "doconly_type")
+        assert "docstring used when no PROMPT.md" in fixture.body
+
+    def test_empty_body_when_neither_source_has_content(self, isolated_registries, tmp_path: Path):
+        _write_artifact_py(
+            tmp_path / "empty_type",
+            """
+from framework.artifacts import artifact
+
+
+@artifact(type="empty_type", label="Empty")
+def summarize(content, _type):
+    return {}
+""",
+        )
+
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        defaults = load_artifact_defaults(root=tmp_path)
+        fixture = next(d for d in defaults if d.name == "empty_type")
+        assert fixture.body == ""
+
+
+# ---------------------------------------------------------------------------
 # get_summarizer fail-loud
 # ---------------------------------------------------------------------------
 

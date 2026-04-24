@@ -9,9 +9,14 @@ To add a new artifact:
   3. Fill in ``label`` (required, user-visible chip), ``description``
      (one-sentence summary shown in the /artifact-types catalog), and
      optional ``icon``, ``actions``, etc.
-  4. Replace the docstring with the teaching prompt the LLM should see when
-     it considers emitting this artifact. The ``available_artifacts`` system
-     prompt block renders it verbatim.
+  4. Write the teaching prompt the LLM should see when it considers emitting
+     this artifact. Two equivalent options:
+       - **``PROMPT.md`` alongside this file** (recommended for multi-line
+         content) — cleaner to author, syntax-highlighted in editors, and
+         keeps backticked XML examples away from Python string escaping.
+       - **Docstring on ``summarize``** (below) — used when no ``PROMPT.md``
+         is found. Handy for short one-liners.
+     Either way, ``available_artifacts`` renders it verbatim.
   5. Replace the function body with a summarizer that maps the artifact's
      stored content to a compact preview dict (shown in message history).
   6. Build the frontend component at
@@ -39,5 +44,7 @@ def summarize(content, _type):
     """**My Type:** `<my_type><field>...</field></my_type>`
     Required: field.
     Use this when ... (describe when the LLM should emit this tag).
+    Delete this docstring and author a sibling ``PROMPT.md`` instead if
+    the teaching content is longer than a few lines.
     """
     return {"field": content.get("field")}

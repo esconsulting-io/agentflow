@@ -5,15 +5,19 @@
 Each `artifacts/<type>/ARTIFACT.py` file defines one `@artifact`-decorated
 summarizer function. The decorator:
 
-  - **docstring** becomes the teaching prompt (`ArtifactDefault.body`), which
-    the `prompts/available_artifacts/PROMPT.py` block surfaces to the LLM.
-  - **function body** becomes the summarizer, registered into `_SUMMARIZERS`
-    under the same name as the type.
+  - **teaching prompt** (``ArtifactDefault.body``) comes from a sibling
+    ``PROMPT.md`` if present, otherwise from the decorated function's
+    docstring. The ``available_artifacts`` system block surfaces it to the
+    LLM. File-based prompts are recommended for anything longer than a line
+    or two — editors give them syntax highlighting and avoid the Python
+    indent-hygiene dance.
+  - **function body** becomes the summarizer, registered into
+    ``_SUMMARIZERS`` under the same name as the type.
   - **kwargs** carry the metadata (label, icon, actions, status labels, etc.)
-    that the bootstrap upserts into the tenant `artifacts` table.
+    that the bootstrap upserts into the tenant ``artifacts`` table.
 
-Registering a type via `@artifact` also adds its name to `_STRICT_TYPES` so
-a missing-summarizer lookup raises instead of silently falling back to
+Registering a type via ``@artifact`` also adds its name to ``_STRICT_TYPES``
+so a missing-summarizer lookup raises instead of silently falling back to
 passthrough — matching the fail-loud behavior skills picked up in #288.
 
 Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``.
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import inspect
+from pathlib import Path
 import re
 
 from framework.artifacts.defaults import ArtifactDefault, register_default
@@ -52,13 +57,15 @@ def artifact(
     """Register an artifact type: metadata + teaching prompt + summarizer.
 
     The decorated function:
-      - Its docstring is the teaching prompt shown to the LLM via the
-        `available_artifacts` system prompt block.
       - Its body summarizes artifact content into a compact preview dict.
+      - Its teaching prompt — surfaced to the LLM via the
+        ``available_artifacts`` system block — comes from a sibling
+        ``PROMPT.md`` in the same folder as the ARTIFACT.py if present,
+        otherwise from the decorated function's docstring.
 
     Parameters mirror ``ArtifactDefault`` minus ``name`` (taken from ``type``),
-    ``body`` (taken from the docstring), and ``summarizer_name`` (always equal
-    to ``type`` so the dict lookup is stable).
+    ``body`` (resolved from PROMPT.md or docstring), and ``summarizer_name``
+    (always equal to ``type`` so the dict lookup is stable).
     """
     if not type or not _NAME_PATTERN.match(type):
         raise ValueError(
@@ -79,12 +86,7 @@ def artifact(
                 f"Duplicate @artifact registration for type {type_name!r}: a different summarizer "
                 "is already registered. Rename the type or remove the conflicting registration."
             )
-        # Use ``inspect.cleandoc`` (not ``textwrap.dedent``) so the common
-        # docstring shape — first line inline with ``"""``, subsequent lines
-        # indented 4 spaces — comes out clean. ``dedent`` takes the minimum
-        # common indent across ALL lines, so a zero-indent first line blocks
-        # it from stripping the 4-space indent on the rest.
-        teaching = inspect.cleandoc(fn.__doc__ or "")
+        teaching = _resolve_teaching_body(fn)
         _SUMMARIZERS[type_name] = fn
         _STRICT_TYPES.add(type_name)
         register_default(
@@ -106,6 +108,40 @@ def artifact(
         return fn
 
     return decorator
+
+
+def _resolve_teaching_body(fn: Summarizer) -> str:
+    """Return the teaching body for an ``@artifact`` function.
+
+    A sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py wins when
+    present — easier to author than a Python docstring for content that
+    includes XML tags, backticks, and multi-paragraph guidance. Fallback is
+    the decorated function's docstring (``inspect.cleandoc`` strips the
+    common indent left by the source layout).
+
+    Returns an empty string when neither is available — registration still
+    succeeds so an artifact authored without any teaching text loads; the
+    ``available_artifacts`` block simply has no body to surface.
+    """
+    prompt_path = _sibling_prompt_md(fn)
+    if prompt_path is not None:
+        return prompt_path.read_text(encoding="utf-8").strip()
+    return inspect.cleandoc(fn.__doc__ or "")
+
+
+def _sibling_prompt_md(fn: Summarizer) -> Path | None:
+    """Return ``<artifact-folder>/PROMPT.md`` if it exists, else ``None``.
+
+    ``inspect.getfile`` can raise ``TypeError`` for builtins / lambdas /
+    dynamically-generated callables — the fallback to docstring handles
+    those cases.
+    """
+    try:
+        source_file = inspect.getfile(fn)
+    except TypeError:
+        return None
+    candidate = Path(source_file).parent / "PROMPT.md"
+    return candidate if candidate.is_file() else None
 
 
 __all__ = ["artifact"]
