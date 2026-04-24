@@ -5,6 +5,7 @@ Provides utilities for image processing, encoding, and analysis for vision model
 """
 
 import base64
+from functools import lru_cache
 import os
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +19,11 @@ from framework.vision.types import (
 )
 
 logger = get_logger()
+
+# Sized to hold every attachment in a realistic multi-image conversation
+# without evicting between turns. Worst case: 16 * MAX_IMAGE_SIZE * 1.33 ≈ 425 MB;
+# typical images keep this well under 50 MB.
+_ENCODE_CACHE_MAXSIZE = 16
 
 
 class ImageProcessor:
@@ -77,6 +83,17 @@ class ImageProcessor:
         return determine_detail_level(file_path, force_detail)
 
 
+@lru_cache(maxsize=_ENCODE_CACHE_MAXSIZE)
+def _read_and_encode_base64(file_path: str, mtime_ns: int) -> str:
+    """Read and base64-encode the file. Cached on (path, mtime_ns) so the same
+    attachment re-used across turns re-uses the encoded bytes. ``mtime_ns`` is a
+    cache-busting key, not an input to the encoding — if the file is overwritten
+    its mtime changes and the next call misses the cache and re-reads."""
+    del mtime_ns  # cache-key only
+    with open(file_path, "rb") as image_file:
+        return base64.b64encode(image_file.read()).decode("utf-8")
+
+
 def encode_image_to_base64(file_path: str) -> str | None:
     """
     Encode image file to base64 string for OpenAI vision API.
@@ -88,8 +105,8 @@ def encode_image_to_base64(file_path: str) -> str | None:
         Base64 encoded string or None if error
     """
     try:
-        with open(file_path, "rb") as image_file:
-            return base64.b64encode(image_file.read()).decode("utf-8")
+        mtime_ns = os.stat(file_path).st_mtime_ns
+        return _read_and_encode_base64(file_path, mtime_ns)
     except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error encoding image to base64: {e}")
         return None
