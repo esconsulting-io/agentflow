@@ -393,9 +393,16 @@ def _build_scheduled_task_input(
     return input_payload
 
 
-@router.get("/types")
+@router.get("/types", dependencies=[Depends(get_current_user)])
 async def list_artifact_types() -> list[dict]:
-    """Return artifact type specs for frontend rendering config."""
+    """Return artifact type specs for frontend rendering config.
+
+    Auth dependency is required so the Auth0 middleware populates the
+    tenant ContextVar before ``get_database()`` resolves the per-tenant
+    DB. Without it the endpoint 500s with ``RuntimeError: Tenant is
+    required`` and FastAPI emits the response without CORS headers,
+    surfacing in the SPA as a misleading CORS failure.
+    """
     db = await get_database()
     return [
         {
