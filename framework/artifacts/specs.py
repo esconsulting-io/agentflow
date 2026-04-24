@@ -40,6 +40,18 @@ from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summari
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
 
+# In-memory registry of per-event action names — separate from the DB-backed
+# ``actions`` dict which drives the state-diff path
+# (``_write_action_context_if_transitioned``). Multi-event artifacts (e.g.
+# ``tasks_table``) declare events here so the endpoint can allowlist them
+# without ever triggering the state-diff path on accidental state patches.
+_EVENT_ACTIONS: dict[str, frozenset[str]] = {}
+
+
+def get_event_actions(type_name: str) -> frozenset[str]:
+    """Event-only action names for a given artifact type (empty if none)."""
+    return _EVENT_ACTIONS.get(type_name, frozenset())
+
 
 def artifact(
     *,
@@ -49,6 +61,7 @@ def artifact(
     default_status: str = "Draft",
     streaming_status: str = "",
     actions: dict[str, str | None] | None = None,
+    event_actions: set[str] | frozenset[str] | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
     description: str = "",
@@ -63,9 +76,17 @@ def artifact(
         ``PROMPT.md`` in the same folder as the ARTIFACT.py if present,
         otherwise from the decorated function's docstring.
 
+    ``actions`` declares state-diff actions (fired by
+    ``_write_action_context_if_transitioned`` when a PATCH /state transitions
+    a flag from falsy to truthy). ``event_actions`` declares per-event action
+    names the ``POST /artifacts/{id}/action`` endpoint will allowlist — these
+    never fire via state-diff. The two sets must be disjoint.
+
     Parameters mirror ``ArtifactDefault`` minus ``name`` (taken from ``type``),
     ``body`` (resolved from PROMPT.md or docstring), and ``summarizer_name``
-    (always equal to ``type`` so the dict lookup is stable).
+    (always equal to ``type`` so the dict lookup is stable). ``event_actions``
+    is in-memory only — not persisted to the ``artifacts`` table — because
+    its contract is code-owned, not tenant-configurable.
     """
     if not type or not _NAME_PATTERN.match(type):
         raise ValueError(
@@ -76,6 +97,20 @@ def artifact(
         raise ValueError(f"@artifact(type={type!r}) exceeds {_MAX_NAME_LENGTH} chars.")
     if not label:
         raise ValueError(f"@artifact(type={type!r}) requires a non-empty label.")
+
+    actions_dict = dict(actions or {})
+    events_set = frozenset(event_actions or ())
+    for name in events_set:
+        if not _NAME_PATTERN.match(name):
+            raise ValueError(
+                f"@artifact(type={type!r}) event_actions entry {name!r} must match {_NAME_PATTERN.pattern}."
+            )
+    overlap = events_set & actions_dict.keys()
+    if overlap:
+        raise ValueError(
+            f"@artifact(type={type!r}) declares {sorted(overlap)!r} in both actions and event_actions; "
+            "each action name must belong to exactly one path."
+        )
 
     type_name = type  # ``type`` is shadowed by the kwarg below.
 
@@ -89,6 +124,8 @@ def artifact(
         teaching = _resolve_teaching_body(fn)
         _SUMMARIZERS[type_name] = fn
         _STRICT_TYPES.add(type_name)
+        if events_set:
+            _EVENT_ACTIONS[type_name] = events_set
         register_default(
             ArtifactDefault(
                 name=type_name,
@@ -98,7 +135,7 @@ def artifact(
                 icon=icon,
                 default_status=default_status,
                 streaming_status=streaming_status,
-                actions=dict(actions or {}),
+                actions=actions_dict,
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
                 summarizer_name=type_name,
@@ -144,4 +181,4 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-__all__ = ["artifact"]
+__all__ = ["artifact", "get_event_actions"]

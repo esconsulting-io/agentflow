@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.endpoints import _artifact_scheduled_task as _sched
@@ -19,6 +19,7 @@ from app.endpoints.request_context import (
 )
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts.specs import get_event_actions
 from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
@@ -91,6 +92,13 @@ _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
 _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
 
+# Upper bound on the serialized JSON body of an artifact-action summary.
+# Every action writes a ``system_context`` part the LLM replays verbatim, so
+# large summaries inflate every subsequent turn. 16 KB is generous for the
+# shape multi-event artifacts produce (field deltas, task names) while still
+# bounding authenticated-user write volume.
+_MAX_ACTION_SUMMARY_BYTES = 16 * 1024
+
 
 CREATE_TASK_MUTATION = """
 mutation NewTask($input: NewTaskInput!) {
@@ -117,6 +125,33 @@ class ArtifactContentUpdate(BaseModel):
     """Request body for updating artifact content."""
 
     content: dict[str, Any]
+
+
+class ArtifactActionRequest(BaseModel):
+    """Request body for recording a user action against a multi-event artifact."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    # Shape mirrors ``framework.artifacts.specs._NAME_PATTERN`` so server-side
+    # and client-side inputs use the same action-name grammar. ``max_length``
+    # matches the spec's cap.
+    action_name: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")
+    # ``event_id`` is appended to the content-addressed ``part_id``:
+    #   ctx_action_{artifact_id}_{action_name}_{event_id}
+    # With artifact_id ~16 chars and action_name max 64, capping event_id at
+    # 128 keeps the total safely under ``conversation_parts.id`` VARCHAR(255).
+    event_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    summary: dict[str, Any]
+    # Optional ISO-8601 timestamp (date or date-time). Pattern is conservative:
+    # it rejects characters that would break the ``at="..."`` XML attribute.
+    at: str | None = Field(default=None, max_length=64, pattern=r"^[0-9T:\-+.Z ]+$")
+
+
+class ArtifactActionResponse(BaseModel):
+    """Response confirming a recorded artifact action."""
+
+    ok: bool
+    part_id: str
 
 
 class TaskAssigneeInput(BaseModel):
@@ -293,6 +328,79 @@ async def update_artifact_state(
     await _write_action_context_if_transitioned(artifact, previous_state, artifact.state)
 
     return _artifact_to_response(artifact)
+
+
+@router.post("/{artifact_id}/action", response_model=ArtifactActionResponse)
+async def record_artifact_action(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: ArtifactActionRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ArtifactActionResponse:
+    """Record a user action against a multi-event artifact.
+
+    For terminal-action artifacts (e.g. ``draft_email``'s ``sent``), the
+    state-diff path in ``PATCH /state`` is sufficient — one action fires
+    once, upserting a single ``system_context`` slot. This endpoint supports
+    artifacts whose users produce multiple events over time (e.g. a tasks
+    table where a user creates, edits, or deletes rows): each event carries
+    a client-generated ``eventId`` so its ``system_context`` part is
+    independently addressable and re-delivery is idempotent.
+
+    ``actionName`` must be declared in the artifact type's ``actions`` spec —
+    otherwise the agent prompt never taught the action and replay metadata
+    won't route it. ``summary`` is JSON-serialized into the
+    ``<artifact_action>`` body the agent sees on the next turn.
+    """
+    artifact = await _require_artifact(artifact_id)
+    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    db = await get_database()
+    spec = await _lookup_artifact(db, artifact.artifact_type)
+    if not spec:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
+        )
+    declared_state = set((spec.actions or {}).keys())
+    declared_events = get_event_actions(artifact.artifact_type)
+    if body.action_name not in (declared_state | declared_events):
+        declared = ", ".join(sorted(declared_state | declared_events)) or "(none)"
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Action '{body.action_name}' is not declared on artifact type "
+                f"'{artifact.artifact_type}'. Declared actions: {declared}"
+            ),
+        )
+
+    summary_text = json.dumps(body.summary, ensure_ascii=False, default=str)
+    summary_bytes = len(summary_text.encode("utf-8"))
+    if summary_bytes > _MAX_ACTION_SUMMARY_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Artifact action summary exceeds {_MAX_ACTION_SUMMARY_BYTES} bytes "
+                f"(received {summary_bytes}). Trim the payload."
+            ),
+        )
+    part_id = await write_artifact_action_part(
+        conversation_id=artifact.conversation_id,
+        artifact_id=artifact.id,
+        artifact_type=artifact.artifact_type,
+        label=spec.label,
+        action_name=body.action_name,
+        timestamp=body.at,
+        summary=summary_text,
+        unique_suffix=body.event_id,
+    )
+
+    return ArtifactActionResponse(ok=True, part_id=part_id)
 
 
 @router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
@@ -643,44 +751,3 @@ async def delete_scheduled_task_from_artifact(
         require_artifact=_require_artifact,
         write_action_context=_write_action_context_if_transitioned,
     )
-
-
-class ArtifactInteractionRequest(BaseModel):
-    """Request body for recording a user interaction with an artifact."""
-
-    action: str
-    data: dict[str, Any] = {}
-
-
-@router.post("/{artifact_id}/interaction")
-async def record_artifact_interaction(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: ArtifactInteractionRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-) -> dict:
-    """Record a user interaction with an artifact.
-
-    Writes a system_context part so the model sees user actions
-    (e.g. clicking a meeting in a calendar, selecting a time slot).
-    """
-    artifact = await _require_artifact(artifact_id)
-    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.auth0_user_id,
-    )
-
-    db = await get_database()
-    spec = await _lookup_artifact(db, artifact.artifact_type)
-    await write_artifact_action_part(
-        conversation_id=artifact.conversation_id,
-        artifact_id=artifact_id,
-        artifact_type=artifact.artifact_type,
-        label=spec.label if spec else artifact.artifact_type,
-        action_name=body.action,
-        timestamp=None,
-        summary=json.dumps(body.data, ensure_ascii=False, default=str),
-    )
-    return {"ok": True}

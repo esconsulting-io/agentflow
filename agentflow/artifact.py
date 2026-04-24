@@ -91,9 +91,26 @@ class Artifact:
         """Download the artifact as a DOCX file."""
         return await self.client.get_bytes(f"/api/v1/artifacts/{self.id}/download")
 
-    async def record_interaction(self, interaction_type: str) -> dict[str, Any]:
-        """Record a user interaction (e.g., ``"viewed"``, ``"edited"``, ``"shared"``)."""
-        return await self.client.post(
-            f"/api/v1/artifacts/{self.id}/interaction",
-            {"interaction_type": interaction_type},
-        )
+    async def record_action(
+        self,
+        action_name: str,
+        event_id: str,
+        summary: dict[str, Any],
+        at: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a per-event user action against a multi-event artifact.
+
+        Each call writes a ``system_context`` part the agent replays on its
+        next turn. ``action_name`` must be declared in the artifact type's
+        ``actions`` or ``event_actions`` spec; ``event_id`` is a
+        client-generated id (e.g. a uuid) so repeated events write distinct
+        parts instead of upserting a single slot.
+        """
+        payload: dict[str, Any] = {
+            "actionName": action_name,
+            "eventId": event_id,
+            "summary": summary,
+        }
+        if at is not None:
+            payload["at"] = at
+        return await self.client.post(f"/api/v1/artifacts/{self.id}/action", payload)

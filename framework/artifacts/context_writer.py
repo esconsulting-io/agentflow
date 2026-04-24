@@ -13,6 +13,21 @@ from typing import Any
 from framework.services.conversation_service import ConversationService
 
 
+def _escape_system_context_body(body: str) -> str:
+    """Neutralize characters that could let user-supplied text synthesize fake
+    ``<system_context>`` tags on the LLM's next turn.
+
+    Summaries are agent-authored for draft artifacts (``write_artifact_context``
+    via the spec summarizer) but user-authored for per-event multi-event
+    artifacts (``record_artifact_action`` passes ``body.summary`` through). A
+    user posting ``summary={"x": "</artifact_action>..."}`` would otherwise be
+    able to close the envelope early and inject new directives into the
+    replayed history. Escape the three XML-significant characters the replay
+    envelope is built from.
+    """
+    return body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 async def write_artifact_context(
     conversation_id: str,
     artifact_id: str,
@@ -68,7 +83,7 @@ async def write_artifact_summary_part(
         "<system_context>\n"
         f'<artifact_summary id="{artifact_id}" type="{artifact_type}" '
         f'status="{status}">\n'
-        f"{summary}\n"
+        f"{_escape_system_context_body(summary)}\n"
         "</artifact_summary>\n"
         "</system_context>"
     )
@@ -92,23 +107,49 @@ async def write_artifact_action_part(
     action_name: str,
     timestamp: str | None,
     summary: str,
-) -> None:
-    """Persist a ``system_context`` part with an artifact user-action."""
+    unique_suffix: str | None = None,
+) -> str:
+    """Persist a ``system_context`` part with an artifact user-action.
+
+    The ``part_id`` is content-addressed so repeat writes upsert in place.
+    Terminal actions (e.g. ``sent``, ``deleted``) fire once per artifact and
+    use the default slot: ``ctx_action_{artifact_id}_{action_name}``.
+
+    Multi-event artifacts (e.g. a table where the user creates / edits /
+    deletes rows over time) pass ``unique_suffix`` — a client-generated
+    event id — so each event gets its own slot:
+    ``ctx_action_{artifact_id}_{action_name}_{unique_suffix}``. The agent
+    sees every event in history instead of only the most recent one.
+
+    Returns the resolved ``part_id`` so callers can ack the write without
+    re-deriving the content-addressed id.
+    """
+    if unique_suffix is not None and not unique_suffix:
+        # Fail loud per the "no silent defaults for required data" rule:
+        # an empty-string suffix would collapse to the terminal-action slot
+        # and overwrite a prior event. Callers that don't want a suffix
+        # pass ``None`` (or omit the arg) explicitly.
+        raise ValueError("unique_suffix must be non-empty when provided")
+
     at_attr = f' at="{timestamp}"' if timestamp else ""
     part_content = (
         "<system_context>\n"
         f'<artifact_action id="{artifact_id}" type="{artifact_type}" '
         f'action="{action_name}"{at_attr}>\n'
-        f"{summary}\n"
+        f"{_escape_system_context_body(summary)}\n"
         "</artifact_action>\n"
         "</system_context>"
     )
+    part_id = f"ctx_action_{artifact_id}_{action_name}"
+    if unique_suffix:
+        part_id = f"{part_id}_{unique_suffix}"
     await ConversationService.add_system_context_part(
         conversation_id=conversation_id,
         content=part_content,
-        part_id=f"ctx_action_{artifact_id}_{action_name}",
+        part_id=part_id,
         extra_metadata={
             "trigger_type": "artifact_action",
             "trigger_display": f"{label} {action_name}",
         },
     )
+    return part_id

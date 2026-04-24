@@ -801,3 +801,504 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             "last_error": None,
         },
     )
+
+
+def _tasks_table_spec():
+    """Build an Artifact spec for ``tasks_table`` for use in endpoint tests.
+
+    Mirrors the production registration in ``artifacts/tasks_table/ARTIFACT.py``:
+    action names live in ``event_actions`` (resolved via ``get_event_actions``),
+    not in the state-diff ``actions`` dict. Tests using this helper must also
+    patch ``artifacts.get_event_actions`` so the endpoint's allowlist check
+    exercises the production code path.
+    """
+    from framework.artifacts import Artifact as ArtifactEntry
+
+    return ArtifactEntry(
+        id="tasks_table",
+        name="tasks_table",
+        description="A live view of existing tasks the user can edit inline.",
+        label="Tasks",
+        icon="checklist",
+        body="",
+        default_status="Draft",
+        streaming_status="Loading",
+        actions={},
+        supports_streaming=False,
+        display_mode="panel",
+        summarizer_name="tasks_table",
+    )
+
+
+_TASKS_TABLE_EVENT_ACTIONS = frozenset({"task_created", "task_updated", "task_deleted"})
+
+
+def test_record_artifact_action_returns_404_when_artifact_missing():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.post(
+            "/artifacts/art_missing/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_1",
+                "summary": {"task_uuid": "t1"},
+            },
+        )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Artifact art_missing not found"
+
+
+def test_record_artifact_action_rejects_malformed_action_name():
+    """Pydantic pattern rejects uppercase / whitespace / special chars before the handler runs."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/artifacts/art_any/action",
+        json={"actionName": "Task Updated", "eventId": "evt_1", "summary": {}},
+    )
+
+    assert response.status_code == 422
+    # Pydantic echoes the offending field path in the error.
+    assert any("action_name" in str(err) or "actionName" in str(err) for err in response.json()["detail"])
+
+
+def test_record_artifact_action_rejects_empty_event_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/artifacts/art_any/action",
+        json={"actionName": "task_updated", "eventId": "", "summary": {}},
+    )
+
+    assert response.status_code == 422
+    assert any("event_id" in str(err) or "eventId" in str(err) for err in response.json()["detail"])
+
+
+def test_record_artifact_action_rejects_overlong_event_id():
+    """Guards ``conversation_parts.id`` (VARCHAR 255) against unbounded client input."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/artifacts/art_any/action",
+        json={
+            "actionName": "task_updated",
+            "eventId": "a" * 200,
+            "summary": {},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_record_artifact_action_rejects_malformed_at_timestamp():
+    """``at`` is interpolated into XML attr — reject characters that would break it."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/artifacts/art_any/action",
+        json={
+            "actionName": "task_updated",
+            "eventId": "evt_1",
+            "summary": {},
+            "at": 'not a timestamp" />',
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_record_artifact_action_rejects_undeclared_action():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={"taskUuids": ["t1"]},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=_tasks_table_spec()),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=_TASKS_TABLE_EVENT_ACTIONS,
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_unknown",
+                "eventId": "evt_1",
+                "summary": {"task_uuid": "t1"},
+            },
+        )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "task_unknown" in detail
+    assert "tasks_table" in detail
+
+
+def test_record_artifact_action_writes_per_event_system_context_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={"taskUuids": ["t1", "t2"]},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ) as acl_mock,
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=_tasks_table_spec()),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=_TASKS_TABLE_EVENT_ACTIONS,
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(return_value="ctx_action_art_tt_1_task_updated_evt_42"),
+        ) as write_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_42",
+                "summary": {
+                    "task_uuid": "t1",
+                    "task_name": "Follow up",
+                    "fields_changed": ["priority"],
+                },
+                "at": "2026-04-24T12:00:00Z",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "part_id": "ctx_action_art_tt_1_task_updated_evt_42",
+    }
+    acl_mock.assert_awaited_once_with("conv_123", "auth0|user_123")
+    write_mock.assert_awaited_once()
+    kwargs = write_mock.await_args.kwargs
+    assert kwargs["artifact_id"] == "art_tt_1"
+    assert kwargs["artifact_type"] == "tasks_table"
+    assert kwargs["action_name"] == "task_updated"
+    assert kwargs["unique_suffix"] == "evt_42"
+    assert kwargs["timestamp"] == "2026-04-24T12:00:00Z"
+    assert kwargs["label"] == "Tasks"
+    # Summary is JSON-serialized so the agent sees it verbatim.
+    import json as _json
+
+    assert _json.loads(kwargs["summary"]) == {
+        "task_uuid": "t1",
+        "task_name": "Follow up",
+        "fields_changed": ["priority"],
+    }
+
+
+def test_record_artifact_action_requires_authentication():
+    def _unauthorized():
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    app = _build_test_app(_unauthorized)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_mock:
+        response = client.post(
+            "/artifacts/art_any/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_1",
+                "summary": {"task_uuid": "t1"},
+            },
+        )
+
+    assert response.status_code == 401
+    get_mock.assert_not_awaited()
+
+
+def test_record_artifact_action_returns_404_for_internal_artifact_types():
+    """Internal artifact types must not leak through the endpoint."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    internal_artifact = _artifact(
+        artifact_id="art_internal_1",
+        artifact_type="internal_scratch",
+        content={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=internal_artifact),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "is_internal_artifact_type",
+            return_value=True,
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_internal_1/action",
+            json={"actionName": "task_updated", "eventId": "evt_1", "summary": {}},
+        )
+
+    assert response.status_code == 404
+
+
+def test_record_artifact_action_returns_500_when_spec_not_registered():
+    """If the artifact exists but its type isn't in the tenant catalog, the
+    endpoint surfaces a 500 (server-side inconsistency) rather than silently
+    writing an un-routable system_context part."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(artifacts, "_lookup_artifact", new=AsyncMock(return_value=None)),
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={"actionName": "task_updated", "eventId": "evt_1", "summary": {}},
+        )
+
+    assert response.status_code == 500
+    assert "not registered" in response.json()["detail"]
+
+
+def test_record_artifact_action_rejects_oversize_summary():
+    """Authenticated users cannot blow up every subsequent turn's replay."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={},
+    )
+
+    huge = "x" * (17 * 1024)
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=_tasks_table_spec()),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=_TASKS_TABLE_EVENT_ACTIONS,
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_1",
+                "summary": {"blob": huge},
+            },
+        )
+
+    assert response.status_code == 413
+
+
+def test_record_artifact_action_size_limit_counts_utf8_bytes_not_chars():
+    """Multi-byte chars (CJK/emoji) must not bypass the byte-cap by paying 1 char per code point.
+
+    Each ``あ`` is 3 bytes UTF-8; 6_000 of them → 18_000 bytes (> 16 KB) but
+    only 6_000 chars (< 16 KB), so a char-based check would let it through.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={},
+    )
+
+    multibyte_blob = "あ" * 6_000  # 6_000 chars, 18_000 bytes UTF-8
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=_tasks_table_spec()),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=_TASKS_TABLE_EVENT_ACTIONS,
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_1",
+                "summary": {"blob": multibyte_blob},
+            },
+        )
+
+    assert response.status_code == 413
+
+
+def test_record_artifact_action_accepts_event_only_action_names():
+    """``event_actions`` registered via the decorator allowlist action names
+    that are intentionally absent from the state-diff ``actions`` dict."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={},
+    )
+    # Spec with NO state-diff actions — the event-only path must still accept
+    # the action name via ``get_event_actions``.
+    from framework.artifacts import Artifact as ArtifactEntry
+
+    spec_empty_actions = ArtifactEntry(
+        id="tasks_table",
+        name="tasks_table",
+        description="A live view",
+        label="Tasks",
+        icon="checklist",
+        body="",
+        default_status="Loaded",
+        streaming_status="Loading",
+        actions={},
+        supports_streaming=False,
+        display_mode="panel",
+        summarizer_name="tasks_table",
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=spec_empty_actions),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=frozenset({"task_created", "task_updated", "task_deleted"}),
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(return_value="ctx_action_art_tt_1_task_updated_evt_99"),
+        ) as write_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_99",
+                "summary": {"task_uuid": "t1"},
+            },
+        )
+
+    assert response.status_code == 200
+    write_mock.assert_awaited_once()
