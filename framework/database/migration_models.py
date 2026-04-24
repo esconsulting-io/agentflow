@@ -634,7 +634,6 @@ class AgentKnowledgeBases(Base):
     knowledge_base_id = Column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
-    config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -653,7 +652,6 @@ class AgentSkills(Base):
 
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     skill_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
-    config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -674,7 +672,6 @@ class AgentArtifacts(Base):
     artifact_id = Column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
-    config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)

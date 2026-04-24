@@ -1717,16 +1717,13 @@ class PostgreSQLDatabase(DatabaseInterface):
     # ==========================================================================
     # Agent-resource junction operations.
     # All three resources (knowledge_bases, skills, artifacts) follow the same
-    # shape: assign_X(agent_id, resource_id, config), unassign_X(agent_id,
-    # resource_id), get_X(agent_id) → list[uuid_str].
+    # shape: assign_X(agent_id, resource_id), unassign_X(agent_id, resource_id),
+    # get_X(agent_id) → list[uuid_str]. Membership is the entire contract —
+    # no per-assignment config is stored.
     # ==========================================================================
 
-    async def assign_knowledge_base(
-        self, agent_id: str, knowledge_base_id: str, config: dict[str, Any] | None = None
-    ) -> bool:
-        return await self._assign_resource(
-            "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, config
-        )
+    async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
+        return await self._assign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
 
     async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
         return await self._unassign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
@@ -1734,8 +1731,8 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def get_knowledge_bases(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
 
-    async def assign_skill(self, agent_id: str, skill_id: str, config: dict[str, Any] | None = None) -> bool:
-        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id, config)
+    async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
+        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id)
 
     async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
         return await self._unassign_resource("agent_skills", "skill_id", agent_id, skill_id)
@@ -1743,8 +1740,8 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def get_skills(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
 
-    async def assign_artifact(self, agent_id: str, artifact_id: str, config: dict[str, Any] | None = None) -> bool:
-        return await self._assign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id, config)
+    async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+        return await self._assign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
 
     async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         return await self._unassign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
@@ -1758,24 +1755,17 @@ class PostgreSQLDatabase(DatabaseInterface):
         resource_col: str,
         agent_id: str,
         resource_id: str,
-        config: dict[str, Any] | None,
     ) -> bool:
-        # config=None on re-assign preserves the existing config row; an empty
-        # dict explicitly resets it to {}. Bind NULL so COALESCE picks the
-        # existing column on conflict.
         try:
             async with self.async_session_factory() as session:
-                config_json = json.dumps(config) if config is not None else None
-                insert_value = "CAST(:config AS jsonb)" if config_json is not None else "'{}'::jsonb"
                 await session.execute(
                     text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}, config, is_active) "
-                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), {insert_value}, true) "
+                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active) "
+                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true) "
                         f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
-                        f"config = COALESCE(CAST(:config AS jsonb), {table}.config), "
                         f"is_active = true, updated_at = CURRENT_TIMESTAMP"
                     ),
-                    {"agent_id": agent_id, "resource_id": resource_id, "config": config_json},
+                    {"agent_id": agent_id, "resource_id": resource_id},
                 )
                 await session.commit()
                 return True
