@@ -23,12 +23,18 @@ def summarize_activity_timeline(result: dict[str, Any]) -> dict[str, Any]:
     Keeps the scope identifiers and type counts that the caller's context
     summary needs, plus the first three items so the agent can quote
     specifics without pulling the full cached payload back.
+
+    Each caller artifact (account / contact / opportunity) sets its own
+    ``title`` via a small wrapper so the inline card distinguishes them —
+    the shared body supplies the subtitle + details payload.
     """
     items = result.get("items", [])
+    total = result.get("total", len(items))
     return {
+        "subtitle": f"{total} item{'s' if total != 1 else ''}",
         "scope": result.get("scope"),
         "scope_id": result.get("scope_id"),
-        "total": result.get("total", len(items)),
+        "total": total,
         "types": result.get("types", []),
         "preview": [
             {"type": it.get("type"), "title": it.get("title"), "timestamp": it.get("timestamp")}

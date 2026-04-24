@@ -20,10 +20,19 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     `<account_health ref="CACHE_ID" />` — emit after `get_account_health` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
+    risk_level = result.get("risk_level")
+    health_score = result.get("health_score")
+    subtitle_parts = []
+    if risk_level:
+        subtitle_parts.append(f"{risk_level} risk")
+    if health_score is not None:
+        subtitle_parts.append(f"score {health_score}")
     return {
+        "title": "Account Health",
+        "subtitle": " · ".join(subtitle_parts) if subtitle_parts else None,
         "account_id": result.get("account_id"),
-        "risk_level": result.get("risk_level"),
-        "health_score": result.get("health_score"),
+        "risk_level": risk_level,
+        "health_score": health_score,
         "signal_count": len(result.get("signals", [])),
         "risk_factor_count": len(result.get("risk_factors", [])),
     }

@@ -20,11 +20,21 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     `<company_news ref="CACHE_ID" />` — emit after `company_news` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    summary_text = result.get("summary", "")
+    summary_text = result.get("summary", "") if isinstance(result.get("summary"), str) else ""
+    raw_company = result.get("company_name")
+    company = raw_company.strip() if isinstance(raw_company, str) and raw_company.strip() else None
+    title = f"{company} news" if company else "Company news"
+    # Separate caps for the two audiences: the agent reads the 200-char
+    # ``summary_preview`` on replay; the chip subtitle only shows the first
+    # 80 chars of the raw text.
+    summary_preview = summary_text[:200]
+    subtitle = summary_text[:80] if summary_text else None
     return {
+        "title": title,
+        "subtitle": subtitle,
         "account_id": result.get("account_id"),
-        "company_name": result.get("company_name"),
-        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
+        "company_name": company,
+        "summary_preview": summary_preview,
         "source_count": len(result.get("sources", [])),
     }
 

@@ -24,9 +24,13 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     text = content.get("text") or ""
+    channel = content.get("channel") or "?"
+    text_preview = text[:200] if isinstance(text, str) else ""
     return {
-        "channel": content.get("channel", "?"),
+        "title": f"Slack · {channel}",
+        "subtitle": text_preview[:80] if text_preview else None,
+        "channel": channel,
         "thread_ts": content.get("thread_ts") or None,
         "scheduled_at": content.get("scheduled_at") or None,
-        "text_preview": text[:200] if isinstance(text, str) else "",
+        "text_preview": text_preview,
     }

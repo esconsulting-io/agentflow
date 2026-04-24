@@ -46,6 +46,7 @@ def test_shared_summarizer_builds_compact_preview_with_explicit_total() -> None:
     summary = _activity_timeline_shared.summarize_activity_timeline(result)
 
     assert summary == {
+        "subtitle": "9 items",
         "scope": "account",
         "scope_id": "001-abc",
         "total": 9,
@@ -61,6 +62,7 @@ def test_shared_summarizer_defaults_when_optional_fields_missing() -> None:
     summary = _activity_timeline_shared.summarize_activity_timeline({"scope": "contact", "scope_id": "003-xyz"})
 
     assert summary == {
+        "subtitle": "0 items",
         "scope": "contact",
         "scope_id": "003-xyz",
         "total": 0,
@@ -82,9 +84,21 @@ def test_artifact_summarizers_delegate_to_shared_helper(monkeypatch) -> None:
 
     payload = {"scope": "account", "scope_id": "001-abc", "items": []}
 
-    assert account_artifact.summarize(payload) == {"delegated": True}
-    assert contact_artifact.summarize(payload) == {"delegated": True}
-    assert opportunity_artifact.summarize(payload) == {"delegated": True}
+    # Each caller wraps the shared helper with a ``title`` so the three
+    # sibling artifacts produce distinct chips. ``delegated`` comes from
+    # the mocked shared-helper return; ``title`` is each caller's.
+    assert account_artifact.summarize(payload) == {
+        "title": "Account activity timeline",
+        "delegated": True,
+    }
+    assert contact_artifact.summarize(payload) == {
+        "title": "Contact activity timeline",
+        "delegated": True,
+    }
+    assert opportunity_artifact.summarize(payload) == {
+        "title": "Opportunity activity timeline",
+        "delegated": True,
+    }
 
     assert calls == [payload, payload, payload]
 

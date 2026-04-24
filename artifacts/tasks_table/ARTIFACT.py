@@ -35,9 +35,12 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     raw_uuids = content.get("taskUuids", [])
     task_uuids = [u for u in raw_uuids if isinstance(u, str) and u.strip()] if isinstance(raw_uuids, list) else []
-    title = content.get("title")
+    raw_title = content.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else "Tasks"
+    count = len(task_uuids)
     return {
-        "title": title if isinstance(title, str) and title.strip() else None,
-        "count": len(task_uuids),
+        "title": title,
+        "subtitle": f"{count} task{'s' if count != 1 else ''}" if count else None,
+        "count": count,
         "task_uuids": task_uuids,
     }

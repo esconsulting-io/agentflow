@@ -29,7 +29,10 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     body = content.get("content") or ""
+    title = content.get("title") or "Untitled report"
+    preview = body[:200] if isinstance(body, str) else ""
     return {
-        "title": content.get("title", "?"),
-        "content_preview": body[:200] if isinstance(body, str) else "",
+        "title": title,
+        "subtitle": preview[:80] if preview else None,
+        "content_preview": preview,
     }

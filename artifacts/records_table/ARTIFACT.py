@@ -21,4 +21,17 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         summary["counts_by_type"] = result["counts_by_object"]
     if "pagination" in result:
         summary["pagination"] = result["pagination"]
+    object_type_raw = result.get("object_type")
+    object_type = object_type_raw.strip() if isinstance(object_type_raw, str) else ""
+    # ``_summarize_record_list`` already derived ``total`` (totalSize/total/
+    # count/len(items), in that order). Read it back here instead of a second
+    # ``pagination.total`` lookup so the chip subtitle can't diverge from the
+    # details payload the agent sees.
+    total = summary["total"]
+    title = f"{object_type.title()} records" if object_type else "Records"
+    subtitle = f"{total} total"
+    # ``title``/``subtitle`` are the standardized keys the inline card reads;
+    # everything else in ``summary`` is the details payload the agent sees.
+    summary["title"] = title
+    summary["subtitle"] = subtitle
     return summary

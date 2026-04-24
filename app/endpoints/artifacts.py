@@ -19,6 +19,7 @@ from app.endpoints.request_context import (
 )
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import get_event_actions
 from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
@@ -200,6 +201,13 @@ class ArtifactResponse(BaseModel):
     artifact_type: str
     content: dict[str, Any]
     state: dict[str, Any]
+    # Backend-computed display preview: ``{"title": str, "subtitle": str?, ...}``.
+    # Frontends read ``preview.title`` / ``preview.subtitle`` directly for the
+    # inline card chip so the title/subtitle contract stays owned by the
+    # artifact's summarizer. ``None`` when no summarizer is registered for
+    # the type (tenant-created types without a framework definition) or the
+    # summarizer returned falsy.
+    preview: dict[str, Any] | None = None
     created_by_part_id: str | None = None
     updated_by_part_id: str | None = None
     created_at: str | None = None
@@ -207,13 +215,38 @@ class ArtifactResponse(BaseModel):
 
 
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
-    """Convert ArtifactData to API response."""
+    """Convert ArtifactData to API response.
+
+    Computes the display ``preview`` inline so every response surface
+    (GET, PATCH /state, PATCH /content, list) carries a consistent
+    chip-ready payload. The summarizer runs per call — that's cheap
+    (dict manipulation) and keeps the preview fresh against the latest
+    content without a stale-cache story.
+
+    If the summarizer raises ``ValueError`` / ``TypeError`` (malformed
+    summarizer output detected by ``validate_preview``), we log + return
+    the response without a preview rather than fail the request — the
+    frontend has a fallback and a blank chip beats a 500 on an otherwise
+    healthy artifact fetch. Other exceptions bubble as summarizer bugs.
+    """
+    try:
+        preview = compute_artifact_preview(artifact.artifact_type, artifact.content)
+    except (ValueError, TypeError):
+        logger.warning(
+            f"Artifact preview computation failed for type={artifact.artifact_type!r}; "
+            "returning response without preview.",
+            event="artifact.preview.validation_failed",
+            data={"artifact_id": artifact.id, "artifact_type": artifact.artifact_type},
+            exc_info=True,
+        )
+        preview = None
     return ArtifactResponse(
         id=artifact.id,
         conversation_id=artifact.conversation_id,
         artifact_type=artifact.artifact_type,
         content=artifact.content,
         state=artifact.state,
+        preview=preview,
         created_by_part_id=artifact.created_by_part_id,
         updated_by_part_id=artifact.updated_by_part_id,
         created_at=artifact.created_at.isoformat() if artifact.created_at else None,

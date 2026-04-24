@@ -50,8 +50,9 @@ class TestSummarizeDraftEmail:
 
     def test_empty_content(self):
         result = _summarize_draft_email({})
+        assert result["title"] == "Untitled email"
         assert result["to"] == "?"
-        assert result["subject"] == "?"
+        assert result["subject"] == "Untitled email"
         assert result["cc"] is None
         assert result["bcc"] is None
         assert result["body_preview"] == ""
@@ -88,7 +89,8 @@ class TestSummarizeDraftMeetingInvite:
 
     def test_empty_content(self):
         result = _summarize_draft_meeting_invite({})
-        assert result["name"] == "?"
+        assert result["title"] == "Untitled meeting"
+        assert result["name"] == "Untitled meeting"
         assert result["start"] == "?"
         assert result["end"] is None
         assert result["description_preview"] is None
@@ -122,6 +124,7 @@ class TestSummarizeDraftSlackMessage:
 
     def test_empty_content(self):
         result = _summarize_draft_slack_message({})
+        assert result["title"] == "Slack · ?"
         assert result["channel"] == "?"
         assert result["text_preview"] == ""
         assert result["thread_ts"] is None
@@ -160,7 +163,8 @@ class TestSummarizeDraftTask:
 
     def test_empty_content(self):
         result = _summarize_draft_task({})
-        assert result["name"] == "?"
+        assert result["title"] == "Untitled task"
+        assert result["name"] == "Untitled task"
         assert result["due_at"] is None
         assert result["assignee_count"] == 0
 
@@ -211,7 +215,8 @@ class TestSummarizeDraftScheduledTask:
 
     def test_empty_content(self):
         result = _summarize_draft_scheduled_task({})
-        assert result["name"] == "?"
+        assert result["title"] == "Untitled scheduled task"
+        assert result["name"] == "Untitled scheduled task"
         assert result["schedule_kind"] == "?"
 
 
@@ -237,13 +242,13 @@ class TestSummarizeDraftPlan:
 
     def test_minimal_content(self):
         result = _summarize_draft_plan({"steps": [{"content": "Only step"}]})
-        assert result["title"] == "?"
+        assert result["title"] == "Plan"
         assert result["step_count"] == 1
         assert result["step_names"] == ["Only step"]
 
     def test_empty_content(self):
         result = _summarize_draft_plan({})
-        assert result["title"] == "?"
+        assert result["title"] == "Plan"
         assert result["step_count"] == 0
         assert result["step_names"] == []
 
@@ -276,7 +281,7 @@ class TestSummarizeReport:
 
     def test_empty_content(self):
         result = _summarize_report({})
-        assert result["title"] == "?"
+        assert result["title"] == "Untitled report"
         assert result["content_preview"] == ""
 
 

@@ -19,8 +19,11 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     items = result.get("messages", [])
+    total = len(items)
     return {
-        "total": len(items),
+        "title": "Slack channel history",
+        "subtitle": f"{total} message{'s' if total != 1 else ''}",
+        "total": total,
         "has_more": result.get("has_more", False),
         "next_cursor": result.get("next_cursor"),
         "preview": items[:3],

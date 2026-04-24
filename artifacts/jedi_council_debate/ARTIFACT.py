@@ -17,10 +17,16 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     cast = content.get("cast") or []
     turns = content.get("turns") or []
     synthesis = content.get("synthesis") or ""
+    raw_question = content.get("question")
+    question = raw_question.strip() if isinstance(raw_question, str) and raw_question.strip() else None
+    title = question or "Council deliberation"
+    phase = content.get("phase")
     return {
-        "question": content.get("question", "?"),
+        "title": title,
+        "subtitle": f"Phase: {phase}" if phase else None,
+        "question": question,
         "council_names": [j.get("name") for j in cast if isinstance(j, dict)],
         "turn_count": len(turns),
-        "phase": content.get("phase"),
+        "phase": phase,
         "synthesis_preview": synthesis[:240] if isinstance(synthesis, str) else "",
     }

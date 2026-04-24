@@ -16,9 +16,20 @@ from framework.artifacts import artifact
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # Cache-ref / tool-result driven — no LLM-emitted teaching prompt.
     meetings = content.get("meetings") or content.get("items") or []
+    meeting_count = len(meetings) if isinstance(meetings, list) else 0
+    start = content.get("start_date")
+    end = content.get("end_date")
+    if start and end:
+        subtitle = f"{start} – {end}"
+    elif start:
+        subtitle = str(start)
+    else:
+        subtitle = f"{meeting_count} meeting{'s' if meeting_count != 1 else ''}"
     return {
-        "meeting_count": len(meetings) if isinstance(meetings, list) else 0,
+        "title": "Calendar",
+        "subtitle": subtitle,
+        "meeting_count": meeting_count,
         "view": content.get("view"),
-        "start_date": content.get("start_date"),
-        "end_date": content.get("end_date"),
+        "start_date": start,
+        "end_date": end,
     }

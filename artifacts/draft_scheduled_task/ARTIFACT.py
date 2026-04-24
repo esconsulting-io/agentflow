@@ -22,10 +22,22 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request is for a future conversation follow-up, a specific future run time, or a recurring cadence.
     To revise: add `id="art_xxx"` attribute.
     """
+    name = content.get("name") or "Untitled scheduled task"
+    schedule_kind = content.get("scheduleKind") or "?"
+    run_at = content.get("runAt")
+    schedule = content.get("schedule")
+    if schedule_kind == "ONCE":
+        subtitle = f"Runs {run_at}" if run_at else "One-time"
+    elif schedule_kind == "RECURRING":
+        subtitle = f"Recurring · {schedule}" if schedule else "Recurring"
+    else:
+        subtitle = "Schedule pending"
     return {
-        "name": content.get("name", "?"),
-        "schedule_kind": content.get("scheduleKind", "?"),
-        "run_at": content.get("runAt"),
-        "schedule": content.get("schedule"),
+        "title": name,
+        "subtitle": subtitle,
+        "name": name,
+        "schedule_kind": schedule_kind,
+        "run_at": run_at,
+        "schedule": schedule,
         "timezone": content.get("timezone"),
     }

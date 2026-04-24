@@ -25,10 +25,15 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     body = content.get("body") or ""
+    subject = content.get("subject") or "Untitled email"
+    to_raw = content.get("to")
+    to = to_raw or "?"
     return {
-        "to": content.get("to", "?"),
+        "title": subject,
+        "subtitle": f"To {to_raw}" if to_raw else None,
+        "to": to,
         "cc": content.get("cc") or None,
         "bcc": content.get("bcc") or None,
-        "subject": content.get("subject", "?"),
+        "subject": subject,
         "body_preview": body[:200] if isinstance(body, str) else "",
     }

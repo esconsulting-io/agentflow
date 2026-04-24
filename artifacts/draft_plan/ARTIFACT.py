@@ -14,8 +14,11 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # No LLM-emitted teaching — this artifact is produced by the planning
     # capability, not via an XML tag the LLM writes.
     steps = content.get("steps", [])
+    title = content.get("title") or content.get("original_query") or "Plan"
+    step_count = len(steps)
     return {
-        "title": content.get("title") or content.get("original_query", "?"),
-        "step_count": len(steps),
+        "title": title,
+        "subtitle": f"{step_count} step{'s' if step_count != 1 else ''}" if step_count else None,
+        "step_count": step_count,
         "step_names": [s.get("content", "?") for s in steps if isinstance(s, dict)][:5],
     }

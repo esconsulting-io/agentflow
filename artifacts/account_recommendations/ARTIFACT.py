@@ -21,9 +21,12 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     recs = result.get("recommendations", [])
+    total = len(recs)
     summary: dict[str, Any] = {
+        "title": "Recommendations",
+        "subtitle": f"{total} item{'s' if total != 1 else ''}" if total else "None surfaced",
         "account_id": result.get("account_id"),
-        "total": len(recs),
+        "total": total,
         "preview": [
             {"title": r.get("title"), "type": r.get("type"), "description": r.get("description")}
             for r in recs[:2]

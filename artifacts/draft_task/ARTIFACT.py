@@ -24,9 +24,13 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     assignees = content.get("assignees") or []
     desc = content.get("description")
+    name = content.get("name") or "Untitled task"
+    due_at = content.get("dueAt") or None
     return {
-        "name": content.get("name", "?"),
-        "due_at": content.get("dueAt") or None,
+        "title": name,
+        "subtitle": f"Due {due_at}" if due_at else None,
+        "name": name,
+        "due_at": due_at,
         "priority": content.get("priority") or "medium",
         "assignee_count": len(assignees) if isinstance(assignees, list) else 0,
         "description_preview": desc[:200] if isinstance(desc, str) else None,

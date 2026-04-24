@@ -20,9 +20,13 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Use this when proposing a *new* meeting the user can edit + save + schedule. Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the live sidebar for latest details).
     """
     desc = content.get("description")
+    name = content.get("name") or "Untitled meeting"
+    start = content.get("startDateTime")
     return {
-        "name": content.get("name", "?"),
-        "start": content.get("startDateTime", "?"),
+        "title": name,
+        "subtitle": start or None,
+        "name": name,
+        "start": start or "?",
         "end": content.get("endDateTime"),
         "attendees": content.get("attendees"),
         "description_preview": desc[:200] if isinstance(desc, str) else None,

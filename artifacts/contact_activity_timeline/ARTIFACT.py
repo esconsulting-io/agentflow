@@ -21,7 +21,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     `<contact_activity_timeline ref="CACHE_ID" />` — emit after `get_contact_activity_timeline` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    return summarize_activity_timeline(result)
+    return {"title": "Contact activity timeline", **summarize_activity_timeline(result)}
 
 
 register_cached_tool(tool_name="get_contact_activity_timeline", summarizer=summarize)

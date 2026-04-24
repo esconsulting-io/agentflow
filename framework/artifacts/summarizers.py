@@ -57,8 +57,17 @@ def get_summarizer(name: str | None) -> Summarizer:
     return _passthrough
 
 
+def is_registered(name: str) -> bool:
+    """Public predicate for registration status — lets callers like
+    ``compute_artifact_preview`` short-circuit unknown types without
+    importing the private ``_SUMMARIZERS`` dict or routing through the
+    passthrough path in ``get_summarizer``.
+    """
+    return name in _SUMMARIZERS
+
+
 def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
     return content
 
 
-__all__ = ["Summarizer", "get_summarizer"]
+__all__ = ["Summarizer", "get_summarizer", "is_registered"]
