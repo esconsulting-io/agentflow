@@ -766,6 +766,16 @@ def _cache_control_marker() -> dict[str, Any]:
 _LOGGED_INVALID_CACHE_TTL: bool = False
 
 
+# Identity-keyed cache for ``_tools_to_responses_format``. Each entry is
+# ``id(tools) -> (tools_ref, converted)``: the strong ``tools_ref`` keeps the
+# key alive so its id can't be recycled, and the ``is tools`` check on hit
+# guarantees we're looking at the same object not a coincidental id reuse.
+# Soft FIFO at 32 entries covers every distinct tools list in-flight across
+# concurrent agents in a process (steady state <10).
+_TOOLS_TO_RESPONSES_CACHE: dict[int, tuple[list[dict], list[dict]]] = {}
+_TOOLS_TO_RESPONSES_CACHE_MAX = 32
+
+
 def _mark_content_parts_for_cache(content: Any) -> Any:
     """Return a content value with a ``cache_control`` marker on the last
     text-like part, converting a bare string into a single text part.
@@ -2022,10 +2032,25 @@ class LiteLLMService:
 
     @staticmethod
     def _tools_to_responses_format(tools: list[dict]) -> list[dict]:
-        """Convert chat-completions tool definitions to Responses API format.
+        """Convert chat-completions tool definitions to Responses API shape.
 
-        Responses API:    {type: "function", name, description, parameters}
+        Result is memoized by input-list identity (see
+        ``_TOOLS_TO_RESPONSES_CACHE``): the same ToolManager hands out the
+        same cached list across many requests, so without this cache every
+        request paid 10-25k tokens of JSON reshuffling for no reason.
+
+        Returns the cached list by reference — required so downstream
+        identity-cached layers (``_apply_anthropic_tool_cache``) can also
+        hit. The sole caller is ``_apply_anthropic_tool_cache``, which
+        creates its own fresh list (``list(tools)``) before mutating, so
+        the cached entry stays intact.
         """
+        cache = _TOOLS_TO_RESPONSES_CACHE
+        key = id(tools)
+        cached = cache.get(key)
+        if cached is not None and cached[0] is tools:
+            return cached[1]
+
         converted: list[dict] = []
         for tool in tools:
             func = tool.get("function")
@@ -2040,6 +2065,12 @@ class LiteLLMService:
                 )
             else:
                 converted.append(tool)
+
+        # key not in cache ⇒ genuine insert. If we're only refreshing a stale
+        # entry (same id, different object), the size is already correct.
+        if len(cache) >= _TOOLS_TO_RESPONSES_CACHE_MAX and key not in cache:
+            cache.pop(next(iter(cache)))
+        cache[key] = (tools, converted)
         return converted
 
     @staticmethod
