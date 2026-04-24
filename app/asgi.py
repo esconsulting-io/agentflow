@@ -37,6 +37,7 @@ from app.endpoints import (
     subagents_router,
     tasks_router,
     universal_attachments_router,
+    usage_router,
     vapi_webhook_router,
 )
 from app.endpoints.approval import router as approval_router
@@ -185,6 +186,7 @@ _V1_ROUTERS = (
     subagents_router,
     tasks_router,
     universal_attachments_router,
+    usage_router,
 )
 
 # Machine-only and fixed-path routers that aren't under ``/api/v1``.

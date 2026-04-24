@@ -319,6 +319,33 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
+async def get_tenant_spend(tenant_id: str | None) -> float:
+    """Return the tenant's current-month LLM spend in USD.
+
+    Reads the same monthly key used by :func:`check_tenant_budget` /
+    :func:`record_tenant_spend` so the value reflects the live budget
+    counter — not a re-aggregation of ``llm_usage_events``. The two
+    signals can drift slightly (the events table is eventually
+    consistent via the outbox; the budget counter is written in the
+    hot path), and for admin dashboards we want the authoritative
+    spend-vs-cap number.
+
+    Scoped strictly to the single ``tenant_id`` passed in — never reads
+    another tenant's key. Returns ``0.0`` for unknown tenants rather
+    than raising, matching the semantics of the other budget helpers.
+    """
+    if not tenant_id:
+        return 0.0
+    key = _budget_key(tenant_id)
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            return float(await r.get(key) or 0.0)
+        except Exception as e:  # noqa: BLE001 — Redis is optional, fall back to in-memory
+            logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
+    return _tenant_spend.get(key, 0.0)
+
+
 def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
     """Normalize LLM parameters based on model-specific requirements.
 
