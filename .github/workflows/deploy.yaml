@@ -14,7 +14,6 @@ on:
 
 permissions:
   id-token: write
-  packages: write
   contents: read
 
 # Debounce rapid merges to dev: only one deploy per ref runs at a time, and a
@@ -135,6 +134,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
