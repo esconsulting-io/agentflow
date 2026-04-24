@@ -53,7 +53,7 @@ def _summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def _summarize_records(result: dict, _tool_name: str) -> dict:
+def _summarize_records(result: dict) -> dict:
     summary = _summarize_record_list(result, "records")
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]
@@ -62,15 +62,15 @@ def _summarize_records(result: dict, _tool_name: str) -> dict:
     return summary
 
 
-def _summarize_emails(result: dict, _tool_name: str) -> dict:
+def _summarize_emails(result: dict) -> dict:
     return _summarize_record_list(result, "emails")
 
 
-def _summarize_meetings(result: dict, _tool_name: str) -> dict:
+def _summarize_meetings(result: dict) -> dict:
     return _summarize_record_list(result, "meetings")
 
 
-def _summarize_tasks(result: dict, _tool_name: str) -> dict:
+def _summarize_tasks(result: dict) -> dict:
     tasks = result.get("tasks") or {}
     data = tasks.get("data") or []
     total = tasks.get("pagination", {}).get("total", len(data))
@@ -81,11 +81,11 @@ def _summarize_tasks(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_threads(result: dict, _tool_name: str) -> dict:
+def _summarize_threads(result: dict) -> dict:
     return _summarize_record_list(result, "threads")
 
 
-def _summarize_slack_messages(result: dict, _tool_name: str) -> dict:
+def _summarize_slack_messages(result: dict) -> dict:
     """Summarize Slack channel history or thread replies."""
     items = result.get("messages", [])
     return {
@@ -96,7 +96,7 @@ def _summarize_slack_messages(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_record_fields(result: dict, _tool_name: str) -> dict:
+def _summarize_record_fields(result: dict) -> dict:
     """Summarize record field metadata."""
     fields = result.get("fields", [])
     return {
@@ -106,7 +106,7 @@ def _summarize_record_fields(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_views(result: dict, _tool_name: str) -> dict:
+def _summarize_views(result: dict) -> dict:
     """Summarize saved record views."""
     items = result.get("views", [])
     count = result.get("count")
@@ -116,7 +116,7 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_account_info(result: dict, _tool_name: str) -> dict:
+def _summarize_account_info(result: dict) -> dict:
     account = result.get("account") or {}
     contacts = result.get("key_contacts") or []
     opps = result.get("open_opportunities") or []
@@ -142,7 +142,7 @@ def _summarize_account_info(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_contact_info(result: dict, _tool_name: str) -> dict:
+def _summarize_contact_info(result: dict) -> dict:
     contact = result.get("contact") or {}
     account = result.get("account") or {}
     eng = result.get("engagement") or {}
@@ -158,7 +158,7 @@ def _summarize_contact_info(result: dict, _tool_name: str) -> dict:
     }
 
 
-def _summarize_opportunity_info(result: dict, _tool_name: str) -> dict:
+def _summarize_opportunity_info(result: dict) -> dict:
     opp = result.get("opportunity") or {}
     account = result.get("account") or {}
     contacts = result.get("contacts") or []
@@ -281,7 +281,7 @@ async def cache_large_result(
     except (json.JSONDecodeError, KeyError, TypeError):
         logger.warning(f"Cache store failed for {tool_name}, skipping cache", exc_info=True)
         return None
-    summary = config.summarizer(result, tool_name)
+    summary = config.summarizer(result)
     return {
         "cache_id": cache_id,
         "tool_name": tool_name,

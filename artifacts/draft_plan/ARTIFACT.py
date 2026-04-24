@@ -10,7 +10,7 @@ from framework.artifacts import artifact
     streaming_status="Planning",
     description="A multi-step plan the agent has produced for review.",
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # No LLM-emitted teaching — this artifact is produced by the planning
     # capability, not via an XML tag the LLM writes.
     steps = content.get("steps", [])

@@ -40,7 +40,7 @@ from framework.artifacts import artifact
     actions={},  # e.g. {"sent": "sent_at", "deleted": None}
     agent=["MainAgent"],
 )
-def summarize(content, _type):
+def summarize(content):
     """**My Type:** `<my_type><field>...</field></my_type>`
     Required: field.
     Use this when ... (describe when the LLM should emit this tag).

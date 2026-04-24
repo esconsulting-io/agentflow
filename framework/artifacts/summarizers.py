@@ -1,10 +1,10 @@
 """
 Centralized artifact summarizer registry.
 
-Each artifact type has a summarizer ``(content, type) -> dict`` that extracts
-preview fields for the context writer, streaming middleware, and cache-ref
-expansion. Summarizers are registered by name; the ``artifacts.summarizer_name``
-column on each row points to the function to invoke.
+Each artifact type has a summarizer ``content -> dict`` that extracts preview
+fields for the context writer, streaming middleware, and cache-ref expansion.
+Summarizers are registered by name; the ``artifacts.summarizer_name`` column
+on each row points to the function to invoke.
 
 ``@artifact`` in ``framework.artifacts.specs`` is the sole registration path.
 Each ``artifacts/<type>/ARTIFACT.py`` file bundles metadata + teaching prompt
@@ -22,7 +22,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-Summarizer = Callable[[dict[str, Any], str], dict[str, Any]]
+Summarizer = Callable[[dict[str, Any]], dict[str, Any]]
 
 _SUMMARIZERS: dict[str, Summarizer] = {}
 
@@ -57,7 +57,7 @@ def get_summarizer(name: str | None) -> Summarizer:
     return _passthrough
 
 
-def _passthrough(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
     return content
 
 

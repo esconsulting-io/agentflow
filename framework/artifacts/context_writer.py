@@ -36,7 +36,7 @@ async def write_artifact_context(
         return
 
     summarizer = get_summarizer(spec.summarizer_name)
-    summary_dict = summarizer(content, artifact_type)
+    summary_dict = summarizer(content)
     if not summary_dict:
         return
 

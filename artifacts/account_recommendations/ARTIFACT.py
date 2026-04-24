@@ -15,7 +15,7 @@ from framework.tools.result_summarizers import register_cached_tool
     description="Cached account recommendations produced by the get_account_recommendations tool.",
     agent=["MainAgent"],
 )
-def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Account Recommendations:**
     `<account_recommendations ref="CACHE_ID" />` — emit after `get_account_recommendations` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.

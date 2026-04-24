@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
     Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.

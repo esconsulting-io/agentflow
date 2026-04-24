@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="A scheduled-task draft the user can review, edit, and save.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Scheduled Task Draft:**
     `<draft_scheduled_task>{"name":"...","instructions":"...","scheduleKind":"ONCE","runAt":"ISO","schedule":"0 9 * * 1-5","timezone":"America/New_York"}</draft_scheduled_task>`
     Required: name, instructions, scheduleKind.

@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="A meeting invitation the user can review, edit, and schedule.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Meeting Scheduler:**
     `<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime><endDateTime>ISO</endDateTime><attendees>email1,email2</attendees><description>...</description></draft_meeting_invite>`
     Required: name, startDateTime, endDateTime. Optional: attendees, description.

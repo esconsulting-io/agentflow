@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="A task draft the user can review, edit, and save.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Task Draft:**
     `<draft_task>{"name":"...","description":"...","dueAt":"ISO","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
     Required: name. Optional: description, dueAt, assignees, record.

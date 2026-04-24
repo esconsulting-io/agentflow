@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="Thread replies loaded from a Slack tool result.",
     agent=["MainAgent"],
 )
-def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Slack Thread History:**
     `<slack_thread_history ref="CACHE_ID" />` — use this after fetching thread replies. When the tool result includes a `cache_id`, emit the self-closing ref tag. The system resolves the full payload automatically.
     For small uncached results, wrap the full JSON payload: `<slack_thread_history>{...}</slack_thread_history>`

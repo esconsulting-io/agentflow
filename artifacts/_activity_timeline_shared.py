@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def summarize_activity_timeline(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize_activity_timeline(result: dict[str, Any]) -> dict[str, Any]:
     """Compact preview of an activity-timeline tool result.
 
     Keeps the scope identifiers and type counts that the caller's context

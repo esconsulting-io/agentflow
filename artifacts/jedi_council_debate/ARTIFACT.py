@@ -11,7 +11,7 @@ from framework.artifacts import artifact
     streaming_status="Deliberating",
     description="A multi-LLM deliberation from the Jedi Council tool.",
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # Tool-driven artifact (content arrives via ArtifactService.update_artifact_content
     # imperatively); the LLM never emits a matching XML tag.
     cast = content.get("cast") or []

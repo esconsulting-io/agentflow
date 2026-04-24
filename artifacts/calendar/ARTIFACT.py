@@ -13,7 +13,7 @@ from framework.artifacts import artifact
     display_mode="inline",
     description="An interactive calendar view loaded from a tool result.",
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # Cache-ref / tool-result driven — no LLM-emitted teaching prompt.
     meetings = content.get("meetings") or content.get("items") or []
     return {

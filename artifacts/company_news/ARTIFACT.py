@@ -15,7 +15,7 @@ from framework.tools.result_summarizers import register_cached_tool
     description="Company news digest synthesized from web search + SEC filings by the company_news tool.",
     agent=["MainAgent"],
 )
-def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Company News:**
     `<company_news ref="CACHE_ID" />` — emit after `company_news` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.

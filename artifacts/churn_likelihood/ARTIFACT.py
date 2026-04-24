@@ -15,7 +15,7 @@ from framework.tools.result_summarizers import register_cached_tool
     description="Churn likelihood assessment produced by the get_churn_likelihood tool.",
     agent=["MainAgent"],
 )
-def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Churn Likelihood:**
     `<churn_likelihood ref="CACHE_ID" />` — emit after `get_churn_likelihood` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.

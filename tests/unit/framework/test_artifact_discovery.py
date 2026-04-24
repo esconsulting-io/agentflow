@@ -84,7 +84,7 @@ class TestArtifactDecorator:
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
         @artifact(type="test_decorator_basic", label="Test")
-        def summarize(content, _type):
+        def summarize(content):
             """**Test:** `<test_decorator_basic><x>...</x></test_decorator_basic>`"""
             return {"x": content.get("x")}
 
@@ -100,7 +100,7 @@ class TestArtifactDecorator:
         # later lines indented to match the source. The decorator must strip
         # the source indentation so the LLM doesn't see ragged indentation.
         @artifact(type="test_docstring", label="Test")
-        def summarize(content, _type):
+        def summarize(content):
             """**Test:**
             `<test_docstring><x>...</x></test_docstring>`
             Required: x.
@@ -119,7 +119,7 @@ class TestArtifactDecorator:
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(type="test_empty_doc", label="Test")
-        def summarize(content, _type):
+        def summarize(content):
             return {}
 
         default = _DEFAULTS["test_empty_doc"]
@@ -141,7 +141,7 @@ class TestArtifactDecorator:
             description="Explicit description overrides label fallback.",
             agent=["MainAgent", "Research"],
         )
-        def summarize(content, _type):
+        def summarize(content):
             return {}
 
         d = _DEFAULTS["test_metadata"]
@@ -161,7 +161,7 @@ class TestArtifactDecorator:
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(type="test_desc_default", label="The Label")
-        def summarize(content, _type):
+        def summarize(content):
             return {}
 
         d = _DEFAULTS["test_desc_default"]
@@ -171,20 +171,20 @@ class TestArtifactDecorator:
         from framework.artifacts import artifact
 
         @artifact(type="test_dup", label="Test")
-        def first(content, _type):
+        def first(content):
             return {}
 
         with pytest.raises(ValueError, match="Duplicate @artifact registration"):
 
             @artifact(type="test_dup", label="Test")
-            def second(content, _type):
+            def second(content):
                 return {}
 
     def test_reregistering_same_function_is_noop(self, isolated_registries):
         from framework.artifacts import artifact
         from framework.artifacts.summarizers import _SUMMARIZERS
 
-        def summarize(content, _type):
+        def summarize(content):
             return {}
 
         decorated = artifact(type="test_reregister", label="Test")(summarize)
@@ -308,7 +308,7 @@ class TestGetSummarizerStrict:
         warnings = _spy_on_logger_warnings(monkeypatch, summarizers)
 
         fn = summarizers.get_summarizer("unknown_but_not_strict")
-        result = fn({"a": 1}, "unknown_but_not_strict")
+        result = fn({"a": 1})
 
         assert result == {"a": 1}  # passthrough
         assert any("No summarizer registered" in m for m in warnings)
@@ -317,20 +317,20 @@ class TestGetSummarizerStrict:
         from framework.artifacts.summarizers import get_summarizer
 
         fn = get_summarizer(None)
-        assert fn({"a": 1}, "anything") == {"a": 1}
+        assert fn({"a": 1}) == {"a": 1}
 
     def test_registered_type_wins_over_strict(self, isolated_registries):
         # Type in both _SUMMARIZERS and _STRICT_TYPES → the summarizer wins;
         # no KeyError.
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, get_summarizer
 
-        def summarize(content, _type):
+        def summarize(content):
             return {"ok": True}
 
         _SUMMARIZERS["both_strict_and_registered"] = summarize
         _STRICT_TYPES.add("both_strict_and_registered")
 
-        assert get_summarizer("both_strict_and_registered")({}, "x") == {"ok": True}
+        assert get_summarizer("both_strict_and_registered")({}) == {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ class TestRegisterCachedToolArtifact:
         from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, register_cached_tool
 
         @artifact(type="cache_ref_fixture", label="Cache Ref Fixture")
-        def summarize(content, _type):
+        def summarize(content):
             """Stub teaching prompt."""
             return {}
 
@@ -368,7 +368,7 @@ class TestRegisterCachedToolArtifact:
     def test_register_cached_tool_rejects_duplicate(self, isolated_registries):
         from framework.tools.result_summarizers import _REGISTRY, register_cached_tool
 
-        def summarize(content, _type):
+        def summarize(content):
             return {}
 
         register_cached_tool(tool_name="dup_fixture", summarizer=summarize)
@@ -393,7 +393,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="fixture_type", label="Fixture")
-def summarize(content, _type):
+def summarize(content):
     """**Fixture:** teaching prompt for tests."""
     return {"x": content.get("x")}
 ''',
@@ -420,7 +420,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="should_not_register", label="Template")
-def summarize(content, _type):
+def summarize(content):
     """stub"""
     return {}
 ''',
@@ -476,7 +476,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="idempotent", label="Idempotent")
-def summarize(content, _type):
+def summarize(content):
     """stub"""
     return {}
 ''',
@@ -507,7 +507,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="wrong_name", label="Mismatched")
-def summarize(content, _type):
+def summarize(content):
     return {}
 """,
         )
@@ -526,7 +526,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="wrong_name", label="Mismatched")
-def summarize(content, _type):
+def summarize(content):
     return {}
 """,
         )
@@ -559,7 +559,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="customer_only_type", label="Customer")
-def summarize(content, _type):
+def summarize(content):
     """Customer-shipped artifact."""
     return {}
 ''',
@@ -587,7 +587,7 @@ from framework.artifacts import artifact
 
 
 @artifact(type="shadowed_type", label="Customer Version")
-def summarize(content, _type):
+def summarize(content):
     """Customer attempt to shadow a framework artifact."""
     return {"customer": True}
 ''',

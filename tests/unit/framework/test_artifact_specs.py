@@ -33,7 +33,7 @@ class TestSummarizeDraftEmail:
             "subject": "Q2 Report",
             "body": "Please find attached the Q2 report." * 20,
         }
-        result = _summarize_draft_email(content, "draft_email")
+        result = _summarize_draft_email(content)
         assert result["to"] == "alice@example.com"
         assert result["cc"] == "bob@example.com"
         assert result["bcc"] == "eve@example.com"
@@ -41,7 +41,7 @@ class TestSummarizeDraftEmail:
         assert len(result["body_preview"]) <= 200
 
     def test_minimal_content(self):
-        result = _summarize_draft_email({"to": "a@b.com", "subject": "Hi"}, "draft_email")
+        result = _summarize_draft_email({"to": "a@b.com", "subject": "Hi"})
         assert result["to"] == "a@b.com"
         assert result["subject"] == "Hi"
         assert result["cc"] is None
@@ -49,7 +49,7 @@ class TestSummarizeDraftEmail:
         assert result["body_preview"] == ""
 
     def test_empty_content(self):
-        result = _summarize_draft_email({}, "draft_email")
+        result = _summarize_draft_email({})
         assert result["to"] == "?"
         assert result["subject"] == "?"
         assert result["cc"] is None
@@ -71,7 +71,7 @@ class TestSummarizeDraftMeetingInvite:
             "attendees": ["alice@example.com", "bob@example.com"],
             "description": "Weekly sprint planning session" * 20,
         }
-        result = _summarize_draft_meeting_invite(content, "draft_meeting_invite")
+        result = _summarize_draft_meeting_invite(content)
         assert result["name"] == "Sprint Planning"
         assert result["start"] == "2026-04-10T09:00:00Z"
         assert result["end"] == "2026-04-10T10:00:00Z"
@@ -79,9 +79,7 @@ class TestSummarizeDraftMeetingInvite:
         assert len(result["description_preview"]) <= 200
 
     def test_minimal_content(self):
-        result = _summarize_draft_meeting_invite(
-            {"name": "Standup", "startDateTime": "2026-04-10T09:00:00Z"}, "draft_meeting_invite"
-        )
+        result = _summarize_draft_meeting_invite({"name": "Standup", "startDateTime": "2026-04-10T09:00:00Z"})
         assert result["name"] == "Standup"
         assert result["start"] == "2026-04-10T09:00:00Z"
         assert result["end"] is None
@@ -89,7 +87,7 @@ class TestSummarizeDraftMeetingInvite:
         assert result["description_preview"] is None
 
     def test_empty_content(self):
-        result = _summarize_draft_meeting_invite({}, "draft_meeting_invite")
+        result = _summarize_draft_meeting_invite({})
         assert result["name"] == "?"
         assert result["start"] == "?"
         assert result["end"] is None
@@ -109,28 +107,28 @@ class TestSummarizeDraftSlackMessage:
             "scheduled_at": "2026-04-10T14:30:00Z",
             "text": "Hello team!" * 50,
         }
-        result = _summarize_draft_slack_message(content, "draft_slack_message")
+        result = _summarize_draft_slack_message(content)
         assert result["channel"] == "#general"
         assert result["thread_ts"] == "1712345678.000100"
         assert result["scheduled_at"] == "2026-04-10T14:30:00Z"
         assert len(result["text_preview"]) <= 200
 
     def test_minimal_content(self):
-        result = _summarize_draft_slack_message({"channel": "#dev", "text": "ping"}, "draft_slack_message")
+        result = _summarize_draft_slack_message({"channel": "#dev", "text": "ping"})
         assert result["channel"] == "#dev"
         assert result["text_preview"] == "ping"
         assert result["thread_ts"] is None
         assert result["scheduled_at"] is None
 
     def test_empty_content(self):
-        result = _summarize_draft_slack_message({}, "draft_slack_message")
+        result = _summarize_draft_slack_message({})
         assert result["channel"] == "?"
         assert result["text_preview"] == ""
         assert result["thread_ts"] is None
         assert result["scheduled_at"] is None
 
     def test_non_string_text(self):
-        result = _summarize_draft_slack_message({"channel": "#dev", "text": 12345}, "draft_slack_message")
+        result = _summarize_draft_slack_message({"channel": "#dev", "text": 12345})
         assert result["text_preview"] == ""
 
 
@@ -147,27 +145,27 @@ class TestSummarizeDraftTask:
             "assignees": [{"userId": "u1", "email": "alice@example.com"}, {"userId": "u2", "email": "bob@example.com"}],
             "description": "The login page crashes on mobile" * 20,
         }
-        result = _summarize_draft_task(content, "draft_task")
+        result = _summarize_draft_task(content)
         assert result["name"] == "Fix login bug"
         assert result["due_at"] == "2026-04-15T00:00:00Z"
         assert result["assignee_count"] == 2
         assert len(result["description_preview"]) <= 200
 
     def test_minimal_content(self):
-        result = _summarize_draft_task({"name": "Do thing"}, "draft_task")
+        result = _summarize_draft_task({"name": "Do thing"})
         assert result["name"] == "Do thing"
         assert result["due_at"] is None
         assert result["assignee_count"] == 0
         assert result["description_preview"] is None
 
     def test_empty_content(self):
-        result = _summarize_draft_task({}, "draft_task")
+        result = _summarize_draft_task({})
         assert result["name"] == "?"
         assert result["due_at"] is None
         assert result["assignee_count"] == 0
 
     def test_non_list_assignees(self):
-        result = _summarize_draft_task({"name": "X", "assignees": "not-a-list"}, "draft_task")
+        result = _summarize_draft_task({"name": "X", "assignees": "not-a-list"})
         assert result["assignee_count"] == 0
 
 
@@ -185,7 +183,7 @@ class TestSummarizeDraftScheduledTask:
             "schedule": None,
             "timezone": "America/New_York",
         }
-        result = _summarize_draft_scheduled_task(content, "draft_scheduled_task")
+        result = _summarize_draft_scheduled_task(content)
         assert result["name"] == "Follow up with Acme"
         assert result["schedule_kind"] == "ONCE"
         assert result["run_at"] == "2026-04-15T09:00:00Z"
@@ -198,13 +196,13 @@ class TestSummarizeDraftScheduledTask:
             "schedule": "0 9 * * 1-5",
             "timezone": "America/Chicago",
         }
-        result = _summarize_draft_scheduled_task(content, "draft_scheduled_task")
+        result = _summarize_draft_scheduled_task(content)
         assert result["schedule_kind"] == "RECURRING"
         assert result["schedule"] == "0 9 * * 1-5"
         assert result["run_at"] is None
 
     def test_minimal_content(self):
-        result = _summarize_draft_scheduled_task({"name": "Remind", "scheduleKind": "ONCE"}, "draft_scheduled_task")
+        result = _summarize_draft_scheduled_task({"name": "Remind", "scheduleKind": "ONCE"})
         assert result["name"] == "Remind"
         assert result["schedule_kind"] == "ONCE"
         assert result["run_at"] is None
@@ -212,7 +210,7 @@ class TestSummarizeDraftScheduledTask:
         assert result["timezone"] is None
 
     def test_empty_content(self):
-        result = _summarize_draft_scheduled_task({}, "draft_scheduled_task")
+        result = _summarize_draft_scheduled_task({})
         assert result["name"] == "?"
         assert result["schedule_kind"] == "?"
 
@@ -226,32 +224,32 @@ class TestSummarizeDraftPlan:
     def test_full_content(self):
         steps = [{"content": f"Step {i}"} for i in range(1, 8)]
         content = {"title": "Quarterly Review Plan", "steps": steps}
-        result = _summarize_draft_plan(content, "draft_plan")
+        result = _summarize_draft_plan(content)
         assert result["title"] == "Quarterly Review Plan"
         assert result["step_count"] == 7
         assert len(result["step_names"]) == 5  # capped at 5
 
     def test_falls_back_to_original_query(self):
-        result = _summarize_draft_plan({"original_query": "Help me plan", "steps": []}, "draft_plan")
+        result = _summarize_draft_plan({"original_query": "Help me plan", "steps": []})
         assert result["title"] == "Help me plan"
         assert result["step_count"] == 0
         assert result["step_names"] == []
 
     def test_minimal_content(self):
-        result = _summarize_draft_plan({"steps": [{"content": "Only step"}]}, "draft_plan")
+        result = _summarize_draft_plan({"steps": [{"content": "Only step"}]})
         assert result["title"] == "?"
         assert result["step_count"] == 1
         assert result["step_names"] == ["Only step"]
 
     def test_empty_content(self):
-        result = _summarize_draft_plan({}, "draft_plan")
+        result = _summarize_draft_plan({})
         assert result["title"] == "?"
         assert result["step_count"] == 0
         assert result["step_names"] == []
 
     def test_non_dict_steps_filtered(self):
         content = {"steps": [{"content": "Good"}, "bad", 123, {"content": "Also good"}]}
-        result = _summarize_draft_plan(content, "draft_plan")
+        result = _summarize_draft_plan(content)
         assert result["step_count"] == 4
         assert result["step_names"] == ["Good", "Also good"]
 
@@ -267,17 +265,17 @@ class TestSummarizeReport:
             "title": "Annual Review",
             "content": "# Annual Review\n\nThis report covers..." * 30,
         }
-        result = _summarize_report(content, "report")
+        result = _summarize_report(content)
         assert result["title"] == "Annual Review"
         assert len(result["content_preview"]) <= 200
 
     def test_minimal_content(self):
-        result = _summarize_report({"title": "Brief"}, "report")
+        result = _summarize_report({"title": "Brief"})
         assert result["title"] == "Brief"
         assert result["content_preview"] == ""
 
     def test_empty_content(self):
-        result = _summarize_report({}, "report")
+        result = _summarize_report({})
         assert result["title"] == "?"
         assert result["content_preview"] == ""
 
@@ -295,7 +293,7 @@ class TestSummarizeCalendar:
             "start_date": "2026-04-06",
             "end_date": "2026-04-12",
         }
-        result = _summarize_calendar(content, "calendar")
+        result = _summarize_calendar(content)
         assert result["meeting_count"] == 2
         assert result["view"] == "week"
         assert result["start_date"] == "2026-04-06"
@@ -303,29 +301,29 @@ class TestSummarizeCalendar:
 
     def test_full_content_items_key(self):
         content = {"items": [{"id": "m1"}], "view": "day"}
-        result = _summarize_calendar(content, "calendar")
+        result = _summarize_calendar(content)
         assert result["meeting_count"] == 1
         assert result["view"] == "day"
 
     def test_meetings_key_takes_precedence_over_items(self):
         content = {"meetings": [{"id": "m1"}], "items": [{"id": "i1"}, {"id": "i2"}]}
-        result = _summarize_calendar(content, "calendar")
+        result = _summarize_calendar(content)
         assert result["meeting_count"] == 1
 
     def test_minimal_content(self):
-        result = _summarize_calendar({"view": "month"}, "calendar")
+        result = _summarize_calendar({"view": "month"})
         assert result["meeting_count"] == 0
         assert result["view"] == "month"
         assert result["start_date"] is None
         assert result["end_date"] is None
 
     def test_empty_content(self):
-        result = _summarize_calendar({}, "calendar")
+        result = _summarize_calendar({})
         assert result["meeting_count"] == 0
         assert result["view"] is None
 
     def test_non_list_meetings(self):
-        result = _summarize_calendar({"meetings": "not-a-list"}, "calendar")
+        result = _summarize_calendar({"meetings": "not-a-list"})
         assert result["meeting_count"] == 0
 
 

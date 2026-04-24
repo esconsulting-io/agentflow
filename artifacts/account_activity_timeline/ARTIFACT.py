@@ -16,12 +16,12 @@ from framework.tools.result_summarizers import register_cached_tool
     description="Interleaved email + meeting timeline for an account, produced by the get_account_activity_timeline tool.",
     agent=["MainAgent"],
 )
-def summarize(result: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Account Activity Timeline:**
     `<account_activity_timeline ref="CACHE_ID" />` — emit after `get_account_activity_timeline` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    return summarize_activity_timeline(result, _type)
+    return summarize_activity_timeline(result)
 
 
 register_cached_tool(tool_name="get_account_activity_timeline", summarizer=summarize)

@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     description="A Slack message draft the user can review and send/schedule.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Slack Draft:**
     `<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts><scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at></draft_slack_message>`
     Required: channel, text. Optional: thread_ts, scheduled_at.

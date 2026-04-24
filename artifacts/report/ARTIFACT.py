@@ -13,7 +13,7 @@ from framework.artifacts import artifact
     description="A standalone Markdown document the user can read, edit, and download.",
     agent=["MainAgent"],
 )
-def summarize(content: dict[str, Any], _type: str) -> dict[str, Any]:
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Report:**
     `<report><title>...</title><content>...markdown...</content></report>`
     Required: title, content.

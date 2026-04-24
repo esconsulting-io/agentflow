@@ -67,7 +67,7 @@ async def _write_action_context_if_transitioned(
         if bool(new_value) == bool(old_value):
             continue
         content_dict = artifact.content if isinstance(artifact.content, dict) else {}
-        summary_dict = summarizer(content_dict, artifact.artifact_type)
+        summary_dict = summarizer(content_dict)
         timestamp = new_state.get(timestamp_key) if timestamp_key else None
         if summary_dict and isinstance(summary_dict, dict):
             summary_dict["action"] = action_name
