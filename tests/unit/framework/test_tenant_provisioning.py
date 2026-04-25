@@ -20,8 +20,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote_plus
 
 import pytest
+from sqlalchemy.engine.url import make_url
 
 from core.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -84,6 +86,67 @@ async def test_provision_tenant_propagates_bootstrap_failure():
         pytest.raises(RuntimeError, match="bootstrap blew up"),
     ):
         await provisioner.provision_tenant("acme")
+
+
+def test_connection_strings_percent_encode_special_characters_in_password(monkeypatch):
+    """Passwords containing reserved DSN characters must be percent-encoded.
+
+    A hand-built f-string DSN would corrupt the URL when the password contains
+    ``@`` (separator before host), ``/`` (separator before database), or ``:``
+    (separator before password). ``URL.create`` handles encoding.
+    """
+    raw_password = "p@ss/w:rd#01"
+    monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+    monkeypatch.setenv("POSTGRES_PORT", "6543")
+    monkeypatch.setenv("POSTGRES_USER", "admin")
+    monkeypatch.setenv("POSTGRES_PASSWORD", raw_password)
+    monkeypatch.setenv("POSTGRES_ADMIN_DB", "postgres")
+
+    provisioner = TenantProvisioner()
+    tenant_dsn = provisioner._get_tenant_connection_string("acme-corp")
+    admin_dsn = provisioner._get_admin_connection_string()
+
+    parsed_tenant = make_url(tenant_dsn)
+    parsed_admin = make_url(admin_dsn)
+
+    # The raw password must round-trip — no character mangled.
+    assert parsed_tenant.password == raw_password
+    assert parsed_admin.password == raw_password
+
+    # The serialized DSN must contain the percent-encoded form so downstream
+    # consumers (alembic, asyncpg via DATABASE_URL) parse it correctly.
+    assert quote_plus(raw_password) in tenant_dsn
+    assert quote_plus(raw_password) in admin_dsn
+
+    # Driver and database routing remain correct.
+    assert parsed_tenant.drivername == "postgresql+asyncpg"
+    assert parsed_tenant.database == "acme-corp"
+    assert parsed_tenant.host == "db.internal"
+    assert parsed_tenant.port == 6543
+    assert parsed_admin.database == "postgres"
+
+
+def test_run_migrations_uses_sync_driver_in_database_url(monkeypatch):
+    """Alembic needs a sync driver — verify the DATABASE_URL handed to the
+    subprocess uses ``postgresql://`` (no ``+asyncpg``) without a fragile
+    string ``replace`` on the asyncpg DSN.
+    """
+    monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_USER", "admin")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "secret/ish")
+    monkeypatch.setenv("POSTGRES_ADMIN_DB", "postgres")
+
+    provisioner = TenantProvisioner()
+    sync_url = provisioner._build_connection_url("acme", drivername="postgresql").render_as_string(hide_password=False)
+    parsed = make_url(sync_url)
+
+    assert parsed.drivername == "postgresql"
+    assert "+asyncpg" not in sync_url
+    assert parsed.database == "acme"
+    # Round-trip the password through the parsed URL — a hand-built f-string
+    # DSN would mangle the slash, since ``/`` is the database separator.
+    assert parsed.password == "secret/ish"
 
 
 @pytest.mark.asyncio

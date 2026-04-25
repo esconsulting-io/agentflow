@@ -18,9 +18,9 @@ import asyncio
 import os
 import subprocess
 import sys
-from urllib.parse import quote_plus
 
 import asyncpg
+from sqlalchemy.engine.url import URL
 
 from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -42,15 +42,30 @@ class TenantProvisioner:
         self.password = os.environ.get("POSTGRES_PASSWORD", "")
         self.admin_database = os.environ.get("POSTGRES_ADMIN_DB", "postgres")
 
+    def _build_connection_url(self, database: str, *, drivername: str = "postgresql+asyncpg") -> URL:
+        """Build a tenant-scoped connection URL.
+
+        Uses ``sqlalchemy.engine.url.URL.create`` so the password is properly
+        percent-encoded (passwords containing ``@`` / ``/`` / ``:`` would
+        otherwise corrupt a hand-built f-string DSN), matching the pattern
+        used in ``framework/database/connection.py``.
+        """
+        return URL.create(
+            drivername=drivername,
+            username=self.username,
+            password=self.password,
+            host=self.host,
+            port=self.port,
+            database=database,
+        )
+
     def _get_admin_connection_string(self) -> str:
         """Get connection string for admin database (to create new databases)."""
-        encoded_password = quote_plus(self.password)
-        return f"postgresql+asyncpg://{self.username}:{encoded_password}@{self.host}:{self.port}/{self.admin_database}"
+        return self._build_connection_url(self.admin_database).render_as_string(hide_password=False)
 
     def _get_tenant_connection_string(self, tenant: str) -> str:
         """Get connection string for a specific tenant database."""
-        encoded_password = quote_plus(self.password)
-        return f"postgresql+asyncpg://{self.username}:{encoded_password}@{self.host}:{self.port}/{tenant}"
+        return self._build_connection_url(tenant).render_as_string(hide_password=False)
 
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
@@ -130,10 +145,9 @@ class TenantProvisioner:
             agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             alembic_ini = os.path.join(agentflow_dir, "alembic.ini")
 
-            # Set DATABASE_URL for the tenant's database
-            connection_string = self._get_tenant_connection_string(tenant)
-            # Convert asyncpg URL to sync URL for Alembic
-            sync_url = connection_string.replace("postgresql+asyncpg://", "postgresql://")
+            # Alembic uses a sync driver, so swap drivername via URL.set rather
+            # than string-replacing the scheme prefix on the asyncpg DSN.
+            sync_url = self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
 
             env = os.environ.copy()
             env["DATABASE_URL"] = sync_url
