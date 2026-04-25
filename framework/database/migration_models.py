@@ -226,6 +226,8 @@ class ConversationPart(Base):
 
     display_metadata = Column(JSON)  # UI hints (icon, colors, animation)
     extra_metadata = Column(JSON)  # Catch-all (llm_params, sources, citations, etc.)
+    feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
+    feedback_updated_at = Column(DateTime)
 
     # Relationships
     conversation = relationship("Conversation", back_populates="conversation_parts")
@@ -248,6 +250,10 @@ class ConversationPart(Base):
         CheckConstraint(
             "status IS NULL OR status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
             name="check_part_status",
+        ),
+        CheckConstraint(
+            "feedback IS NULL OR (part_type = 'agent' AND feedback IN ('thumbs_up', 'thumbs_down'))",
+            name="check_part_feedback",
         ),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),
         Index("idx_cp_conversation_id", "conversation_id"),

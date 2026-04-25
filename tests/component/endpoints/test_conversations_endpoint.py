@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -82,6 +82,8 @@ def _make_part(
     display_metadata: dict | None = None,
     enrichment_data: dict | None = None,
     extra_metadata: dict | None = None,
+    feedback: str | None = None,
+    feedback_updated_at: datetime | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -98,6 +100,8 @@ def _make_part(
         display_metadata=display_metadata or {},
         enrichment_data=enrichment_data,
         extra_metadata=extra_metadata or {},
+        feedback=feedback,
+        feedback_updated_at=feedback_updated_at,
         output_data=None,
         duration_ms=100,
         started_at=now,
@@ -217,7 +221,15 @@ def test_get_conversation_timeline_returns_correct_structure():
 
     conv = _make_conversation(conversation_id="conv_t1")
     user_part = _make_part(part_id="p1", part_type="user", seq=0, content="Hi")
-    agent_part = _make_part(part_id="p2", part_type="agent", seq=1, content="Hello!")
+    feedback_updated_at = datetime.now(timezone.utc)
+    agent_part = _make_part(
+        part_id="p2",
+        part_type="agent",
+        seq=1,
+        content="Hello!",
+        feedback="thumbs_up",
+        feedback_updated_at=feedback_updated_at,
+    )
 
     metric = _make_metric(call_id="p2")
 
@@ -254,6 +266,225 @@ def test_get_conversation_timeline_returns_correct_structure():
     assert "conversation" in body
     assert body["conversation"]["id"] == "conv_t1"
     assert "messages" in body
+    assistant_message = next(msg for msg in body["messages"] if msg["role"] == "assistant")
+    assert assistant_message["feedback"] == "thumbs_up"
+    assert assistant_message["feedback_updated_at"] == feedback_updated_at.isoformat()
+
+
+def test_update_conversation_part_feedback_sets_assistant_feedback():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, content="Hello")
+    updated_part = _make_part(
+        part_id="p_agent",
+        part_type="agent",
+        seq=1,
+        content="Hello",
+        feedback="thumbs_down",
+        feedback_updated_at=datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc),
+    )
+    mock_db = AsyncMock()
+    mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            json={"feedback": "thumbs_down"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["conversation_id"] == "conv_feedback"
+    assert body["part_id"] == "p_agent"
+    assert body["feedback"] == "thumbs_down"
+    assert body["feedback_updated_at"] == updated_part.feedback_updated_at.isoformat()
+    mock_db.update_conversation_part.assert_awaited_once_with(
+        "p_agent",
+        {
+            "feedback": "thumbs_down",
+            "feedback_updated_at": ANY,
+        },
+    )
+
+
+def test_update_conversation_part_feedback_rejects_user_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Hi")
+    mock_db = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_user/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 400
+    assert "assistant messages" in response.json()["detail"]
+    mock_db.update_conversation_part.assert_not_awaited()
+
+
+def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Hi")
+    first_agent_part = _make_part(part_id="p_agent_first", part_type="agent", seq=1, content="Thinking")
+    visible_agent_part = _make_part(part_id="p_agent_visible", part_type="agent", seq=2, content="Final answer")
+    mock_db = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part, first_agent_part, visible_agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent_first/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 400
+    assert "visible assistant messages" in response.json()["detail"]
+    mock_db.update_conversation_part.assert_not_awaited()
+
+
+def test_update_conversation_part_feedback_returns_404_for_missing_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, content="Hello")
+    mock_db = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_missing/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 404
+    assert "p_missing" in response.json()["detail"]
+    mock_db.update_conversation_part.assert_not_awaited()
+
+
+def test_update_conversation_part_feedback_requires_conversation_access():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    get_parts_mock = AsyncMock(return_value=[])
+    mock_db = AsyncMock()
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Forbidden")),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=get_parts_mock,
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 403
+    get_parts_mock.assert_not_awaited()
+    mock_db.update_conversation_part.assert_not_awaited()
+
+
+def test_update_conversation_part_feedback_clears_assistant_feedback():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, feedback="thumbs_up")
+    updated_part = _make_part(part_id="p_agent", part_type="agent", seq=1, feedback=None, feedback_updated_at=None)
+    mock_db = AsyncMock()
+    mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            json={"feedback": None},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["feedback"] is None
+    assert body["feedback_updated_at"] is None
+    mock_db.update_conversation_part.assert_awaited_once_with(
+        "p_agent",
+        {
+            "feedback": None,
+            "feedback_updated_at": None,
+        },
+    )
+
+
+def test_update_conversation_part_feedback_requires_feedback_field():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.patch(
+        "/conversations/conv_feedback/parts/p_agent/feedback",
+        json={},
+    )
+
+    assert response.status_code == 422
+
+
+def test_update_conversation_part_feedback_rejects_invalid_feedback_value():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.patch(
+        "/conversations/conv_feedback/parts/p_agent/feedback",
+        json={"feedback": "bad"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_delete_conversation_returns_404_for_nonexistent():

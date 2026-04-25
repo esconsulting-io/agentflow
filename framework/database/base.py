@@ -128,6 +128,8 @@ class ConversationPartData(BaseModel):
 
     display_metadata: dict[str, Any] | None = None
     extra_metadata: dict[str, Any] | None = None  # See PartExtraMetadata for known keys
+    feedback: str | None = None
+    feedback_updated_at: datetime | None = None
 
 
 EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}

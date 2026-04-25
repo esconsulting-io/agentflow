@@ -407,6 +407,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     duration_ms=part.duration_ms,
                     display_metadata=part.display_metadata,
                     extra_metadata=part.extra_metadata,
+                    feedback=part.feedback,
+                    feedback_updated_at=part.feedback_updated_at,
                 )
                 session.add(db_part)
                 await session.commit()
@@ -513,6 +515,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                         duration_ms=response_part_template.duration_ms,
                         display_metadata=response_part_template.display_metadata,
                         extra_metadata=response_part_template.extra_metadata,
+                        feedback=response_part_template.feedback,
+                        feedback_updated_at=response_part_template.feedback_updated_at,
                     )
                     session.add(response_row)
 
@@ -746,6 +750,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             duration_ms=db_part.duration_ms,
             display_metadata=db_part.display_metadata,
             extra_metadata=db_part.extra_metadata,
+            feedback=db_part.feedback,
+            feedback_updated_at=db_part.feedback_updated_at,
         )
 
     # Execution metrics operations

@@ -6,7 +6,7 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
@@ -28,6 +28,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.timeline_service import TimelineBuilder
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -63,6 +64,25 @@ class ScheduledWakeupCancelResponse(BaseModel):
     id: str
     status: str
     message: str
+
+
+ConversationPartFeedbackValue = Literal["thumbs_up", "thumbs_down"]
+
+
+class ConversationPartFeedbackRequest(BaseModel):
+    """Request body for assistant-message feedback."""
+
+    feedback: ConversationPartFeedbackValue | None
+
+
+class ConversationPartFeedbackResponse(BaseModel):
+    """Response body for assistant-message feedback updates."""
+
+    success: bool
+    conversation_id: str
+    part_id: str
+    feedback: ConversationPartFeedbackValue | None = None
+    feedback_updated_at: str | None = None
 
 
 def _to_iso(value: Any) -> str | None:
@@ -274,6 +294,58 @@ async def get_conversation_timeline(
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline") from e
 
 
+@router.patch(
+    "/{conversation_id}/parts/{part_id}/feedback",
+    response_model=ConversationPartFeedbackResponse,
+)
+async def update_conversation_part_feedback(
+    payload: ConversationPartFeedbackRequest,
+    conversation_id: str = Path(..., description="The conversation ID"),
+    part_id: str = Path(..., description="The conversation part ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ConversationPartFeedbackResponse:
+    """Set or clear thumbs feedback for an assistant message."""
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
+        conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+        part = next((p for p in conv_parts if p.id == part_id), None)
+        if part is None:
+            raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+        if part.part_type != "agent":
+            raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
+        if part.id not in TimelineBuilder(conv_parts, []).visible_assistant_part_ids():
+            raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
+
+        feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
+        db = await get_database()
+        updated = await db.update_conversation_part(
+            part_id,
+            {
+                "feedback": payload.feedback,
+                "feedback_updated_at": feedback_updated_at,
+            },
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+
+        return ConversationPartFeedbackResponse(
+            success=True,
+            conversation_id=conversation_id,
+            part_id=updated.id,
+            feedback=updated.feedback,
+            feedback_updated_at=_to_iso(updated.feedback_updated_at),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating feedback for conversation part {part_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to update conversation part feedback") from e
+
+
 @router.get("/{conversation_id}/llm-format")
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),
@@ -339,6 +411,8 @@ async def get_conversation_llm_format(
                 "tool_name": p.tool_name,
                 "status": p.status,
                 "enrichment_data": p.enrichment_data,
+                "feedback": p.feedback,
+                "feedback_updated_at": _to_iso(p.feedback_updated_at),
             }
             for p in conv_parts
         ]

@@ -109,6 +109,7 @@ class TimelineBuilder:
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
         self._system_generated: bool = False
         self._first_user_part_id: str | None = None
+        self._prepared = False
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -132,12 +133,31 @@ class TimelineBuilder:
         )
         return ui_messages
 
+    def visible_assistant_part_ids(self) -> set[str]:
+        """Return agent part IDs that correspond to rendered assistant messages."""
+        if not self._parts:
+            return set()
+
+        self._prepare()
+        visible_ids: set[str] = set()
+        for turn_parts in self._group_into_turns():
+            _, non_sc_parts = self._extract_system_context(turn_parts)
+            if not non_sc_parts:
+                continue
+            all_agent_parts = [p for p in non_sc_parts if p.part_type == "agent"]
+            if all_agent_parts and all_agent_parts[-1].id:
+                visible_ids.add(all_agent_parts[-1].id)
+        return visible_ids
+
     # ------------------------------------------------------------------
     # Phase 1: Prepare lookup tables
     # ------------------------------------------------------------------
 
     def _prepare(self) -> None:
         """Index parts, attachments, and metrics for fast lookup."""
+        if self._prepared:
+            return
+
         # Attachments by part_id
         unlinked_count = 0
         for att in self._attachments:
@@ -173,6 +193,7 @@ class TimelineBuilder:
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
         sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
         self._first_user_part_id = next((p.id for p in sorted_roots if p.part_type == "user"), None)
+        self._prepared = True
 
     # ------------------------------------------------------------------
     # Phase 2: Group root parts into turns
@@ -540,6 +561,10 @@ class TimelineBuilder:
             "seq": last_agent.seq,
             "metadata": asst_metadata,
             "unifiedEvents": unified_events,
+            "feedback": last_agent.feedback,
+            "feedback_updated_at": (
+                last_agent.feedback_updated_at.isoformat() if last_agent.feedback_updated_at else None
+            ),
         }
         if reasoning_summary:
             asst_msg["reasoningSummary"] = reasoning_summary
