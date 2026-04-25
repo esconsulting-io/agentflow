@@ -1538,6 +1538,13 @@ class LiteLLMService:
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
             )
 
+        # Heal a stale shared httpx if it's been closed (the OpenAI SDK's
+        # ``AsyncOpenAI.close()`` call cascades into our shared client). The
+        # call is a fast no-op when the client is alive; on a closed client
+        # it rebuilds and clears LiteLLM's cached OpenAI clients so the next
+        # ``litellm.acompletion`` doesn't reuse a dead instance.
+        install_shared_http_client(_litellm_any)
+
         # Handle JSON response_format first by prepending a strict JSON guardrail.
         working_messages = list(messages)
         if response_format and response_format.get("type") == "json_object":
@@ -2435,6 +2442,12 @@ class LiteLLMService:
         if tenant_id is None:
             tenant_id = get_tenant_id()
         await check_tenant_budget(tenant_id)
+
+        # Heal a stale shared httpx — same reason as ``create_chat_completion``.
+        # OpenAI is the canonical Responses-API provider, so this branch is the
+        # one most likely to reuse a cached ``AsyncOpenAI`` whose http_client
+        # got closed under it.
+        install_shared_http_client(_litellm_any)
 
         if response_metadata is None:
             response_metadata = {}

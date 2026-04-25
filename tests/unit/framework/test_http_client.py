@@ -202,6 +202,34 @@ async def test_close_shared_http_client_resets_module_state():
 
 
 @pytest.mark.asyncio
+async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypatch):
+    """Close also drops ``aclient_session`` on the litellm module that
+    was wired during install — anything that reads it after close
+    (test harnesses, hot-reload edge cases) shouldn't get a dead
+    handle.
+    """
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            self.is_closed = False
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    http_client.install_shared_http_client(fake_litellm)
+    assert fake_litellm.aclient_session is not None
+
+    await http_client.close_shared_http_client()
+
+    assert fake_litellm.aclient_session is None
+    assert http_client._shared_client is None
+    assert http_client._installed_litellm_module is None
+
+
+@pytest.mark.asyncio
 async def test_close_shared_http_client_is_idempotent():
     await http_client.close_shared_http_client()
     await http_client.close_shared_http_client()
@@ -215,3 +243,68 @@ async def test_close_shared_http_client_tolerates_aclose_error():
 
     await http_client.close_shared_http_client()
     assert http_client._shared_client is None
+
+
+@pytest.mark.asyncio
+async def test_install_rebuilds_when_existing_client_is_closed(monkeypatch):
+    """A closed shared client is the canonical failure mode the heal path
+    guards against — the OpenAI SDK's ``AsyncOpenAI.close()`` cascades
+    into ``await self._client.aclose()`` on whatever ``http_client`` it
+    was given. The next install must rebuild rather than hand back the
+    dead instance.
+    """
+    instantiations: list[object] = []
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            instantiations.append(self)
+            self.is_closed = False
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    first = http_client.install_shared_http_client(fake_litellm)
+    assert first is not None
+
+    # Simulate the OpenAI SDK closing our shared client out from under us.
+    first.is_closed = True
+
+    second = http_client.install_shared_http_client(fake_litellm)
+    assert second is not first
+    assert len(instantiations) == 2
+    assert fake_litellm.aclient_session is second
+
+
+@pytest.mark.asyncio
+async def test_install_after_close_clears_litellm_client_cache(monkeypatch):
+    """LiteLLM caches ``AsyncOpenAI`` instances keyed by provider config and
+    constructed against ``litellm.aclient_session``. When the shared httpx
+    is closed, those cached clients keep handing out the dead instance and
+    every subsequent chat-completion fails. The heal must drop the cache.
+    """
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            self.is_closed = False
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    fake_litellm.in_memory_llm_clients_cache = MagicMock()
+    fake_litellm.in_memory_llm_clients_cache.cache_dict = {
+        "openai_chat_key": object(),
+        "azure_key": object(),
+    }
+
+    first = http_client.install_shared_http_client(fake_litellm)
+    assert first is not None
+    first.is_closed = True
+
+    http_client.install_shared_http_client(fake_litellm)
+    assert fake_litellm.in_memory_llm_clients_cache.cache_dict == {}

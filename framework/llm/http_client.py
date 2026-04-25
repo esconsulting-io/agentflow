@@ -65,6 +65,11 @@ _DEFAULT_KEEPALIVE_EXPIRY = 90.0
 
 
 _shared_client: Any | None = None
+# Tracks the litellm module ``install_shared_http_client`` was wired
+# against so ``close_shared_http_client`` can null its
+# ``aclient_session`` without an extra import (which would also keep
+# tests using fake litellm modules from polluting the real one).
+_installed_litellm_module: Any | None = None
 
 
 def _http2_available() -> bool:
@@ -76,6 +81,25 @@ def _http2_available() -> bool:
     return True
 
 
+def _build_async_client(*, http2: bool) -> Any:
+    """Construct an ``httpx.AsyncClient`` with our standard pool /
+    timeout / redirect settings. Imported lazily so this module is safe
+    to import in environments without httpx installed.
+    """
+    import httpx
+
+    return httpx.AsyncClient(
+        http2=http2,
+        limits=httpx.Limits(
+            max_keepalive_connections=_DEFAULT_KEEPALIVE,
+            max_connections=_DEFAULT_MAX_CONNECTIONS,
+            keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
+        ),
+        timeout=httpx.Timeout(120.0, connect=10.0),
+        follow_redirects=True,
+    )
+
+
 def install_shared_http_client(litellm_module: Any) -> Any | None:
     """Install a shared HTTP/2-enabled ``httpx.AsyncClient`` on LiteLLM.
 
@@ -84,44 +108,48 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
     preconfigured client. When set, all LiteLLM requests route through
     our client, inheriting its HTTP/2 support and connection pooling.
 
-    Idempotent: subsequent calls return the already-installed client.
+    Idempotent for live clients: subsequent calls return the
+    already-installed client. If the previous shared client has been
+    closed (the OpenAI SDK's ``AsyncOpenAI.close()`` calls
+    ``await self._client.aclose()`` on whatever ``http_client`` it was
+    constructed with — including ours), the next install rebuilds a
+    fresh httpx and clears LiteLLM's cached OpenAI clients so they
+    don't keep handing out instances pointed at the dead httpx.
     """
-    global _shared_client
-    if _shared_client is not None:
+    global _shared_client, _installed_litellm_module
+    # Real ``httpx.AsyncClient`` exposes ``is_closed`` (False while live,
+    # True after ``aclose()``). Default to False so anything without the
+    # attribute (test fakes, exotic shims) is treated as live and the
+    # idempotent fast path still wins.
+    if _shared_client is not None and not getattr(_shared_client, "is_closed", False):
         return _shared_client
 
-    import httpx
+    if _shared_client is not None:
+        # Previous client was closed under us. Drop LiteLLM's cached
+        # ``AsyncOpenAI`` instances so the next call constructs a new
+        # one against the fresh httpx; otherwise the cached instance
+        # keeps returning ``RuntimeError: Cannot send a request, as
+        # the client has been closed.``
+        cache = getattr(litellm_module, "in_memory_llm_clients_cache", None)
+        cache_dict = getattr(cache, "cache_dict", None) if cache else None
+        if isinstance(cache_dict, dict):
+            cache_dict.clear()
+            logger.info("Cleared LiteLLM in-memory client cache after stale shared HTTP client")
+        _shared_client = None
 
     http2_enabled = _http2_available()
     if not http2_enabled:
         logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
 
     try:
-        _shared_client = httpx.AsyncClient(
-            http2=http2_enabled,
-            limits=httpx.Limits(
-                max_keepalive_connections=_DEFAULT_KEEPALIVE,
-                max_connections=_DEFAULT_MAX_CONNECTIONS,
-                keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
-            ),
-            timeout=httpx.Timeout(120.0, connect=10.0),
-            follow_redirects=True,
-        )
+        _shared_client = _build_async_client(http2=http2_enabled)
     except ImportError:
         logger.warning("LiteLLM shared HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
-        _shared_client = httpx.AsyncClient(
-            http2=False,
-            limits=httpx.Limits(
-                max_keepalive_connections=_DEFAULT_KEEPALIVE,
-                max_connections=_DEFAULT_MAX_CONNECTIONS,
-                keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,
-            ),
-            timeout=httpx.Timeout(120.0, connect=10.0),
-            follow_redirects=True,
-        )
+        _shared_client = _build_async_client(http2=False)
         http2_enabled = False
 
     litellm_module.aclient_session = _shared_client
+    _installed_litellm_module = litellm_module
 
     logger.info(
         f"LiteLLM shared HTTP client installed (http2={http2_enabled}, keepalive={_DEFAULT_KEEPALIVE}, "
@@ -198,8 +226,13 @@ async def close_shared_http_client() -> None:
 
     Called from the lifespan ``finally`` block so worker processes don't
     leave hanging sockets. Idempotent and exception-tolerant.
+
+    Also clears ``aclient_session`` on the litellm module that was
+    wired during ``install_shared_http_client`` so any code that reads
+    it after close (test harnesses, hot-reload edge cases) doesn't get
+    a dead handle. The next install reattaches a fresh httpx.
     """
-    global _shared_client
+    global _shared_client, _installed_litellm_module
     if _shared_client is None:
         return
     try:
@@ -208,9 +241,16 @@ async def close_shared_http_client() -> None:
         logger.debug(f"Shared HTTP client close raised: {e}")
     finally:
         _shared_client = None
+        if _installed_litellm_module is not None:
+            try:
+                _installed_litellm_module.aclient_session = None
+            except Exception as e:  # noqa: BLE001 — best-effort clear
+                logger.debug(f"Could not clear litellm.aclient_session: {e}")
+            _installed_litellm_module = None
 
 
 def _reset_for_testing() -> None:
     """Test helper: drop all module state."""
-    global _shared_client
+    global _shared_client, _installed_litellm_module
     _shared_client = None
+    _installed_litellm_module = None

@@ -24,6 +24,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.database.connection import get_database
+from framework.llm.http_client import install_shared_http_client
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
@@ -705,6 +706,11 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         return {"valid": False, "error": f"Provider '{request.provider}' not supported"}
 
     try:
+        # Heal a stale shared httpx — this endpoint bypasses
+        # ``LiteLLMService.create_chat_completion`` (which has its own
+        # heal) and goes straight to ``litellm.acompletion``, so we
+        # need to install/refresh the shared client here too.
+        install_shared_http_client(litellm)
         # Make minimal test call via LiteLLM
         await litellm.acompletion(
             model=test_model,
