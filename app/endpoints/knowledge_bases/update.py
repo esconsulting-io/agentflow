@@ -1,7 +1,7 @@
-import math
 from typing import Any
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
@@ -12,83 +12,101 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.utils.datetime_utils import utc_now_naive
 
 
-def _coerce_pattern_list(value: Any, field_name: str) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
-    raise HTTPException(status_code=400, detail=f"{field_name} must be a list of strings")
+class UpdateKnowledgeBaseRequest(BaseModel):
+    """Body for ``PUT /knowledge-bases/{id}``.
 
+    Every field is optional. For scalar fields, a non-None value means
+    "update this field" and ``null`` / omission both mean "leave
+    unchanged" — same as the old ``request.get(...) is not None``
+    pattern. For ``include_patterns`` / ``exclude_patterns``, the
+    endpoint distinguishes "field was sent" (via
+    ``model_fields_set``) from "field omitted" so ``null`` and ``[]``
+    both clear the patterns, matching the old
+    ``_coerce_pattern_list(None) -> []`` semantic. Bounds match the
+    previous coerce helpers (``_coerce_int_at_least`` /
+    ``_coerce_float_at_least``).
+    """
 
-def _coerce_int_at_least(value: Any, field_name: str, minimum: int) -> int:
-    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be an integer")
-    try:
-        coerced = int(value)
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=f"{field_name} must be an integer") from e
-    if coerced < minimum:
-        raise HTTPException(status_code=400, detail=f"{field_name} must be at least {minimum}")
-    return coerced
+    model_config = ConfigDict(extra="ignore")
 
+    description: str | None = None
+    tags: list[str] | None = None
+    group: str | None = None
+    icon: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
+    chunk_size: int | None = None
+    overlap_percentage: float | None = None
 
-def _coerce_float_at_least(value: Any, field_name: str, minimum: float) -> float:
-    try:
-        coerced = float(value)
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a number") from e
-    if not math.isfinite(coerced):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a finite number")
-    if coerced < minimum:
-        raise HTTPException(status_code=400, detail=f"{field_name} must be at least {minimum:g}")
-    return coerced
+    website_url: str | None = None
+    max_crawl_depth: int | None = Field(default=None, ge=0)
+    max_crawl_pages: int | None = Field(default=None, ge=1)
+    crawl_delay: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    include_patterns: list[str] | None = None
+    exclude_patterns: list[str] | None = None
+
+    @field_validator("website_url", mode="after")
+    @classmethod
+    def _website_url_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("website_url cannot be empty")
+        return stripped
+
+    @field_validator("include_patterns", "exclude_patterns", mode="after")
+    @classmethod
+    def _strip_pattern_list(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 @router.put("/{id}")
 async def update_knowledge_base(
-    request: dict[str, Any],
+    body: UpdateKnowledgeBaseRequest = Body(...),
     id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
         kb = await get_kb_from_database(id)
 
+        # ``model_fields_set`` lets us distinguish "field was sent" from
+        # "field defaulted to None", so callers can intentionally clear a
+        # list-typed field by sending [].
+        sent = body.model_fields_set
         updated_fields: list[str] = []
-        if (desc := request.get("description")) is not None:
-            kb.description = desc
+
+        if body.description is not None:
+            kb.description = body.description
             updated_fields.append("description")
-        if (tags := request.get("tags")) is not None:
-            kb.tags = tags
+        if body.tags is not None:
+            kb.tags = body.tags
             updated_fields.append("tags")
-        if (group := request.get("group")) is not None:
-            kb.group = group
+        if body.group is not None:
+            kb.group = body.group
             updated_fields.append("group")
-        if (icon := request.get("icon")) is not None:
-            kb.icon = icon
+        if body.icon is not None:
+            kb.icon = body.icon
             updated_fields.append("icon")
-        if (icon_color := request.get("icon_color")) is not None:
-            kb.icon_color = icon_color
+        if body.icon_color is not None:
+            kb.icon_color = body.icon_color
             updated_fields.append("icon_color")
-        if (animation_type := request.get("animation_type")) is not None:
+        if body.animation_type is not None:
             try:
-                kb.animation_type = animation_type
+                kb.animation_type = body.animation_type
                 updated_fields.append("animation_type")
             except (TypeError, ValueError) as e:
                 logger.warning(f"Invalid animation_type for KB '{id}': {e}")
         # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
         # They are passed to kb.search() method, not stored on the KB instance
-        if (cs := request.get("chunk_size")) is not None:
-            try:
-                kb.chunk_size = int(cs)
-                updated_fields.append("chunk_size")
-            except (TypeError, ValueError) as e:
-                logger.warning(f"Invalid chunk_size for KB '{id}': {e}")
-        if (op := request.get("overlap_percentage")) is not None:
-            try:
-                kb.overlap_percentage = float(op)
-                updated_fields.append("overlap_percentage")
-            except (TypeError, ValueError) as e:
-                logger.warning(f"Invalid overlap_percentage for KB '{id}': {e}")
+        if body.chunk_size is not None:
+            kb.chunk_size = body.chunk_size
+            updated_fields.append("chunk_size")
+        if body.overlap_percentage is not None:
+            kb.overlap_percentage = body.overlap_percentage
+            updated_fields.append("overlap_percentage")
 
         website_fields = {
             "website_url",
@@ -98,16 +116,13 @@ async def update_knowledge_base(
             "include_patterns",
             "exclude_patterns",
         }
-        if website_fields.intersection(request):
+        if website_fields & sent:
             website_config = dict((kb.source_config or {}).get("website") or {})
             website_settings_changed = False
 
-            if "website_url" in request:
-                raw_url = str(request.get("website_url") or "").strip()
-                if not raw_url:
-                    raise HTTPException(status_code=400, detail="website_url cannot be empty")
+            if body.website_url is not None:
                 try:
-                    safe_url = await assert_url_fetch_allowed(raw_url)
+                    safe_url = await assert_url_fetch_allowed(body.website_url)
                 except UnsafeUrlError as e:
                     raise HTTPException(status_code=400, detail=str(e)) from e
                 # Compare via yarl so re-saving an equivalent URL (host case
@@ -119,28 +134,35 @@ async def update_knowledge_base(
                 kb.source_paths = [safe_url]
                 updated_fields.append("website_url")
 
-            if "max_crawl_depth" in request:
-                value = _coerce_int_at_least(request["max_crawl_depth"], "max_crawl_depth", 0)
-                website_settings_changed = website_settings_changed or website_config.get("max_crawl_depth") != value
-                website_config["max_crawl_depth"] = value
+            if body.max_crawl_depth is not None:
+                website_settings_changed = (
+                    website_settings_changed or website_config.get("max_crawl_depth") != body.max_crawl_depth
+                )
+                website_config["max_crawl_depth"] = body.max_crawl_depth
                 updated_fields.append("max_crawl_depth")
-            if "max_crawl_pages" in request:
-                value = _coerce_int_at_least(request["max_crawl_pages"], "max_crawl_pages", 1)
-                website_settings_changed = website_settings_changed or website_config.get("max_crawl_pages") != value
-                website_config["max_crawl_pages"] = value
+            if body.max_crawl_pages is not None:
+                website_settings_changed = (
+                    website_settings_changed or website_config.get("max_crawl_pages") != body.max_crawl_pages
+                )
+                website_config["max_crawl_pages"] = body.max_crawl_pages
                 updated_fields.append("max_crawl_pages")
-            if "crawl_delay" in request:
-                value = _coerce_float_at_least(request["crawl_delay"], "crawl_delay", 0)
-                website_settings_changed = website_settings_changed or website_config.get("crawl_delay") != value
-                website_config["crawl_delay"] = value
+            if body.crawl_delay is not None:
+                website_settings_changed = (
+                    website_settings_changed or website_config.get("crawl_delay") != body.crawl_delay
+                )
+                website_config["crawl_delay"] = body.crawl_delay
                 updated_fields.append("crawl_delay")
-            if "include_patterns" in request:
-                value = _coerce_pattern_list(request.get("include_patterns"), "include_patterns")
+            # Pattern lists clear when sent as ``null`` or ``[]`` — match the
+            # old ``_coerce_pattern_list(None) -> []`` semantic. Use
+            # ``model_fields_set`` so ``null`` is "send empty" and an
+            # entirely missing key is "leave unchanged".
+            if "include_patterns" in sent:
+                value = body.include_patterns or []
                 website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
                 website_config["include_patterns"] = value
                 updated_fields.append("include_patterns")
-            if "exclude_patterns" in request:
-                value = _coerce_pattern_list(request.get("exclude_patterns"), "exclude_patterns")
+            if "exclude_patterns" in sent:
+                value = body.exclude_patterns or []
                 website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
                 website_config["exclude_patterns"] = value
                 updated_fields.append("exclude_patterns")
