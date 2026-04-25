@@ -4,10 +4,11 @@ Email Tools
 GraphQL-based tools for email search, detail, threads, inbox management, and sending.
 """
 
-import html
 import logging
 import re
 from typing import Any, Literal
+
+from bs4 import BeautifulSoup
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
@@ -193,14 +194,12 @@ def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> 
     return value
 
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _MAX_BODY_CHARS = 4000
 
 
 def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
-    text = _HTML_TAG_RE.sub(" ", raw)
-    text = html.unescape(text)
+    text = BeautifulSoup(raw, "html.parser").get_text(separator=" ", strip=True)
     text = _WHITESPACE_RE.sub(" ", text).strip()
     if len(text) > max_chars:
         text = text[:max_chars] + "..."

@@ -13,12 +13,12 @@ when the code lived in ``emails.py``.
 
 import asyncio
 import hashlib
-import html as html_mod
 import logging
 from pathlib import Path
 import re
 from typing import Any
 
+from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
@@ -264,10 +264,15 @@ def _first_email_address(recipients: list[dict[str, Any]] | None) -> str | None:
 
 def _strip_html(html: str, max_length: int = 0) -> str:
     """Convert HTML email body to plain text for prompt inclusion."""
+    # Inject newlines at <br> and paragraph boundaries up front so
+    # block-level structure survives. Doing this with regex (instead of
+    # BS4's ``separator="\n"``) avoids dropping a newline between every
+    # adjacent string node, which would shred inline runs like
+    # ``<p>Please <b>confirm</b> the meeting</p>`` into one word per line.
     text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
     text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = html_mod.unescape(text)
+    # BS4 handles the rest: drop remaining tags + decode HTML entities.
+    text = BeautifulSoup(text, "html.parser").get_text()
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if max_length and len(text) > max_length:
         text = text[:max_length] + "..."
