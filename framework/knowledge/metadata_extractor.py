@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from bs4 import BeautifulSoup
+
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.response_formats import strict_json_schema
@@ -266,7 +268,7 @@ class MetadataExtractor:
         if file_ext == ".md":
             return self._extract_markdown_structure(content)
         elif file_ext == ".html":
-            return self._extract_html_structure(content)
+            return self._extract_html_structure(BeautifulSoup(content, "html.parser"))
         else:
             return self._extract_generic_structure(content)
 
@@ -321,19 +323,17 @@ class MetadataExtractor:
             "title": headers[0].replace("#", "").strip() if headers else None,
         }
 
-    def _extract_html_structure(self, content: str) -> dict[str, Any]:
-        """Extract structure from HTML content."""
-        import re
-
-        title_match = re.search(r"<title[^>]*>([^<]+)</title>", content, re.IGNORECASE)
-        title = title_match.group(1).strip() if title_match else None
+    def _extract_html_structure(self, soup: BeautifulSoup) -> dict[str, Any]:
+        """Extract structure from a parsed HTML soup."""
+        title_tag = soup.find("title")
+        title = title_tag.get_text().strip() if title_tag else None
 
         headers = []
-        header_pattern = r"<h([1-6])[^>]*>([^<]+)</h[1-6]>"
-        for match in re.finditer(header_pattern, content, re.IGNORECASE):
-            level = int(match.group(1))
-            text = match.group(2).strip()
-            headers.append(f"{'#' * level} {text}")
+        for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+            level = int(tag.name[1])
+            text = tag.get_text().strip()
+            if text:
+                headers.append(f"{'#' * level} {text}")
 
         return {
             "title": title,
@@ -469,19 +469,20 @@ class MetadataExtractor:
 
     async def _extract_html_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract HTML-specific metadata."""
-        structure = self._extract_html_structure(content)
+        # One parse drives both structure and meta-tag extraction.
+        soup = BeautifulSoup(content, "html.parser")
+        structure = self._extract_html_structure(soup)
 
-        # Extract meta tags
-        meta_data = {}
-        import re
-
-        # Extract meta tags
-        meta_pattern = r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']'
-        for match in re.finditer(meta_pattern, content, re.IGNORECASE):
-            name = match.group(1).lower()
-            content_val = match.group(2)
-            if name in ["description", "keywords", "author"]:
-                meta_data[name] = content_val
+        # BeautifulSoup handles attribute order, quoting, and HTML entity
+        # decoding for us when reading the meta tags below.
+        meta_data: dict[str, str] = {}
+        for name in ("description", "keywords", "author"):
+            tag = soup.find("meta", attrs={"name": lambda value, target=name: bool(value) and value.lower() == target})
+            if tag is None:
+                continue
+            value = tag.get("content")
+            if value is not None:
+                meta_data[name] = value
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}
 
