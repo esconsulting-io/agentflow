@@ -1,0 +1,304 @@
+"""Regression tests for graphql_client retry / timeout hardening."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from framework.exceptions import ToolError
+from framework.services.graphql_client import (
+    _CONNECT_TIMEOUT,
+    _MAX_CONNECTIONS,
+    _MAX_KEEPALIVE_CONNECTIONS,
+    _POOL_TIMEOUT,
+    _READ_TIMEOUT,
+    _RETRY_MAX_ATTEMPTS,
+    _WRITE_TIMEOUT,
+    GraphQLClient,
+    GraphQLClientError,
+    GraphQLProfile,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.regression]
+
+
+def _new_client(handler, *, base_url: str = "https://gql.test/graphql") -> GraphQLClient:
+    """Build a GraphQLClient whose ``_http_client`` dispatches into ``handler``.
+
+    Sidesteps env-driven profile loading so the test owns the wire surface.
+    """
+    client = GraphQLClient.__new__(GraphQLClient)
+    client._profiles = {"default": GraphQLProfile(base_url=base_url, bearer_token="test-token")}
+    client._http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        timeout=httpx.Timeout(
+            connect=_CONNECT_TIMEOUT,
+            read=_READ_TIMEOUT,
+            write=_WRITE_TIMEOUT,
+            pool=_POOL_TIMEOUT,
+        ),
+        limits=httpx.Limits(
+            max_connections=_MAX_CONNECTIONS,
+            max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS,
+        ),
+    )
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _patch_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Capture asyncio.sleep durations and skip real waits."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+    return sleeps
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_configured_on_http_client(monkeypatch: pytest.MonkeyPatch):
+    """Construction should set the documented connect/read/write/pool timeouts on the shared client."""
+    # Stop dotenv from clobbering the env we set below.
+    monkeypatch.setattr("framework.services.graphql_client.load_dotenv", lambda **_: None)
+    monkeypatch.setenv("GRAPHQL_DEFAULT_URL", "https://gql.test/graphql")
+    monkeypatch.setenv("GRAPHQL_DEFAULT_BEARER_TOKEN", "test-token")
+
+    client = GraphQLClient()
+    try:
+        timeout = client._http_client.timeout
+        assert timeout.connect == _CONNECT_TIMEOUT
+        assert timeout.read == _READ_TIMEOUT
+        assert timeout.write == _WRITE_TIMEOUT
+        assert timeout.pool == _POOL_TIMEOUT
+    finally:
+        await client._http_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_per_request_timeout_only_overrides_read(_patch_sleep: list[float]):
+    """A scalar ``timeout=`` on ``execute`` must NOT collapse all per-component timeouts.
+
+    httpx replaces every component (connect, read, write, pool) with a single
+    scalar at request time, so we send a per-component ``httpx.Timeout`` whose
+    connect/write/pool stay at the documented constants and whose read reflects
+    the caller-supplied per-request budget.
+    """
+    captured: dict[str, dict] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["timeout"] = request.extensions.get("timeout") or {}
+        return httpx.Response(200, request=request, json={"data": {"ok": True}})
+
+    client = _new_client(handler)
+    try:
+        await client.execute("PingQuery", "query { ping }", timeout=120.0)
+    finally:
+        await client._http_client.aclose()
+
+    timeouts = captured["timeout"]
+    assert timeouts["read"] == 120.0
+    assert timeouts["connect"] == _CONNECT_TIMEOUT
+    assert timeouts["write"] == _WRITE_TIMEOUT
+    assert timeouts["pool"] == _POOL_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_succeeds_after_one_503_retry(_patch_sleep: list[float]):
+    """A single 503 should be retried; the second 200 should be returned to the caller."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, request=request, json={"detail": "warming up"})
+        return httpx.Response(200, request=request, json={"data": {"ping": "pong"}})
+
+    client = _new_client(handler)
+    try:
+        result = await client.execute("PingQuery", "query { ping }")
+    finally:
+        await client._http_client.aclose()
+
+    assert result == {"ping": "pong"}
+    assert calls == 2
+    # One backoff between the failed and successful attempt.
+    assert len(_patch_sleep) == 1
+    assert _patch_sleep[0] >= 0
+
+
+@pytest.mark.asyncio
+async def test_retry_after_header_is_honored(_patch_sleep: list[float]):
+    """A 429 with ``Retry-After`` should drive the wait verbatim (capped at the backoff ceiling)."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                request=request,
+                headers={"Retry-After": "2.5"},
+                json={"detail": "slow down"},
+            )
+        return httpx.Response(200, request=request, json={"data": {"ok": True}})
+
+    client = _new_client(handler)
+    try:
+        result = await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert result == {"ok": True}
+    assert calls == 2
+    assert _patch_sleep == [2.5]
+
+
+@pytest.mark.asyncio
+async def test_retry_exhaustion_raises_typed_error(_patch_sleep: list[float]):
+    """After ``_RETRY_MAX_ATTEMPTS`` retryable responses, surface ``GraphQLClientError``."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503, request=request, json={"detail": "still down"})
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    err = excinfo.value
+    assert err.attempts == _RETRY_MAX_ATTEMPTS
+    assert err.last_status == 503
+    assert calls == _RETRY_MAX_ATTEMPTS
+    assert err.error_type == "GRAPHQL_RETRY_EXHAUSTED"
+    # Two backoffs between three attempts.
+    assert len(_patch_sleep) == _RETRY_MAX_ATTEMPTS - 1
+
+
+@pytest.mark.asyncio
+async def test_transport_errors_are_retried_then_wrapped(_patch_sleep: list[float]):
+    """Repeated ``TransportError`` should retry up to the budget, then surface ``GraphQLClientError``."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("dial failure", request=request)
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == _RETRY_MAX_ATTEMPTS
+    assert excinfo.value.attempts == _RETRY_MAX_ATTEMPTS
+    assert isinstance(excinfo.value.__cause__, httpx.TransportError)
+
+
+@pytest.mark.asyncio
+async def test_non_retryable_4xx_is_not_retried(_patch_sleep: list[float]):
+    """A 401 must surface immediately (existing auth-error semantics) — no retry."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, request=request, json={"detail": "expired"})
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == 1
+    # Must NOT be the retry-exhaustion type — preserve the existing GRAPHQL_HTTP_ERROR.
+    assert not isinstance(excinfo.value, GraphQLClientError)
+    assert excinfo.value.error_type == "GRAPHQL_HTTP_ERROR"
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_non_retryable_httpx_error_is_not_labeled_retry_exhausted(_patch_sleep: list[float]):
+    """``httpx.HTTPError`` subclasses that bypass tenacity (e.g. ``DecodingError``)
+    were never retried — they must NOT surface as ``GRAPHQL_RETRY_EXHAUSTED``
+    since consumers match on that to detect retry-budget failures.
+
+    ``DecodingError`` extends ``HTTPError`` but NOT ``TransportError``, so
+    tenacity's ``retry_if_exception_type(TransportError)`` predicate skips
+    it; the outer ``except httpx.HTTPError`` block in ``graphql_client``
+    is the only thing that wraps it.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.DecodingError("body decode failed", request=request)
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert not isinstance(excinfo.value, GraphQLClientError)
+    assert excinfo.value.error_type == "GRAPHQL_HTTP_ERROR"
+    assert _patch_sleep == []  # never retried
+
+
+@pytest.mark.asyncio
+async def test_400_validation_error_is_not_retried(_patch_sleep: list[float]):
+    """A 400 should surface as a non-retryable ToolError, not GraphQLClientError."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            400,
+            request=request,
+            json={"errors": [{"message": "Variable $id is required"}]},
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == 1
+    assert not isinstance(excinfo.value, GraphQLClientError)
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_504_gateway_timeout_retries():
+    """504 should be in the retryable set."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < _RETRY_MAX_ATTEMPTS:
+            return httpx.Response(504, request=request, json={"detail": "upstream slow"})
+        return httpx.Response(200, request=request, json={"data": {"ok": True}})
+
+    client = _new_client(handler)
+    try:
+        result = await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert result == {"ok": True}
+    assert calls == _RETRY_MAX_ATTEMPTS

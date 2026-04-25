@@ -9,11 +9,76 @@ from typing import Any
 
 from dotenv import dotenv_values, load_dotenv
 import httpx
+from tenacity import (
+    AsyncRetrying,
+    RetryCallState,
+    RetryError,
+    retry_if_exception_type,
+    retry_if_result,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
 from framework.base_client import BaseClientSingleton, client
 from framework.exceptions import ToolError
 
 logger = logging.getLogger(__name__)
+
+# Connect/write/pool kept tight (5s) since GraphQL endpoints are inside the
+# tenant network. Read tolerates slow resolvers (30s) without freezing the
+# pool. Pool capacities sized for fan-out under load (100 total / 20 idle).
+_CONNECT_TIMEOUT = 5.0
+_READ_TIMEOUT = 30.0
+_WRITE_TIMEOUT = 5.0
+_POOL_TIMEOUT = 5.0
+_MAX_CONNECTIONS = 100
+_MAX_KEEPALIVE_CONNECTIONS = 20
+
+# Retry policy: 3 attempts (1 initial + 2 retries) keeps tail latency bounded
+# while still absorbing transient network/upstream blips. Exponential jitter
+# spreads retry storms across pods. Cap at 8s so the slowest path (3 attempts
+# + 2 backoffs) stays well under tool execution budgets.
+_RETRY_MAX_ATTEMPTS = 3
+_RETRY_INITIAL_BACKOFF = 0.5
+_RETRY_MAX_BACKOFF = 8.0
+_RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+
+
+class GraphQLClientError(ToolError):
+    """Raised when a GraphQL request fails after all retry attempts."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+        attempts: int,
+        last_status: int | None = None,
+    ) -> None:
+        merged_details: dict[str, Any] = {"attempts": attempts}
+        if last_status is not None:
+            merged_details["last_status"] = last_status
+        if details:
+            merged_details.update(details)
+        super().__init__(
+            message=message,
+            tool_name="graphql_client",
+            details=merged_details,
+            is_retryable=True,
+            error_type="GRAPHQL_RETRY_EXHAUSTED",
+        )
+        self.attempts = attempts
+        self.last_status = last_status
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    raw = response.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
 
 
 def _get_local_api_env_path() -> Path | None:
@@ -69,7 +134,18 @@ class GraphQLClient:
     def __init__(self) -> None:
         load_dotenv(override=True)
         self._profiles: dict[str, GraphQLProfile] = {}
-        self._http_client = httpx.AsyncClient()
+        self._http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=_CONNECT_TIMEOUT,
+                read=_READ_TIMEOUT,
+                write=_WRITE_TIMEOUT,
+                pool=_POOL_TIMEOUT,
+            ),
+            limits=httpx.Limits(
+                max_connections=_MAX_CONNECTIONS,
+                max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS,
+            ),
+        )
         self._load_default_profile()
         self._load_named_profiles()
 
@@ -249,21 +325,109 @@ class GraphQLClient:
 
         logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'}, url={prof.base_url})")
 
+        def _wait(retry_state: RetryCallState) -> float:
+            # Honor Retry-After verbatim when the prior attempt produced a
+            # response (mirrors PR #419's transport pattern). Cap at the
+            # backoff ceiling so a misbehaving upstream cannot stall a tool.
+            if retry_state.outcome is not None and not retry_state.outcome.failed:
+                retry_after = _retry_after_seconds(retry_state.outcome.result())
+                if retry_after is not None:
+                    return min(retry_after, _RETRY_MAX_BACKOFF)
+            return wait_exponential_jitter(
+                initial=_RETRY_INITIAL_BACKOFF,
+                max=_RETRY_MAX_BACKOFF,
+            )(retry_state)
+
+        response: httpx.Response
         try:
-            response = await self._http_client.post(prof.base_url, json=payload, headers=headers, timeout=timeout)
-        except httpx.HTTPError as e:
-            logger.error(f"HTTP error during GraphQL request: {e}")
+            async for attempt in AsyncRetrying(
+                retry=(
+                    retry_if_exception_type(httpx.TransportError)
+                    | retry_if_result(lambda r: r.status_code in _RETRYABLE_STATUSES)
+                ),
+                wait=_wait,
+                stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+                reraise=False,
+            ):
+                with attempt:
+                    # Per-request ``timeout`` only overrides the *read*
+                    # deadline so callers can run long-tail queries; passing
+                    # a scalar to ``post(timeout=...)`` would replace ALL
+                    # per-component timeouts on the client (connect, read,
+                    # write, pool), losing the tight connect/pool bounds.
+                    response = await self._http_client.post(
+                        prof.base_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=httpx.Timeout(
+                            connect=_CONNECT_TIMEOUT,
+                            read=timeout,
+                            write=_WRITE_TIMEOUT,
+                            pool=_POOL_TIMEOUT,
+                        ),
+                    )
+                # ``retry_if_result`` only fires when the call returned;
+                # surface the response to tenacity so it can decide whether
+                # to retry based on status code.
+                outcome = attempt.retry_state.outcome
+                if outcome is not None and not outcome.failed:
+                    attempt.retry_state.set_result(response)
+        except httpx.HTTPError as exc:
+            # Non-retryable httpx errors (e.g. ``DecodingError``, ``InvalidURL``)
+            # bypass tenacity's retry filter and surface here directly. They
+            # were never retried — keep the ``GRAPHQL_HTTP_ERROR`` label that
+            # callers use to distinguish a request shape problem from a
+            # retry-budget exhaustion (``GRAPHQL_RETRY_EXHAUSTED``).
+            logger.error(f"HTTP error during GraphQL request: {exc}")
             raise ToolError(
-                message=f"HTTP error during GraphQL request: {e}",
+                message=f"GraphQL request failed: {exc}",
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
                     "url": prof.base_url,
                 },
-                is_retryable=True,
-                error_type="HTTP_ERROR",
-            ) from e
+                is_retryable=False,
+                error_type="GRAPHQL_HTTP_ERROR",
+            ) from exc
+        except RetryError as exc:
+            last = exc.last_attempt
+            if last.failed:
+                inner = last.exception()
+                logger.error(f"HTTP error during GraphQL request after retries: {inner}")
+                raise GraphQLClientError(
+                    message=f"GraphQL request failed after {_RETRY_MAX_ATTEMPTS} attempt(s): {inner}",
+                    details={
+                        "operation": operation_name,
+                        "profile": profile or "default",
+                        "url": prof.base_url,
+                    },
+                    attempts=_RETRY_MAX_ATTEMPTS,
+                ) from inner
+            response = last.result()
+            logger.error(
+                "GraphQL retry exhausted with retryable status %s for %s",
+                response.status_code,
+                operation_name,
+            )
+            try:
+                error_body: Any = response.json()
+            except (ValueError, KeyError):
+                error_body = response.text
+            raise GraphQLClientError(
+                message=(
+                    f"GraphQL request returned retryable status {response.status_code} "
+                    f"after {_RETRY_MAX_ATTEMPTS} attempt(s)"
+                ),
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "url": prof.base_url,
+                    "response": error_body,
+                },
+                attempts=_RETRY_MAX_ATTEMPTS,
+                last_status=response.status_code,
+            ) from exc
 
         if response.status_code != 200:
             try:
@@ -432,4 +596,9 @@ async def get_graphql_client() -> GraphQLClient | None:
     return await get_client("graphql")
 
 
-__all__ = ["get_graphql_client", "GraphQLClient", "get_internal_api_token"]
+__all__ = [
+    "GraphQLClient",
+    "GraphQLClientError",
+    "get_graphql_client",
+    "get_internal_api_token",
+]
