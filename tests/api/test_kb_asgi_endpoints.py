@@ -16,7 +16,8 @@ from app.endpoints.knowledge_bases import (
 )
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, get_optional_user
+from framework.middleware import auth0_middleware
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [
     pytest.mark.api,
@@ -66,15 +67,10 @@ class FakeSession:
         statement_text = str(statement)
         self.statements.append(statement_text)
 
-        lower_text = statement_text.lower()
-        if "agent_knowledge_bases" in lower_text:
+        if "agent_knowledge_bases" in statement_text.lower():
             requested_ids = {str(kb_id) for kb_id in (params or {}).get("kb_ids", [])}
             rows = [row for row in self._agent_rows if row[0] in requested_ids]
             return FakeQueryResult(rows=rows)
-
-        where_criteria = getattr(statement, "_where_criteria", ())
-        if where_criteria:
-            return FakeQueryResult(records=[record for record in self._records if record.is_public])
 
         return FakeQueryResult(records=list(self._records))
 
@@ -373,32 +369,18 @@ def _set_dependency_override(dep, value) -> None:
     app.dependency_overrides[dep] = _override
 
 
-@pytest.mark.parametrize(
-    ("authenticated", "expected_ids", "expected_agents", "expected_statement_fragment"),
-    [
-        (False, ["11111111-1111-1111-1111-111111111111"], [["Public Agent"]], "where"),
-        (
-            True,
-            ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"],
-            [["Public Agent"], ["Private Agent"]],
-            "select",
-        ),
-    ],
-)
-async def test_list_knowledge_bases_filters_by_access_and_enriches_results(
+async def test_list_knowledge_bases_returns_all_kbs_for_authenticated_user(
     monkeypatch,
     kb_catalog,
     auth_user: Auth0User,
-    authenticated: bool,
-    expected_ids: list[str],
-    expected_agents: list[list[str]],
-    expected_statement_fragment: str,
 ):
+    expected_ids = [
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    ]
+    expected_agents = [["Public Agent"], ["Private Agent"]]
     try:
-        if authenticated:
-            _set_dependency_override(get_optional_user, auth_user)
-        else:
-            _set_dependency_override(get_optional_user, None)
+        _set_dependency_override(get_current_user, auth_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -412,48 +394,47 @@ async def test_list_knowledge_bases_filters_by_access_and_enriches_results(
         assert all(item["file_count"] > 0 for item in payload)
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == expected_ids
-        if authenticated:
-            assert any("agent_knowledge_bases" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
-        else:
-            assert any("where" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
-        assert any(expected_statement_fragment in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+        assert any("agent_knowledge_bases" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
     finally:
-        app.dependency_overrides.pop(get_optional_user, None)
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_list_knowledge_bases_requires_authentication(monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get("/api/v1/knowledge-bases")
+
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Authentication required"}
 
 
 @pytest.mark.parametrize(
-    ("kb_key", "authenticated", "expected_status", "expected_file_count", "expected_chunk_count"),
+    ("kb_key", "expected_file_count", "expected_chunk_count"),
     [
-        ("public", False, 200, 2, 6),
-        ("private", False, 401, None, 4),
-        ("private", True, 200, 1, 4),
+        ("public", 2, 6),
+        ("private", 1, 4),
     ],
 )
-async def test_get_knowledge_base_respects_public_access_and_returns_summary(
+async def test_get_knowledge_base_returns_summary_for_authenticated_user(
     monkeypatch,
     kb_catalog,
     auth_user: Auth0User,
     kb_key: str,
-    authenticated: bool,
-    expected_status: int,
-    expected_file_count: int | None,
+    expected_file_count: int,
     expected_chunk_count: int,
 ):
     kb = kb_catalog[kb_key]
 
     try:
-        _set_dependency_override(get_optional_user, auth_user if authenticated else None)
+        _set_dependency_override(get_current_user, auth_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
 
-        assert response.status_code == expected_status, response.text
-        if expected_status == 401:
-            assert response.json() == {"detail": "Authentication required for private knowledge bases"}
-            assert kb.initialize_calls == 0
-            return
-
+        assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["id"] == kb.id
         assert payload["name"] == kb.name
@@ -475,7 +456,20 @@ async def test_get_knowledge_base_respects_public_access_and_returns_summary(
             assert payload["processing_stats"]["total_characters"] == 2000
             assert payload["processing_stats"]["total_words"] == 400
     finally:
-        app.dependency_overrides.pop(get_optional_user, None)
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalog):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+    kb = kb_catalog["public"]
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
+
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Authentication required"}
+    assert kb.initialize_calls == 0
 
 
 async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: Auth0User):

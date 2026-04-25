@@ -11,7 +11,7 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
@@ -39,15 +39,11 @@ async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
 
 
 @router.get("")
-async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_optional_user)):
+async def list_knowledge_bases(current_user: Auth0User = Depends(get_current_user)):
     try:
         db = await get_database()
         async with db.async_session_factory() as session:
-            if current_user:
-                query = sa.select(KnowledgeBaseModel).limit(100)
-            else:
-                query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.is_public).limit(100)
-
+            query = sa.select(KnowledgeBaseModel).limit(100)
             result = await session.execute(query)
             kb_records = result.scalars().all()
 
@@ -83,17 +79,12 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None = Depends(get_optional_user)):
+async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
     try:
         # Load KB from database (PGVector migration requirement)
         kb = await KnowledgeBase.load_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-
-        # Verify access - in database-per-tenant architecture, all KBs in database are accessible
-        # For unauthenticated users, only allow public KBs
-        if not current_user and not kb.is_public:
-            raise HTTPException(status_code=401, detail="Authentication required for private knowledge bases")
 
         await ensure_kb_initialized(kb)
         kb_info = kb.to_dict()
