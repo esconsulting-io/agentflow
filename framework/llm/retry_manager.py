@@ -55,8 +55,8 @@ from tenacity import (
     retry as tenacity_retry,
     retry_if_exception_type,
     stop_after_attempt,
-    wait_exponential,
     wait_fixed,
+    wait_random_exponential,
 )
 
 from framework.exceptions import ToolNotFoundError, ToolRetryFailedError
@@ -120,9 +120,15 @@ class RetryManager:
 
         # Configure retry conditions only if retries are enabled
         if retry_enabled:
-            # Set up wait strategy based on configuration
+            # Set up wait strategy based on configuration. The exponential
+            # branch uses ``wait_random_exponential`` (jittered) rather than
+            # bare ``wait_exponential`` so concurrent LLM calls that hit a
+            # provider 429 simultaneously don't all back off in lockstep
+            # and re-collide on the same retry tick — the classic
+            # thundering-herd failure mode for shared rate limits. Matches
+            # the jitter strategy used in ``agentflow/_transport.py``.
             if strategy == RetryStrategy.EXPONENTIAL:
-                retry_config["wait"] = wait_exponential(
+                retry_config["wait"] = wait_random_exponential(
                     multiplier=backoff_factor,
                     min=retry_delay,
                     max=max_retry_time or 60.0,
