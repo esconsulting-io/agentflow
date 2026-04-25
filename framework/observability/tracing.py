@@ -43,8 +43,7 @@ def start_span(
             span_type=span_type,
         ) as span:
             if tags:
-                for key, value in tags.items():
-                    span.set_tag(key, value)
+                span.set_tags(tags)
             yield span
     else:
         yield _NOOP_SPAN
