@@ -2,6 +2,7 @@
 
 from base64 import b64decode, b64encode
 import binascii
+from functools import cache
 import json
 import os
 
@@ -132,13 +133,13 @@ class EncryptionService:
             raise ValueError("Decryption failed: unexpected error") from e
 
 
-# Global instance
-_encryption_service = None
-
-
+@cache
 def get_encryption_service() -> EncryptionService:
-    """Get or create global encryption service instance"""
-    global _encryption_service
-    if _encryption_service is None:
-        _encryption_service = EncryptionService()
-    return _encryption_service
+    """Get or create the process-wide encryption service.
+
+    ``functools.cache`` ensures the AES-GCM cipher (which reads
+    ``ENCRYPTION_KEY`` once at construction) is shared across callers.
+    Tests that need a fresh instance can call
+    ``get_encryption_service.cache_clear()``.
+    """
+    return EncryptionService()

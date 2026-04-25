@@ -1,6 +1,7 @@
 """Tenant-aware LLM configuration and API key management"""
 
 from collections import OrderedDict
+from functools import cache
 import time
 import uuid
 
@@ -410,19 +411,16 @@ class TenantLLMService:
             return True
 
 
-_instance: TenantLLMService | None = None
-
-
+@cache
 def get_tenant_llm_service() -> TenantLLMService:
     """Return the shared TenantLLMService singleton.
 
-    Uses module-level caching to ensure all callers share the same
-    instance and its internal caches (BYOK status, etc.).
+    ``functools.cache`` keeps a single instance per process so all callers
+    share the same internal caches (BYOK status, decrypted keys, etc.).
+    Tests that need a fresh instance can call
+    ``get_tenant_llm_service.cache_clear()``.
     """
-    global _instance
-    if _instance is None:
-        _instance = TenantLLMService()
-    return _instance
+    return TenantLLMService()
 
 
 async def resolve_tenant_api_key(tenant_id: str | None, model: str) -> str | None:

@@ -731,15 +731,14 @@ class TestSingleton:
     def test_singleton_returns_same_instance(self):
         import framework.services.tenant_llm_service as mod
 
-        # Reset the module-level singleton so the test is hermetic
-        original = mod._instance
-        mod._instance = None
+        # Reset the cached singleton so the test is hermetic.
+        mod.get_tenant_llm_service.cache_clear()
         try:
             first = mod.get_tenant_llm_service()
             second = mod.get_tenant_llm_service()
             assert first is second
         finally:
-            mod._instance = original
+            mod.get_tenant_llm_service.cache_clear()
 
 
 # ============================================================================

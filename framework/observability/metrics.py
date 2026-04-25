@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from functools import cache
 import os
 from typing import Any
 
@@ -14,13 +15,13 @@ class MetricsClient:
     or when the ``datadog`` package is not installed.
     """
 
-    _instance: MetricsClient | None = None
-
     @classmethod
     def get(cls) -> MetricsClient:
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
+        # Stacking ``@classmethod`` over ``@cache`` wraps a descriptor and
+        # was deprecated in Python 3.11 (removed in 3.13); delegate to the
+        # module-level cached factory instead so we match the same pattern
+        # the other lazy singletons in this audit use.
+        return _cached_metrics_client()
 
     def __init__(self) -> None:
         self._enabled = os.environ.get("DD_TRACE_ENABLED", "").lower() == "true"
@@ -62,3 +63,13 @@ def safe_increment(metric: str, tags: list[str] | None = None) -> None:
     """
     with contextlib.suppress(Exception):
         MetricsClient.get().increment(metric, tags=tags)
+
+
+@cache
+def _cached_metrics_client() -> MetricsClient:
+    """Process-wide ``MetricsClient`` factory.
+
+    Tests can call ``_cached_metrics_client.cache_clear()`` for isolation
+    — same surface as the other ``@cache``-d singletons in this PR.
+    """
+    return MetricsClient()

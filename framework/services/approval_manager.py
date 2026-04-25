@@ -4,6 +4,7 @@ Approval manager for user approval workflows in tool calling.
 
 import asyncio
 from datetime import timezone
+from functools import cache
 import inspect
 import time
 from typing import Any
@@ -469,12 +470,12 @@ class ApprovalManager:
                 logger.warning(f"Failed to delete approval request {request_id} from Redis: {e}")
 
 
-_approval_manager: ApprovalManager | None = None
-
-
+@cache
 def get_approval_manager() -> ApprovalManager:
-    """Get global approval manager instance."""
-    global _approval_manager
-    if _approval_manager is None:
-        _approval_manager = ApprovalManager()
-    return _approval_manager
+    """Return the process-wide approval manager.
+
+    ``functools.cache`` keeps a single instance per process so the
+    approval-future map (``response_futures``) is shared across callers.
+    Tests can call ``get_approval_manager.cache_clear()`` for isolation.
+    """
+    return ApprovalManager()
