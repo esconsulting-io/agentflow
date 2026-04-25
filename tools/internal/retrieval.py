@@ -14,8 +14,10 @@ from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
+from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 
@@ -37,10 +39,9 @@ async def _get_available_kbs(
         kb_filter: Optional list of KB IDs or names to search (from tool parameter)
         agent_id: Optional agent ID to filter by agent's assigned KBs
     """
-    from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
     from framework.context.tool_context import get_knowledge_bases
 
-    all_kbs = await list_kbs_from_database(limit=100)
+    all_kbs = await list_registered_knowledge_bases(limit=100)
     if not all_kbs:
         return []
 
@@ -174,14 +175,9 @@ async def retrieval(
             )
             return
 
-        result = await timeout_manager.execute_with_timeout(
-            search_multiple_kbs,
-            category=TimeoutCategory.SEARCH,
-            operation="retrieval_tool_search",
-            batch_size=len(available_kbs),
+        params = SearchParams(
             query=query,
-            knowledge_bases=available_kbs,
-            limit=limit,
+            top_k=limit,
             search_type=search_type,
             similarity_threshold=kwargs.get("similarity_threshold"),
             enable_query_rewrite=kwargs.get("enable_query_rewrite", False),
@@ -193,8 +189,17 @@ async def retrieval(
             mmr_lambda=kwargs.get("mmr_lambda", 0.5),
             metadata_filters=kwargs.get("metadata_filters"),
             rerank=kwargs.get("rerank"),
-            rrf_k=kwargs.get("rrf_k"),
-            alpha=kwargs.get("alpha"),
+            rrf_k=kwargs.get("rrf_k") if kwargs.get("rrf_k") is not None else 60,
+            alpha=kwargs.get("alpha") if kwargs.get("alpha") is not None else 0.5,
+        )
+        result = await timeout_manager.execute_with_timeout(
+            search_multiple_kbs,
+            category=TimeoutCategory.SEARCH,
+            operation="retrieval_tool_search",
+            batch_size=len(available_kbs),
+            knowledge_bases=available_kbs,
+            params=params,
+            limit=limit,
         )
 
         execution_time = time.time() - start_time

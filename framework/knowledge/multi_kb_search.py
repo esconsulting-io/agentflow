@@ -6,10 +6,12 @@ Both the retrieval tool and API endpoints should use this to ensure consistent b
 """
 
 import asyncio
+from dataclasses import replace
 import time
 from typing import Any
 
 from framework.knowledge.base import Document
+from framework.knowledge.kb_lookup import list_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
@@ -24,18 +26,17 @@ def _get_kb_search_timeout() -> float:
     return get_performance_constant("kb_search_timeout", 120)
 
 
+def _search_type_value(params: SearchParams) -> str:
+    return params.search_type.value if hasattr(params.search_type, "value") else str(params.search_type)
+
+
 async def search_knowledge_bases_by_ids(
-    query: str,
+    *,
     kb_ids: list[str],
-    limit: int = 10,
+    params: SearchParams,
+    limit: int | None = None,
     per_kb_limit: int | None = None,
-    search_type: str = "hybrid",
-    similarity_threshold: float | None = None,
-    enable_query_rewrite: bool = False,
-    enable_mmr: bool = True,
-    mmr_lambda: float = 0.5,
-    conversation_history: list[dict[str, Any]] | None = None,
-    **kwargs,
+    max_concurrency: int = 5,
 ) -> dict[str, Any]:
     """
     Convenience function to search KBs by ID list.
@@ -45,73 +46,45 @@ async def search_knowledge_bases_by_ids(
     than KnowledgeBase objects.
 
     Args:
-        query: Search query string
         kb_ids: List of knowledge base IDs or names to search
+        params: Search configuration
         limit: Maximum results to return
-        search_type: "semantic", "keyword", or "hybrid"
-        ... (other params passed through to search_multiple_kbs)
 
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
-    from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
-
-    knowledge_bases = await list_kbs_from_database(limit=100, kb_ids=kb_ids)
+    result_limit = limit if limit is not None else params.top_k
+    search_type = _search_type_value(params)
+    knowledge_bases = await list_knowledge_bases(limit=100, kb_ids=kb_ids)
 
     if not knowledge_bases:
         return {
             "results": [],
             "total_results": 0,
             "search_metadata": {
-                "query": query,
+                "query": params.query,
                 "search_type": search_type,
-                "limit": limit,
+                "limit": result_limit,
                 "explanation": f"No knowledge bases found matching IDs: {kb_ids}",
                 "knowledge_bases_searched": [],
             },
         }
 
     return await search_multiple_kbs(
-        query=query,
         knowledge_bases=knowledge_bases,
-        limit=limit,
+        params=params,
+        limit=result_limit,
         per_kb_limit=per_kb_limit,
-        search_type=search_type,
-        similarity_threshold=similarity_threshold,
-        enable_query_rewrite=enable_query_rewrite,
-        enable_mmr=enable_mmr,
-        mmr_lambda=mmr_lambda,
-        conversation_history=conversation_history,
-        **kwargs,
+        max_concurrency=max_concurrency,
     )
 
 
 async def search_multiple_kbs(
-    query: str,
+    *,
     knowledge_bases: list[KnowledgeBase],
-    limit: int = 10,
+    params: SearchParams,
+    limit: int | None = None,
     per_kb_limit: int | None = None,
-    search_type: str = "hybrid",
-    similarity_threshold: float | None = None,
-    enable_query_rewrite: bool = False,
-    enable_query_expansion: bool = False,
-    enable_hyde: bool = False,
-    enable_surrounding_chunks: bool = False,
-    neighboring_chunks_count: int = 0,
-    enable_mmr: bool = True,
-    mmr_lambda: float = 0.5,
-    metadata_filters: dict[str, Any] | None = None,
-    # Pass-through parameters for advanced search
-    filters_sql: str | None = None,
-    alpha: float | None = None,
-    rrf_k: int | None = None,
-    freshness_boost: bool | None = None,
-    freshness_half_life_days: float | None = None,
-    title_alpha: float | None = None,
-    field_alphas: dict[str, float] | None = None,
-    rerank: bool | None = None,
-    reranker_model: str | None = None,
-    conversation_history: list[dict[str, Any]] | None = None,
     max_concurrency: int = 5,
 ) -> dict[str, Any]:
     """
@@ -124,17 +97,19 @@ async def search_multiple_kbs(
     - Standardized response format
 
     Args:
-        query: Search query string
         knowledge_bases: List of KnowledgeBase instances to search
-        limit: Maximum results to return (after fusion)
-        search_type: "semantic", "keyword", or "hybrid"
-        ... (other search parameters passed through to KB.search)
+        params: Search configuration
+        limit: Maximum results to return after fusion
+        per_kb_limit: Optional result count requested from each KB before fusion
         max_concurrency: Max parallel KB searches (default: 5)
 
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
     start_time = time.monotonic()
+    result_limit = limit if limit is not None else params.top_k
+    query = params.query
+    search_type = _search_type_value(params)
 
     if not knowledge_bases:
         return {
@@ -143,7 +118,7 @@ async def search_multiple_kbs(
             "search_metadata": {
                 "query": query,
                 "search_type": search_type,
-                "limit": limit,
+                "limit": result_limit,
                 "explanation": "No knowledge bases provided",
                 "processing_time_ms": 0,
                 "knowledge_bases_searched": [],
@@ -151,32 +126,8 @@ async def search_multiple_kbs(
         }
 
     # Fetch 2x per KB to give cross-KB merging more candidates
-    effective_per_kb_limit = per_kb_limit or limit * 2
-
-    # Build SearchParams for cleaner API
-    search_params = SearchParams(
-        top_k=effective_per_kb_limit,
-        search_type=search_type,
-        similarity_threshold=similarity_threshold,
-        enable_mmr=enable_mmr,
-        mmr_lambda=mmr_lambda,
-        enable_query_rewrite=enable_query_rewrite,
-        enable_query_expansion=enable_query_expansion,
-        enable_hyde=enable_hyde,
-        enable_surrounding_chunks=enable_surrounding_chunks,
-        neighboring_chunks_count=neighboring_chunks_count or 0,
-        metadata_filters=metadata_filters,
-        filters_sql=filters_sql,
-        alpha=alpha if alpha is not None else 0.5,
-        rrf_k=rrf_k if rrf_k is not None else 60,
-        freshness_boost=freshness_boost,
-        freshness_half_life_days=freshness_half_life_days,
-        title_alpha=title_alpha,
-        field_alphas=field_alphas,
-        rerank=rerank,
-        reranker_model=reranker_model,
-        conversation_history=conversation_history,
-    )
+    effective_per_kb_limit = per_kb_limit or result_limit * 2
+    search_params = replace(params, top_k=effective_per_kb_limit, limit=None)
 
     # Track per-KB results and errors
     per_kb_errors: list[dict[str, Any]] = []
@@ -189,15 +140,15 @@ async def search_multiple_kbs(
             kb_start = time.monotonic()
             kb_timeout = _get_kb_search_timeout()
             try:
-                # Ensure KB is initialized
-                if not kb._initialized:
-                    await kb.initialize()
 
-                # Execute search with timeout
-                results = await asyncio.wait_for(
-                    kb.search(query=query, params=search_params),
-                    timeout=kb_timeout,
-                )
+                async def _initialize_and_search() -> list[Document]:
+                    if not kb._initialized:
+                        await kb.initialize()
+                    return await kb.search(query=query, params=search_params)
+
+                # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
+                # itself doesn't accept a timeout kwarg.
+                results = await asyncio.wait_for(_initialize_and_search(), timeout=kb_timeout)
 
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
@@ -254,7 +205,7 @@ async def search_multiple_kbs(
             "search_metadata": {
                 "query": query,
                 "search_type": search_type,
-                "limit": limit,
+                "limit": result_limit,
                 "explanation": f"No results from {len(knowledge_bases)} knowledge base(s)",
                 "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
                 "knowledge_bases_searched": [kb.name for kb in knowledge_bases],
@@ -267,7 +218,7 @@ async def search_multiple_kbs(
     fused_documents = fuse_cross_kb_results(fusion_input)
 
     # Limit results
-    final_documents = fused_documents[:limit]
+    final_documents = fused_documents[:result_limit]
 
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)
@@ -278,18 +229,18 @@ async def search_multiple_kbs(
         "search_metadata": {
             "query": query,
             "search_type": search_type,
-            "limit": limit,
+            "limit": result_limit,
             "per_kb_limit": effective_per_kb_limit,
-            "similarity_threshold": similarity_threshold,
+            "similarity_threshold": params.similarity_threshold,
             "explanation": (f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search"),
             "advanced_features": {
-                "query_rewrite": enable_query_rewrite,
-                "query_expansion": enable_query_expansion,
-                "hyde": enable_hyde,
-                "surrounding_chunks": enable_surrounding_chunks,
-                "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0,
-                "enable_mmr": enable_mmr,
-                "mmr_lambda": mmr_lambda,
+                "query_rewrite": params.enable_query_rewrite,
+                "query_expansion": params.enable_query_expansion,
+                "hyde": params.enable_hyde,
+                "surrounding_chunks": params.enable_surrounding_chunks,
+                "neighboring_chunks_count": params.neighboring_chunks_count if params.enable_surrounding_chunks else 0,
+                "enable_mmr": params.enable_mmr,
+                "mmr_lambda": params.mmr_lambda,
             },
             "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
             "knowledge_bases_searched": kb_names_searched,

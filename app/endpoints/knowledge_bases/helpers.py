@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 from typing import Any
 
 from fastapi import HTTPException
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.knowledge.kb_lookup import (
+    list_knowledge_bases,
+    load_knowledge_base,
+    load_knowledge_base_by_name,
+)
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import verify_conversation_access
@@ -86,16 +88,7 @@ async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
 
 async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
     """Load a knowledge base by id or name. Raises 404 if missing."""
-    import uuid as _uuid
-
-    kb = None
-    try:
-        _uuid.UUID(kb_id)
-    except ValueError:
-        # Not a UUID — try resolving as a name.
-        kb = await get_kb_by_name_from_database(kb_id)
-    else:
-        kb = await KnowledgeBase.load_from_database(kb_id)
+    kb = await load_knowledge_base(kb_id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb
@@ -111,20 +104,7 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
     Returns:
         KnowledgeBase instance or None if not found
     """
-    import sqlalchemy as sa
-
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
-        record = result.scalar_one_or_none()
-
-    if not record:
-        return None
-
-    return await KnowledgeBase.load_from_database(record.id)
+    return await load_knowledge_base_by_name(name)
 
 
 async def list_kbs_from_database(
@@ -138,45 +118,4 @@ async def list_kbs_from_database(
         limit: Maximum number of KBs to return
         kb_ids: If provided, only load KBs with these IDs or names
     """
-    import sqlalchemy as sa
-
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel)
-        if kb_ids:
-            import uuid as _uuid
-
-            uuid_ids = []
-            for kid in kb_ids:
-                with contextlib.suppress(ValueError, AttributeError):
-                    uuid_ids.append(_uuid.UUID(kid))
-            clauses = [KnowledgeBaseModel.name.in_(kb_ids)]
-            if uuid_ids:
-                clauses.append(KnowledgeBaseModel.id.in_(uuid_ids))
-            query = query.where(sa.or_(*clauses))
-        query = query.limit(limit)
-        result = await session.execute(query)
-        kb_records = result.scalars().all()
-
-    # Load KBs concurrently (bounded to avoid exhausting the DB pool)
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-    async def _load(record_id: str) -> KnowledgeBase | None:
-        async with sem:
-            return await KnowledgeBase.load_from_database(record_id)
-
-    results = await asyncio.gather(
-        *(_load(record.id) for record in kb_records),
-        return_exceptions=True,
-    )
-    kbs = []
-    for record, result in zip(kb_records, results, strict=True):
-        if isinstance(result, Exception):
-            logger.warning(f"Failed to load KB {record.id} ({record.name}): {result}")
-        elif result:
-            kbs.append(result)
-
-    return kbs
+    return await list_knowledge_bases(limit=limit, kb_ids=kb_ids)

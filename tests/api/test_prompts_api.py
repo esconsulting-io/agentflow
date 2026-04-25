@@ -361,21 +361,19 @@ def prompt_api_harness(monkeypatch):
         return enriched_text
 
     async def _search_knowledge_bases_by_ids(
-        query: str,
+        *,
         kb_ids: list[str],
-        limit: int,
-        search_type: str,
-        similarity_threshold: float,
-        enable_query_rewrite: bool = False,
+        params: Any,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         captures["kb_calls"].append(
             {
-                "query": query,
+                "query": params.query,
                 "kb_ids": list(kb_ids),
                 "limit": limit,
-                "search_type": search_type,
-                "similarity_threshold": similarity_threshold,
-                "enable_query_rewrite": enable_query_rewrite,
+                "search_type": params.search_type.value if hasattr(params.search_type, "value") else params.search_type,
+                "similarity_threshold": params.similarity_threshold,
+                "enable_query_rewrite": params.enable_query_rewrite,
             }
         )
         return {

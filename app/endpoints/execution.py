@@ -63,6 +63,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import is_supported_model
 from framework.memory.memory_service import recall_archival
 from framework.memory.sleep_time import schedule_memory_creation
@@ -143,6 +144,29 @@ async def _init_authenticated_request(
         get_agent_by_id(agent_id),
     )
     return user_settings, agent
+
+
+def _apply_user_setting_defaults(
+    request: Any,
+    user_settings: dict[str, Any],
+    *,
+    include_model: bool,
+) -> None:
+    """Apply persisted per-user chat defaults unless the request overrides them."""
+    if include_model and not request.model:
+        selected_model = user_settings.get("model", {}).get("selectedModel")
+        if selected_model and is_supported_model(selected_model):
+            request.model = selected_model
+
+    general_settings = user_settings.get("general", {})
+    if request.reasoning_effort is None:
+        settings_effort = general_settings.get("reasoningEffort")
+        if settings_effort is not None:
+            request.reasoning_effort = settings_effort
+    if request.reasoning_summary is None:
+        settings_summary = general_settings.get("reasoningSummary")
+        if settings_summary is not None:
+            request.reasoning_summary = settings_summary
 
 
 async def _persist_user_message(
@@ -449,21 +473,9 @@ async def chat_with_agent(
         )
 
         # Apply user defaults from DB settings (only when request doesn't override).
-        # Validate against the model registry so stale persisted values (from
-        # removed/renamed models) don't produce opaque downstream LLM errors.
-        if not request.model:
-            selected_model = user_settings.get("model", {}).get("selectedModel")
-            if selected_model and is_supported_model(selected_model):
-                request.model = selected_model
-        general_settings = user_settings.get("general", {})
-        if request.reasoning_effort is None:
-            settings_effort = general_settings.get("reasoningEffort")
-            if settings_effort is not None:
-                request.reasoning_effort = settings_effort
-        if request.reasoning_summary is None:
-            settings_summary = general_settings.get("reasoningSummary")
-            if settings_summary is not None:
-                request.reasoning_summary = settings_summary
+        # Validate model defaults against the registry so stale persisted values
+        # don't produce opaque downstream LLM errors.
+        _apply_user_setting_defaults(request, user_settings, include_model=True)
 
         # Set personalization contextvar early so context blocks can read it
         # during the parallel gather below.
@@ -596,14 +608,18 @@ async def chat_with_agent(
                 # no-ops on empty history. Gating the flag on bool(history)
                 # silently overrode the caller's intent when a conversation
                 # existed but had no qualifying parts yet.
-                search_result = await search_knowledge_bases_by_ids(
+                search_params = SearchParams(
                     query=request.message,
-                    kb_ids=request.knowledge_bases,
-                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    top_k=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=request.enable_query_rewrite,
                     conversation_history=history_for_rewrite,
+                )
+                search_result = await search_knowledge_bases_by_ids(
+                    kb_ids=request.knowledge_bases,
+                    params=search_params,
+                    limit=DEFAULT_RETRIEVAL_TOP_K,
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
@@ -1035,18 +1051,14 @@ async def run_sub_agent_directly(
             },
         )
 
-        general_settings = user_settings.get("general", {})
-        if request.reasoning_effort is None:
-            settings_effort = general_settings.get("reasoningEffort")
-            if settings_effort is not None:
-                request.reasoning_effort = settings_effort
-        if request.reasoning_summary is None:
-            settings_summary = general_settings.get("reasoningSummary")
-            if settings_summary is not None:
-                request.reasoning_summary = settings_summary
+        _apply_user_setting_defaults(request, user_settings, include_model=False)
 
         kwargs = _build_runtime_kwargs(
             request,
+            # Mirror the chat endpoint so an explicit ``enable_planning`` /
+            # ``enable_reflection`` flag in the sub-agent request body
+            # actually reaches the runtime.
+            include_capability_overrides=True,
             include_llm_overrides=True,
         )
 

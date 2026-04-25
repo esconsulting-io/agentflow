@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda
+from framework.knowledge.search_models import SearchParams
 
 
 class KBSearchRequest(BaseModel):
@@ -135,6 +136,15 @@ class KBSearchRequest(BaseModel):
 
         return self
 
+    def to_search_params(
+        self,
+        *,
+        conversation_history: list[dict[str, Any]] | None = None,
+        top_k: int | None = None,
+    ) -> SearchParams:
+        """Convert an API request into the framework's canonical search params."""
+        return _search_params_from_request(self, conversation_history=conversation_history, top_k=top_k)
+
 
 class MultiKBSearchRequest(KBSearchRequest):
     """Search across multiple KBs and return a single fused list of results."""
@@ -145,4 +155,78 @@ class MultiKBSearchRequest(KBSearchRequest):
         ge=1,
         le=100,
         description="Optional per-KB limit (defaults to limit)",
+    )
+
+
+class AgentKBSearchRequest(BaseModel):
+    """Legacy-compatible request model for agent-scoped KB search."""
+
+    query: str = Field(min_length=1)
+    limit: int = 10
+    similarity_threshold: float = 0.3
+    search_type: str = "hybrid"
+    enable_query_rewrite: bool | None = None
+    enable_query_expansion: bool = False
+    enable_hyde: bool = False
+    enable_surrounding_chunks: bool = False
+    neighboring_chunks_count: int = 1
+    enable_mmr: bool = False
+    mmr_lambda: float = 0.7
+    metadata_filters: dict[str, Any] | None = None
+    filters_sql: str | None = None
+    alpha: float | None = None
+    rrf_k: int | None = None
+    freshness_boost: float | None = None
+    freshness_half_life_days: float | None = None
+    title_alpha: float | None = None
+    field_alphas: dict[str, float] | None = None
+    rerank: bool | None = None
+    conversation_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_raw_sql_filters(self) -> AgentKBSearchRequest:
+        if self.filters_sql:
+            if self.filters_sql.strip():
+                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
+            self.filters_sql = None
+        return self
+
+    def to_search_params(
+        self,
+        *,
+        conversation_history: list[dict[str, Any]] | None = None,
+        top_k: int | None = None,
+    ) -> SearchParams:
+        """Convert an agent-scoped request into the framework's canonical search params."""
+        return _search_params_from_request(self, conversation_history=conversation_history, top_k=top_k)
+
+
+def _search_params_from_request(
+    request: KBSearchRequest | AgentKBSearchRequest,
+    *,
+    conversation_history: list[dict[str, Any]] | None,
+    top_k: int | None,
+) -> SearchParams:
+    return SearchParams(
+        query=request.query,
+        top_k=top_k if top_k is not None else request.limit,
+        search_type=request.search_type,
+        similarity_threshold=request.similarity_threshold,
+        enable_query_rewrite=request.enable_query_rewrite or False,
+        enable_query_expansion=request.enable_query_expansion,
+        enable_hyde=request.enable_hyde,
+        enable_surrounding_chunks=request.enable_surrounding_chunks,
+        neighboring_chunks_count=request.neighboring_chunks_count,
+        enable_mmr=request.enable_mmr,
+        mmr_lambda=request.mmr_lambda,
+        metadata_filters=request.metadata_filters,
+        filters_sql=request.filters_sql,
+        alpha=request.alpha if request.alpha is not None else 0.5,
+        rrf_k=request.rrf_k if request.rrf_k is not None else 60,
+        freshness_boost=request.freshness_boost,
+        freshness_half_life_days=request.freshness_half_life_days,
+        title_alpha=request.title_alpha,
+        field_alphas=request.field_alphas,
+        rerank=request.rerank,
+        conversation_history=conversation_history,
     )

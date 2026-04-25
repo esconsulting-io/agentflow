@@ -40,6 +40,7 @@ from config.settings import (
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.search_models import SearchParams
 from framework.memory.memory_service import recall_archival
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
@@ -283,13 +284,17 @@ async def preview_system_prompt(
             if not request.knowledge_bases:
                 return None
             try:
-                search_result = await search_knowledge_bases_by_ids(
+                search_params = SearchParams(
                     query=request.message or "",
-                    kb_ids=request.knowledge_bases,
-                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    top_k=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=False,
+                )
+                search_result = await search_knowledge_bases_by_ids(
+                    kb_ids=request.knowledge_bases,
+                    params=search_params,
+                    limit=DEFAULT_RETRIEVAL_TOP_K,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Knowledge base search failed for preview: {exc}")

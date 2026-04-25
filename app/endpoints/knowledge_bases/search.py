@@ -6,8 +6,9 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database, resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
-from app.endpoints.knowledge_bases.serialization import search_documents_payload
+from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -83,54 +84,23 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     with metadata filters for precise control over returned documents.
     """
-    # Get KB from database and ensure it's initialized
     kb = await get_kb_from_database(id)
     _raise_if_website_requires_refresh(kb)
-
-    if not kb._initialized:
-        try:
-            await kb.initialize()
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail="Failed to initialize knowledge base") from e
-
-    # Search using SearchParams
-    from framework.knowledge.search_models import SearchParams
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
     )
     try:
-        params = SearchParams(
-            top_k=search_request.limit,
-            search_type=search_request.search_type,
-            similarity_threshold=search_request.similarity_threshold,
-            enable_query_rewrite=search_request.enable_query_rewrite or False,
-            enable_query_expansion=search_request.enable_query_expansion,
-            enable_hyde=search_request.enable_hyde,
-            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-            neighboring_chunks_count=search_request.neighboring_chunks_count,
-            enable_mmr=search_request.enable_mmr,
-            mmr_lambda=search_request.mmr_lambda,
-            metadata_filters=search_request.metadata_filters,
-            filters_sql=search_request.filters_sql,
-            alpha=search_request.alpha if search_request.alpha is not None else 0.5,
-            rrf_k=search_request.rrf_k if search_request.rrf_k is not None else 60,
-            freshness_boost=search_request.freshness_boost,
-            freshness_half_life_days=search_request.freshness_half_life_days,
-            title_alpha=search_request.title_alpha,
-            field_alphas=search_request.field_alphas,
-            rerank=search_request.rerank,
-            conversation_history=history_for_rewrite,
-        )
-        search_results = await kb.search(query=search_request.query, params=params)
+        params = search_request.to_search_params(conversation_history=history_for_rewrite)
+        search_results = await kb.search(query=params.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except HTTPException:
         raise
+    except SearchError as e:
+        status_code = 504 if "timeout" in e.message.lower() else 500
+        raise HTTPException(status_code=status_code, detail=e.message) from e
     except Exception as e:
         logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Search failed") from e
@@ -193,30 +163,12 @@ async def search_multiple_knowledge_bases(
     )
 
     try:
+        params = search_request.to_search_params(conversation_history=history_for_rewrite)
         result = await search_multiple_kbs(
-            query=search_request.query,
             knowledge_bases=knowledge_bases,
+            params=params,
             limit=search_request.limit,
             per_kb_limit=per_kb_limit,
-            search_type=search_request.search_type,
-            similarity_threshold=search_request.similarity_threshold,
-            enable_query_rewrite=search_request.enable_query_rewrite or False,
-            enable_query_expansion=search_request.enable_query_expansion,
-            enable_hyde=search_request.enable_hyde,
-            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-            neighboring_chunks_count=search_request.neighboring_chunks_count,
-            enable_mmr=search_request.enable_mmr,
-            mmr_lambda=search_request.mmr_lambda,
-            metadata_filters=search_request.metadata_filters,
-            filters_sql=search_request.filters_sql,
-            alpha=search_request.alpha,
-            rrf_k=search_request.rrf_k,
-            freshness_boost=search_request.freshness_boost,
-            freshness_half_life_days=search_request.freshness_half_life_days,
-            title_alpha=search_request.title_alpha,
-            field_alphas=search_request.field_alphas,
-            rerank=search_request.rerank,
-            conversation_history=history_for_rewrite,
         )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
@@ -228,20 +180,7 @@ async def search_multiple_knowledge_bases(
 
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"
-    documents = []
-    for item in result.get("results", []):
-        chunk = item.get("chunk", {})
-        documents.append(
-            {
-                "id": chunk.get("id", ""),
-                "content": chunk.get("content", ""),
-                "metadata": chunk.get("metadata", {}),
-                "source_file": chunk.get("source_file", ""),
-                "chunk_index": chunk.get("chunk_index", 0),
-                "char_count": chunk.get("char_count", 0),
-                "word_count": chunk.get("word_count", 0),
-            }
-        )
+    documents = [document_to_chunk(item.get("chunk", {})) for item in result.get("results", [])]
 
     return {
         "documents": documents,
