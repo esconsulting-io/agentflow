@@ -11,22 +11,8 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
+from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-
-
-def _website_requires_refresh(kb) -> bool:  # noqa: ANN001
-    if getattr(kb, "source_type", None) != "website":
-        return False
-    website_config = (getattr(kb, "source_config", None) or {}).get("website") or {}
-    return bool(website_config.get("needs_refresh"))
-
-
-def _raise_if_website_requires_refresh(kb) -> None:  # noqa: ANN001
-    if _website_requires_refresh(kb):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Website knowledge base '{kb.name}' must be refreshed before search",
-        )
 
 
 @router.post(
@@ -85,7 +71,7 @@ async def search_knowledge_base(
     with metadata filters for precise control over returned documents.
     """
     kb = await get_kb_from_database(id)
-    _raise_if_website_requires_refresh(kb)
+    raise_if_website_requires_refresh(kb)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
@@ -153,8 +139,6 @@ async def search_multiple_knowledge_bases(
 
     if not knowledge_bases:
         raise HTTPException(status_code=404, detail="No valid knowledge bases found")
-    for kb in knowledge_bases:
-        _raise_if_website_requires_refresh(kb)
 
     per_kb_limit = search_request.per_kb_limit or search_request.limit
     history_for_rewrite = await resolve_history_for_rewrite(

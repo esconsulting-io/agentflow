@@ -16,6 +16,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge.website_refresh_guard import raise_if_any_website_requires_refresh
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -124,6 +125,10 @@ async def search_multiple_kbs(
                 "knowledge_bases_searched": [],
             },
         }
+
+    # Reject stale website KBs at the choke point so REST endpoints, the
+    # agent-scoped search, and the retrieval tool all share the gate.
+    raise_if_any_website_requires_refresh(knowledge_bases)
 
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2

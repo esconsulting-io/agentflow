@@ -296,19 +296,28 @@ class S3Service:
         """Download a KB file by its full S3 key. Returns local file path."""
         return await self.download_file(s3_key, local_file_path=local_file_path)  # type: ignore[return-value]
 
-    async def delete_kb_files(self, kb_id: str) -> int:
-        """Delete all S3 files for a knowledge base. Returns count deleted.
+    async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:
+        """Delete S3 files for a knowledge base. Returns count deleted.
+
+        When ``s3_keys`` is None (default), enumerates all files under the KB's
+        prefix and deletes them — used by full-KB cleanup. Pass an explicit
+        ``s3_keys`` list to delete only specific orphan files (e.g. when
+        ``replace_files`` / ``remove_files`` drops a subset of documents).
 
         Uses S3's batch ``delete_objects`` API (up to 1000 keys per request) so a
         knowledge base with many files clears in a small number of round-trips
         instead of one DELETE per object.
         """
         self._ensure_bucket_validated()
-        files = await self.list_kb_files(kb_id)
-        if not files:
-            return 0
-
-        keys = [f["key"] for f in files]
+        if s3_keys is None:
+            files = await self.list_kb_files(kb_id)
+            if not files:
+                return 0
+            keys = [f["key"] for f in files]
+        else:
+            keys = [k for k in s3_keys if k]
+            if not keys:
+                return 0
         batch_size = 1000  # S3 delete_objects hard limit per request
 
         def delete_sync(batch: list[str]) -> int:

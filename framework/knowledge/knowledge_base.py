@@ -670,17 +670,83 @@ class KnowledgeBase:
         await self.build_or_load()
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
+        pre_existing = await self._snapshot_existing_documents()
         self.source_paths = list(replacement_paths or [])
         self._source = self._create_source()
-        await self.build_or_load()
+        indexed = await self.build_or_load(force_rebuild=True)
+        await self._cleanup_orphans_against_indexed(pre_existing, indexed)
 
     async def remove_files(self, remove_paths: list[str]) -> None:
         if not remove_paths:
             return
         remove_set = set(remove_paths)
-        self.source_paths = [p for p in self.source_paths if p not in remove_set]
+        new_paths = [p for p in self.source_paths if p not in remove_set]
+        pre_existing = await self._snapshot_existing_documents()
+        self.source_paths = new_paths
         self._source = self._create_source() if self.source_paths else None
-        await self.build_or_load()
+        indexed = await self.build_or_load(force_rebuild=True)
+        await self._cleanup_orphans_against_indexed(pre_existing, indexed)
+
+    async def _snapshot_existing_documents(self) -> list[dict[str, Any]]:
+        """Capture full doc info (incl. document_id + s3_key) before a rebuild.
+
+        Pairs with ``_cleanup_orphans_against_indexed`` to drop documents that
+        ``build_or_load`` did not re-index. Using ``build_or_load``'s return
+        value as the "should still exist" set handles indirection that
+        path→document_id derivation can't — e.g. zip-extracted docs whose
+        ``document_id`` is the extracted filename, not the zip basename.
+        """
+        if self.vector_db_type != "pgvector":
+            return []
+        try:
+            return list(await self.vector_db.list_documents())
+        except Exception as e:  # noqa: BLE001 — list_documents may hit a fresh KB before bootstrap
+            logger.warning(f"Could not list existing documents for orphan snapshot in KB '{self.id}': {e}")
+            return []
+
+    async def _cleanup_orphans_against_indexed(
+        self,
+        pre_existing: list[dict[str, Any]],
+        indexed_doc_ids: set[str],
+    ) -> None:
+        """Drop pre-rebuild docs that ``build_or_load`` did not re-index."""
+        if not pre_existing or self.vector_db_type != "pgvector":
+            return
+        orphans = [doc for doc in pre_existing if doc.get("document_id") and doc["document_id"] not in indexed_doc_ids]
+        await self._cleanup_orphan_documents(orphans)
+
+    async def _cleanup_orphan_documents(self, orphans: list[dict[str, Any]]) -> None:
+        """Delete chunks + S3 objects for documents that are no longer referenced."""
+        if not orphans:
+            return
+
+        for doc in orphans:
+            document_id = doc.get("document_id")
+            if not document_id:
+                continue
+            try:
+                await self.vector_db.delete_document_chunks(document_id)
+            except Exception as e:  # noqa: BLE001 — log + continue so one failure doesn't block S3 cleanup
+                logger.warning(f"Failed to delete orphan chunks for document '{document_id}' in KB '{self.id}': {e}")
+
+        orphan_s3_keys = [doc["s3_key"] for doc in orphans if doc.get("s3_key")]
+        if not orphan_s3_keys:
+            return
+
+        from framework.database.connection import get_current_tenant
+        from framework.services.s3_service import get_s3_service
+
+        tenant = get_current_tenant()
+        if not tenant:
+            logger.warning(
+                f"Tenant context missing while cleaning {len(orphan_s3_keys)} orphan S3 keys for KB '{self.id}'"
+            )
+            return
+        try:
+            deleted = await get_s3_service(tenant).delete_kb_files(kb_id=self.id, s3_keys=orphan_s3_keys)
+            logger.info(f"Deleted {deleted}/{len(orphan_s3_keys)} orphan S3 objects for KB '{self.id}'")
+        except Exception as e:  # noqa: BLE001 — best-effort cleanup; matches chunk-deletion block above. Catches botocore ClientError/BotoCoreError (access denied, invalid bucket) without crashing replace_files/remove_files after a successful vector DB rebuild.
+            logger.warning(f"Failed to delete orphan S3 objects for KB '{self.id}': {e}")
 
     async def process_file_incrementally(
         self,

@@ -55,4 +55,8 @@ async def test_multi_kb_search_requires_refresh_for_stale_website_kb(monkeypatch
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == "Website knowledge base 'Website KB' must be refreshed before search"
+    # The multi-KB path enforces the gate inside ``search_multiple_kbs`` so all
+    # entry points (REST, agent-scoped search, retrieval tool) share it. The
+    # detail aggregates every stale website KB so the UI can prompt for them
+    # in a single round-trip.
+    assert exc_info.value.detail == ("Website knowledge base(s) must be refreshed before search: 'Website KB'")

@@ -22,6 +22,7 @@ from app.endpoints.knowledge_bases.models import AgentKBSearchRequest as KBSearc
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from framework.database.connection import get_database
+from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -104,6 +105,7 @@ async def search_agent_knowledge_base(
         )
 
     kb = await get_kb_from_database(knowledge_base_id)
+    raise_if_website_requires_refresh(kb)
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,
         enable_query_rewrite=bool(request.enable_query_rewrite),
