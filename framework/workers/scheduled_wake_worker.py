@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 import os
 from typing import Any
 
+from tenacity import RetryCallState, wait_exponential
+
 from framework.batch.processor import _trigger_scheduled_sleep_followup
 from framework.database.connection import set_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -73,6 +75,10 @@ class ScheduledWakeWorker(PollingWorker):
         self.claim_lease_seconds = _int_env("SCHEDULED_WAKE_CLAIM_LEASE_SECONDS", default=900, minimum=30)
         self.retry_base_seconds = _int_env("SCHEDULED_WAKE_RETRY_BASE_SECONDS", default=30, minimum=1)
         self.retry_max_seconds = _int_env("SCHEDULED_WAKE_RETRY_MAX_SECONDS", default=300, minimum=1)
+        self._retry_wait = wait_exponential(
+            multiplier=self.retry_base_seconds,
+            max=self.retry_max_seconds,
+        )
 
     async def setup(self) -> None:
         # Ensure all DB calls in this worker are scoped to the intended tenant.
@@ -97,10 +103,12 @@ class ScheduledWakeWorker(PollingWorker):
         for wakeup in wakeups:
             await self._process_wakeup(wakeup)
 
-    def _retry_delay_seconds(self, attempts: int) -> int:
-        # attempts is 1-based after claiming a wakeup row.
-        exponent = max(0, attempts - 1)
-        return min(self.retry_base_seconds * (2**exponent), self.retry_max_seconds)
+    def _retry_delay_seconds(self, attempts: int) -> float:
+        # attempts is 1-based after claiming a wakeup row; tenacity treats
+        # attempt_number=1 as the first retry, so the values line up directly.
+        state = RetryCallState(retry_object=None, fn=None, args=(), kwargs={})
+        state.attempt_number = max(1, attempts)
+        return self._retry_wait(state)
 
     async def _process_wakeup(self, wakeup: dict[str, Any]) -> None:
         # Fields are guaranteed NOT NULL + CHECK-constrained at the DB layer
