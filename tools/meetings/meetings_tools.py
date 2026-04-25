@@ -55,8 +55,8 @@ def _format_meeting(meeting: dict) -> dict:
             result["uuid"] = uuid
         return result
 
-    start = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
-    end = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
+    start = datetime.fromisoformat(start_raw)
+    end = datetime.fromisoformat(end_raw)
     duration = int((end - start).total_seconds() / 60)
     attendees = meeting.get("attendees") or []
 
@@ -666,8 +666,8 @@ async def check_availability(
     payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
     events = payload.get("data") or []
 
-    range_start = datetime.fromisoformat(startDateTime.replace("Z", "+00:00"))
-    range_end = datetime.fromisoformat(endDateTime.replace("Z", "+00:00"))
+    range_start = datetime.fromisoformat(startDateTime)
+    range_end = datetime.fromisoformat(endDateTime)
 
     intervals: list[tuple[datetime, datetime]] = []
     for event in events:
@@ -676,8 +676,8 @@ async def check_availability(
         if not isinstance(event_start_raw, str) or not isinstance(event_end_raw, str):
             continue
         try:
-            event_start = datetime.fromisoformat(event_start_raw.replace("Z", "+00:00"))
-            event_end = datetime.fromisoformat(event_end_raw.replace("Z", "+00:00"))
+            event_start = datetime.fromisoformat(event_start_raw)
+            event_end = datetime.fromisoformat(event_end_raw)
         except ValueError:
             continue
         if event_end <= range_start or event_start >= range_end:

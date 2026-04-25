@@ -28,7 +28,7 @@ def _normalize_scheduled_at(value: str, *, tool_name: str) -> str:
         )
 
     try:
-        parsed = datetime.fromisoformat(trimmed.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(trimmed)
     except ValueError as exc:
         raise ToolError(
             "scheduled_at must be a valid ISO 8601 datetime",
