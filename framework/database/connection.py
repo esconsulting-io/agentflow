@@ -10,7 +10,9 @@ import contextlib
 from contextvars import ContextVar
 import os
 import re
-from urllib.parse import quote_plus, urlparse, urlunparse
+
+from sqlalchemy.engine.url import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 from framework.database.base import DatabaseConfig, DatabaseInterface
 from framework.database.postgresql import PostgreSQLDatabase
@@ -109,35 +111,37 @@ def _build_tenant_database_url(tenant_name: str) -> str:
     port = os.getenv("AURORA_PORT", "5432")
 
     if host and username and password is not None:
-        encoded_password = quote_plus(password)
-        return f"postgresql+asyncpg://{username}:{encoded_password}@{host}:{port}/{tenant_name}"
+        url = URL.create(
+            drivername="postgresql+asyncpg",
+            username=username,
+            password=password,
+            host=host,
+            port=int(port),
+            database=tenant_name,
+        )
+        return url.render_as_string(hide_password=False)
 
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL environment variable is required but not set.")
 
-    # Normalize scheme to asyncpg
-    if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    elif database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
-
-    parsed = urlparse(database_url)
-    return urlunparse(parsed._replace(path=f"/{tenant_name}"))
+    parsed = make_url(database_url)
+    if parsed.drivername in ("postgresql", "postgres"):
+        parsed = parsed.set(drivername="postgresql+asyncpg")
+    parsed = parsed.set(database=tenant_name)
+    return parsed.render_as_string(hide_password=False)
 
 
 def parse_database_url(database_url: str) -> DatabaseConfig:
     """Parse a database URL and return appropriate configuration."""
-    parsed = urlparse(database_url)
+    parsed = make_url(database_url)
 
-    if parsed.scheme not in ("postgresql", "postgres", "postgresql+asyncpg"):
-        raise ValueError(f"Unsupported database scheme: {parsed.scheme}")
+    if parsed.drivername not in ("postgresql", "postgres", "postgresql+asyncpg"):
+        raise ValueError(f"Unsupported database scheme: {parsed.drivername}")
 
     # Convert to asyncpg if using standard postgresql:// scheme
-    if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    elif database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+    if parsed.drivername in ("postgresql", "postgres"):
+        parsed = parsed.set(drivername="postgresql+asyncpg")
 
     # Connection math for multi-replica deployment:
     # Total PG connections = replicas * tenants * (pool_size + max_overflow)
@@ -146,7 +150,7 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     # Tune via DB_POOL_SIZE / DB_MAX_OVERFLOW env vars.
     return DatabaseConfig(
         database_type="postgresql",
-        connection_string=database_url,
+        connection_string=parsed.render_as_string(hide_password=False),
         pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
         max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
         pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
@@ -179,13 +183,13 @@ async def get_database() -> DatabaseInterface:
     tenant_name = get_current_tenant() or os.getenv("TENANT")
     if not tenant_name:
         # Local/dev convenience: if TENANT isn't explicitly set, default to the
-        # database name embedded in DATABASE_URL (path component).
-        try:
-            database_url = os.getenv("DATABASE_URL", "")
-            parsed = urlparse(database_url)
-            tenant_name = (parsed.path or "").lstrip("/") or None
-        except (ConnectionError, RuntimeError, OSError):
-            tenant_name = None
+        # database name embedded in DATABASE_URL.
+        database_url = os.getenv("DATABASE_URL", "")
+        if database_url:
+            try:
+                tenant_name = make_url(database_url).database or None
+            except (ArgumentError, ValueError):
+                tenant_name = None
     if not tenant_name:
         raise RuntimeError("Tenant is required. Set tenant via Auth0 request context or set TENANT env var.")
 

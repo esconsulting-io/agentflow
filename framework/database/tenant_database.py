@@ -6,9 +6,9 @@ This module provides a Database class where each tenant gets their own PostgreSQ
 
 import os
 from typing import Any, ClassVar
-from urllib.parse import quote_plus
 
 from sqlalchemy import text
+from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -93,13 +93,9 @@ class TenantDatabase:
             # Fall back to DATABASE_URL parsing for existing deployments
             database_url = os.getenv("DATABASE_URL")
             if database_url:
-                # Extract components from DATABASE_URL
-                # Format: postgresql+asyncpg://user:pass@host:port/dbname
-                from urllib.parse import urlparse
-
-                parsed = urlparse(database_url.replace("postgresql://", "postgresql+asyncpg://"))
+                parsed = make_url(database_url)
                 return {
-                    "host": parsed.hostname or "localhost",
+                    "host": parsed.host or "localhost",
                     "username": parsed.username or "postgres",
                     "password": parsed.password or "",
                     "port": str(parsed.port or 5432),
@@ -129,15 +125,16 @@ class TenantDatabase:
         """
         params = self._get_connection_params()
 
-        # URL-encode password in case it contains special characters
-        encoded_password = quote_plus(params["password"])
-
-        connection_string = (
-            f"postgresql+asyncpg://{params['username']}:{encoded_password}"
-            f"@{params['host']}:{params['port']}/{self.tenant}"
+        url = URL.create(
+            drivername="postgresql+asyncpg",
+            username=params["username"],
+            password=params["password"],
+            host=params["host"],
+            port=int(params["port"]),
+            database=self.tenant,
         )
 
-        return connection_string
+        return url.render_as_string(hide_password=False)
 
     def _ensure_engine_exists(self) -> None:
         """
