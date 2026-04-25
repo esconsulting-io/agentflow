@@ -8,14 +8,21 @@ SSE streams are not retried since mid-stream resumption is undefined.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 import json
 import logging
-import random
 from typing import Any
 
 import httpx
+from tenacity import (
+    AsyncRetrying,
+    RetryCallState,
+    RetryError,
+    retry_if_exception_type,
+    retry_if_result,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
 from agentflow import errors
 from agentflow._auth import AuthStrategy
@@ -85,22 +92,46 @@ class AsyncTransport:
         max_retries: int | None = None,
     ) -> httpx.Response:
         budget = self.max_retries if max_retries is None else max_retries
-        attempt = 0
-        while True:
-            attempt += 1
-            try:
-                response = await self._send_once(method, path, params=params, json_body=json_body, headers=headers)
-            except httpx.TransportError as exc:
-                if attempt > budget:
-                    raise errors.AgentFlowError(f"Network error: {exc}") from exc
-                await self._sleep_backoff(attempt)
-                continue
-            if self._is_retryable(response.status_code) and attempt <= budget:
-                await self._sleep_backoff(attempt, retry_after=_retry_after(response))
-                continue
-            if response.status_code >= 400:
-                self._raise_for_status(response)
-            return response
+
+        def _wait(retry_state: RetryCallState) -> float:
+            # Honor Retry-After when the previous attempt produced a response.
+            if retry_state.outcome is not None and not retry_state.outcome.failed:
+                retry_after = _retry_after(retry_state.outcome.result())
+                if retry_after is not None:
+                    return min(retry_after, _MAX_BACKOFF)
+            return wait_exponential_jitter(initial=_INITIAL_BACKOFF, max=_MAX_BACKOFF)(retry_state)
+
+        response: httpx.Response
+        try:
+            async for attempt in AsyncRetrying(
+                retry=(
+                    retry_if_exception_type(httpx.TransportError)
+                    | retry_if_result(lambda r: self._is_retryable(r.status_code))
+                ),
+                wait=_wait,
+                stop=stop_after_attempt(budget + 1),
+            ):
+                with attempt:
+                    response = await self._send_once(method, path, params=params, json_body=json_body, headers=headers)
+                # ``retry_if_result`` only fires when the operation returned —
+                # tell tenacity what we returned so it can decide whether to retry.
+                outcome = attempt.retry_state.outcome
+                if outcome is not None and not outcome.failed:
+                    attempt.retry_state.set_result(response)
+        except RetryError as exc:
+            last = exc.last_attempt
+            if last.failed:
+                inner = last.exception()
+                if isinstance(inner, httpx.TransportError):
+                    raise errors.AgentFlowError(f"Network error: {inner}") from inner
+                if inner is not None:
+                    raise inner from None
+                raise
+            response = last.result()
+
+        if response.status_code >= 400:
+            self._raise_for_status(response)
+        return response
 
     async def _send_once(
         self,
@@ -142,14 +173,6 @@ class AsyncTransport:
     @staticmethod
     def _is_retryable(status: int) -> bool:
         return status in _RETRY_STATUSES or status >= 500
-
-    async def _sleep_backoff(self, attempt: int, *, retry_after: float | None = None) -> None:
-        if retry_after is not None:
-            delay = min(retry_after, _MAX_BACKOFF)
-        else:
-            base = min(_INITIAL_BACKOFF * (2 ** (attempt - 1)), _MAX_BACKOFF)
-            delay = base * random.uniform(0.5, 1.5)
-        await asyncio.sleep(delay)
 
     def _raise_for_status(self, response: httpx.Response) -> None:
         status = response.status_code

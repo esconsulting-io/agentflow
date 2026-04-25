@@ -1,5 +1,4 @@
 import io
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -69,8 +68,12 @@ async def test_request_retries_429_with_retry_after_delay(monkeypatch: pytest.Mo
         return httpx.Response(200, request=request, json={"ok": True})
 
     transport = await _new_transport(handler)
-    sleep_backoff = AsyncMock()
-    monkeypatch.setattr(transport, "_sleep_backoff", sleep_backoff)
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
 
     try:
         response = await transport.request("GET", "/api/v1/models")
@@ -79,7 +82,8 @@ async def test_request_retries_429_with_retry_after_delay(monkeypatch: pytest.Mo
 
     assert response.json() == {"ok": True}
     assert calls == 2
-    sleep_backoff.assert_awaited_once_with(1, retry_after=1.25)
+    # Retry-After header (1.25s) is honored verbatim; capped only at _MAX_BACKOFF.
+    assert sleep_calls == [1.25]
 
 
 @pytest.mark.asyncio
@@ -94,8 +98,12 @@ async def test_request_retries_transport_errors(monkeypatch: pytest.MonkeyPatch)
         return httpx.Response(200, request=request, json={"ok": True})
 
     transport = await _new_transport(handler)
-    sleep_backoff = AsyncMock()
-    monkeypatch.setattr(transport, "_sleep_backoff", sleep_backoff)
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
 
     try:
         response = await transport.request("GET", "/api/v1/models")
@@ -104,7 +112,9 @@ async def test_request_retries_transport_errors(monkeypatch: pytest.MonkeyPatch)
 
     assert response.json() == {"ok": True}
     assert attempts == 2
-    sleep_backoff.assert_awaited_once_with(1)
+    # Exactly one backoff slept between the failed and successful attempt.
+    assert len(sleep_calls) == 1
+    assert sleep_calls[0] >= 0
 
 
 @pytest.mark.asyncio
