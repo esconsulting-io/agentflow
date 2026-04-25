@@ -3,7 +3,6 @@
 
 from datetime import datetime, timezone
 from functools import cached_property
-import hashlib
 import json
 import time
 from typing import Any
@@ -57,11 +56,14 @@ class PromptMixin:
         if not isinstance(block_ids, list) or not block_ids:
             return None
 
-        # Cache keyed on config hash. prompt_config is stable within a
-        # conversation; but a dynamic @prompt_block builder's output can
-        # evolve without the config hash changing, so entries carry a TTL
-        # and stale renders get rebuilt.
-        cache_key = hashlib.md5(json.dumps(prompt_config, sort_keys=True).encode()).hexdigest()
+        # Cache keyed on the canonical JSON encoding of prompt_config. The
+        # encoding is stable (sort_keys) so structurally equal configs map to
+        # the same key; strings are natively hashable so no separate digest
+        # is needed. prompt_config is stable within a conversation, but a
+        # dynamic @prompt_block builder's output can evolve without the
+        # config changing, so entries carry a TTL and stale renders get
+        # rebuilt.
+        cache_key = json.dumps(prompt_config, sort_keys=True)
         now = time.monotonic()
         cached = self._configured_prompt_cache.get(cache_key)
         if cached is not None:
