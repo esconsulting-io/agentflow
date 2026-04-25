@@ -103,6 +103,46 @@ def _stringify_user_input_for_capabilities(user_input: Any) -> str:
     return str(user_input)
 
 
+def _reflection_attempt_metadata(
+    reflection_result: dict[str, Any],
+    *,
+    attempt: int,
+    max_attempts: int,
+) -> dict[str, Any]:
+    """Normalize a reflection tool result into durable attempt metadata."""
+    adequate = bool(reflection_result.get("adequate", True))
+    critique = reflection_result.get("critique")
+    return {
+        "attempt": attempt,
+        "max_attempts": max_attempts,
+        "adequate": adequate,
+        "critique": critique if isinstance(critique, str) else "",
+    }
+
+
+def _reflection_summary_metadata(
+    reflection_history: list[dict[str, Any]],
+    *,
+    forced_final: bool,
+) -> dict[str, Any]:
+    """Build assistant-part metadata for reflection replay/debugging."""
+    if not reflection_history:
+        return {}
+
+    latest = reflection_history[-1]
+    critique = latest.get("critique")
+    metadata: dict[str, Any] = {
+        "reflection_adequate": bool(latest.get("adequate", True)) and not forced_final,
+        "reflection_attempts": len(reflection_history),
+        "reflection_max_attempts": latest.get("max_attempts"),
+        "reflection_forced_final": forced_final,
+        "reflection_history": reflection_history,
+    }
+    if isinstance(critique, str) and critique:
+        metadata["reflection_reason"] = critique
+    return metadata
+
+
 class Agent(PromptMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
@@ -1262,6 +1302,7 @@ class Agent(PromptMixin, Executable):
         max_turns = max_turns or self.config.max_turns
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
         ts = TurnState()
+        reflection_history: list[dict[str, Any]] = []
 
         effective_capabilities = {
             "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
@@ -1544,23 +1585,50 @@ class Agent(PromptMixin, Executable):
                         ):
                             reflection_result = event.content["result"]
 
-                    if isinstance(reflection_result, dict) and not reflection_result.get("adequate", True):
+                    if isinstance(reflection_result, dict):
+                        reflection_entry = _reflection_attempt_metadata(
+                            reflection_result,
+                            attempt=ts.reflection_attempts,
+                            max_attempts=max_reflection_attempts,
+                        )
+                        reflection_history.append(reflection_entry)
+                    else:
+                        reflection_entry = None
+
+                    if reflection_entry is not None and not reflection_entry.get("adequate", True):
                         # Notify client before discarding the preamble so the UI can show a
                         # "Refining response…" hint. Omit conversation_id when absent so
                         # JSON consumers don't have to distinguish missing from null.
-                        refinement_content: dict[str, Any] = {}
+                        critique = str(reflection_entry.get("critique") or "")
+                        refinement_content: dict[str, Any] = {
+                            "reflection_attempt": reflection_entry["attempt"],
+                            "reflection_max_attempts": reflection_entry["max_attempts"],
+                            "reflection_adequate": False,
+                        }
+                        if critique:
+                            refinement_content["reflection_reason"] = critique
                         if context.conversation_id is not None:
                             refinement_content["conversation_id"] = context.conversation_id
+                        refinement_seq = context.next_seq()
                         yield Event(
                             type=EventType.REFINEMENT,
                             call_id=context.call_id,
                             parent_call_id=context.parent_call_id,
                             root_call_id=context.root_call_id,
                             content=refinement_content,
-                            metadata=EventMetadata(content_type="json", show_in_timeline=False),
-                            seq=context.next_seq(),
+                            metadata=EventMetadata(
+                                content_type="json",
+                                show_in_timeline=False,
+                                additional_data=refinement_content,
+                            ),
+                            seq=refinement_seq,
                         )
-                        critique = reflection_result.get("critique", "")
+                        await self._record_refinement_event_safe(
+                            context=context,
+                            parent_call_id=context.call_id if context.parent_call_id else None,
+                            reflection_entry=reflection_entry,
+                            seq=refinement_seq,
+                        )
                         if critique:
                             refinement_message = REFINEMENT_PROMPT.format(critique=critique)
                             context.conversation_history.append(
@@ -1588,24 +1656,28 @@ class Agent(PromptMixin, Executable):
                     phase="final_reasoning",
                 )
                 if turn_result.content:
+                    reflection_metadata = _reflection_summary_metadata(
+                        reflection_history,
+                        forced_final=bool(
+                            reflection_history and not reflection_history[-1].get("adequate", True) and not will_reflect
+                        ),
+                    )
                     await self._record_text_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
                         content=turn_result.content,
                         seq=turn_result.content_start_seq,
                         phase="final",
+                        extra_metadata=reflection_metadata,
                     )
+                    if reflection_metadata:
+                        if context.metadata is None:
+                            context.metadata = EventMetadata()
+                        context.metadata.additional_data.update(reflection_metadata)
 
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
                 if context.conversation_history_seq_map is not None:
                     context.conversation_history_seq_map.append(None)
-
-                if isinstance(reflection_result, dict):
-                    if context.metadata is None:
-                        context.metadata = EventMetadata()
-                    context.metadata.additional_data["reflection_adequate"] = reflection_result.get("adequate", True)
-                    if not reflection_result.get("adequate", True):
-                        context.metadata.additional_data["reflection_reason"] = reflection_result.get("critique", "")
                 ts.completed = True
                 break
 
@@ -1726,13 +1798,22 @@ class Agent(PromptMixin, Executable):
                 fallback_content_seq=forced_result.content_start_seq,
                 phase="final_no_tools_reasoning",
             )
+            reflection_metadata = _reflection_summary_metadata(
+                reflection_history,
+                forced_final=bool(reflection_history and not reflection_history[-1].get("adequate", True)),
+            )
             await self._record_text_segment_safe(
                 context=context,
                 parent_call_id=text_parent,
                 content=forced_result.content,
                 seq=forced_result.content_start_seq,
                 phase="final_no_tools",
+                extra_metadata=reflection_metadata,
             )
+            if reflection_metadata:
+                if context.metadata is None:
+                    context.metadata = EventMetadata()
+                context.metadata.additional_data.update(reflection_metadata)
             context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": forced_result.content})
             if context.conversation_history_seq_map is not None:
                 context.conversation_history_seq_map.append(None)
@@ -1868,6 +1949,35 @@ class Agent(PromptMixin, Executable):
                 f"seq={seq} len={len(content)}",
                 exc_info=True,
             )
+
+    async def _record_refinement_event_safe(
+        self,
+        *,
+        context: ExecutionContext,
+        parent_call_id: str | None,
+        reflection_entry: dict[str, Any],
+        seq: int,
+    ) -> None:
+        """Persist a reflection rejection marker for timeline replay/debugging."""
+        extra_metadata: dict[str, Any] = {
+            "content_type": "json",
+            "event_type": EventType.REFINEMENT.value,
+            "show_in_timeline": False,
+            "reflection_attempt": reflection_entry.get("attempt"),
+            "reflection_max_attempts": reflection_entry.get("max_attempts"),
+            "reflection_adequate": False,
+        }
+        critique = reflection_entry.get("critique")
+        if isinstance(critique, str) and critique:
+            extra_metadata["reflection_reason"] = critique
+        await self._record_text_segment_safe(
+            context=context,
+            parent_call_id=parent_call_id,
+            content="",
+            seq=seq,
+            phase="refinement_event",
+            extra_metadata=extra_metadata,
+        )
 
     async def _record_reasoning_segment_safe(
         self,

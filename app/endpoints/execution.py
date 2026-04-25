@@ -168,6 +168,12 @@ def _apply_user_setting_defaults(
         if settings_summary is not None:
             request.reasoning_summary = settings_summary
 
+    capability_settings = user_settings.get("capabilities", {})
+    if request.enable_planning is None and "enablePlanning" in capability_settings:
+        request.enable_planning = capability_settings.get("enablePlanning")
+    if request.enable_reflection is None and "enableReflection" in capability_settings:
+        request.enable_reflection = capability_settings.get("enableReflection")
+
 
 async def _persist_user_message(
     *,

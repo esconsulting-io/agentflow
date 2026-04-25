@@ -8,8 +8,10 @@ validation, and required field enforcement.
 from pydantic import ValidationError
 import pytest
 
+from app.endpoints.execution import _apply_user_setting_defaults
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
+    AgentConfigUpdate,
     BaseAgentRequest,
     CapabilityRequest,
     SubAgentCallRequest,
@@ -57,6 +59,44 @@ class TestRemovedFieldsRejected:
                 message_id="msg-456",
                 reset_conversation_history=True,
             )
+
+    def test_chat_request_accepts_conversation_capability_toggles(self):
+        """Planning/reflection are conversation-specific request overrides."""
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            enable_planning=True,
+            enable_reflection=False,
+        )
+
+        assert request.enable_planning is True
+        assert request.enable_reflection is False
+
+    def test_agent_config_update_still_accepts_agent_static_capability_config(self):
+        """Admin config updates keep accepting static agent capability config."""
+        request = AgentConfigUpdate(enable_planning=True, enable_reflection=False, max_reflection_attempts=5)
+
+        assert request.enable_planning is True
+        assert request.enable_reflection is False
+        assert request.max_reflection_attempts == 5
+
+    def test_chat_request_defaults_capabilities_from_user_settings(self):
+        """User settings supply conversation capability defaults when request is silent."""
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_user_setting_defaults(
+            request,
+            {"capabilities": {"enablePlanning": True, "enableReflection": True}},
+            include_model=False,
+        )
+
+        assert request.enable_planning is True
+        assert request.enable_reflection is True
 
 
 class TestModelOverrideValidation:

@@ -242,10 +242,12 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
 
 @pytest.mark.asyncio
 async def test_refinement_event_payload_shape():
-    """The event payload is intentionally tiny; UI engineers only need the
-    type as a trigger. Include ``conversation_id`` when available so the
-    frontend can scope the hint to the right conversation even before the
-    next delta arrives.
+    """The event payload carries enough reflection metadata for live UI state.
+
+    Include ``conversation_id`` when available so the frontend can scope the
+    hint to the right conversation even before the next delta arrives. The
+    same reflection/refinement metadata is persisted to conversation_parts so
+    timeline replay can reconstruct the attempt history.
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
@@ -260,7 +262,7 @@ async def test_refinement_event_payload_shape():
             "framework.agents.agent.ExecutionService.record_text_segment",
             new_callable=AsyncMock,
             return_value=None,
-        ),
+        ) as record_text_segment,
         patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
             new_callable=AsyncMock,
@@ -279,23 +281,60 @@ async def test_refinement_event_payload_shape():
 
     refining_event = next(e for e in events if e.type == EventType.REFINEMENT)
 
-    # The payload should carry conversation_id so the frontend can scope the
-    # hint without waiting for the next delta. It should NOT leak the
-    # critique or any reflection internals — that stays server-side.
     assert isinstance(refining_event.content, dict)
-    assert refining_event.content == {"conversation_id": "conv_test_refining"}
+    assert refining_event.content == {
+        "conversation_id": "conv_test_refining",
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 2,
+        "reflection_adequate": False,
+        "reflection_reason": "needs revision",
+    }
 
     # Metadata is hidden from the timeline — this is a UX hint, not an
-    # auditable step.
+    # auditable visible step.
     assert isinstance(refining_event.metadata, EventMetadata)
     assert refining_event.metadata.show_in_timeline is False
+
+    persisted_calls = [call.kwargs for call in record_text_segment.await_args_list]
+    refinement_part = next(call for call in persisted_calls if call["content"] == "")
+    assert refinement_part["seq"] == refining_event.seq
+    assert refinement_part["extra_metadata"] == {
+        "content_type": "json",
+        "event_type": "refinement",
+        "show_in_timeline": False,
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 2,
+        "reflection_adequate": False,
+        "reflection_reason": "needs revision",
+    }
+
+    final_part = next(call for call in persisted_calls if call["content"] == "Refined draft — should be kept.")
+    assert final_part["extra_metadata"]["reflection_adequate"] is True
+    assert final_part["extra_metadata"]["reflection_attempts"] == 2
+    assert final_part["extra_metadata"]["reflection_max_attempts"] == 2
+    assert final_part["extra_metadata"]["reflection_forced_final"] is False
+    assert final_part["extra_metadata"]["reflection_history"] == [
+        {
+            "attempt": 1,
+            "max_attempts": 2,
+            "adequate": False,
+            "critique": "needs revision",
+        },
+        {
+            "attempt": 2,
+            "max_attempts": 2,
+            "adequate": True,
+            "critique": "",
+        },
+    ]
 
 
 @pytest.mark.asyncio
 async def test_refinement_event_omits_conversation_id_when_absent():
-    """When the run has no ``conversation_id``, the payload must be ``{}``,
-    NOT ``{"conversation_id": null}``. Frontend consumers treat key-absence
-    as "no conversation" — a stray null would break that contract.
+    """When the run has no ``conversation_id``, the payload must omit the key.
+
+    Frontend consumers treat key-absence as "no conversation" — a stray null
+    would break that contract.
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
@@ -328,9 +367,12 @@ async def test_refinement_event_omits_conversation_id_when_absent():
             events.append(event)
 
     refinement_event = next(e for e in events if e.type == EventType.REFINEMENT)
-    assert refinement_event.content == {}, (
-        f"expected empty content when conversation_id is absent, got {refinement_event.content!r}"
-    )
+    assert refinement_event.content == {
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 2,
+        "reflection_adequate": False,
+        "reflection_reason": "needs revision",
+    }
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,16 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+_REFLECTION_METADATA_KEYS = (
+    "reflection_adequate",
+    "reflection_reason",
+    "reflection_attempt",
+    "reflection_attempts",
+    "reflection_max_attempts",
+    "reflection_history",
+    "reflection_forced_final",
+)
+
 
 def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = None) -> Any:
     """Use cached summary for timeline display when available.
@@ -36,6 +46,13 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = Non
         return output_data
     cache_id = cached.get("cache_id")
     return {**summary, **({"cache_id": cache_id} if cache_id else {})}
+
+
+def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Return reflection/refinement metadata that is safe to expose in the timeline API."""
+    if not isinstance(extra_metadata, dict):
+        return {}
+    return {key: extra_metadata[key] for key in _REFLECTION_METADATA_KEYS if key in extra_metadata}
 
 
 def build_assistant_metadata(
@@ -544,6 +561,15 @@ class TimelineBuilder:
             root_call_id,
             has_background_agent,
         )
+        for ap in all_agent_parts:
+            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            # Refinement event parts carry per-attempt singular keys
+            # (reflection_attempt, reflection_reason) that belong only on
+            # unifiedEvents refinement entries, not on the assistant message's
+            # plural-key summary metadata.
+            if ap_extra.get("event_type") == "refinement":
+                continue
+            asst_metadata.update(_extract_reflection_metadata(ap_extra))
         if is_error_root:
             error_extra = getattr(error_agent_parts[-1], "extra_metadata", None) or {}
             asst_metadata["is_error"] = True
@@ -606,9 +632,30 @@ class TimelineBuilder:
 
         # Agent text + reasoning as delta events
         for ap in all_agent_parts:
+            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            if ap_extra.get("event_type") == "refinement":
+                reflection_metadata = _extract_reflection_metadata(ap_extra)
+                unified_events.append(
+                    {
+                        "type": "refinement",
+                        "call_id": ap.call_id or root_call_id,
+                        "parent_call_id": ap.parent_call_id,
+                        "root_call_id": ap.root_call_id or root_call_id,
+                        "content": reflection_metadata,
+                        "metadata": {
+                            "content_type": "json",
+                            "show_in_timeline": False,
+                            **reflection_metadata,
+                        },
+                        "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                        "call_type": "agent",
+                        "call_name": "Assistant",
+                        "seq": ap.seq,
+                    }
+                )
+                continue
             if not ap.content:
                 continue
-            ap_extra = getattr(ap, "extra_metadata", None) or {}
             is_reasoning = ap_extra.get("content_type") == "reasoning"
             event: dict[str, Any] = {
                 "type": "delta",
