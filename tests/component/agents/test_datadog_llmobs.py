@@ -25,6 +25,11 @@ class _FakeSpan:
     def set_tag(self, key: str, value: object) -> None:
         self.tags[key] = value
 
+    def set_tags(self, tags: dict[str, object]) -> None:
+        # Mirror ddtrace.Span.set_tags: fan out to set_tag for each pair.
+        for key, value in tags.items():
+            self.set_tag(key, value)
+
     def set_metric(self, key: str, value: float) -> None:
         self.metrics[key] = value
 

@@ -305,7 +305,7 @@ def annotate_llmobs_span(
 
     Works for any span kind — ``llm`` from ``start_llm_span`` and
     ``workflow`` / ``tool`` / ``agent`` / ``retrieval`` from
-    ``start_llmobs_span``. Falls back to direct ``span.set_tag`` /
+    ``start_llmobs_span``. Falls back to direct ``span.set_tags`` /
     ``span.set_metric`` calls when LLMObs isn't loaded or the
     ``LLMObs.annotate`` call raises.
     """
@@ -327,12 +327,13 @@ def annotate_llmobs_span(
 
     if span is None:
         return
-    if metadata and hasattr(span, "set_tag"):
-        for key, value in metadata.items():
-            span.set_tag(f"metadata.{key}", value)
-    if tags and hasattr(span, "set_tag"):
-        for key, value in tags.items():
-            span.set_tag(key, value)
+    if (metadata or tags) and hasattr(span, "set_tags"):
+        merged: dict[str, Any] = {}
+        if metadata:
+            merged.update({f"metadata.{key}": value for key, value in metadata.items()})
+        if tags:
+            merged.update(tags)
+        span.set_tags(merged)
     if metrics and hasattr(span, "set_metric"):
         for key, value in metrics.items():
             span.set_metric(key, float(value))

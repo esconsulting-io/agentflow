@@ -1226,7 +1226,7 @@ class TestCreateResponseLLMObs:
                 ),
             )
 
-        fake_span = SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+        fake_span = SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
         fake_llmobs_span = SimpleNamespace(span=fake_span)
         recorded: list[tuple[str, dict | None, dict | None]] = []
 
@@ -1240,7 +1240,7 @@ class TestCreateResponseLLMObs:
 
         @contextmanager
         def fake_resp_span(*args, **kwargs):  # noqa: ARG001
-            yield SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+            yield SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
 
         class DummyMetrics:
             def histogram(self, *args, **kwargs):  # noqa: ARG002
@@ -1371,7 +1371,9 @@ class TestCreateResponseLLMObs:
     async def test_llmobs_span_is_finished_when_aresponses_raises(self):
         service = LiteLLMService()
 
-        fake_llmobs_span = SimpleNamespace(span=SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock()))
+        fake_llmobs_span = SimpleNamespace(
+            span=SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+        )
         finished = []
 
         @contextmanager
@@ -1380,7 +1382,7 @@ class TestCreateResponseLLMObs:
 
         @contextmanager
         def fake_resp_span(*args, **kwargs):  # noqa: ARG001
-            yield SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+            yield SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
 
         class DummyMetrics:
             def histogram(self, *args, **kwargs):  # noqa: ARG002

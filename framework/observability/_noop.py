@@ -22,6 +22,9 @@ class NoOpSpan:
     def set_tag(self, key: str, value: Any) -> None:  # noqa: ARG002
         pass
 
+    def set_tags(self, tags: dict[str, Any]) -> None:  # noqa: ARG002
+        pass
+
     def set_metric(self, key: str, value: float) -> None:  # noqa: ARG002
         pass
 
