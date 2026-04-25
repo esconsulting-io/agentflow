@@ -194,13 +194,26 @@ class S3Service:
                 return False
             raise
 
-    async def list_files(self, prefix: str = "", max_keys: int = 1000) -> list[dict[str, Any]]:
-        """List files in S3 with optional prefix filter."""
+    async def list_files(self, prefix: str = "", max_keys: int | None = None) -> list[dict[str, Any]]:
+        """List files in S3 with optional prefix filter.
+
+        When ``max_keys`` is ``None`` (default), all matching objects are returned by
+        walking ``list_objects_v2`` pagination via boto3's paginator. Pass an explicit
+        ``max_keys`` to cap the result; the cap is enforced across pages.
+        """
         self._ensure_bucket_validated()
 
         def list_sync():
-            response = self._get_s3_client().list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
-            return response.get("Contents", [])
+            paginator = self._get_s3_client().get_paginator("list_objects_v2")
+            paginate_kwargs: dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": prefix}
+            if max_keys is not None:
+                # PaginationConfig.MaxItems caps the total across all pages so callers
+                # that pass a small max_keys never page beyond what they asked for.
+                paginate_kwargs["PaginationConfig"] = {"MaxItems": max_keys}
+            collected: list[dict[str, Any]] = []
+            for page in paginator.paginate(**paginate_kwargs):
+                collected.extend(page.get("Contents", []) or [])
+            return collected
 
         objects = await run_with_timeout(list_sync, timeout_type="general", wrap_errors=False)
         return [
@@ -284,12 +297,38 @@ class S3Service:
         return await self.download_file(s3_key, local_file_path=local_file_path)  # type: ignore[return-value]
 
     async def delete_kb_files(self, kb_id: str) -> int:
-        """Delete all S3 files for a knowledge base. Returns count deleted."""
+        """Delete all S3 files for a knowledge base. Returns count deleted.
+
+        Uses S3's batch ``delete_objects`` API (up to 1000 keys per request) so a
+        knowledge base with many files clears in a small number of round-trips
+        instead of one DELETE per object.
+        """
+        self._ensure_bucket_validated()
         files = await self.list_kb_files(kb_id)
+        if not files:
+            return 0
+
+        keys = [f["key"] for f in files]
+        batch_size = 1000  # S3 delete_objects hard limit per request
+
+        def delete_sync(batch: list[str]) -> int:
+            response = self._get_s3_client().delete_objects(
+                Bucket=self.bucket_name,
+                Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True},
+            )
+            errors = response.get("Errors") or []
+            for err in errors:
+                logger.warning(
+                    f"S3 batch delete error for KB '{kb_id}' "
+                    f"key={err.get('Key')!r}: {err.get('Code')} {err.get('Message')}"
+                )
+            return len(batch) - len(errors)
+
         deleted = 0
-        for file_meta in files:
-            if await self.delete_file(file_meta["key"]):
-                deleted += 1
+        for start in range(0, len(keys), batch_size):
+            batch = keys[start : start + batch_size]
+            deleted += await run_with_timeout(delete_sync, batch, timeout_type="general", wrap_errors=False)
+        logger.info(f"Deleted {deleted}/{len(keys)} S3 objects for KB '{kb_id}'")
         return deleted
 
 
