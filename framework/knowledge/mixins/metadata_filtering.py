@@ -169,10 +169,10 @@ def _match_range(value: Any, filter_value: dict[str, Any]) -> bool:
 
     if isinstance(value, str):
         try:
-            date_value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            date_value = datetime.fromisoformat(value)
             for op, filter_date in filter_value.items():
                 if isinstance(filter_date, str):
-                    filter_date = datetime.fromisoformat(filter_date.replace("Z", "+00:00"))
+                    filter_date = datetime.fromisoformat(filter_date)
 
                 if op == "$gte" and date_value < filter_date:
                     return False

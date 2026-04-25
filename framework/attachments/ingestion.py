@@ -186,7 +186,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
     # Parse uploaded_at if it's a string, ensure naive datetime for DB
     uploaded_at = metadata.get("uploaded_at")
     if isinstance(uploaded_at, str):
-        parsed = datetime.fromisoformat(uploaded_at.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(uploaded_at)
         # Strip timezone info for TIMESTAMP WITHOUT TIME ZONE column
         uploaded_at = parsed.replace(tzinfo=None)
     elif uploaded_at is None:

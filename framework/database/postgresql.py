@@ -439,7 +439,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     if hasattr(db_part, key):
                         if key in ["completed_at", "started_at"] and isinstance(value, str):
                             try:
-                                parsed_dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                                parsed_dt = datetime.fromisoformat(value)
                                 value = parsed_dt.replace(tzinfo=None)
                             except (ValueError, AttributeError):
                                 continue

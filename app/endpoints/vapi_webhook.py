@@ -102,8 +102,8 @@ async def vapi_webhook(request: Request) -> JSONResponse:
         if started_at and ended_at:
             from datetime import datetime
 
-            start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-            end = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+            start = datetime.fromisoformat(started_at)
+            end = datetime.fromisoformat(ended_at)
             duration = int((end - start).total_seconds())
 
         recording = artifact.get("recording") or {}

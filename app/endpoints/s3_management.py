@@ -317,7 +317,7 @@ async def cleanup_temp_files(
         deleted_files = []
         for file_info in temp_files:
             # Parse last modified time
-            file_time = datetime.fromisoformat(file_info["last_modified"].replace("Z", "+00:00"))
+            file_time = datetime.fromisoformat(file_info["last_modified"])
 
             if file_time < cutoff_time:
                 try:

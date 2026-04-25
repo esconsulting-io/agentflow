@@ -31,7 +31,7 @@ def apply_freshness_boost(
         date_str = doc.metadata.get("modified_date") or doc.metadata.get("created_date")
         if date_str:
             try:
-                dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+                dt = datetime.fromisoformat(date_str)
                 age_days = max((now - dt).total_seconds() / 86400.0, 0.0)
                 score *= math.exp(-decay_lambda * age_days)
             except (ValueError, TypeError):
