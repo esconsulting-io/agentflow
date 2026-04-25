@@ -9,8 +9,6 @@ Mirrors ``app/endpoints/artifact_types.py`` exactly.
 
 from __future__ import annotations
 
-import re
-
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
@@ -25,11 +23,11 @@ router = APIRouter(tags=["skills"])
 # Kebab-case, matching the Anthropic Claude Skills convention. Skill names
 # are used as filenames (skills/<name>/SKILL.md) and in URL paths, never as
 # XML tags or Python identifiers — so hyphens are fine.
-_NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_NAME_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 
 
 class SkillCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(min_length=1, max_length=1024)
     body: str = ""
     files: dict[str, str] = Field(default_factory=dict)
@@ -39,14 +37,6 @@ class SkillUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=1024)
     body: str | None = None
     files: dict[str, str] | None = None
-
-
-def _validate_skill_name(name: str) -> None:
-    if not _NAME_PATTERN.match(name):
-        raise HTTPException(
-            status_code=400,
-            detail="Skill name must be lowercase alphanumeric with single hyphens (e.g. 'my-skill').",
-        )
 
 
 def _skill_to_dict(skill: Skill, *, include_body: bool = False) -> dict:
@@ -93,7 +83,6 @@ async def get_skill_content(
 
 @router.post("/skills", summary="Create Skill")
 async def create_skill(request: SkillCreateRequest, current_user: Auth0User = Depends(get_current_user)):
-    _validate_skill_name(request.name)
     db = await get_database()
     if await get_skill(db, request.name) is not None:
         raise HTTPException(status_code=409, detail=f"Skill '{request.name}' already exists.")

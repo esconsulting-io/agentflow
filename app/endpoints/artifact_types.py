@@ -11,8 +11,6 @@ Mirrors ``app/endpoints/skills.py`` exactly.
 
 from __future__ import annotations
 
-import re
-
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
@@ -45,11 +43,11 @@ router = APIRouter(tags=["artifact-types"])
 # summarizer registry (_SUMMARIZERS["my_type"]). Underscores keep both
 # uses clean; hyphens would force tag quoting and block Python identifier
 # pairing.
-_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
+_NAME_PATTERN = r"^[a-z0-9_]+$"
 
 
 class ArtifactTypeCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(min_length=1, max_length=1024)
     body: str = ""  # teaching prompt
     label: str = Field(min_length=1, max_length=255)
@@ -73,14 +71,6 @@ class ArtifactTypeUpdateRequest(BaseModel):
     supports_streaming: bool | None = None
     display_mode: str | None = None
     summarizer_name: str | None = None
-
-
-def _validate_name(name: str) -> None:
-    if not _NAME_PATTERN.match(name):
-        raise HTTPException(
-            status_code=400,
-            detail="Artifact type name must be lowercase alphanumeric / underscores (e.g. 'my_thing').",
-        )
 
 
 def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
@@ -157,7 +147,6 @@ async def create_artifact_type(
     request: ArtifactTypeCreateRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _validate_name(request.name)
     db = await get_database()
     if await get_artifact(db, request.name) is not None:
         raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")
