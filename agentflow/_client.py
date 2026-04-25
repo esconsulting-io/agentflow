@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import Any, Self
 
+import httpx
+
 from agentflow._auth import (
     AuthStrategy,
     Profile,
@@ -55,6 +57,7 @@ class AsyncAgentFlow:
         max_retries: int = DEFAULT_MAX_RETRIES,
         extra_headers: dict[str, str] | None = None,
         strategy: AuthStrategy | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         resolved_endpoint = endpoint or os.environ.get("AGENTFLOW_ENDPOINT")
         if not resolved_endpoint:
@@ -75,6 +78,7 @@ class AsyncAgentFlow:
             timeout=timeout,
             extra_headers=extra_headers,
             max_retries=max_retries,
+            http_client=http_client,
         )
         self.defaults: RunOptions | None = None
         self._mount_resources()
@@ -111,6 +115,7 @@ class AsyncAgentFlow:
             timeout=timeout if timeout is not None else self._transport.timeout,
             extra_headers={**self._transport.extra_headers, **(extra_headers or {})},
             max_retries=max_retries if max_retries is not None else self._transport.max_retries,
+            http_client=self._transport._client if not self._transport._owns_client else None,
         )
         clone._mount_resources()
         return clone

@@ -279,7 +279,8 @@ class ModelInfo(_Base):
 class HealthStatus(_Base):
     status: str
     version: str | None = None
-    timestamp: float | None = None
+    timestamp: str | None = None
+    checks: dict[str, str] | None = None
 
 
 # Run results ------------------------------------------------------------------

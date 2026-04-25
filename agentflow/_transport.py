@@ -40,13 +40,19 @@ class AsyncTransport:
         timeout: float = DEFAULT_TIMEOUT,
         extra_headers: dict[str, str] | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.strategy = strategy
         self.timeout = timeout
         self.extra_headers = extra_headers or {}
         self.max_retries = max_retries
-        self._client: httpx.AsyncClient | None = None
+        # ``http_client`` lets tests inject an ASGI-backed client that dispatches
+        # into the FastAPI app in-process — no socket, no Auth0 round trip.
+        # When provided, its lifecycle belongs to the caller; ``aclose`` only
+        # closes clients the transport created itself.
+        self._client: httpx.AsyncClient | None = http_client
+        self._owns_client = http_client is None
 
     async def _client_handle(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -54,6 +60,7 @@ class AsyncTransport:
                 base_url=self.endpoint,
                 timeout=self.timeout,
             )
+            self._owns_client = True
         return self._client
 
     async def _build_headers(self, override: dict[str, str] | None = None) -> dict[str, str]:
@@ -106,12 +113,18 @@ class AsyncTransport:
     ) -> httpx.Response:
         client = await self._client_handle()
         merged = await self._build_headers(headers)
+        # Pass ``timeout=self.timeout`` per-request so ``with_options(timeout=X)``
+        # takes effect even when the underlying ``httpx.AsyncClient`` was
+        # injected by the caller (e.g. tests threading an ASGITransport
+        # through). Without this, the cloned transport stores the override
+        # but the shared client's original timeout wins.
         response = await client.request(
             method,
             path,
             params=params,
             json=json_body,
             headers=merged,
+            timeout=self.timeout,
         )
         if response.status_code == 401:
             await self.strategy.refresh()
@@ -122,6 +135,7 @@ class AsyncTransport:
                 params=params,
                 json=json_body,
                 headers=merged,
+                timeout=self.timeout,
             )
         return response
 
@@ -203,12 +217,15 @@ class AsyncTransport:
         client = await self._client_handle()
         headers = await self._build_headers()
         headers.pop("Content-Type", None)
-        response = await client.post(path, files=files, data=data, headers=headers)
+        # Pass ``timeout=self.timeout`` per-call so ``with_options(timeout=X)``
+        # wins even when the transport is reusing an injected ``http_client``
+        # whose own default would otherwise silently apply.
+        response = await client.post(path, files=files, data=data, headers=headers, timeout=self.timeout)
         if response.status_code == 401:
             await self.strategy.refresh()
             headers = await self._build_headers()
             headers.pop("Content-Type", None)
-            response = await client.post(path, files=files, data=data, headers=headers)
+            response = await client.post(path, files=files, data=data, headers=headers, timeout=self.timeout)
         if response.status_code >= 400:
             self._raise_for_status(response)
         return response.json()
@@ -235,6 +252,12 @@ class AsyncTransport:
                 params=params,
                 json=json_body,
                 headers=await self._build_headers(),
+                # Same reason as ``_send_once``: honor ``with_options(timeout=X)``
+                # even when the underlying client was injected with a different
+                # default. Note ``self.timeout`` applies to every timeout
+                # category (connect/read/write/pool); long-lived streams that
+                # need looser limits should construct a fresh transport.
+                timeout=self.timeout,
             ) as response:
                 if response.status_code == 401 and not refreshed:
                     await response.aread()
@@ -257,9 +280,9 @@ class AsyncTransport:
                 return
 
     async def aclose(self) -> None:
-        if self._client and not self._client.is_closed:
+        if self._client and not self._client.is_closed and self._owns_client:
             await self._client.aclose()
-            self._client = None
+        self._client = None
 
 
 def _retry_after(response: httpx.Response) -> float | None:
