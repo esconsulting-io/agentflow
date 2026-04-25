@@ -31,6 +31,17 @@ _REFLECTION_METADATA_KEYS = (
 )
 
 
+_REFLECTION_METADATA_KEYS = (
+    "reflection_adequate",
+    "reflection_reason",
+    "reflection_attempt",
+    "reflection_attempts",
+    "reflection_max_attempts",
+    "reflection_history",
+    "reflection_forced_final",
+)
+
+
 def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = None) -> Any:
     """Use cached summary for timeline display when available.
 
@@ -49,7 +60,7 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = Non
 
 
 def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
-    """Return reflection/refinement metadata that is safe to expose in the timeline API."""
+    """Return reflection/refinement keys from a conversation part metadata dict."""
     if not isinstance(extra_metadata, dict):
         return {}
     return {key: extra_metadata[key] for key in _REFLECTION_METADATA_KEYS if key in extra_metadata}
@@ -535,7 +546,7 @@ class TimelineBuilder:
         )
 
         has_background_agent = any(self._is_background_agent_part(ap) for ap in all_agent_parts)
-        is_cancelled_root = any((ap.status or "") == "cancelled" for ap in all_agent_parts)
+        is_cancelled_root = any((ap.status or "") in {"cancelled", "cancelled_partial"} for ap in all_agent_parts)
         error_agent_parts = [
             ap for ap in agent_parts if bool((getattr(ap, "extra_metadata", None) or {}).get("is_error"))
         ]
@@ -577,6 +588,24 @@ class TimelineBuilder:
                 asst_metadata["error_type"] = error_extra.get("error_type")
             if error_extra.get("error_message"):
                 asst_metadata["error_message"] = error_extra.get("error_message")
+        stream_state_parts = [
+            ap
+            for ap in agent_parts
+            if (getattr(ap, "extra_metadata", None) or {}).get("stream_state")
+            or (ap.status or "") in {"streaming", "failed_partial", "cancelled_partial"}
+        ]
+        if stream_state_parts:
+            stream_part = stream_state_parts[-1]
+            stream_extra = getattr(stream_part, "extra_metadata", None) or {}
+            stream_state = stream_extra.get("stream_state") or stream_part.status
+            if stream_state:
+                asst_metadata["stream_state"] = stream_state
+            asst_metadata["partial"] = bool(
+                stream_extra.get("partial")
+                or stream_part.status in {"streaming", "failed_partial", "cancelled_partial"}
+            )
+            if stream_part.status:
+                asst_metadata["status"] = stream_part.status
 
         asst_msg: dict[str, Any] = {
             "type": "message",
@@ -630,7 +659,7 @@ class TimelineBuilder:
                 }
             )
 
-        # Agent text + reasoning as delta events
+        # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:
             ap_extra = getattr(ap, "extra_metadata", None) or {}
             if ap_extra.get("event_type") == "refinement":

@@ -1,11 +1,13 @@
 """Unit tests for lifespan background worker loops."""
 
 import asyncio
+from contextvars import Token
 from unittest.mock import Mock
 
 import pytest
 
 from app import lifespan as lifespan_module
+from framework.database.connection import set_current_tenant as real_set_current_tenant
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -23,10 +25,11 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
         if sleep_calls > 1:
             raise asyncio.CancelledError
 
-    def fake_set_current_tenant(tenant_name: str | None) -> None:
+    def fake_set_current_tenant(tenant_name: str | None) -> Token[str | None]:
         nonlocal current_tenant
         current_tenant = tenant_name
         tenant_context_calls.append(tenant_name)
+        return real_set_current_tenant(tenant_name)
 
     class FakeCache:
         async def cleanup_expired(self) -> int:
@@ -42,7 +45,7 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
         await lifespan_module._run_expired_cache_cleanup()
 
     assert cleanup_seen_tenants == ["tenant-a", "tenant-z"]
-    assert tenant_context_calls == ["tenant-a", None, "tenant-z", None]
+    assert tenant_context_calls == ["tenant-a", "tenant-z"]
 
 
 @pytest.mark.asyncio
@@ -59,10 +62,11 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
         if sleep_calls > 1:
             raise asyncio.CancelledError
 
-    def fake_set_current_tenant(tenant_name: str | None) -> None:
+    def fake_set_current_tenant(tenant_name: str | None) -> Token[str | None]:
         nonlocal current_tenant
         current_tenant = tenant_name
         tenant_context_calls.append(tenant_name)
+        return real_set_current_tenant(tenant_name)
 
     class FakeCache:
         async def cleanup_expired(self) -> int:
@@ -81,6 +85,6 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
         await lifespan_module._run_expired_cache_cleanup()
 
     assert cleanup_seen_tenants == ["tenant-a", "tenant-b", "tenant-c"]
-    assert tenant_context_calls == ["tenant-a", None, "tenant-b", None, "tenant-c", None]
+    assert tenant_context_calls == ["tenant-a", "tenant-b", "tenant-c"]
     assert logger_error.call_count == 1
     assert logger_error.call_args.args == ("Expired cache cleanup error for tenant tenant-b",)

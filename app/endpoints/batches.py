@@ -25,6 +25,12 @@ router = APIRouter(
 logger = get_logger()
 
 
+def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
+    """Fail closed unless the batch row belongs to the authenticated user."""
+    if job.get("created_by_user_id") != current_user.auth0_user_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+
 @router.post("", response_model=OperationJobResponse)
 async def create_batch(
     request: CompletionRequest,
@@ -44,6 +50,7 @@ async def get_batch_status(
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
 
     metadata = job.get("metadata")
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
@@ -80,6 +87,7 @@ async def get_batch_output(
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
 
     results = await get_results(batch_id, offset=offset, limit=limit)
 
@@ -122,10 +130,8 @@ async def cancel_batch(
 
     # Only the batch submitter can cancel. Fail-closed: if the job has no
     # `created_by_user_id` recorded (legacy row, script-created, or a code
-    # path that didn't populate the field), reject rather than admit — an
-    # "allow-on-missing" check can be exploited by pre-field jobs.
-    if job.get("created_by_user_id") != current_user.auth0_user_id:
-        raise HTTPException(status_code=404, detail="Job not found")
+    # path that didn't populate the field), reject rather than admit.
+    _require_batch_owner(job, current_user)
 
     current_status = str(job.get("status") or "")
     if current_status == "cancelled":

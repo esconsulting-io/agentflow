@@ -665,9 +665,8 @@ class KnowledgeBase:
     async def append_files(self, new_paths: list[str]) -> None:
         if not new_paths:
             return
-        self.source_paths.extend([p for p in new_paths if p not in self.source_paths])
-        self._source = self._create_source()
-        await self.build_or_load()
+        for path in new_paths:
+            await self.add_content(path=path, skip_if_exists=True)
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
         pre_existing = await self._snapshot_existing_documents()
@@ -675,6 +674,8 @@ class KnowledgeBase:
         self._source = self._create_source()
         indexed = await self.build_or_load(force_rebuild=True)
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
+        if self._db_backed:
+            await self.save_to_database()
 
     async def remove_files(self, remove_paths: list[str]) -> None:
         if not remove_paths:
@@ -686,6 +687,8 @@ class KnowledgeBase:
         self._source = self._create_source() if self.source_paths else None
         indexed = await self.build_or_load(force_rebuild=True)
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
+        if self._db_backed:
+            await self.save_to_database()
 
     async def _snapshot_existing_documents(self) -> list[dict[str, Any]]:
         """Capture full doc info (incl. document_id + s3_key) before a rebuild.
@@ -912,7 +915,10 @@ class KnowledgeBase:
             await self.initialize()
 
         if s3_key:
-            return await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
+            result = await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
+            if result.get("status") != "error":
+                await self._remember_source_path(s3_key)
+            return result
 
         elif path:
             import hashlib
@@ -929,6 +935,7 @@ class KnowledgeBase:
             if skip_if_exists and not force_reprocess:
                 existing = await self.vector_db.get_document_info(document_id)
                 if existing and existing.get("file_hash") == file_hash:
+                    await self._remember_source_path(str(file_path))
                     return {
                         "status": "skipped",
                         "message": "Content already exists (hash match)",
@@ -965,6 +972,8 @@ class KnowledgeBase:
                 s3_key=f"knowledge_bases/{self.id}/{file_path.name}",
                 source_file=file_path.name,
             )
+
+            await self._remember_source_path(str(file_path))
 
             return {
                 "status": "added",
@@ -1021,6 +1030,8 @@ class KnowledgeBase:
                 source_file=f"text_{text_hash}.txt",
             )
 
+            await self._remember_source_path(f"text_{text_hash}.txt")
+
             return {
                 "status": "added",
                 "document_id": document_id,
@@ -1029,6 +1040,13 @@ class KnowledgeBase:
             }
 
         return {"status": "error", "message": "No content source provided"}
+
+    async def _remember_source_path(self, source_path: str) -> None:
+        if source_path not in self.source_paths:
+            self.source_paths.append(source_path)
+            self._source = None
+        if self._db_backed:
+            await self.save_to_database()
 
     async def upsert(
         self, content_hash: str, documents: list[Document], metadata: dict[str, Any] | None = None
@@ -1226,6 +1244,7 @@ class KnowledgeBase:
         self,
         query: str,
         params: SearchParams | None = None,
+        timeout_seconds: float | None = None,
     ) -> list[Document]:
         """Search the knowledge base using SearchOrchestrator.
 
@@ -1247,6 +1266,30 @@ class KnowledgeBase:
             # With default params
             results = await kb.search("my query")
         """
+        from framework.knowledge.exceptions import SearchError
+        from framework.knowledge.search_config import get_performance_constant
+
+        if timeout_seconds is None:
+            timeout_seconds = float(get_performance_constant("default_search_timeout", 30.0))
+        try:
+            return await asyncio.wait_for(
+                self._search_impl(query=query, params=params),
+                timeout=timeout_seconds,
+            )
+        except TimeoutError as e:
+            raise SearchError(
+                message=f"Knowledge base search timed out after {timeout_seconds:g}s",
+                query=query,
+                search_type=str(params.search_type if params else "unknown"),
+                kb_name=self.name,
+                details={"timeout_seconds": timeout_seconds},
+            ) from e
+
+    async def _search_impl(
+        self,
+        query: str,
+        params: SearchParams | None = None,
+    ) -> list[Document]:
         import time as _time
 
         _kb_search_start = _time.perf_counter()
@@ -1436,6 +1479,11 @@ class KnowledgeBase:
         total_chunks = 0
         status = "not_initialized"
 
+        # Both gates required: ``_vector_db`` may be lazily created by
+        # ``build_or_load`` mid-rollback while ``_initialized`` stays
+        # ``False``, so without the ``_initialized`` guard a failed
+        # ``replace_files`` could leave us querying a partially-built
+        # backend.
         if self._initialized and self._vector_db:
             total_chunks = await self._vector_db.document_count()
             status = "ready"

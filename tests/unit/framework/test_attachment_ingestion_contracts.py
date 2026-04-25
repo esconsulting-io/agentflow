@@ -3,6 +3,7 @@
 import pytest
 
 from framework.attachments import ingestion as ingestion_module
+from framework.database.connection import get_current_tenant, set_current_tenant
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -25,6 +26,30 @@ async def test_get_attachment_content_requires_tenant_context(monkeypatch):
 
     with pytest.raises(ValueError, match="tenant is required to fetch attachment"):
         await ingestion_module.get_attachment_content("file-1")
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_metadata_restores_outer_tenant_context(monkeypatch):
+    observed_tenants: list[str | None] = []
+
+    class _FakeDb:
+        async def get_attachment(self, _file_id: str):
+            observed_tenants.append(get_current_tenant())
+            return None
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+
+    set_current_tenant("outer-tenant")
+    try:
+        result = await ingestion_module.get_attachment_metadata("file-1", tenant="inner-tenant")
+        assert result is None
+        assert observed_tenants == ["inner-tenant"]
+        assert get_current_tenant() == "outer-tenant"
+    finally:
+        set_current_tenant(None)
 
 
 @pytest.mark.asyncio

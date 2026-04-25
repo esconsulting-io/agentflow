@@ -68,12 +68,21 @@ DEFAULT_SETTINGS = {
 class SettingsService:
     """Service for managing user settings within a tenant's database."""
 
-    def __init__(self):
-        self._db = None
+    @staticmethod
+    def _require_tenant_context(operation: str) -> str:
+        tenant = get_current_tenant()
+        if not tenant:
+            raise RuntimeError(f"SettingsService.{operation} requires an active tenant context")
+        return tenant
 
     async def initialize(self):
-        """Initialize the service by connecting to database."""
-        self._db = await get_database()
+        """Initialize the service.
+
+        Kept for backwards compatibility with callers that await service
+        startup. Tenant databases are resolved per call so the singleton never
+        pins the first tenant that touched it.
+        """
+        return None
 
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
@@ -93,7 +102,7 @@ class SettingsService:
             Merged settings dictionary (treat as immutable)
         """
         # Cache key includes tenant to prevent cross-tenant hits in shared process
-        tenant = get_current_tenant() or ""
+        tenant = self._require_tenant_context("get_settings")
         cache_key = f"{tenant}:{user_id}"
 
         cached = await _settings_cache.get(cache_key)
@@ -101,10 +110,10 @@ class SettingsService:
             logger.debug(f"Settings cache HIT for {user_id}")
             return cached
 
-        if not self._db:
-            await self.initialize()
+        tenant = self._require_tenant_context("update_user_settings")
         try:
-            user_settings = await self._db.get_user_settings(user_id)
+            db = await get_database()
+            user_settings = await db.get_user_settings(user_id)
             override = user_settings.settings if user_settings else {}
             merged = self._deep_merge(DEFAULT_SETTINGS, override)
 
@@ -129,23 +138,21 @@ class SettingsService:
         Returns:
             Updated merged settings
         """
-        if not self._db:
-            await self.initialize()
-
+        tenant = self._require_tenant_context("update_user_settings")
         try:
+            db = await get_database()
             # Get existing user settings
-            existing = await self._db.get_user_settings(user_id)
+            existing = await db.get_user_settings(user_id)
 
             updated_settings = self._deep_merge(existing.settings, settings) if existing else settings
 
             # Upsert to database
-            await self._db.upsert_user_settings(user_id, updated_settings)
+            await db.upsert_user_settings(user_id, updated_settings)
 
             # Write the fresh merged view through the cache so every worker
             # sees the update on its next read. We recompute locally rather
             # than round-tripping the DB + cache.get() chain.
             merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
-            tenant = get_current_tenant() or ""
             await _settings_cache.set(f"{tenant}:{user_id}", merged)
             return merged
 
@@ -166,13 +173,12 @@ class SettingsService:
         Returns:
             Default settings
         """
-        if not self._db:
-            await self.initialize()
-        await self._db.upsert_user_settings(user_id, {})
+        tenant = self._require_tenant_context("reset_user_settings")
+        db = await get_database()
+        await db.upsert_user_settings(user_id, {})
 
         # Write defaults through the cache so every worker sees the reset.
         merged = self._deep_merge(DEFAULT_SETTINGS, {})
-        tenant = get_current_tenant() or ""
         await _settings_cache.set(f"{tenant}:{user_id}", merged)
         return merged
 
@@ -223,5 +229,4 @@ async def get_settings_service() -> SettingsService:
     global _settings_service
     if _settings_service is None:
         _settings_service = SettingsService()
-        await _settings_service.initialize()
     return _settings_service

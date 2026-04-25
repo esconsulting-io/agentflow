@@ -43,7 +43,7 @@ agentflow = ["py.typed"]
 
 [tool.uv]
 default-groups = ["server", "dev"]
-required-version = "==0.11.3"
+required-version = "==0.11.7"
 
 [dependency-groups]
 server = [
@@ -210,6 +210,7 @@ markers = [
     "api: marks tests as API endpoint tests (require HTTP server)",
     "knowledge: marks tests as knowledge base and retrieval tests",
     "e2e: marks tests as end-to-end workflow tests",
+    "system: marks tests that validate a deployed or live AgentFlow system",
     "evaluation: marks tests as evaluation and benchmark tests",
     "real_api: marks tests that require real API keys and external services",
     "database: marks tests that require database integration setup",

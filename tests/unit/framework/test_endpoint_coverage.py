@@ -73,16 +73,23 @@ class TestRemovedFieldsRejected:
         assert request.enable_planning is True
         assert request.enable_reflection is False
 
-    def test_agent_config_update_still_accepts_agent_static_capability_config(self):
-        """Admin config updates keep accepting static agent capability config."""
-        request = AgentConfigUpdate(enable_planning=True, enable_reflection=False, max_reflection_attempts=5)
+    def test_agent_config_update_rejects_capability_toggles(self):
+        """Admin config updates cannot toggle planning/reflection at runtime."""
+        with pytest.raises(ValidationError, match="enable_planning"):
+            AgentConfigUpdate(enable_planning=True)
 
-        assert request.enable_planning is True
-        assert request.enable_reflection is False
-        assert request.max_reflection_attempts == 5
+        with pytest.raises(ValidationError, match="max_reflection_attempts"):
+            AgentConfigUpdate(max_reflection_attempts=5)
 
-    def test_chat_request_defaults_capabilities_from_user_settings(self):
-        """User settings supply conversation capability defaults when request is silent."""
+    def test_chat_request_does_not_default_capabilities_from_user_settings(self):
+        """User settings must NOT silently populate per-request capability flags.
+
+        Capabilities like ``enable_planning`` / ``enable_reflection`` are
+        admin-controlled (see ``test_agent_config_update_rejects_capability_toggles``)
+        — letting user settings auto-fill them would route around that gate.
+        Explicit values in the request body still flow through
+        ``_build_runtime_kwargs(include_capability_overrides=True)``.
+        """
         request = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
@@ -95,8 +102,8 @@ class TestRemovedFieldsRejected:
             include_model=False,
         )
 
-        assert request.enable_planning is True
-        assert request.enable_reflection is True
+        assert request.enable_planning is None
+        assert request.enable_reflection is None
 
 
 class TestModelOverrideValidation:

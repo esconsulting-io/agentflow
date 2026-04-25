@@ -248,7 +248,16 @@ class ConversationPart(Base):
             name="check_part_type",
         ),
         CheckConstraint(
-            "status IS NULL OR status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            "status IS NULL OR status IN ("
+            "'queued', "
+            "'running', "
+            "'streaming', "
+            "'completed', "
+            "'failed', "
+            "'cancelled', "
+            "'failed_partial', "
+            "'cancelled_partial'"
+            ")",
             name="check_part_status",
         ),
         CheckConstraint(

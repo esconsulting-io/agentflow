@@ -430,6 +430,66 @@ async def test_record_text_segment_uses_supplied_part_id(mock_db):
     assert result.extra_metadata == {"origin": "test"}
 
 
+@pytest.mark.asyncio
+async def test_begin_assistant_message_state_creates_streaming_agent_part(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+
+    result = await ExecutionService.begin_assistant_message_state(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="call_1",
+        seq=7,
+        part_id="msg_message_1",
+        content="hello",
+    )
+
+    assert result.id == "msg_message_1"
+    assert result.part_type == "agent"
+    assert result.content == "hello"
+    assert result.status == "streaming"
+    assert result.extra_metadata["stream_state"] == "streaming"
+    assert result.extra_metadata["partial"] is True
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
+    mock_db.update_conversation_part.return_value = ConversationPartData(
+        id="msg_1",
+        conversation_id="conv_1",
+        part_type="agent",
+        seq=7,
+        content="partial",
+        status="failed_partial",
+        error_info={"error_type": "TimeoutError", "error_message": "timed out"},
+        extra_metadata={
+            "content_type": "text",
+            "stream_state": "failed_partial",
+            "partial": True,
+            "is_error": True,
+            "error_type": "TimeoutError",
+            "error_message": "timed out",
+        },
+    )
+
+    await ExecutionService.checkpoint_assistant_message_state(
+        part_id="msg_1",
+        content="partial",
+        stream_state="failed_partial",
+        error_info={"error_type": "TimeoutError", "error_message": "timed out"},
+    )
+
+    updates = mock_db.update_conversation_part.call_args.args[1]
+    assert updates["content"] == "partial"
+    assert updates["status"] == "failed_partial"
+    assert updates["error_info"] == {"error_type": "TimeoutError", "error_message": "timed out"}
+    assert updates["extra_metadata"]["is_error"] is True
+    assert updates["completed_at"] is not None
+
+
 # ---------------------------------------------------------------------------
 # record_interaction_event
 # ---------------------------------------------------------------------------

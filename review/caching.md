@@ -1,385 +1,138 @@
-# Caching & Latency Audit — AgentFlow
+# Caching & Latency Audit
 
-**Date**: April 22, 2026  
-**Scope**: Cache inventory, invalidation correctness, unbounded-latency paths, observability gaps  
-**Status**: Phase 1 baseline complete; PR #313 brought invalidation up to spec; minor gaps identified.
+Date: April 25, 2026
+Scope: current-tree review of cache ownership, tenant scoping, TTL/invalidation, metrics, stale-risk, and latency hot paths.
 
----
+No product code was changed. This file intentionally replaces the prior report from scratch.
 
-## 1. Cache Inventory
+## Executive View
 
-| # | Cache Name | Location | Storage | Key Schema | TTL | Invalidation | Tenant-Scoped | Hit Metric |
-|---|---|---|---|---|---|---|---|---|
-| 1 | `user_settings` | `framework/services/settings_service.py` | SharedCache (Redis + in-process LRU) | `{tenant}:{user_id}` | 300s | `update_user_settings()`, `reset_user_settings()` | ✓ | ✓ via `safe_increment` |
-| 2 | `conversation_history` | `framework/agents/history_rebuilder.py` | SharedCache (Redis + in-process LRU) | `{tenant}:{conversation_id}` | 1800s | Manual: on new parts (delta-merge cache-hit path) | ✓ | ✓ via `safe_increment` |
-| 3 | `_knowledge_bases` (dict) | `framework/knowledge/kb_registry.py` | In-memory dict (tenant-keyed) | KB ID / name | None (process lifetime) | `unregister()`, `clear()` | ✓ | None |
-| 4 | `_tag_open_pattern_cache` | `framework/streaming/artifact_middleware.py` | In-memory dict (tenant-keyed) | `{tenant}` | None (process lifetime) | Manual invalidation in artifact parser | ✓ | None |
-| 5 | `_buffered_tags_cache` | `framework/streaming/artifact_middleware.py` | In-memory dict (tenant-keyed) | `{tenant}` | None (process lifetime) | Manual invalidation in artifact parser | ✓ | None |
-| 6 | `ResultCache` (DB) | `framework/tools/result_cache.py` | PostgreSQL (JSONB + TTL column) | `cache_id` (cr_UUID12) | User-defined per store | `cleanup_expired()` (background), `clear_conversation()` | ✓ (by conversation_id) | None |
-| 7 | `PromptBlockRegistry._cache` (LRU+TTL) | `framework/prompts/block_registry.py` | In-memory dict (process-local) | `{tenant}:{user_id}:{agent_name}:{block_name}:{scope_key?}` | 300s-3600s (per-block configurable) | `invalidate_user_cache()`, `invalidate_tenant_cache()` | ✓ | ✓ via `safe_increment` |
-| 8 | Embedder query cache | `framework/knowledge/embedders/litellm_embedder.py` | In-memory OrderedDict (per-embedder instance) | Query string | None (LRU eviction only) | LRU eviction at `_QUERY_CACHE_MAX_SIZE` (100) | ✗ (embedder instance-local) | ✓ via `_emit_cache_metric` |
-| 9 | LiteLLM request cache | `framework/llm/litellm_service.py` (implicit) | In-process (LiteLLM internal) | Request hash | Per-model config (default: session-scoped) | Per-LiteLLM rules | ✗ | ✓ (via Anthropic SDK cache_control) |
-| 10 | Anthropic prompt cache | LLM responses | Anthropic backend | Prompt breakpoint hash | User-configurable (default: extended) | Anthropic TTL rules + `ANTHROPIC_CACHE_TTL` env | ✗ | Partial (LLMObs integration) |
-| 11 | Tool execution timeout cache | `framework/tools/secure_executor.py` | N/A (not cached; timeout-enforced) | N/A | N/A | N/A | N/A | N/A |
-| 12 | Agent config (cached_property) | `framework/agents/agent.py` | Instance attribute | Per-agent instance | Lifetime | Never (design: immutable config) | ✗ (agent-instance-local) | None |
-| 13 | Tool definition cache | `framework/tools/tool.py` | Instance attribute (cached_property) | Per-tool instance | Lifetime | Never (design: immutable definitions) | ✗ (tool-instance-local) | None |
+AgentFlow has useful cache primitives, but ownership is split across too many layers: `SharedCache`, raw in-process dict/LRU caches, Redis locks/counters, DB-backed result refs, LiteLLM's internal cache, provider prompt caches, and per-feature memoization. Most cache keys are tenant-scoped, but the scoping is inconsistent: some are explicit (`{tenant}:{user}`), some rely on database-per-tenant, and some are process/object-local with no tenant component.
 
-**Total: 13 distinct caches + 3 long-tail implicit caches (LiteLLM, Anthropic SDK, async I/O pooling)**
+The production-readiness question is less "add more cache" and more "make cache ownership coherent." I would sign off on DB-backed result refs, request de-dup locks, budget counters, and provider prompt caching as distinct primitives. I would not sign off on the current mixture of local-first `SharedCache`, process-local prompt invalidation, per-embedder query caches, and ad hoc module dicts without either centralizing them or explicitly declaring them as best-effort, stale-for-TTL caches.
 
----
+## Prioritized Findings
 
-## 2. Invalidation Correctness Audit
+### P1 — Prompt block invalidation is process-local, so catalog changes can be stale cross-worker for up to 1 hour
 
-### 2.1 Settings Cache ✓ CORRECT
+`PromptBlockRegistry` explicitly stores cached dynamic block output in a process-local dict and recommends load-balancer stickiness for cross-worker warmth (`framework/prompts/block_registry.py:77`). Cache keys are tenant/user/agent/block scoped (`framework/prompts/block_registry.py:270`), and tenant invalidation exists (`framework/prompts/block_registry.py:205`, `framework/prompts/block_registry.py:425`), but invalidation only clears the current worker's memory. Admin endpoints call this local invalidation after KB, skill, and artifact mutations (`app/endpoints/knowledge_bases_catalog.py:94`, `app/endpoints/skills.py:110`, `app/endpoints/artifact_types.py:37`).
 
-- **Path**: User modifies settings → `SettingsService.update_user_settings()` → `_settings_cache.set()` (write-through)
-- **Coverage**: All write paths call `set()` before returning. Cross-worker invalidation is implicit (write-through to Redis).
-- **Status**: CORRECT — no gap found.
+Stale-risk: a user routed to worker B can continue seeing old `<available_knowledge_bases>`, `<available_skills>`, or `<available_artifacts>` content after worker A handled the mutation. TTLs vary from default 300s to 3600s (`framework/prompts/block_registry.py:93`, `prompts/crm_field_mappings/PROMPT.py:18`).
 
-### 2.2 Conversation History Cache ✓ CORRECT (with caveat)
+Proposed action: structural sign-off. Either keep this as an explicit "process-local, stale-for-TTL" primitive and lower/catalog TTLs accordingly, or move dynamic prompt block caching behind a shared invalidation/version scheme. A simple version key per `{tenant, catalog}` in Redis would preserve local hot reads while making mutation visibility deterministic.
 
-- **Path**: New parts appended → automatic cache-hit logic in `rebuild()` computes delta and merges.
-- **Coverage**: Cache-hit path uses `min_seq=cached_max_seq` to load only new parts, then merges. Explicit invalidation not needed in happy path.
-- **Gap (minor)**: If a part is **edited** (not common in current flow), the cache won't auto-invalidate. Mitigation: min_seq-based merge tolerates stale max_seq because it's an **inclusive** lower bound.
-- **Status**: CORRECT for append-only; edit-path untested but defended.
+### P1 — `SharedCache` says writes propagate through Redis, but local-first reads can serve stale mutable data until TTL
 
-### 2.3 Knowledge Base Registry ✓ CORRECT (with hardening applied PR #313)
+`SharedCache.get()` checks the in-process LRU before Redis (`framework/utils/shared_cache.py:154`). The consistency note accepts cross-worker TTL staleness (`framework/utils/shared_cache.py:166`). That is fine for snapshots, but callers describe write-through as making updates visible on the next read. For example, settings writes update Redis and local cache (`framework/services/settings_service.py:144`), while reads use key `{tenant}:{user_id}` (`framework/services/settings_service.py:95`). Worker B can still return its local stale settings for 300s (`framework/services/settings_service.py:24`). The same stale overlay applies to user profile data cached for 120s (`app/execution/request_preparation.py:12`, `app/execution/request_preparation.py:61`).
 
-- **Path**: KB config changes → `unregister()` + re-register, or manual `clear()`.
-- **Coverage**: 
-  - KB attach/detach to agent now calls tenant cache invalidation (fixed in PR #313).
-  - KB registry now wraps `initialize()` in `asyncio.timeout(30s)` to prevent hung init from blocking subsequent registrations.
-- **Status**: CORRECT; hardened in PR #313.
+Stale-risk: settings and prompt personalization can lag after an explicit user update even though the write path appears synchronous.
 
-### 2.4 Artifact Type Tag Caches ✓ CORRECT (fixed in PR #313)
+Proposed action: structural sign-off. Split `SharedCache` into named policies: `local_overlay_ok` for history/profile-like data, and `redis_authoritative` or `versioned_local` for mutable settings/catalog data. Localized cleanup would also update misleading comments in settings/user-profile code if stale-for-TTL is accepted.
 
-- **Path**: Artifact type create/update/delete/attach/detach → invalidate both streaming cache and prompt block cache.
-- **Coverage**: 
-  - PR #313 added `_invalidate_artifact_catalog_caches()` helper that busts both in lockstep.
-  - Skill create/update/delete/attach/detach now also triggers prompt block cache invalidation.
-- **Status**: CORRECT; fully fixed in PR #313.
+### P1 — Single-KB search endpoint has no outer timeout, and multi-KB init is outside the per-KB timeout
 
-### 2.5 Prompt Block Cache ✓ CORRECT
+The single-KB API initializes the KB and calls `kb.search()` without wrapping the whole operation in a timeout (`app/endpoints/knowledge_bases/search.py:71`, `app/endpoints/knowledge_bases/search.py:113`). Inside search, vector DB calls have a 30s timeout (`framework/knowledge/search_orchestrator.py:397`), reranking has a timeout (`framework/knowledge/search_orchestrator.py:491`), and query processors timeout their LLM calls (`framework/knowledge/query_processors/multi_query.py:105`, `framework/knowledge/query_processors/hyde.py:107`), but the request as a whole can still stack multiple processor, embedding, DB, rerank, and serialization waits.
 
-- **Path**: Admin mutates catalog → `invalidate_tenant_prompt_block_cache(tenant_id)` called by endpoints.
-- **Coverage**: 
-  - Skills (PR #313): create/update/delete/attach/detach → invalidate.
-  - Artifact types (PR #313): same.
-  - Knowledge bases (PR #313): attach/detach → invalidate.
-  - Agent-config mutations: **NOT YET AUDITED** — check if agent config changes invalidate catalog blocks.
-- **Minor gap**: Per-user overrides to prompt block enable/disable would need user-scoped invalidation, but design is tenant-level (admin-driven). If user-level config ever added, will need to add `invalidate_user_prompt_block_cache()` calls in user-settings endpoints.
-- **Status**: MOSTLY CORRECT; assumption is admin-driven catalog mutations (not checked for user-level overrides).
+Multi-KB search is better, but `kb.initialize()` runs before `asyncio.wait_for(kb.search(...))` (`framework/knowledge/multi_kb_search.py:192`), so slow initialization is not covered by the per-KB timeout. The retrieval tool wraps the whole multi-KB path through `timeout_manager` (`tools/internal/retrieval.py:177`), but the HTTP endpoint does not (`app/endpoints/knowledge_bases/search.py:177`).
 
-### 2.6 Embedder Query Cache ✗ GAP (design choice)
+Proposed action: localized cleanup. Add an endpoint-level timeout around single-KB search and include initialization in the multi-KB per-KB timeout. Prefer one configured search budget from `config/search_defaults.yaml:53` rather than mixing 30s vector timeout, 120s per-KB timeout, and endpoint-level unbounded waits.
 
-- **Status**: No invalidation (design: instance-local, live for embedder lifetime).
-- **Risk**: If embedder model is reloaded mid-session, old cache entries won't be purged. Mitigated by: (a) embedders are registered once at startup, (b) model reloads are rare / require process restart.
-- **Recommendation**: If hot-reloading embedders is planned, add a `.clear_query_cache()` method to embedder interface.
+### P2 — Embedder query cache is not tenant-scoped and can bypass BYOK resolution on cache hits
 
-### 2.7 LiteLLM & Anthropic Prompt Caches ✓ DEFERRED (external system)
+`LiteLLMEmbedder` keeps an instance-level LRU keyed only by raw query string (`framework/knowledge/embedders/litellm_embedder.py:72`, `framework/knowledge/embedders/litellm_embedder.py:248`). The provider call resolves tenant API keys only after a cache miss (`framework/knowledge/embedders/litellm_embedder.py:272`). If a cache hit occurs, no BYOK lookup happens.
 
-- **Status**: Anthropic SDK handles TTL + eviction. LiteLLM has per-model session caching (not instrumented for visibility).
-- **Observability gap**: Hit/miss rates not exposed to internal metrics. (Covered in Section 5.)
+This is likely harmless for deterministic embeddings when each tenant has its own KB/embedder instance, but the key schema itself does not prove tenant isolation. It also means a BYOK tenant can receive a cached embedding without exercising the tenant-key path. Budget check still runs before the cache lookup (`framework/knowledge/embedders/litellm_embedder.py:243`), but spend attribution is naturally skipped because no provider call occurs.
 
----
+Proposed action: structural sign-off. Decide whether query embeddings are a global deterministic cache or tenant/provider-owned cache. If tenant-owned, key by `{tenant}:{model}:{dimensions}:{query_hash}` and consider moving to `SharedCache`/LiteLLM exact-match embedding cache instead of keeping this separate layer. If global, document that cached embeddings are not BYOK provider calls and expose hit-rate/bypass semantics clearly.
 
-## 3. Unbounded-Latency Paths Audit
+### P2 — Redis/cache clients and namespaces are fragmented
 
-### 3.1 Database Queries
+There are at least four Redis-facing paths: `SharedCache` creates one client per cache instance (`framework/utils/shared_cache.py:131`), request de-dup uses `redis_pool` (`framework/utils/request_dedup.py:70`, `framework/utils/redis_pool.py:21`), budget enforcement creates its own Redis client (`framework/llm/litellm_service.py:266`), and LiteLLM configures an internal Redis cache for embeddings/reranks (`framework/llm/litellm_service.py:1203`). Key prefixes also differ: `agentflow_cache:*` (`framework/utils/shared_cache.py:123`), `agentflow_request_lock:*` (`framework/utils/request_dedup.py:64`), and `budget:*` (`framework/llm/litellm_service.py:283`).
 
-**Status**: ✓ All major queries have LIMIT + OFFSET pagination
+Risk: connection lifecycle, key namespace, environment partitioning, and failure behavior are harder to reason about than necessary. This also makes it harder to answer "what data is in Redis for tenant X?" during incidents.
 
-- `list_conversations()`: `LIMIT {limit}` + `OFFSET {offset}` (default limit=50)
-- `list_agents()`: `LIMIT {limit}` + `OFFSET {offset}` (default limit=50)
-- `list_tools()`: `LIMIT {limit}` + `OFFSET {offset}`
-- `get_conversation_parts()`: `LIMIT {limit}` (no hard cap, but caller provides limit)
-- `ResultCache.cleanup_expired()`: `LIMIT 1000` batch size for safe long-running cleanup
+Proposed action: structural sign-off. Keep separate logical primitives, but centralize Redis client creation and namespace policy. At minimum, route `SharedCache` and budget enforcement through `framework/utils/redis_pool.py`, and standardize prefixes as `agentflow:{env}:{primitive}:{tenant?}:...`.
 
-**Minor concern**: `get_conversation_parts(limit=None)` allows unbounded load when called directly (history rebuilder uses it with min_seq delta logic, so in practice bounded by new parts). If called from an API endpoint without a limit, could load entire conversation history (10,000+ parts).
+### P2 — Tool result cache is useful, but has no cache metrics and relies on context scoping by convention
 
-**Recommendation**: Add a hard-cap default (e.g., `max(limit, 10000)`) or require explicit limit on public endpoints.
+Large tool results are stored in tenant DB table `cached_results` with `id`, `conversation_id`, JSONB payload, `items_key`, and `expires_at` (`framework/tools/result_cache.py:22`). Writes create `cr_<uuid12>` IDs and optional expiry (`framework/tools/result_cache.py:42`). Reads require both `conversation_id` and `cache_id` (`framework/tools/result_cache.py:67`), and expired rows are cleaned hourly across tenants (`app/lifespan.py:287`). Tool registrations define TTLs: 10m realtime, 30m CRM, 1h comms, 24h metadata (`framework/tools/result_summarizers.py:20`).
 
-### 3.2 HTTP Calls (Auth0, Slack, CRM, etc.)
+Tenant scoping is acceptable under database-per-tenant architecture, not because the row itself carries `tenant_id`. That should be treated as a deliberate DB-per-tenant invariant. Metrics are missing for store/hit/miss/expired paths, so stale-risk and cache usefulness are not observable.
 
-**Status**: ✓ Timeouts present
+Proposed action: localized cleanup. Add `result_cache` metrics tagged by operation/outcome/tool TTL class, and document that tenant isolation is by tenant DB plus conversation scope. Do not add Redis here; durable DB refs are the right primitive for stream/artifact expansion.
 
-- Auth0 signing key fetch: `timeout=15s` (via `run_with_timeout`)
-- GraphQL client (CRM integration): HTTP client with `timeout=10.0` (framework/services/graphql_client.py)
-- Slack API: Standard httpx with timeouts (framework/clients/slack.py)
+### P3 — Ad hoc in-process caches should be bounded or deleted
 
-**Status**: ✓ GOOD
+Several small caches are tenant-scoped but process-lifetime and unbounded or under-instrumented:
 
-### 3.3 LLM Calls
+- Field ID lookup: `_field_id_cache` keyed by `(tenant_id, field_name)` with no TTL/max and no invalidation (`tools/internal/field_writer.py:33`).
+- KB registry: tenant-keyed process registry, no TTL, manually cleared (`framework/knowledge/kb_registry.py:30`, `framework/knowledge/kb_registry.py:146`). This may be correct because it owns live KB instances, but it should remain a registry, not drift into value caching.
+- Artifact type caches are bounded by tenant count and invalidated with middleware regex caches (`framework/streaming/artifact_parsers.py:43`, `framework/streaming/artifact_parsers.py:97`), which is acceptable.
+- LiteLLM tool conversion caches are bounded to 32 entries (`framework/llm/litellm_service.py:769`, `framework/llm/litellm_service.py:857`), acceptable as pure CPU memoization.
 
-**Status**: ✓ Semaphore-bounded + per-request timeouts
+Proposed action: localized cleanup. Add a tiny bounded TTL helper for module-local caches or delete one-off caches with weak value. Start with `_field_id_cache`: include object type in the key, cap size, and set a TTL so field deletes/renames do not persist until process restart.
 
-- `TenantLLMService._llm_semaphore`: `Semaphore(DEFAULT_LLM_CONCURRENCY_LIMIT)` (default: 10)
-- LiteLLM: request-level timeout propagation from caller
-- Anthropic SDK: client-level timeout (default ~5min for streaming)
+## Cache Inventory
 
-**Status**: ✓ GOOD
+| Cache | Location | Storage | Key Schema | TTL | Tenant Scope | Invalidation | Metrics |
+|---|---|---|---|---|---|---|---|
+| `SharedCache` primitive | `framework/utils/shared_cache.py:82` | Redis plus local TTL/LRU | `agentflow_cache:{namespace?}:{cache_name}:{key}` | caller-defined | caller-defined | per-key delete only | `shared_cache` |
+| User settings | `framework/services/settings_service.py:27` | `SharedCache` | `{tenant}:{user_id}` | 300s | explicit | write-through on update/reset | shared cache metrics + debug logs |
+| User profile | `app/execution/request_preparation.py:24` | `SharedCache` | `{tenant}:{user_id}` or `user_id` fallback | 120s | explicit when tenant exists | TTL only | shared cache metrics |
+| Conversation history | `framework/agents/history_rebuilder.py:58` | `SharedCache` | `{tenant}:{conversation_id}` | 1800s | explicit | append/delta refresh; TTL | shared cache metrics |
+| Prompt blocks | `framework/prompts/block_registry.py:97` | process dict | `{tenant}:{user}:{agent}:{block}:{scope?}` | 300s default, max 3600s | explicit | process-local user/tenant invalidation | `prompt_block_cache` |
+| Agent registry | `framework/agents/database_registry.py:49` | process `OrderedDict` | tenant -> agent_id/name | 300s | explicit tenant partition | endpoint invalidation/global clear | stats endpoint only |
+| KB registry | `framework/knowledge/kb_registry.py:30` | process dict | tenant -> KB id/name | process lifetime | explicit tenant partition | unregister/clear | `kb_registry_cache` |
+| Tool result refs | `framework/tools/result_cache.py:39` | tenant DB JSONB | `conversation_id + cr_*` | per tool: 10m/30m/1h/24h | tenant DB + conversation | hourly expired cleanup | none |
+| Artifact type/tag regex | `framework/streaming/artifact_parsers.py:43` | process LRU | tenant | process lifetime/LRU | explicit | artifact CRUD invalidation | none |
+| Artifact stream cache-ref memo | `framework/streaming/artifact_middleware.py:297` | per-stream dict | `(tag_name, cache_id)` | stream lifetime | conversation scoped | stream end | none |
+| Request de-dup lock | `framework/utils/request_dedup.py:136` | Redis SET NX PX + local fallback | `{tenant}:{conversation}:{message}` | 30s default | explicit | release or TTL | `request_dedup` |
+| Budget counter | `framework/llm/litellm_service.py:259` | Redis or process dict | `budget:{tenant}:{YYYY-MM}` | 32 days in Redis | explicit tenant | month rollover/TTL | not cache-specific |
+| BYOK status/key | `framework/services/tenant_llm_service.py:53` | process LRU | tenant, `(tenant, provider)` | 60s status, 30s key | explicit | save/delete invalidation | `tenant_llm.cache` |
+| Tenant config budget | `framework/services/tenant_config_service.py:42` | process dict | tenant | 60s | explicit | write invalidation | none |
+| AWS platform secrets | `framework/services/secrets_manager.py:39` | process dict | provider | 1h positive, 60s negative | platform-global | manual invalidate | none |
+| Auth0 user cache | `framework/middleware/auth0_middleware.py:511` | DynamoDB | Auth0 user id | 30m | user record contains tenant | TTL by `lastUpdated` | logs only |
+| Embedder query cache | `framework/knowledge/embedders/litellm_embedder.py:72` | per-instance LRU | query string | LRU only, 2048 | implicit object ownership only | eviction only | `embedder.query_cache` |
+| LiteLLM exact request cache | `framework/llm/litellm_service.py:1203` | LiteLLM Redis/local | full request hash | LiteLLM-managed | request includes params | LiteLLM-managed | LiteLLM/logs |
+| Anthropic provider prompt cache | `framework/llm/litellm_service.py:731` | provider-side | provider content hash | 1h default, 5m opt-out | provider/account scoped | provider TTL | `anthropic_prompt_cache` |
+| Tool conversion memo | `framework/llm/litellm_service.py:769` | process dict | `id(tools)` | 32 entries | not tenant data | FIFO | none |
+| Field ID lookup | `tools/internal/field_writer.py:33` | process dict | `(tenant, field_name)` | none | explicit | none | none |
 
-### 3.4 Tool Execution
+## Tenant-Scoping Assessment
 
-**Status**: ✓ Bounded
+Confirmed tenant-scoped by explicit key: user settings, user profile when tenant is present, conversation history, prompt blocks, agent registry, KB registry, request de-dup, budget counter, BYOK caches, tenant config, field ID lookup.
 
-- `SecureExecutor`: `timeout=10.0` (configurable per tool)
-- Concurrent tools: `MAX_CONCURRENT_TOOLS` semaphore in `ToolExecutor` (10 concurrent)
+Confirmed tenant-scoped by tenant database invariant: tool result refs in `cached_results`.
 
-**Status**: ✓ GOOD
+Not explicitly tenant-scoped: embedder query cache, LiteLLM exact request cache, provider prompt caches, tool conversion memo, AWS platform secrets. Some of these are acceptable because they are deterministic CPU/provider primitives rather than tenant data; embedder query cache needs a product decision because it sits on a tenant-aware BYOK path.
 
-### 3.5 Streaming Reads (SSE, WebSocket)
+## Hot Paths And Missing Cache Opportunities
 
-**Status**: ✓ Timeout-gated
+Do not add broad new caching before simplifying ownership. The highest-value latency fixes are bounded execution and consolidation, not more layers.
 
-- SSE stream handler: `DEFAULT_SSE_CONNECTION_TIMEOUT` (60s), request-dedup lock released on stream close
-- Artifact middleware: `MAX_BUFFER_SIZE=512KB` safeguard (no unbounded buffer growth)
+1. Single-KB search should get an endpoint-level timeout. This is the clearest unbounded user-visible path.
+2. Query embedding should use one cache owner. Today there is both LiteLLM exact-match embedding cache and `LiteLLMEmbedder._query_cache`. Prefer one.
+3. Prompt catalog blocks are already cached, but cross-worker invalidation is weak. Add versioned invalidation rather than another catalog cache.
+4. Agent list/search endpoints still go to DB; caching them could help, but the agent registry already caches by ID/name. Defer until mutation invalidation is centralized.
+5. Auth0/DynamoDB user cache and AWS secrets cache are service-specific and reasonable as-is, but should emit basic hit/miss metrics if they are on production auth/LLM hot paths.
 
-**Status**: ✓ GOOD
+## Proposed Work Plan
 
-### 3.6 Knowledge Base Search
+Localized cleanup:
 
-**Status**: ⚠️ NEEDS REVIEW
+- Add endpoint-level KB search timeout and include KB initialization inside multi-KB timeout.
+- Add `result_cache` hit/miss/store/expired metrics.
+- Bound `_field_id_cache` with TTL and include `objectType` in the key.
+- Route budget Redis through `redis_pool` and standardize Redis key prefixes.
+- Fix comments that imply `SharedCache` write-through gives immediate cross-worker visibility.
 
-- Vector search: `LIMIT top_k` enforced in query.
-- Reranker (if enabled): Batch size not explicitly capped; relies on top_k from vector search.
-- Embedder batch processing: `embed_batch()` takes user-provided batch; no internal size limit.
+Structural sign-off:
 
-**Recommendation**: Cap embedder batch size (e.g., max 100 queries per batch).
+- Define cache classes by consistency policy: durable refs, distributed locks/counters, shared stale-for-TTL values, process-local memoization, provider caches.
+- Decide whether prompt block cache remains process-local with explicit stale-for-TTL semantics or gets Redis/versioned invalidation.
+- Decide whether embedder query caching is tenant-owned, global deterministic, or removed in favor of LiteLLM's exact request cache.
+- Establish one Redis namespace/client policy for all first-party Redis users.
 
----
+## Verification
 
-## 4. Missing-Cache Candidates
-
-### Candidate 1: Tenant Agent Catalog 🟢 HIGH-VALUE
-
-**Description**: List of agents available to a tenant (7–20 agents, read per-request, changed rarely).
-
-**Evidence**: 
-- `list_agents(limit=50)` called on every conversation start (to populate agent selector).
-- Data: tenant-specific agent configs from DB.
-- Change frequency: ~1x per month (agent config publish).
-
-**Proposal**: Cache in `SharedCache` with tenant-scoped key, 1h TTL, invalidated on agent config mutation.
-
-**Estimate impact**: 5-15ms per request × 10% of requests = 0.5-1.5ms aggregate median latency gain.
-
-### Candidate 2: Permission / Access Control Checks 🟡 MEDIUM-VALUE
-
-**Description**: User can access conversation X? User can read KB Y? Checked per-request.
-
-**Evidence**: `verify_conversation_access()`, KB scope checks in agent context.
-
-**Current state**: No explicit cache (DB hit every time).
-
-**Proposal**: Cache access decisions in `SharedCache` (per `user_id:resource_id`), 5min TTL, invalidated on permission change.
-
-**Estimate impact**: 2-5ms per access check × 10% of requests = 0.2-0.5ms aggregate gain; **plus** correctness risk (stale permissions).
-
-**Recommendation**: Defer until explicit permission-mutation events are instrumented; current design assumes ACLs rarely change mid-session.
-
-### Candidate 3: Entity Resolver Metadata (Slack/CRM Users) 🟡 MEDIUM-VALUE
-
-**Description**: Slack user lookup (ID → name), CRM account lookup (name → ID). Called during @ mentions, CRM context blocks.
-
-**Evidence**: `resolve_users()` in tools, `slack_context_service` blocks.
-
-**Current state**: No caching (fresh API call per mention).
-
-**Proposal**: Cache Slack user list (200 users per workspace, 5min TTL), CRM account list (1000 accounts, 1h TTL).
-
-**Estimate impact**: Avoid 100-500ms Slack/CRM API calls on 10% of chats = 10-50ms aggregate gain.
-
-**Recommendation**: Worth implementing; low correctness risk (user metadata rarely changes mid-session).
-
-### Candidate 4: Skill / Tool Type Definitions 🟡 MEDIUM-VALUE
-
-**Description**: Available skill/tool types for a tenant (20–100 types, read frequently, changed rarely).
-
-**Current state**: Loaded from `tool_registry` or DB per-request for availability filtering.
-
-**Proposal**: Cache full catalog in `SharedCache`, 1h TTL, invalidated on skill/tool type mutation.
-
-**Estimate impact**: 2-10ms per request × 20% of requests = 0.4-2ms aggregate gain.
-
-**Status**: PR #313 partially addressed this via prompt block cache (which includes `<available_skills>`). Further caching at the catalog level would benefit non-prompt-block lookups.
-
-### Candidate 5: System Knowledge Base Metadata 🟢 HIGH-VALUE (but likely not worth caching)
-
-**Description**: System KB specs (e.g., "Syncly Help Center"), read on every conversation to build context.
-
-**Current state**: Loaded from `system_kbs.py` singleton + registered in registry (already cached at import time).
-
-**Recommendation**: Status quo is fine; system KBs are immutable.
-
----
-
-### Summary: Top-3 Cache Additions (Ranked by Value/Effort)
-
-| Rank | Candidate | Est. Gain | Effort | Priority |
-|------|-----------|-----------|--------|----------|
-| 1 | Tenant Agent Catalog | 0.5-1.5ms | LOW | HIGH |
-| 2 | Entity Resolver Metadata (Slack/CRM) | 10-50ms | MEDIUM | MEDIUM |
-| 3 | Permission Cache | 0.2-0.5ms | HIGH (correctness) | LOW |
-
----
-
-## 5. Cache Hit/Miss Observability
-
-### 5.1 Metrics Currently Emitted
-
-| Cache | Metric Name | Tags | Status |
-|-------|-------------|------|--------|
-| `user_settings` | `shared_cache` | `cache:user_settings`, `outcome:{hit\|miss}`, `backend:{redis\|local\|none}` | ✓ |
-| `conversation_history` | `shared_cache` | `cache:conversation_history`, `outcome:{hit\|miss}`, `backend:{redis\|local\|none}` | ✓ |
-| Prompt blocks | `prompt_block_cache` | `event:{hit\|miss\|skip_no_cache\|skip_no_user}`, `block:{name}` | ✓ |
-| Embedder queries | `embedder.query_cache` | `embedder:{model_id}`, `outcome:{hit\|miss}` | ✓ |
-
-### 5.2 Gaps
-
-| Cache | Observability | Issue | Impact |
-|-------|--------------|-------|--------|
-| Knowledge base registry | None | No instrumentation on `get_by_id()`, `get_by_name()` lookups. | Can't measure KB cache effectiveness. |
-| Artifact type caches | None | Tag pattern/buffered tags regeneration not instrumented. | Can't detect cache churn on artifact mutations. |
-| Anthropic prompt cache | Partial | LLMObs tracks cache_control headers but not hit/miss feedback from API. | No visibility into Anthropic cache hit rate (API doesn't expose this in responses). |
-| LiteLLM request cache | None | Internal to LiteLLM; not exposed. | Can't tune per-model cache settings. |
-| ResultCache (DB) | None | Store/retrieval not instrumented. | Can't measure effectiveness of context-window compression. |
-
-### 5.3 Recommendation
-
-**Add instrumentation to:**
-1. KB registry lookups → emit `kb.registry_lookup` metric with `outcome:{hit_cache\|hit_db\|miss}`.
-2. Artifact middleware cache recalculation → emit on invalidation trigger.
-3. ResultCache store/get → emit `result_cache` with `conversation_id` tag for effectiveness tracking.
-
----
-
-## 6. Anthropic Prompt Cache Effectiveness
-
-### Current State
-
-**Instrumentation**: ✓ Partial
-
-- Cache control breakpoints (3) set on tool definitions, instruction blocks, and context.
-- `cache_control={"type": "ephemeral"}` applied per breakpoint.
-- LLMObs integration tracks cache_control headers in request payloads.
-
-**Gap**: Anthropic API responses **do not include cache hit/miss feedback** (as of April 2026 SDK). The `usage` field in responses reports `cache_creation_input_tokens` and `cache_read_input_tokens`, but these are not currently extracted or logged by agentflow.
-
-**Recommendation**:
-
-1. **Extract cache metrics from LLM responses** (LiteLLM call → extract usage → emit metric):
-   ```python
-   if response.usage:
-       if response.usage.cache_creation_input_tokens > 0:
-           emit "anthropic_prompt_cache" event:creation
-       if response.usage.cache_read_input_tokens > 0:
-           emit "anthropic_prompt_cache" event:hit
-   ```
-
-2. **Per-tenant cache effectiveness dashboard**: Track cache hit rate over 24h rolling windows.
-
----
-
-## 7. Top-5 Priority Changes
-
-### 1. 🟢 Add Cache Hit/Miss Metrics to KB Registry (Effort: LOW, Gain: HIGH)
-
-**Issue**: Can't measure KB lookup effectiveness.
-
-**Fix**: 
-```python
-def get_by_id(id: str) -> KnowledgeBase | None:
-    safe_increment("kb_registry_lookup", tags=[f"result:{'hit' if kb else 'miss'}"])
-    return _knowledge_bases.get(_tenant_key(), {}).get(id)
-```
-
-**Impact**: Detects if KB caching strategy is working (should see >90% hit rate).
-
----
-
-### 2. 🟢 Add Tenant Agent Catalog Cache (Effort: LOW, Gain: MEDIUM)
-
-**Issue**: `list_agents()` called per-chat, hits DB every time.
-
-**Fix**: Wrap in `SharedCache` with 1h TTL, invalidate on agent config mutation.
-
-```python
-_agent_catalog_cache = SharedCache(
-    cache_name="agent_catalog",
-    ttl_sec=3600,
-    max_local_entries=100,
-)
-
-async def list_agents_cached(tenant_id: str) -> list[Agent]:
-    key = f"{tenant_id}:agents"
-    cached = await _agent_catalog_cache.get(key)
-    if cached: return cached
-    agents = await db.list_agents()
-    await _agent_catalog_cache.set(key, [a.to_dict() for a in agents])
-    return agents
-```
-
-**Impact**: 5-10ms latency savings per-chat on first agent fetch.
-
----
-
-### 3. 🟡 Cap DB Query Result Sets (Effort: LOW, Gain: MEDIUM)
-
-**Issue**: `get_conversation_parts(limit=None)` can load entire history (~10k rows).
-
-**Fix**: Add hard cap in API endpoints:
-```python
-limit = min(request.limit or 100, 1000)  # Max 1000 parts per fetch
-```
-
-**Impact**: Prevents runaway memory use on large conversations.
-
----
-
-### 4. 🟡 Extract Anthropic Cache Hit Metrics (Effort: MEDIUM, Gain: MEDIUM)
-
-**Issue**: Anthropic prompt cache effectiveness invisible.
-
-**Fix**: Parse `response.usage` in LiteLLM calls, emit `anthropic_prompt_cache` metric with hit rate.
-
-**Impact**: Data to validate cache breakpoint strategy and optimize block structure.
-
----
-
-### 5. 🟡 Add Entity Resolver Result Caching (Effort: MEDIUM, Gain: HIGH)
-
-**Issue**: Slack/CRM user lookups hit API every time, adding 100-500ms per mention.
-
-**Fix**: Cache Slack user list (200 users, 5min TTL), CRM account list (1000 accounts, 1h TTL).
-
-**Impact**: Avoid repeated API calls during context building; 50-100ms latency savings per-request.
-
----
-
-## 8. Summary & Recommendations
-
-### Correctness Status
-
-- ✓ **Cache invalidation**: Fully correct as of PR #313 (skills, artifacts, KBs all covered).
-- ✓ **Unbounded operations**: No critical gaps; all major queries, LLM calls, and streaming paths are bounded.
-- ⚠️ **Cache architecture**: Process-local prompt block cache prevents cross-worker warmth (design choice; mitigated by session affinity if needed).
-
-### Observability Status
-
-- ✓ **Shared cache metrics**: Fully instrumented with hit/miss/backend tags.
-- ✓ **Prompt block metrics**: Per-block hit/miss/skip events tracked.
-- ⚠️ **KB registry metrics**: No instrumentation (recommend adding).
-- ⚠️ **Anthropic prompt cache**: Breakpoints set but hit/miss rates not extracted from responses (recommend extraction).
-- ✗ **ResultCache metrics**: No instrumentation (low priority; used only for large context-window compressions).
-
-### Missing Caches (Ranked)
-
-1. **Tenant Agent Catalog** (HIGH): 5-15ms savings, low effort.
-2. **Entity Resolver Metadata** (MEDIUM): 50-100ms savings, medium effort.
-3. **Permission Cache** (LOW): 0.5ms savings, high correctness risk.
-
----
-
-**Report compiled**: April 22, 2026  
-**Next review**: After implementation of top-3 recommendations (estimated 1-2 weeks).
+Read-only audit only. I did not run test suites or mutate product code.

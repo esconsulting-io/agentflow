@@ -8,14 +8,14 @@ complements them rather than duplicating them.
 
 ## 1. Request lifecycle
 
-`POST /agent/{id}/chat` is the canonical streaming path. Tool and
+`POST /api/v1/agent/{id}/chat` is the canonical customer streaming path. Tool and
 sub-agent direct invocations
-(`POST /agent/{id}/tools/{tool_id}/run`,
-`POST /agent/{id}/subagents/{subagent_id}/run`) share the same spine
+(`POST /api/v1/agent/{id}/tools/{tool_id}/run`,
+`POST /api/v1/agent/{id}/subagents/{subagent_id}/run`) share the same spine
 without the turn loop.
 
 ```
-HTTP POST /agent/{id}/chat             (router in app/endpoints/execution.py)
+HTTP POST /api/v1/agent/{id}/chat      (router in app/endpoints/execution.py)
   |
   v
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
@@ -61,7 +61,7 @@ create_sse_response(event_generator)   (framework/utils/sse.py)
 Persistence runs alongside the event stream: user message part at
 request start; assistant text / reasoning segments and tool-part
 completions enqueued via `enqueue_outbox` (see §6); execution metrics
-at END. Cancellation is cooperative — `POST /cancel/{call_id}` (in
+at END. Cancellation is cooperative — `POST /api/v1/cancel/{call_id}` (in
 `app/endpoints/cancellation.py`) calls `cancel_call(call_id)`, which
 sets the `asyncio.Event` registered by `Executable.run`; polling tools
 check `context.cancellation_token`.
@@ -71,8 +71,9 @@ check `context.cancellation_token`.
 - `main.py` — uvicorn shim. Imports `app.asgi:app`.
 - `app/` — HTTP surface. `app/asgi.py` builds the FastAPI app, mounts
   middleware (CORS, GZip, tracing), wires `app/lifespan.py`, and
-  dual-mounts every customer-facing router under its legacy prefix
-  **and** `/api/v1/*`. `app/endpoints/*.py` parse inputs, check
+  mounts customer-facing routers under `/api/v1/*`. Fixed internal
+  exceptions remain outside `/api/v1` (`/internal/*`, Vapi paths, and
+  health probes). `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/endpoints/principal_guards.py`
   scopes machine principals to specific endpoints.
@@ -211,7 +212,7 @@ set of tool calls the LLM emits each turn.
   (or overridden per-tenant) run through `ApprovalManager` in
   `framework/services/approval_manager.py`. The executor emits an
   `APPROVAL_REQUIRED` event and awaits a future resolved by
-  `POST /api/approvals/{id}/respond`. Bypass rules live in
+  `POST /api/v1/approvals/{id}/respond`. Bypass rules live in
   `framework/services/bypass_manager.py`. Approval events always
   emit regardless of `verbose=False` — they are re-parented to the
   visible container before emission.

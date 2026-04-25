@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import importlib
 import pkgutil
+from types import ModuleType
 
 
 @dataclass(slots=True)
@@ -25,54 +26,69 @@ class ToolDiscoveryResult:
     def failed_count(self) -> int:
         return len(self.failed_modules)
 
+    def raise_for_failures(self) -> None:
+        """Raise when any discovered tool module failed to import."""
+        if self.failed_modules:
+            raise ToolDiscoveryError(self)
 
-def import_tool_modules(package: str = "tools") -> ToolDiscoveryResult:
+
+class ToolDiscoveryError(Exception):
+    """Raised when strict tool discovery finds import failures."""
+
+    def __init__(self, result: ToolDiscoveryResult) -> None:
+        self.result = result
+        failures = "; ".join(f"{module}: {error}" for module, error in sorted(result.failed_modules.items()))
+        super().__init__(f"Failed to import {result.failed_count} tool module(s): {failures}")
+
+
+def _error_message(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _import_module(module_name: str, result: ToolDiscoveryResult) -> ModuleType | None:
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+        result.failed_modules[module_name] = _error_message(exc)
+        return None
+
+    result.loaded_modules.append(module_name)
+    return module
+
+
+def _scan_package(package_name: str, result: ToolDiscoveryResult, package: ModuleType | None = None) -> None:
+    package = package or _import_module(package_name, result)
+    if package is None or not hasattr(package, "__path__"):
+        return
+
+    for _, name, is_pkg in pkgutil.iter_modules(package.__path__):
+        if name.startswith("_"):
+            continue
+
+        full_name = f"{package_name}.{name}"
+        module = _import_module(full_name, result)
+        if module is not None and is_pkg:
+            _scan_package(full_name, result, module)
+
+
+def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True) -> ToolDiscoveryResult:
     """
-    Best-effort import of tool modules under a package.
+    Recursively import tool modules under a package.
 
-    This preserves current behavior: errors importing individual tool modules do
-    not stop startup; failures are captured in the result.
+    Import-time decorators register tools as modules load. Strict mode is the
+    default so framework/system tool failures do not silently ship a partial
+    registry; tests and exploratory scripts can opt into result-only behavior.
     """
     result = ToolDiscoveryResult()
+    _scan_package(package, result)
 
-    tools_package = importlib.import_module(package)
-    if not hasattr(tools_package, "__path__"):
-        return result
-
-    package_paths = list(tools_package.__path__)
-    for _, name, is_pkg in pkgutil.iter_modules(package_paths):
-        full_name = f"{package}.{name}"
-        try:
-            importlib.import_module(full_name)
-            result.loaded_modules.append(full_name)
-        except ImportError as e:
-            result.failed_modules[full_name] = str(e)
-            continue
-
-        if not is_pkg:
-            continue
-
-        try:
-            sub_package = importlib.import_module(full_name)
-        except ImportError as e:
-            result.failed_modules[full_name] = str(e)
-            continue
-
-        if not hasattr(sub_package, "__path__"):
-            continue
-
-        for _, sub_name, _ in pkgutil.iter_modules(sub_package.__path__):
-            sub_full_name = f"{full_name}.{sub_name}"
-            try:
-                importlib.import_module(sub_full_name)
-                result.loaded_modules.append(sub_full_name)
-            except ImportError as e:
-                result.failed_modules[sub_full_name] = str(e)
+    if raise_on_failure:
+        result.raise_for_failures()
 
     return result
 
 
-def import_internal_capability_modules() -> ToolDiscoveryResult:
+def import_internal_capability_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
     """
     Import core capability modules in a deterministic order.
 
@@ -88,9 +104,9 @@ def import_internal_capability_modules() -> ToolDiscoveryResult:
         "tools.internal.load_skill",
         "tools.internal.cached_result",
     ):
-        try:
-            importlib.import_module(module)
-            result.loaded_modules.append(module)
-        except ImportError as e:
-            result.failed_modules[module] = str(e)
+        _import_module(module, result)
+
+    if raise_on_failure:
+        result.raise_for_failures()
+
     return result

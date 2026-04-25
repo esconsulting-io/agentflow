@@ -7,7 +7,7 @@ connections across different database backends. Database is required for all ope
 
 import asyncio
 import contextlib
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 import os
 import re
 
@@ -48,13 +48,12 @@ def validate_tenant_name(name: str) -> str:
     return name
 
 
-def set_current_tenant(tenant_name: str | None) -> None:
+def set_current_tenant(tenant_name: str | None) -> Token[str | None]:
     """Set the current tenant name for this request/task context."""
     if tenant_name is None:
-        _current_tenant.set(None)
-        return
+        return _current_tenant.set(None)
     tenant_name = validate_tenant_name(tenant_name)
-    _current_tenant.set(tenant_name)
+    return _current_tenant.set(tenant_name)
 
 
 def get_current_tenant() -> str | None:
@@ -64,21 +63,20 @@ def get_current_tenant() -> str | None:
 
 @contextlib.asynccontextmanager
 async def tenant_context(tenant_name: str):
-    """Scope a block to a tenant — set the contextvar on enter, clear on exit.
+    """Scope a block to a tenant — set the contextvar on enter, restore on exit.
 
-    ``finally`` guarantees the reset fires even if the block raises, so a
-    caller can never accidentally leave the contextvar set after an error.
-    Worker loops that poll every known tenant use this to keep per-iteration
-    context isolation without hand-rolling try/finally at every site.
+    ``ContextVar.reset()`` guarantees the previous value is restored even if
+    the block raises. This makes nested tenant scopes safe: a helper can pin an
+    explicit tenant without clearing the caller's outer request scope.
 
     Safe under ``asyncio.gather``: contextvars are copied per task at task-
     creation time, so sibling tasks each see their own set/reset.
     """
-    set_current_tenant(tenant_name)
+    token = set_current_tenant(tenant_name)
     try:
         yield
     finally:
-        set_current_tenant(None)
+        _current_tenant.reset(token)
 
 
 def get_initialized_tenants() -> list[str]:
@@ -212,6 +210,17 @@ async def get_database() -> DatabaseInterface:
         return instance
 
 
+@contextlib.asynccontextmanager
+async def get_async_session():
+    """Yield an async SQLAlchemy session for the current tenant database."""
+    db = await get_database()
+    factory = getattr(db, "async_session_factory", None)
+    if factory is None:
+        raise RuntimeError("Current database backend does not expose async_session_factory.")
+    async with factory() as session:
+        yield session
+
+
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
     if _tenant_database_instances:
@@ -245,6 +254,7 @@ async def health_check_database() -> bool:
 # Export the main functions
 __all__ = [
     "get_database",
+    "get_async_session",
     "close_database",
     "health_check_database",
     "parse_database_url",

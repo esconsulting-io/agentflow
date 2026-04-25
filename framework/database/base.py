@@ -120,7 +120,10 @@ class ConversationPartData(BaseModel):
     input_data: dict[str, Any] | None = None
     output_data: dict[str, Any] | None = None
     error_info: dict[str, Any] | None = None
-    status: str | None = None  # queued, running, completed, failed, cancelled
+    # Execution rows use queued/running/completed/failed/cancelled. Agent text
+    # rows may also use streaming/failed_partial/cancelled_partial while a
+    # streamed assistant response is being durably checkpointed.
+    status: str | None = None
 
     started_at: datetime | None = None
     completed_at: datetime | None = None

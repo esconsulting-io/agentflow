@@ -31,6 +31,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     config = {
         "tenant": kb._tenant,
         "source_type": kb.source_type,
+        "source_paths": list(kb.source_paths or []),
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,

@@ -1,134 +1,127 @@
-# API Surface Triage — Phase 2 Deep Dive
+# API Surface & Endpoint Architecture Audit
 
-**Scope:** 32 top-level routers + 16 `knowledge_bases/` submodules = ~180 endpoints across ~15,000 LOC under `app/endpoints/`.
+Fresh assessment of the current tree. Scope covered `AGENTS.md`, `.cursor/rules/03-api-and-streaming.mdc`, `app/asgi.py`, and `app/endpoints/**/*.py`. No product code changed.
 
-*Note: captured from sub-agent analysis under read-only constraints. Complements Phase 1 §3 item 11.*
+## Executive Summary
 
----
+The top-level routing contract is much healthier than the old report implied: `app/asgi.py` now mounts customer-facing routers once under `/api/v1`, with explicit exceptions for `/internal/*`, Vapi fixed paths, and root health probes (`app/asgi.py:260-314`). That shape should receive structural sign-off once the blocking items below are fixed.
 
-## 1. Router disposition
+The remaining production-readiness risks are not prefix churn. They are ownership and boundary leaks:
 
-### KEEP AS-IS (16 routers)
-Well-scoped, single purpose, healthy LOC-to-endpoint ratio:
-- `batches.py`, `capabilities.py`, `context_blocks.py`, `files.py`, `manifests.py`, `memory.py`, `meetings.py`, `questions.py`, `settings.py`, `vapi_webhook.py`, `artifact_types.py`, `skills.py`, `cancellation.py`, `s3_management.py`, `system.py`, `knowledge_bases_catalog.py`.
+1. `GET /api/v1/batches/{batch_id}` and `/output` allow any authenticated tenant user to read another user's batch status/results if they know or obtain the UUID.
+2. `/api/v1/llm/chat` streams use the shared SSE response helper without acquiring an SSE slot first, which can inflate the semaphore and defeat streaming capacity limits.
+3. Public, internal, webhook, and admin surfaces are enforced route-by-route, not declared as policy at router boundaries.
+4. Endpoint modules still own too much domain logic and duplicate DTOs, especially KB search, LLM/completions, email drafting, and activity/artifact behavior.
 
-### SPLIT (3 routers — highest-leverage change)
-Dumping grounds that mix concerns:
-- **`execution.py` (1541 LOC, 11 endpoints)** — mixes agent chat, tool run, sub-agent run, context warming, conversation CRUD. Split into:
-  - `agent_execution.py` — `/agent/{id}/chat`, `/agent/{id}/tools/{tool_id}/run`, internal eval endpoint.
-  - Move conversation management endpoints (`title`, history, delete, merge) into the existing `conversations.py`.
-- **`emails.py` (1529 LOC, 5 endpoints)** — 1,400+ LOC of GraphQL query building inside endpoint handlers. Extract to `framework/services/email_service.py`; endpoint file becomes ~200 LOC.
-- **`artifacts.py` (1226 LOC, 12 endpoints)** — artifact CRUD + downloads + interactions + task spawning. Move task creation to `tasks.py` (it already exists). Split interactions into `artifact_interactions.py` if the shape genuinely differs.
+## Route Map
 
-### MERGE (6 routers — coherent, share infra)
-- `approval.py` + `tasks.py` — approvals are almost always task-adjacent; share auth + pagination helpers.
-- `conversations.py` + displaced pieces from `execution.py` — already related.
-- `completions.py` + `llm.py` — both LLM-adjacent; currently live under different prefixes.
-- `subagents.py` + the sub-agent endpoints currently inside `execution.py` — single home for the sub-agent surface.
-- `prompts.py` + `context_blocks.py` — content-primitive adjacent.
-- `artifact_types.py` + `skills.py` — declarative-content-metadata adjacent.
+Customer-facing routers are mounted in `_V1_ROUTERS` and get `/api/v1` prepended (`app/asgi.py:262-297`). Effective families:
 
-### RELOCATE (3 routers)
-Mis-filed under `endpoints/`:
-- **`timeline_builder.py` (813 LOC, 0 endpoints)** — pure utility. Move to `framework/services/timeline_service.py`.
-- **`activity.py` (683 LOC, 1 endpoint)** — endpoint is thin; the bulk is utility. Move non-endpoint code to `framework/services/activity_service.py`, leave router file < 100 LOC.
-- **Webhook receivers** (`journey_webhook.py`, `vapi_webhook.py`) — put under `app/endpoints/webhooks/` subdirectory so the entrypoint list in `asgi.py` is easier to eyeball.
+- Agent surfaces: `/api/v1/agent/*`, `/api/v1/agent/{id}/subagents/*`, `/api/v1/agents`, `/api/v1/agents/stats`, `/api/v1/agents/{name}/manifest`, `/api/v1/agents/{id}/knowledge-bases/*`.
+- Domain/service surfaces: `/api/v1/activity`, `/api/v1/approvals`, `/api/v1/artifacts`, `/api/v1/artifact-types`, `/api/v1/attachments`, `/api/v1/batches`, `/api/v1/cancel`, `/api/v1/completions`, `/api/v1/conversations`, `/api/v1/emails`, `/api/v1/files`, `/api/v1/knowledge-bases`, `/api/v1/knowledge`, `/api/v1/llm`, `/api/v1/meetings`, `/api/v1/memory`, `/api/v1/questions`, `/api/v1/s3`, `/api/v1/settings`, `/api/v1/skills`, `/api/v1/tasks`.
+- Admin surfaces currently under customer prefix: `/api/v1/admin/budget`, `/api/v1/admin/usage`.
+- Machine/fixed-path exceptions mounted outside `/api/v1`: `/internal/evals`, `/internal/llm`, `/internal/journey`, `/api/vapi/webhook`, `/api/calls/*` (`app/asgi.py:300-305`).
+- Infra probes: `/`, `/health`, `/ready`.
 
-### DELETE (1 file, 1 endpoint)
-- One endpoint in `attachments.py` marked `DEPRECATED: not implemented`. Remove — it returns 200 with a stub today, which is a footgun for API consumers.
+Most customer endpoints require `get_current_user` or `get_current_principal`. Intentional public-ish exceptions exist for KB list/get with `get_optional_user` and settings defaults. These should be documented as public API, not left as incidental dependency choices.
 
-## 2. URL prefix standardisation
+## Prioritized Findings
 
-**Three schemes today:**
+### P0 - Batch status/output is authenticated but not user-owned
 
-| Scheme | Example routers | Count |
-|---|---|---|
-| `/api/*` | `activity`, `approvals`, `batches`, `completions`, `conversations`, `emails`, `files`, `llm`, `meetings`, `questions`, `s3` | 15 |
-| `/agent*` | `execution`, `management`, `prompts`, `capabilities`, `context_blocks`, `subagents` (nested) | 6 |
-| Standalone | `artifacts`, `attachments`, `cancel`, `memory`, `settings`, `tasks` | 6 |
-| `/internal/*` | `internal_execution_router`, `internal_llm` | 2 |
+`app/endpoints/batches.py:38-84` fetches jobs by `batch_id` and returns status or item results without checking `job["created_by_user_id"]` against `current_user.auth0_user_id`. The backing helpers also query by job id only (`framework/batch/job_store.py:360-396`). `cancel_batch` already implements the correct fail-closed owner check, so status/output should use the same rule.
 
-**Proposal:** `/api/v1/{domain}` for all public endpoints; `/internal/v1/{domain}` for internal.
+Impact: any authenticated user in the same tenant database can read another user's batch metadata, prompts, inputs, outputs, and errors if a job UUID is leaked through logs, browser history, screenshots, or support tooling.
 
-**Migration status (2026-04-22):**
+Proposed action: localized cleanup. Add an owner check immediately after `get_status()` in `get_batch_status` and `get_batch_output`, return 404 on mismatch or missing owner, and consider moving that check into a shared `require_batch_owner(job, current_user)` helper. Add focused tests for owner, non-owner, missing owner, and not-found behavior.
 
-- W1.10 (#318): added `/api/v1/*` mounts alongside legacy paths (dual-mount).
-- W2.9 (this PR): **deleted** the legacy mounts. `/api/v1/*` is the only
-  customer-facing URL shape. AgentFlow is pre-production, so no
-  deprecation window was needed — the simpler move was to rip the legacy
-  mounts out and pin the invariant with a unit-level 404 test.
+### P0 - `/api/v1/llm/chat` bypasses SSE capacity accounting
 
-## 3. `/internal/*` policy
+The SSE helper documents that callers must acquire a slot first (`framework/utils/sse.py:233-260`) and releases a slot in its stream finalizer. Agent execution routes do call `try_acquire_sse_slot()` before `create_sse_response()`, but `llm_chat` returns `create_sse_response(normalized_stream())` directly (`app/endpoints/llm.py:335`).
 
-**Current state:** `/internal/evals/{id}/chat` and `/internal/llm/*` exist, both registered in the public app, both appear in `/docs`. Auth requirements unclear from the outside.
+Impact: every completed `/api/v1/llm/chat` stream can release a semaphore permit that was never acquired. Over time this can raise effective capacity above `MAX_SSE_CONNECTIONS`, undermining backpressure and shutdown behavior.
 
-**Proposed policy:**
-1. All `/internal/*` endpoints require a machine principal (M2M token), not a user token. Enforce via `Depends(require_machine_principal)` uniformly.
-2. Exclude `/internal/*` from the public OpenAPI schema (`include_in_schema=False` on the router or via `openapi_extra`).
-3. Separate mount point in `asgi.py` so it's visually obvious what's internal.
-4. Document in `AGENTS.md` what "internal" means: "accessed only by other services inside the VPC, never by a browser or customer integration."
+Proposed action: localized cleanup. Either make `create_sse_response` own acquisition/release internally, or add the same `try_acquire_sse_slot()` guard around `llm_chat` streams. Prefer central ownership in `framework/utils/sse.py` so future streaming endpoints cannot repeat the bug. Include KB preview in the migration because it hand-rolls `StreamingResponse` for SSE (`app/endpoints/knowledge_bases/preview.py:380-389`) and therefore has separate headers, framing, and no shared slot accounting.
 
-Specifically for `/internal/evals`: read it once and classify — if it's for eval tooling only, it stays internal. If external engineers will ever hit it, move it under `/api/v1/evals` with admin scope.
+### P1 - Public/API boundary is implicit and needs router-level policy
 
-## 4. Dead-endpoint candidates
+Current-tree route placement is clear in `app/asgi.py`, but auth policy is scattered across handlers. Examples:
 
-Endpoints to audit against the snc-spa codebase (sibling repo `snc-spa/`) and internal tools. Top candidates based on shape:
-- `/api/llm/cache/clear`, `/api/llm/cache/stats` — admin-only, likely unused.
-- `/agent/{id}/prompt-configuration/set` — may be legacy given new prompt_configs table.
-- `/artifacts/{id}/schedule-meeting` — business logic endpoint; confirm it's still wired.
-- Several `/api/s3/*` utility endpoints — operational tooling, may be unused.
-- `/api/questions/*` — single endpoint, low traffic indicator.
-- The deprecated `PATCH /attachments/{id}` — delete outright.
+- KB list/get are unauthenticated for public KBs through `get_optional_user` (`app/endpoints/knowledge_bases/list_get.py:41-96`).
+- Settings defaults intentionally says it does not require auth (`app/endpoints/settings.py:141-147`).
+- Vapi webhook accepts a shared secret and skips it only in dev when unset (`app/endpoints/vapi_webhook.py:33-62`).
+- Internal journey/LLM/eval handlers call `require_machine_principal` inside each handler (`app/endpoints/journey_webhook.py:272-280`, `app/endpoints/llm.py:759-763`, `app/endpoints/execution.py:843-852`).
 
-**Methodology to confirm:** grep `snc-spa/src` + `tools/` + other internal consumer repos for each route pattern. Zero hits after one release cycle = delete.
+Impact: future routes can be added to these modules with the wrong dependency and still appear legitimate in OpenAPI. The distinction between public, authenticated-user, machine-only, webhook-secret, and admin-user surfaces is too easy to miss during review.
 
-## 5. DTO consolidation
+Proposed action: structural sign-off after cleanup. Introduce explicit router groups or helper constructors such as `user_router`, `machine_router`, `public_router`, `webhook_router`, and `admin_user_router`, each applying dependency and `include_in_schema` defaults. Machine-only `/internal/*` should be hidden from public OpenAPI unless intentionally documented for service clients.
 
-Today: response models defined inline per router file. Duplicate concepts (pagination, error, success wrapper) re-rolled everywhere.
+### P1 - Admin routes are URL-scoped but not role-scoped
 
-**Proposed:**
-- New `app/models/api_schemas.py` with base classes:
-  - `PaginationParams(BaseModel)` — `page`, `page_size`, `cursor`.
-  - `PaginationEnvelope[T]` — generic wrapper with `items`, `total`, `has_more`.
-  - `ErrorResponse(BaseModel)` — `detail`, `code`, `trace_id`.
-  - `SuccessResponse(BaseModel)` — `success: bool`, `message`.
-- Router files import and parametrise instead of re-defining.
-- Domain-specific DTOs stay in per-router files or a `app/endpoints/<domain>/models.py` — do not centralise everything.
+Budget and usage live under `/api/v1/admin/*`, but they currently require only a user principal, not an admin role or permission (`app/endpoints/budget.py:76-93`, `app/endpoints/usage.py:146-149`). This may be acceptable for an internal-only tenant UI, but the URL labels them as admin operations and one endpoint updates the tenant LLM cap.
 
-## 6. OpenAPI cleanup
+Impact: any tenant user can view usage aggregation and potentially change tenant budget if frontend navigation is the only gate.
 
-- Inconsistent tag casing/hyphenation. Standardise to lowercase-hyphenated for multi-word (`knowledge-bases`, not `knowledgeBases`).
-- Add tag descriptions at the FastAPI level so `/docs` sidebar explains what each domain does.
-- Exclude `/internal/*` from the public schema.
-- Mark deprecated endpoints with `deprecated=True` explicitly.
-- Single `servers` entry today (`http://localhost:8000`). Add prod + staging so generated clients pick them up.
+Proposed action: structural sign-off needed. Decide whether "admin" means authenticated tenant user or tenant administrator. If it means administrator, add a shared authorization dependency before production. If not, rename the paths to avoid overclaiming privilege.
 
-## 7. Auth audit on the surface
+### P1 - Endpoint boundaries still mix orchestration, persistence, and API transport
 
-Quick inventory — most routers correctly use `Depends(get_current_user)` or `Depends(get_current_principal)`. The exceptions to check:
+Several endpoint files remain too large and too domain-heavy for endpoint ownership:
 
-| Router | Auth? | Correct? |
-|---|---|---|
-| `journey_webhook.py` | None visible | Verify signature/HMAC verification exists in the handler body; if not, this is a leak. |
-| `vapi_webhook.py` | None visible | Same — must verify webhook signature. |
-| `manifests.py` | Depends present but only on some endpoints | Audit — manifests shouldn't leak tenant config. |
-| `system.py` (`/health`, `/ready`) | None | Correct — liveness/readiness probes must be unauthenticated. |
-| `questions.py` | Auth on the one endpoint | OK. |
+- `app/endpoints/execution.py` is 1262 LOC and mixes chat, tool run, sub-agent run, internal evals, context warming, compression, request locks, SSE handoff, and conversation persistence.
+- `app/endpoints/email_ai_drafting.py` is 1044 LOC and builds workflow-specific drafting logic directly in the router module.
+- `app/endpoints/conversations.py`, `management.py`, `attachments.py`, `llm.py`, `artifacts.py`, and `activity.py` all exceed 600 LOC. Some are legitimate API breadth; several contain service logic that belongs below `framework/services`.
 
-**Action:** specifically verify webhook signature validation in the two webhook receivers before the external deployment. A webhook receiver with no signature check is a trivial input-forgery surface.
+Impact: route ownership is blurry. Changes to transport behavior, access checks, and domain behavior land in the same files, making review harder and increasing the chance of inconsistent auth/DTO/SSE behavior.
 
-## 8. Top-5 API surface changes, ranked
+Proposed action: structural sign-off with staged extraction. Keep the router files, but move cohesive service logic behind endpoint-thin adapters. Highest leverage: extract LLM stream/capacity handling, batch ownership helpers, activity timeline building, email drafting orchestration, and artifact task actions.
 
-| Rank | Change | Effort | Impact |
-|---|---|---|---|
-| 1 | Verify webhook-signature validation on `journey_webhook` and `vapi_webhook` | S | Trivial forgery risk today if missing. |
-| 2 | Split `execution.py` into agent_execution + conversation (push to existing `conversations.py`) | M | Biggest legibility win; the 1,500-LOC dumping ground is the single worst cohesion problem in the codebase. |
-| 3 | Relocate `timeline_builder.py` and `activity.py` utility code out of `endpoints/` | S | Pure hygiene; endpoints/ should only contain routers. |
-| 4 | Introduce `/api/v1/*` prefix policy for new endpoints (don't migrate existing on day 1) | S | Sets the pattern cheaply; migration happens when we're already in the area. |
-| 5 | Remove the deprecated `PATCH /attachments/{id}` endpoint | S | API footgun. |
+### P2 - DTO drift exists for the same concepts
 
-Defer: URL-prefix mass migration (Tier 2 refactor, not prod-blocker), DTO consolidation (aesthetic), OpenAPI tag cleanup (aesthetic).
+KB search is the clearest example. `app/endpoints/knowledge_bases/models.py:18-70` defines a strict `KBSearchRequest` with ranges, literals, default factories, and `extra="forbid"`. `app/endpoints/knowledge_bases_catalog.py:33-62` defines a looser `KBSearchRequest` for agent-scoped search with different defaults (`enable_mmr=False`, `neighboring_chunks_count=1`, unbounded `limit`, raw `dict`, no `extra="forbid"`). `app/endpoints/shared.py` also has a `KnowledgeBaseSearchRequest`.
 
-## 9. Biggest surprise
+LLM/completions also duplicate chat/recommend/autocomplete DTOs and delegate directly between endpoint modules (`app/endpoints/completions.py` imports LLM endpoint request/handler types). This works, but it couples two public routers through endpoint-layer imports rather than a service/model layer.
 
-**`execution.py` is doing five different things** under one router module: chat, tool invocation, sub-agent invocation, conversation CRUD, and internal eval endpoints. The 1,541 LOC total is actually *fine* once you see it's five routers wearing one trench coat — but the trench coat is the problem. Splitting it into clearly-named sibling files would make the next new engineer's first hour in this repo dramatically easier.
+Impact: clients get subtly different validation and defaults for the same operation depending on which URL they call. Endpoint-to-endpoint imports also make future router deletion/movement riskier.
+
+Proposed action: localized cleanup. Move shared DTOs into router-free modules (`app/models` or domain service modules) and make agent-scoped KB search reuse the strict KB search model unless it has an explicitly documented delta.
+
+### P2 - Settings response model is currently misleading
+
+`SettingsResponse` exposes `auth0_user_id` and `tenant_name` (`app/endpoints/settings.py:25-30`), but `get_settings` returns `user_id` and `tenant_id` (`app/endpoints/settings.py:57-61`). Pydantic's default extra handling means those fields are ignored and the response omits the identity fields for `GET /settings`, while `PATCH`/`reset` return the intended names.
+
+Impact: clients see inconsistent response shape across settings endpoints.
+
+Proposed action: localized cleanup. Return `auth0_user_id=` and `tenant_name=` from `get_settings`; add a small response-model test.
+
+### P2 - Webhook and fixed-path routes should be isolated from browser-facing routes
+
+The Vapi router intentionally owns `/api/vapi/webhook` and `/api/calls/*` outside `/api/v1` (`app/endpoints/vapi_webhook.py:27-58`). The webhook is shared-secret guarded, while the call lookup/status routes are browser-authenticated. That split is reasonable, but it lives in one router that is mounted as an internal exception (`app/asgi.py:300-305`).
+
+Impact: a future unauthenticated Vapi helper route and a frontend polling route can accidentally inherit the same mental model even though their callers and auth mechanisms differ.
+
+Proposed action: localized cleanup. Split Vapi into `vapi_webhook_router` for secret-auth callbacks and `vapi_calls_router` for user-auth call polling, even if both keep fixed external paths.
+
+## Deletion / Hide Candidates
+
+- Hide `/internal/evals/*`, `/internal/llm/*`, and `/internal/journey/*` from public OpenAPI unless service-client docs are intentionally part of `/docs`.
+- Reconsider whether `/api/v1/llm/*` should be public product API now that `/api/v1/completions/*` wraps the same chat/recommend/autocomplete behavior. If only one shape is product-supported, delete or mark the other internal before launch.
+- Reconcile agent-scoped `/api/v1/agent/conversations/*` with canonical `/api/v1/conversations/*`. Keep both only if the frontend genuinely needs both URL shapes; otherwise migrate callers and delete the compatibility surface before production.
+- Decide whether `/api/v1/knowledge` document-viewer routes should stay separate from `/api/v1/knowledge-bases/*`. If not externally meaningful, move document viewing under KB ownership.
+
+## Sign-off Shape
+
+Structural sign-off is appropriate for:
+
+- Single customer prefix (`/api/v1`) with fixed exceptions in `app/asgi.py`.
+- Machine-only internal routes remaining outside `/api/v1`.
+- Root health/readiness probes remaining unversioned.
+
+Block sign-off until:
+
+- Batch status/output enforces owner checks.
+- SSE capacity accounting is centralized or consistently applied.
+- Admin route semantics are clarified.
+- Public/optional-auth routes are explicitly declared and documented.
+
+No huge test suites were run for this audit.

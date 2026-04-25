@@ -43,6 +43,14 @@ async def test_tenant_context_resets_on_exception():
 
 
 @pytest.mark.asyncio
+async def test_tenant_context_restores_outer_scope():
+    set_current_tenant("outer")
+    async with tenant_context("inner"):
+        assert get_current_tenant() == "inner"
+    assert get_current_tenant() == "outer"
+
+
+@pytest.mark.asyncio
 async def test_tenant_context_validates_name():
     with pytest.raises(ValueError):
         async with tenant_context("INVALID CAPS AND SPACES"):

@@ -13,6 +13,7 @@ class ChatTurnResult:
     reasoning: str
     content_start_seq: int
     reasoning_start_seq: int | None
+    durable_text_part_id: str | None = None
     # Provider-native reasoning blocks (Anthropic extended thinking). Each
     # block carries a signature required for round-trip on continuation
     # turns with tool_use; passing the plain ``reasoning`` text alone loses

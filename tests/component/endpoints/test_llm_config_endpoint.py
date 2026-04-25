@@ -11,25 +11,6 @@ from framework.middleware import auth0_middleware
 from framework.middleware.auth0_middleware import Auth0User
 
 
-class _SessionContextManager:
-    def __init__(self, session: object) -> None:
-        self._session = session
-
-    async def __aenter__(self) -> object:
-        return self._session
-
-    async def __aexit__(self, exc_type, exc, tb) -> bool:
-        return False
-
-
-class _FakeDatabase:
-    def __init__(self, session: object) -> None:
-        self._session = session
-
-    def async_session_factory(self) -> _SessionContextManager:
-        return _SessionContextManager(self._session)
-
-
 def _build_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(llm.internal_router)
@@ -194,14 +175,15 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
     tenant_service = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[existing_config])
     tenant_service.save_tenant_key = AsyncMock()
+    updated_config = SimpleNamespace(
+        uuid="cfg-existing",
+        provider="OPENAI",
+        key_source="tenant",
+        model_preferences={"chat": "new"},
+        is_active=True,
+    )
+    tenant_service.update_model_preferences = AsyncMock(return_value=updated_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-
-    session = AsyncMock()
-
-    async def fake_get_database() -> _FakeDatabase:
-        return _FakeDatabase(session)
-
-    monkeypatch.setattr(llm, "get_database", fake_get_database)
 
     response = client.post(
         "/llm/config",
@@ -219,8 +201,10 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         "model_preferences": {"chat": "new"},
         "is_active": True,
     }
-    assert existing_config.model_preferences == {"chat": "new"}
-    assert existing_config.updated_by_user_id == "auth0|user_123"
-    session.commit.assert_awaited_once()
-    session.refresh.assert_awaited_once_with(existing_config)
+    tenant_service.update_model_preferences.assert_awaited_once_with(
+        tenant_id="tenant-a",
+        provider="openai",
+        model_preferences={"chat": "new"},
+        user_id="auth0|user_123",
+    )
     tenant_service.save_tenant_key.assert_not_called()

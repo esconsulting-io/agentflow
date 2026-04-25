@@ -1435,9 +1435,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         """Initialize connection pool."""
         await self._bootstrap()
 
-    # Range operators keyed by filter DSL token. Unknown ``$``-prefixed ops
-    # fall through to ``=`` via the ``_RANGE_OPS.get(..., "=")`` lookup below.
+    # Range operators keyed by filter DSL token.
     _RANGE_OPS: dict[str, str] = {"$gte": ">=", "$lte": "<=", "$gt": ">", "$lt": "<"}
+    # Membership/equality operators handled explicitly in add_simple_clause —
+    # their SQL shape isn't a single comparator the way the range ops are.
+    _MEMBERSHIP_OPS: frozenset[str] = frozenset({"$eq", "$ne", "$in", "$nin", "$exists"})
     _LOGICAL_OPS = ("$and", "$or", "$not")
     # Metadata fields are spliced into SQL string-literal positions via
     # f-string (``chunk_metadata->> 'field'``) because asyncpg can't
@@ -1478,12 +1480,44 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 return v
 
             if isinstance(value, dict) and any(op.startswith("$") for op in value):
-                parts = []
-                for op, v in value.items():
-                    sql_op = self._RANGE_OPS.get(op, "=")
+                supported = set(self._RANGE_OPS) | self._MEMBERSHIP_OPS
+                unknown_ops = set(value) - supported
+                if unknown_ops:
+                    raise ValueError(
+                        f"Unsupported metadata filter operators for field {field!r}: {sorted(unknown_ops)}"
+                    )
+
+                def _bind_param(v: Any) -> int:
                     params.append(_to_param(v))
-                    idx = len(params) + start_param - 1
-                    parts.append(f"{left} {sql_op} ${idx}::{cast}")
+                    return len(params) + start_param - 1
+
+                def _compile_op(op: str, v: Any) -> str:
+                    if op in self._RANGE_OPS:
+                        return f"{left} {self._RANGE_OPS[op]} ${_bind_param(v)}::{cast}"
+                    if op == "$eq":
+                        return f"{left} = ${_bind_param(v)}::{cast}"
+                    if op == "$ne":
+                        # Match in-memory semantics: missing field rejects.
+                        # Without ``IS NOT NULL`` Postgres NULL-propagation
+                        # would also reject missing fields, but be explicit.
+                        return f"({left} IS NOT NULL AND {left} != ${_bind_param(v)}::{cast})"
+                    if op in ("$in", "$nin"):
+                        if not isinstance(v, list):
+                            raise ValueError(f"{op} expects a list, got {type(v).__name__}")
+                        if not v:
+                            return "FALSE" if op == "$in" else "TRUE"
+                        placeholders = ", ".join(f"${_bind_param(item)}::{cast}" for item in v)
+                        if op == "$in":
+                            return f"{left} IN ({placeholders})"
+                        # $nin: missing field rejects (matches in-memory).
+                        return f"({left} IS NOT NULL AND {left} NOT IN ({placeholders}))"
+                    # $exists: presence is on the JSON key, not the value cast.
+                    if not isinstance(v, bool):
+                        raise ValueError(f"$exists expects a bool, got {type(v).__name__}")
+                    has_key = f"chunk_metadata ? '{field}'"
+                    return has_key if v else f"NOT ({has_key})"
+
+                parts = [_compile_op(op, v) for op, v in value.items()]
                 return "(" + " AND ".join(parts) + ")"
 
             if isinstance(value, list):

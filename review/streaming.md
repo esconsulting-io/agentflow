@@ -1,102 +1,81 @@
-# Streaming & Failure Resilience — Phase 2 Deep Dive
+# Streaming & Failure Resilience Review
 
-**Status:** Tier-1 critical — this is the highest-stakes axis for the first external deployment.
-**Scope:** Every fire-and-forget call, every exception path in the SSE lifecycle, every DB write that can vanish.
+Fresh current-tree assessment for assistant-response SSE, artifact streaming, cancellation/disconnects, model/tool failure behavior, partial persistence, DB state transitions, error event shape, and recovery.
 
-*Note: this document was produced under read-only constraints on the sub-agent tool and captures the substantive findings the agent surfaced during its code walk. Expand with code-level fix sketches in Phase 4.*
+## Executive Assessment
 
----
+AgentFlow has moved in the right direction since earlier streaming reviews: the SSE wrapper now emits a standardized error event on wrapper-level exceptions, disconnects attempt to cancel the root call, artifact middleware has explicit partial-artifact rescue hooks, and the highest-risk completed tool/pre-tool writes now go through a durable `persistence_outbox` instead of raw fire-and-forget.
 
-## 1. Fire-and-forget write inventory
+The remaining production-readiness gap is narrower but important: assistant response text is still persisted only after a complete chat turn. Tokens already emitted to the client during a final response can vanish from `conversation_parts` if the model stream raises, the SSE connection times out, the user cancels, or the client disconnects before `_process_chat_turn()` yields its final `ChatTurnResult`. The DB then records either a generic error/cancel row or nothing for the visible partial content, so the turn is not recoverable as "partial but resumable."
 
-Every call routed through `framework.utils.async_tasks.fire_and_forget` that persists data the rest of the system later reads. Each is at risk on OOM/SIGKILL/ALB-timeout — `drain_background_tasks(timeout=10.0)` covers graceful shutdown only.
+The right structural boundary is not more bespoke endpoint handling. Streaming durability should live in a smaller message-state/runner primitive that owns: append streamed assistant deltas, mark partial/final/error/cancelled, and drive SSE/outbox from that durable state. The current outbox is useful and should stay, but it protects write intents after a logical segment exists; it does not create a recoverable assistant segment while the LLM stream is still in progress.
 
-| # | File:line | What's persisted | Consequence of loss |
-|---|---|---|---|
-| 1 | `framework/agents/tool_executor.py:1152` | `ExecutionService.complete_execution_part` — terminal state of a tool call | Tool appears "running" forever in the DB while the in-memory view says "done". The next turn's history rebuild either stalls or produces a dangling tool-request row with no response row. **Highest blast radius of any lost write.** |
-| 2 | `framework/agents/agent.py:1419` | `_record_reasoning_segment_safe` for pre-tool reasoning | Reasoning text streamed to client but absent from conversation history. Next history rebuild sees a gap; reflection and memory summarisation miss the reasoning. |
-| 3 | `framework/agents/agent.py:1434` | `_record_text_segment_safe` for pre-tool text | Same as above for agent-visible text. User read it; DB never saw it. |
-| 4 | `framework/agents/tool_executor.py:719, 976` | Other execution-part writes along the tool path (observability-adjacent) | Partial execution metadata missing; not load-bearing for correctness but muddies traces. |
-| 5 | `app/endpoints/execution.py:~197` | Dedup-lock release, conversation pre-warming tasks | Lock TTL covers eventually; slight user-visible retry latency during rolling deploy. |
-| 6 | `app/endpoints/execution.py:~825` | `_generate_title_background` | Title missing from conversation; minor UX. |
-| 7 | `app/endpoints/execution.py:~857` | Attachment link persistence, memory creation schedule | Attachments not linked to turn; memory summarisation skips the turn. |
+## Prioritized Findings
 
-## 2. Exception paths that close the stream without persisting
+### P0 - Visible assistant tokens are lost on mid-stream LLM failure, timeout, cancel, or disconnect
 
-Concrete paths where an exception in the SSE pipeline results in data loss or inconsistent state:
+`Agent.chat()` streams content deltas immediately as chunks arrive (`framework/agents/agent.py:779-832`). `_process_chat_turn()` accumulates those deltas in local memory (`framework/agents/agent.py:987-1068`) and only returns a `ChatTurnResult` after the model stream reaches the final orchestration delta (`framework/agents/agent.py:1074-1084`). Persistence for final assistant content happens later, after that completed result (`framework/agents/agent.py:1580-1597`; helper at `framework/agents/agent.py:1841-1870`).
 
-1. **LLM stream raises after partial content.** `LiteLLMService.create_response` can raise mid-stream (provider 5xx, `previous_response_id` stale, content filter). The exception propagates through `Agent._process_chat_turn` → `Agent._do` → SSE generator. The generator's `finally` releases the dedup lock and SSE slot but **does not emit a terminal error event to the client** — the stream just closes. The conversation_part row stays `running`.
+If the provider stream raises between any emitted delta and the final result, the exception bubbles into `Executable.run()`, which persists a generic `"**Error**"` row for root agents (`framework/models/executable.py:686-730`) and yields an error event. The already-seen assistant text is not persisted. Cancellation is similar: `OperationCancelled` writes an empty cancelled row (`framework/models/executable.py:638-679`) rather than the partial content emitted before cancellation.
 
-2. **Tool error event enqueue fails.** `ToolExecutor._run_single_tool` routes errors through `batch.event_queue.put(error_event)`. If the queue is closed or full, the error never reaches the client. The try/finally guarantees the completion-part write (via `fire_and_forget`, see #1 above), but the client sees no notice.
+Why this matters: refresh/history rebuild loses text the user already saw, and the system has no durable marker saying "partial assistant response, recoverable/resumable." This is the core assistant-response SSE readiness blocker.
 
-3. **Artifact middleware crash during `flush()`.** Middleware catches `ValueError/TypeError/RuntimeError` and falls back to raw XML streaming. Any partially-assembled artifact buffer is discarded; no persistence attempt, no synthetic close tag.
+Proposed action: **structural sign-off.** Introduce a durable assistant message state primitive, not another ad hoc catch block. It should create/update one assistant response part during streaming, append or checkpoint deltas idempotently, and transition status through `streaming -> completed | failed_partial | cancelled_partial`. SSE should become a projection of this state. This also gives recovery/resume code a clear place to reason from.
 
-4. **Conversation memory checkpoint mismatch.** If history rebuild fails because a checkpoint is stale, the code logs and degrades silently — the rebuilt history may be partial. Downstream LLM turn runs with truncated context and has no way to know.
+### P0 - Client disconnect closes the generator before the cooperative cancel path can persist partial state
 
-## 3. Cancellation teardown matrix
+The SSE wrapper cancels the root call and then closes the event generator on disconnect (`framework/utils/sse.py:405-418`, `framework/utils/sse.py:318-337`). The cancellation registry token is cooperative (`framework/cancellation.py:120-143`), but `event_generator.aclose()` can inject generator shutdown before the agent loop naturally observes the token and raises `OperationCancelled`. In that path, the `OperationCancelled` handler that writes a cancelled row (`framework/models/executable.py:638-679`) is not guaranteed to run; even when it does, it records only an empty cancelled segment.
 
-How `cancel_call(call_id)` propagates across 4 subsystems:
+Why this matters: browser tab closes, mobile network drops, and ALB disconnects are common. The current behavior optimizes compute cancellation, but not durable turn recovery.
 
-| When cancel fires… | LLM stream | Tool in external HTTP | Sub-agent mid-exec | Artifact middleware |
-|---|---|---|---|---|
-| **Signal mechanism** | asyncio.Event polled inside stream loop | Same Event; polled only at iteration points | Not registered with root's call_id ❌ | Not polled; flushes on parent stream end |
-| **Preemption** | Next chunk boundary (fast) | After the external call returns (potentially slow) | Depends on sub-agent's own loop | N/A — runs synchronously in the chunk handler |
-| **State persisted on cancel** | Up to the last awaited persistence write | Depends on where cancel fires | May leave a dangling tool-request row | Partial artifact is discarded |
-| **Lock / semaphore release** | `finally` block releases | `finally` block releases | Not guaranteed for nested tasks | N/A |
+Proposed action: **structural sign-off.** The stream owner should explicitly finalize the durable assistant message state on disconnect/timeout using the last persisted delta checkpoint, independent of whether the Python async generator unwinds through `OperationCancelled`.
 
-**Systematic gap:** **Sub-agents are not registered with the root call_id's cancellation token.** Cancelling the root only stops the root's polling; nested sub-agent tasks can continue running, consuming tokens against the tenant budget and emitting tool calls the client will never see. Fix requires threading the token through `register_sub_agent` → `ToolExecutor` → `sub_agent.execute_as_tool` → the sub-agent's own `_do` loop.
+### P1 - Artifact rescue does not run when the upstream LLM stream itself raises mid-tag
 
-## 4. Client-disconnect behaviour
+Artifact middleware can rescue partial artifacts when `process_chunk()` fails (`framework/agents/agent.py:783-811`) and when normal stream end reaches `flush()` with an incomplete tag (`framework/agents/agent.py:864-880`; `framework/streaming/artifact_middleware.py:1438-1452`). The middleware also has a documented `rescue_on_exception()` method for stream exceptions (`framework/streaming/artifact_middleware.py:235-260`) that persists partial artifact content and marks the artifact error/incomplete (`framework/streaming/artifact_middleware.py:1119-1176`).
 
-When the HTTP client drops:
+However, `Agent.chat()` has no `try/except/finally` around `async for chunk in stream_generator` to call `artifact_middleware.rescue_on_exception()` when the provider stream raises, times out during iteration, or is cancelled. In those cases, buffered artifact XML can be lost or left without the incomplete/error transition despite the rescue primitive existing.
 
-1. FastAPI/Starlette detects disconnect → closes the stream generator.
-2. `_stream_with_request_lock_release()` `finally` fires — releases dedup lock.
-3. SSE slot is released via `try_acquire_sse_slot/release_sse_slot` pair.
-4. Fire-and-forget tasks continue in the background (intentional — we want persistence to complete).
-5. The agent's `run()` generator is cancelled when nothing consumes it; `OperationCancelled` propagates; persistence writes *already submitted* to `fire_and_forget` drain on graceful shutdown.
+Proposed action: **localized cleanup, then structural alignment.** Add a narrow rescue wrapper around model-stream iteration now. Longer term, artifact partial state should be driven by the same durable message runner so text and artifact failure transitions cannot diverge.
 
-**Risk:** If the client disconnects *just before* a fire-and-forget is scheduled (e.g., right after tool completes but before `complete_execution_part` is dispatched), the write never gets queued at all. This is a narrow race window.
+### P1 - Some model/agent error paths emit error events without durable assistant error rows
 
-**Risk:** If disconnect happens during `finally` on the dedup lock and the Redis release times out, the lock leaks until TTL expires. No fallback retry path.
+The generic `Executable.run()` exception path persists a root error row (`framework/models/executable.py:706-730`), but several explicit agent-level error branches yield `Event.error` and return from `_do()` without recording an assistant error part: service unavailable at startup (`framework/agents/agent.py:1137-1148`), empty LLM response (`framework/agents/agent.py:1621-1663`), and max-turn exhaustion (`framework/agents/agent.py:1682-1692`). Because `_do()` returns normally after these branches, `Executable.run()` treats the execution as successfully exhausted and does not run the generic exception persistence path.
 
-## 5. Rolling-deploy scenario (SIGTERM → shutdown)
+Why this matters: the client sees an error SSE event, but refresh/history may not show a corresponding assistant failure message or recoverable state.
 
-1. ALB sends SIGTERM to the pod.
-2. Uvicorn stops accepting new connections ✓.
-3. In-flight SSE streams continue until the generator exits or the 30s default graceful-shutdown timeout hits.
-4. `app/lifespan.py` `finally` block fires: cancels worker tasks with 5s timeouts each, then `await drain_background_tasks(timeout=10.0)` gives fire-and-forget writes 10s to complete.
-5. If an SSE stream is still emitting deltas at this point, there's no mechanism to gracefully abort it — uvicorn will close the connection when its shutdown timeout fires, and any fire-and-forget writes scheduled *after* the 10s drain won't have time to complete.
+Proposed action: **localized cleanup.** Route every terminal `Event.error` through one helper that both yields the event and persists/updates the assistant message state with a consistent `error_type`, `error_message`, and status.
 
-**Specific leak modes on un-graceful shutdown:**
-- Tool-completion writes dispatched mid-shutdown lose the race.
-- Dedup lock in Redis is released by `finally`, but if Redis I/O blocks past the shutdown deadline, lock leaks until TTL.
-- SSE slot count is process-local and resets on restart — no leak across process boundaries.
+### P1 - Outbox coverage is good for completed tool/pre-tool writes, but enqueue failures still drop terminal state
 
-## 6. The outbox proposal
+The current outbox design is a strong boundary for writes that already have a logical payload: synchronous enqueue commits the intent (`framework/services/outbox_service.py:84-140`), the worker runs on startup (`app/lifespan.py:77-78`) and polls tenants (`app/lifespan.py:356-388`), pre-tool text/reasoning use outbox (`framework/agents/agent.py:1456-1488`), and tool completion uses outbox (`framework/agents/tool_executor.py:1241-1255`).
 
-**Shape of the fix for Tier-1 durability.** Keep this minimal — an explicit proposal for Justin sign-off, not a sprawling framework.
+The remaining edge is explicit in the tool executor: if `enqueue_outbox()` itself raises, the code records a context error and continues, with the completion persistence lost (`framework/agents/tool_executor.py:1256-1270`). That is a reasonable availability tradeoff, but production readiness should make the resulting DB state detectable.
 
-- **Storage:** a new table `persistence_outbox(id pk, tenant, target_table, target_pk, payload jsonb, enqueued_at, attempts, last_error)`. One row per pending write; deleted on success.
-- **Write path:** replace `fire_and_forget(ExecutionService.complete_execution_part(...))` with `enqueue_outbox("complete_execution_part", payload)`. Same signature, sync write to outbox table, then fire-and-forget apply attempt. If the apply succeeds, delete the outbox row. If it fails or the process dies, the row persists.
-- **Reconciler:** a background worker (new tenant-loop, same pattern as existing workers) polls the outbox every N seconds, applies pending rows via the same service method, increments `attempts`, backs off exponentially on repeated failures.
-- **Scope:** start with the 3 fire-and-forget sites in Tier 1 (#1–#3 above). Title generation, memory scheduling, and other #5–#7 sites stay fire-and-forget-without-outbox — we can live without those on an OOM.
-- **Effort:** ~M. Single migration, single new worker, swap 3 call sites.
+Proposed action: **localized cleanup.** Add a periodic/endpoint-visible invariant check for stale `running` execution parts older than a threshold, grouped by tool/agent/root call. Optionally add a compensating transition to `failed_persistence_unknown` when enqueue fails and the original request row is still reachable.
 
-Alternative considered: convert all 3 writes to `await`. Rejected because `complete_execution_part` currently happens *inside* the tool event yield loop and making it blocking would serialise tool completions for the client — the latency hit is visible to users.
+### P2 - SSE error event shape is better, but two producers still exist
 
-## 7. Top-5 fixes, ranked
+`create_sse_response()` now creates standardized wrapper errors with `type`, `call_id`, `content.error_message`, `content.error_type`, timestamp, and optional `root_call_id` (`framework/utils/sse.py:432-442`). `Executable.run()` also yields structured `EventType.ERROR` with similar but not identical metadata and executable details (`framework/models/executable.py:736-753`). This is much better than silent close, but clients still need to handle both raw wrapper-created dicts and normal `Event`-based errors.
 
-| Rank | Fix | Effort | Impact |
-|---|---|---|---|
-| 1 | Outbox for the 3 critical fire-and-forget writes (`complete_execution_part`, pre-tool reasoning, pre-tool text) | M | Closes the conversation-corruption window on rolling deploys. Prereq for any streaming fault-injection test. |
-| 2 | Emit terminal `Event.error` on every unhandled exception in the SSE generator | S | Client-visible failure mode today is "connection closes silently"; fix is ~20 lines in the SSE generator wrapper. |
-| 3 | Thread cancellation token into sub-agents so cancel-root cancels the whole tree | M | Today's partial cancellation wastes tenant budget and emits ghost tool calls. |
-| 4 | Partial-artifact persistence on middleware failure (synthetic close tag + `status="incomplete"`) | M | Makes interrupted artifact drafts recoverable instead of silently lost. |
-| 5 | Explicit shutdown hook to stop accepting *new* SSE streams N seconds before uvicorn's graceful timeout, and bump `drain_background_tasks` to 20s | S | Reduces the deploy-time drop window without adding complexity. |
+Proposed action: **localized cleanup.** Keep the wire keys stable, but centralize error-event construction so endpoint/SSE wrapper errors and executable errors share the same content contract, metadata content type, root-call attribution, and terminal-state semantics.
 
-## 8. Surprises
+## Structural Recommendation
 
-- **Sub-agent cancellation was not threaded through.** I expected cancellation to flow via `ExecutionContext.cancellation_token` — it mostly does, but sub-agents invoked via the fake-tool wrapper don't register with the root's call_id. The parent's cancel flag is visible to the parent's loop, not the child's. Fixable, but worth a dedicated test.
-- **Artifact middleware's fallback is ungracefully lossy.** I expected a "raw content emitted + error logged" fallback. That's what happens — but the *partial buffer* is discarded before the fallback. We can recover the partial by persisting before the raw fallback.
-- **`_stream_with_request_lock_release` `finally` handles Redis flakiness poorly.** If the Redis release call raises, the finally logs and swallows — the lock never gets released outside of TTL. Worth a belt-and-braces "set a short TTL on the lock as a backstop even if we also explicitly release" pattern.
+Do not keep widening parallel paths in `app/endpoints/execution.py`, `framework/utils/sse.py`, `framework/agents/agent.py`, and `framework/streaming/artifact_middleware.py`. The production boundary should be a small runner/message-state primitive:
+
+- `begin_assistant_message(conversation_id, root_call_id, request_part_id)` creates a durable assistant response record with `status="streaming"`.
+- `append_delta(seq, content, content_type)` checkpoints visible text/reasoning/artifact markers idempotently, either directly or through a compact outbox handler.
+- `complete(final_content, metrics, response_id)` marks final success.
+- `fail_partial(error_type, error_message, retryable/recoverable)` preserves already-visible content and marks the turn recoverable.
+- `cancel_partial(reason)` preserves already-visible content and differentiates user cancel vs transport disconnect.
+
+This lets SSE be transport, not source of truth. The existing `persistence_outbox` remains useful for at-least-once application, but the unit being protected should be "message state transition" rather than scattered text/tool helper calls.
+
+## Sign-off View
+
+Structural sign-off required before external production: P0 partial assistant-response persistence/recovery and disconnect finalization.
+
+Localized cleanup can proceed independently: artifact rescue wrapper around LLM-stream exceptions, terminal error persistence helper, stale-running execution watchdog, and unified error-event factory.
+
+No huge test suites were run for this review; this was a code-path audit against the current tree.

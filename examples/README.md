@@ -10,6 +10,8 @@ uv sync --locked
 uv run agentflow login --endpoint http://localhost:8000 --method dev   # or device/m2m
 ```
 
+Local `--method dev` examples require the server to run with a tenant database
+and `DEV_AUTH_BYPASS=true`; the chat routes are mounted under `/api/v1/...`.
 `from_profile("default")` reads `~/.agentflow/credentials.toml`; the CLI writes
 that file for you.
 

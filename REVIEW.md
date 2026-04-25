@@ -1,486 +1,443 @@
-# AgentFlow Production-Readiness Review
+# AgentFlow Production Readiness Review
 
-**Branch:** `review/prod-readiness-2026-04-22`
-**Base:** `dev` (at `e81b70e4` — post Simplify round 2)
-**Scope:** Full codebase review ahead of first external deployment (paid consulting engagement).
-**Status:** Phase 1 complete — awaiting sign-off before Phase 2 deep-dives.
+Fresh review started: 2026-04-25
+Status: Phase 1 through Phase 3 review complete. Phase 4 approved scope plus follow-up review hardening implemented and verified; remaining items are listed below.
 
----
+## Fresh-Start Note
 
-## 1. Executive summary
+The previous top-level `REVIEW.md` and `CHANGELOG-REVIEW.md` were deleted at the user's request. This file is a new synthesis from the current tree and fresh per-axis reports under `review/`.
 
-AgentFlow is a competently built, feature-rich agent framework. It isn't in a
-"rewrite from scratch" state — most of the architectural choices are
-defensible and the last two simplification rounds visibly tightened things.
-But it has **the shape of a codebase that grew fast under one-engineer
-velocity**: a handful of god files, a test suite that optimises for passing
-over catching, and persistence patterns that quietly trade safety for latency
-in ways we do *not* want to discover at a customer.
+Phase 4 changes were applied after maintainer sign-off on the prioritized list. Several product files were already modified in the worktree before this review; this document does not claim ownership of those earlier changes.
 
-There are no strategic missteps big enough to pause and rewrite a subsystem.
-The primitives (Agent / Tool / PromptBlock / Skill / Artifact / KB) are the
-right ones, boundaries mostly fall in the right places, and multi-tenant
-isolation rests on a clean database-per-tenant contract that is
-cryptographically bound to the Auth0 JWT. The spots where that breaks down
-are the spots where the contract is enforced outside the DB layer
-(in-process caches, fire-and-forget writes, background workers) — and those
-are fixable individually without reshaping the system.
+## Executive Assessment
 
-The single most important cluster of issues is **durability of writes
-produced during streaming**. Tool-completion rows, pre-tool agent text, and
-reasoning segments are all written via `fire_and_forget`, which means a DB
-hiccup, an OOM kill, or an un-graceful rolling deploy can leave a
-conversation with an in-memory "tool finished" view but a persistent "tool
-still running" row — or a user who read streamed text that the DB never
-captured. Fix that first. Everything else is worth addressing but stays
-correct under load.
+AgentFlow's product shape is credible: FastAPI API layer, database-per-tenant persistence, typed agent/tool events, shared tools and sub-agents, tenant-scoped PGVector RAG, SDK surface, and durable outbox are the right broad primitives for an agent harness.
 
----
+The first remediation pass materially improves production readiness. The original launch blockers were boundary problems, not polish:
 
-## 2. Architectural assessment
+1. Streaming assistant text was not durable while it was visible to the client.
+2. Tenant scope was ambient, split across multiple context systems, and could be partially set.
+3. Several same-tenant ownership checks were missing or inconsistent.
+4. Scheduler/background work had a startup-breaking import issue and weak claim/idempotency semantics.
+5. The test runner and docs could not serve as a production-readiness gate.
 
-### 2.1 Primitives — are they the right ones?
+Phase 4 addressed the highest-risk localized and medium structural slices: durable streamed assistant state, same-tenant ownership fixes, scheduler claiming, tenant-context hardening, KB lifecycle/search hardening, pytest-native quick gate, recursive tool discovery, and onboarding docs. A follow-up review pass then tightened edge cases in streaming persistence, LLM SSE capacity ordering, scheduler tenant context, settings tenant requirements, KB replacement safety, multi-KB timeouts, direct PGVector filter validation, Docker quick-start behavior, and CI runner delegation. Remaining work is narrower and should focus on explicit production policy decisions rather than broad cleanup.
 
-| Primitive | Verdict | Notes |
+## Phase 4 Remediation Status
+
+| Area | Status | Notes |
 |---|---|---|
-| `Agent` / `SubAgent` | **Right concept, awkward shape** | `SubAgent` inherits `Agent`, is registered via a *fake* `Tool` wrapper (`register_sub_agent` in `framework/agents/agent.py`), and is then dispatched by string-matching the tool name in `ToolExecutor`. Works today; one refactor away from breakage. |
-| `Tool` | **Right** | Clean decorator, sensible schema generation, approval/retry/concurrency all in the right place. `cache_ref=True` is the one wart (see §2.3). |
-| `PromptBlock` (static + dynamic) | **Right** | Two sub-shapes are justified (markdown fixture vs async builder). Ordering via numeric folder prefix is a clever convention; registry works. Not clearly documented which wins when both paths exist for the same block name. |
-| `Skill` | **Right, but inconsistent registration** | Every other primitive has a decorator; skills are Markdown-only and DB-synced, with no `@skill`. That's fine in isolation but inconsistent with the rest of the extension story. |
-| `Artifact` | **Right concept, two registration paths** | `@artifact(type=…)` in `artifacts/<type>/ARTIFACT.py` plus the implicit path via `@tool(cache_ref=True, summarizer=…)` register into the same registries. Two doors to one room — simplify to one (see §4.6). |
-| `EntityResolver` | **Keep, under-used** | Tiny primitive, called from `resolve_entities`. Underdocumented, but pulls weight. |
-
-No primitive is missing. No primitive should be deleted outright. The
-work is in **making `SubAgent` first-class** and **collapsing the two
-artifact registration doors**.
-
-### 2.2 Boundaries — where are they drawn wrong?
-
-Three places have grown past their original shape and now carry too much:
-
-1. **`framework/llm/litellm_service.py` (2,493 LOC)** is doing nine separable
-   jobs: model routing, provider dispatch, message normalisation, Responses-API
-   translation, Anthropic prompt caching (three independent breakpoints),
-   streaming orchestration, metrics/observability, budget enforcement, and
-   retry/error classification. The provider-specific code reads by
-   sniffing the model name string in multiple places (`"gpt-5"`, `"claude"`,
-   `"grok"`). This is the cleanest "break it into a folder" candidate.
-
-2. **`framework/agents/agent.py` (2,051 LOC)** has a ~1,000-line `_do()` that
-   interleaves planning, per-turn LLM call, tool orchestration, reflection,
-   memory checkpointing, and persistence. `_prompt_mixin.py` has already
-   carved off one piece; continuing that pattern (turn runner, memory,
-   response-chain, persistence) is the obvious shape.
-
-3. **`framework/database/postgresql.py` (2,758 LOC)** is a single repository
-   with ~50 public methods spanning conversations, conversation parts,
-   execution metrics, attachments, agents, settings, prompt configs, KB
-   links, access control, and artifacts. Tenancy is safe (bound to the
-   async engine), so this is pure cohesion work — split into entity-scoped
-   repositories.
-
-Everything else in the `>1,000 LOC` pile
-(`knowledge_base.py`, `pgvector_db.py`, `executable.py`,
-`artifact_middleware.py`, `tool_executor.py`, `records_tools.py`,
-`app/endpoints/{execution,emails,artifacts}.py`) is either justified by the
-subject domain or a symptom of one of the three above.
-
-### 2.3 Coupling — where does it hide?
-
-- **Sub-agent invocation** is split across two files with a string-match
-  contract (`ToolExecutor` checks `tool_name in self.sub_agents`; the
-  fake-tool contract is documented in `Agent.register_sub_agent`). A
-  refactor that moves the string check without moving the invariant will
-  silently break sub-agents with no test to catch it.
-- **Provider-specific code paths** in `litellm_service` sniff model name
-  strings in 4+ places. Adding a provider means hunting each of those.
-- **Fire-and-forget persistence** couples durability to process liveness.
-  Graceful shutdown drains the queue (`drain_background_tasks`), but
-  SIGKILL, OOM, or ALB timeout during stream finish loses the writes.
-- **Prompt assembly** has at least four entry points (decorator
-  `system_prompt`, `PromptBuilder`, `block_overrides`, runtime
-  `build_prompt`) and the precedence is implicit in if/else chains rather
-  than documented.
-
-### 2.4 What I explicitly checked and de-escalated
-
-Sub-agent reports flagged several things as critical that turned out to be
-safe. I'm listing them so we don't re-investigate them in Phase 2:
-
-- **"Duplicate migration `0018_*`"** → Not a real issue. `0019_merge_0018_heads.py`
-  is a proper Alembic branch-merge migration.
-- **"`_run_stale_calls_cleanup` missing tenant context"** → Not an issue.
-  `cleanup_stale_calls` only touches the in-memory `ACTIVE_CALLS` dict; no
-  DB query, no tenant context needed.
-- **"`SharedCache` is not tenant-aware"** → Not a leak today. Both
-  consumers (`settings_service`, `history_rebuilder`) prefix keys with
-  `{tenant}:…`. Worth turning into an enforced contract
-  (tenant prefix baked into `SharedCache` itself) so new consumers can't
-  regress this quietly — but not a live bug.
-
----
-
-## 3. Strategic issues, ranked
-
-Numbers in `()` are rough effort (S = <1d, M = 1–3d, L = 3–10d, XL = >10d).
-
-### Tier 1 — fix before external deploy
-
-1. **Streaming-write durability (M).** Tool completion rows, pre-tool text,
-   and pre-tool reasoning are `fire_and_forget`
-   (`framework/agents/tool_executor.py:1152`,
-   `framework/agents/agent.py:1419` + `:1434`). A lost write leaves the
-   conversation in an inconsistent state: the LLM history says "tool ran
-   and returned X" while the DB row says "tool still running". Fix:
-   `await` the terminal completion part; batch text segments and await the
-   last one per turn; add an outbox-style retry for fire-and-forget writes
-   that *should* survive, backed by a background reconciler.
-
-2. **No tenant-isolation tests (M).** Multi-tenancy is cryptographically
-   enforced at the auth boundary and physically enforced at the database
-   boundary. We believe this is correct. We have **zero** tests that try to
-   break it. Since day-1 deployment is multi-tenant, a small suite that
-   authenticates as tenant A and attempts to read/write tenant B's
-   conversations, KBs, artifacts, attachments, and settings is
-   non-negotiable.
-
-3. **Ingestion doesn't dedupe on reprocess (S–M).** The unique constraint
-   `(kb_id, document_id, chunk_index)` blocks *exact* re-inserts, but a
-   re-ingest with a different chunking strategy leaves stale chunks
-   alongside new ones. Fix: delete-by-source-file-hash before bulk insert
-   inside a transaction.
-
-4. **Weak test suite, broadly (L).** The test explore agent's honest
-   assessment: ~75% of "integration" tests mock the database, the LLM, or
-   both. Passing CI currently proves the mocks are consistent with
-   themselves. Not a rewrite-from-scratch — a targeted prune (delete the
-   confidence-theatre tests) + targeted add (tenant isolation, streaming
-   failure, real tool invocation, concurrency) will get us to a suite that
-   catches real regressions.
-
-### Tier 2 — fix before or shortly after external deploy
-
-5. **Embedding-dimension tracking (S).** `DEFAULT_EMBEDDING_DIMENSION = 1536`
-   is baked in, and swapping a KB to a different embedding model silently
-   corrupts search (pgvector dimension mismatch at query time). Add an
-   `embedding_dim` column on `kb_documents`, validate on search, refuse
-   on mismatch.
-
-6. **SubAgent as first-class tool (M).** Replace the fake-tool wrapper +
-   string-match dispatch with a `Tool` subclass or a `callable_type=AGENT`
-   marker that `ToolExecutor` dispatches on. The current design is a
-   fragile-but-working convention; hardening it removes a whole class of
-   silent-regression risk.
-
-7. **Artifact middleware partial-artifact handling (M).** Mid-stream
-   failure with an unclosed `<draft_email>…` tag currently falls back to
-   raw-XML emission; the artifact is never persisted. Fix: on stream
-   failure or timeout, emit a synthetic close tag and persist the partial
-   artifact with `status="incomplete"` so it's visible and recoverable.
-
-8. **Tenant in logger context (S).** `EnhancedLogger` has ContextVars for
-   request_id, agent, tool, conversation_id, message_id, call_id, but no
-   `tenant`. Tracing middleware tags spans with tenant; logs don't
-   auto-carry it. Add `tenant_var` and populate it from auth middleware.
-   Multi-tenant on day 1 makes this a real ops pain if skipped.
-
-9. **Explicit bootstrap on tenant provisioning (S).** Today bootstrap is
-   lazy-on-first-request. A crash between "create DB" and "first request"
-   leaves a tenant half-provisioned. Multi-tenant day-1 means real
-   provisioning flows — call `bootstrap_tenant()` at the end of
-   `TenantProvisioner.provision_tenant`.
-
-10. **Budget enforcement check-then-act race (M).** Concurrent requests on
-    the same tenant can overspend by up to `concurrent_requests × max_cost`
-    because the check-before-call isn't atomic. Multi-tenant billing makes
-    this customer-visible. Move to Redis Lua or a distributed mutex.
-
-11. **Router cohesion + URL prefix drift (M).** Three URL conventions in
-    play (`/api/llm`, `/agent`, `/artifacts`). `timeline_builder.py` is
-    813 LOC of utility code with zero endpoints, mis-filed under
-    `app/endpoints/`. `execution.py` and `emails.py` are both > 1,500 LOC
-    and each does ~5 things. Not a prod-blocker; worth a sweep when we're
-    in the area.
-
-### Tier 3 — tech debt to acknowledge
-
-12. **Cooperative cancellation only.** Tools in external API calls don't
-    notice cancel-token flips until they return. Switch to
-    `asyncio.TaskGroup` + explicit `.cancel()` on in-flight tool tasks.
-
-13. **Artifact vs. `@tool(cache_ref=True)` duplication.** One concept,
-    two doors. Collapse into `@artifact(auto_from_tool="tool_name")` so
-    there's a single declarative path.
-
-14. **Customer extension asymmetry.** `ADDITIONAL_CONTENT_PATHS` is wired
-    for prompt blocks only. Extend to skills and artifacts (both have
-    `load_*_defaults()` functions that don't accept a root param today).
-
-15. **Thread-safety gaps in content registries.** `_SUMMARIZERS` and
-    `_DEFAULTS` are written during Phase-1 module imports with no lock.
-    Import order is well-defined today, so this is latent; worth a
-    defensive `threading.RLock` to stop it regressing.
-
-16. **PromptBlock cache races.** `_cache` eviction and read paths share no
-    lock. Low probability (CPython GIL makes individual ops atomic) but
-    worth closing.
-
-17. **Context-window pre-check.** We only count tokens after the
-    response; over-long requests fail at the provider with a generic
-    error. Add a pre-request estimate + typed `ContextWindowExceededError`.
-
-18. **Reflection preamble-dropping silent UX.** When reflection rejects a
-    preamble, the buffered text is discarded without a user-visible
-    signal. Consider emitting a "refining…" marker so the client UI can
-    explain the pause.
-
-### Explicitly deferred
-
-- **`litellm_service` god class decomposition.** 2,493 LOC with ~9
-  responsibilities. Clear refactor target, ~week of focused work. Not a
-  prod-readiness blocker. Revisit post-launch.
-
----
-
-## 4. Refactor candidates, ranked by impact ÷ effort
-
-| # | Work | Impact | Effort | Notes |
-|---|---|---|---|---|
-| 4.1 | Persist tool-completion parts synchronously; add outbox for text/reasoning segments | High | M | Addresses Tier-1 durability. Prereq for all streaming fault-injection tests. |
-| 4.2 | Tenant-isolation test suite (5–10 tests) | High | M | Actual prod-readiness gate for multi-tenant day 1. |
-| 4.3 | Chunk dedup on re-ingest (delete-by-source then insert, in a txn) | High | S | Isolated fix, tiny blast radius. |
-| 4.4 | `embedding_dim` column + validation | High | S | Silent corruption → loud typed error. |
-| 4.5 | Make SubAgent a first-class tool shape | Medium | M | Removes a quiet-regression landmine. |
-| 4.6 | Artifact-middleware partial artifact handling | Medium | M | Only matters when streams fail mid-artifact, but that's exactly when it's most visible. |
-| 4.7 | Split `framework/database/postgresql.py` into per-entity repositories | Medium | L | Pure cohesion; defer unless we're in the area. |
-| 4.8 | Collapse `@artifact` and `@tool(cache_ref=True)` to one shape | Medium | S | Simplification + docs. Don't bundle with unrelated work (c.f. memory: no opportunistic migrations). |
-| 4.9 | Add `tenant_var` to EnhancedLogger | Low | S | Big observability win for ops, small code change. |
-| 4.10 | Explicit `bootstrap_tenant()` call during provisioning | Low | S | Closes the half-provisioned-tenant window. |
-
----
-
-## 5. Phase 2 plan — deep-dive axes
-
-Each bullet is a single sub-agent assignment producing one
-`review/<axis>.md`. All nine run in parallel.
-
-1. **Streaming & failure resilience** (`review/streaming.md`) — detailed
-   audit of every fire-and-forget call, every exception path in the SSE
-   lifecycle, every place a DB write can vanish. Deliverable: a table of
-   (call site → failure mode → fix).
-2. **Tenant scoping** (`review/tenancy.md`) — exhaustive audit of every
-   query, cache key, file/S3 path, log/metric attribute, background
-   worker, and ContextVar. Output: a matrix of "where tenancy is enforced"
-   vs "where we just hope". Highest-stakes axis given multi-tenant day 1.
-3. **Code quality & duplication & over-engineering** (`review/quality.md`)
-   — one deletion-biased pass across the top ~20 largest files flagging
-   defensive null checks, try/except swallowers, single-use helpers,
-   redundant abstractions, `or`/nullish defaults for required data.
-4. **KB correctness & durability** (`review/kb.md`) — ingestion
-   transaction boundaries, embedding-dim tracking, chunk dedup on
-   reprocess, retry semantics on embed failure, tenant boundary on the
-   ingestion path.
-5. **Test suite rebuild plan** (`review/tests.md`) — per-file
-   keep/rewrite/delete list, plus the new tests to write and where they
-   live (tenant isolation, streaming failure, real tool invocation,
-   concurrency). No new tests written yet — agree on the shape first.
-6. **API surface triage** (`review/api.md`) — router inventory with
-   cohesion flags, URL prefix standardisation proposal, `/internal/*`
-   policy, dead-endpoint audit (grep + call-site check), OpenAPI cleanup.
-7. **Developer ergonomics** (`review/onboarding.md`) — the "first-day
-   new-engineer" experience: README, `AGENTS.md`/CLAUDE.md, architecture
-   doc, entry-point legibility, extension-writing story. Will draft what's
-   missing.
-8. **Correctness sweep** (`review/correctness.md`) — targeted read for
-   unawaited coroutines, missing `await`s, context-leaking tasks, broken
-   error propagation, silent `except: pass`.
-9. **Caching & latency** (`review/caching.md`) — single pass to map every
-   cache, its TTL, its key schema (tenant-scoped?), the hot path it
-   serves, and any obvious unbounded-latency paths.
-
-**Dropped from the plan:** LLM service decomposition (explicitly
-deferred) and RAG correctness golden-set (not needed for this
-engagement). Standalone "correctness & bugs" axis folded into #8 — Phase
-1 surfaced specific suspects, not a general infestation.
-
----
-
-## 6. Decisions taken (2026-04-22)
-
-1. **Deployment scope:** multi-tenant on day 1. Tenant-scoping audit is
-   the highest-priority Phase 2 axis; tenant-related Tier-2 items (budget
-   race, bootstrap-on-provision, tenant in logger context) stay on the
-   critical list.
-2. **LLM service decomposition:** deferred — not a prod-readiness blocker.
-   Revisit post-launch. Phase 2 does not cover it.
-3. **RAG golden-set dataset:** out of scope. Not needed for this
-   engagement. All references stripped from this document.
-4. **Customer ships their own skills and artifact types.** `ADDITIONAL_CONTENT_PATHS`
-   wiring for skills/artifacts is promoted from Wave 4 to Wave 1 — it's a
-   day-1 unblock, not a nice-to-have.
-5. **Customer integrates against the REST API and the Python SDK directly.**
-   URL standardisation (`/api/v1/*` alias phase) promoted from Wave 4 to
-   Wave 1 — cheaper to version before integration than after. SDK
-   (`agentflow/`) is now in customer scope; its URL callers and any
-   integration-test blockers come along for the ride.
-6. **Reflection-preamble UX signal:** promoted from Wave 4 to Wave 2 —
-   cheap polish, visible to customer.
-7. **`@artifact` + `@tool(cache_ref=True)` consolidation:** stays in the
-   plan but as Wave 3 — pure cleanup, no customer surface.
-
----
-
-## 7. Phase 2 findings — cross-axis synthesis
-
-Nine parallel deep-dives completed; full reports in `review/<axis>.md`. Key
-cross-axis patterns:
-
-### 7.1 New Tier-1 items surfaced in Phase 2
-
-These were not in §3 after Phase 1 but are prod-readiness blockers:
-
-- **Webhook signature verification.** `app/endpoints/journey_webhook.py`
-  and `app/endpoints/vapi_webhook.py` have no visible auth. If signature
-  validation isn't happening inside the handler body, either receiver is a
-  trivial forgery surface. **Audit before external deploy.** (`review/api.md` §7)
-- **Context-var leakage in batch worker.** `app/lifespan.py:228–239` — the
-  `set_current_tenant(name)` / `finally: set_current_tenant(None)` pattern
-  inside the `async with sem:` block has a subtle redefinition-per-iteration
-  issue in all three worker loops (batch, scheduled-jobs, cache-cleanup).
-  Under exception paths, context can leak to the next iteration. (`review/correctness.md` §1)
-- **Prompt-block cache fairness under multi-tenant load.** Global `_cache`
-  dict with fixed 1200-entry eviction threshold doesn't allocate fairly
-  across tenants; a noisy tenant can evict another's blocks. Not a leak, a
-  performance/fairness regression. (`review/tenancy.md` finding H1)
-
-### 7.2 Reinforced Tier-1 items from Phase 1
-
-Phase 2 confirmed and sharpened:
-- **Streaming durability** (fire-and-forget outbox) — outbox proposal
-  sketched in `review/streaming.md` §6; same-shape migration.
-- **Tenant-isolation test suite** — shape detailed in `review/tests.md` §2;
-  tenant A authenticates against tenant B, matrix across every resource type.
-- **Chunk dedup on re-ingest** — concrete migration shape in `review/kb.md`.
-- **Embedding-dim tracking** — add a column on `kb_documents`, validate on
-  search; details in `review/kb.md`.
-
-### 7.3 Surprises worth flagging
-
-- **Sub-agent cancellation is not threaded through the root's call_id.**
-  Cancelling the root stops the root's polling only; nested sub-agent tasks
-  continue running, burning tenant budget. (`review/streaming.md` §3)
-- **Concrete agents are empty shells, all differentiation in DB.** Intended,
-  but means a typo in decorator config has no static-analysis backstop.
-  Phase 1 already flagged; Phase 2 didn't find reason to elevate.
-- **Multi-vector fields accept arbitrary strings** but only the hardwired
-  four are wired through search. Custom fields silently waste embedding API
-  calls. (`review/kb.md`)
-- **Artifact middleware's "fallback to raw" path discards the partial
-  buffer** before streaming the raw content. The partial is recoverable and
-  we're throwing it away. (`review/streaming.md` §8)
-- **Code-quality pass finds ~27 concrete deletions totalling 240–320 LOC.**
-  Three single-PR cleanup opportunities: validation helper consolidation,
-  exception-swallower pattern, dead-code removal. (`review/quality.md`)
-- **Caching correctness is actually in great shape** post-PR #313. The gap
-  is observability: no hit/miss metrics on KB registry or Anthropic prompt
-  cache. (`review/caching.md`)
-- **The single highest-leverage doc change is a missing `docs/architecture.md`.**
-  Engineers can run the repo in 15 minutes and write extensions, but
-  cannot trace a request end-to-end without reading 4+ source files. 90
-  minutes of writing buys 10× onboarding speed. (`review/onboarding.md`)
-
-### 7.4 Items Phase 2 downgraded
-
-- **Budget-enforcement race** (§3 item 10): still a concern, but the quality
-  and caching audits found no evidence of current customer-visible impact.
-  Downgrade to Tier 3 for *this engagement*; revisit when concurrency scales.
-
----
-
-## 8. Phase 4 execution plan — proposed waves
-
-Four waves, landing incrementally per user preference. Each item has an
-owner line that will reference an eventual PR when it lands. Waves 2–4 are
-*proposed*; Wave 1 items I'm asking for sign-off on now.
-
-### Wave 1 — before external deploy (prod-readiness gate)
-
-Ten items; low-structural-risk; each a single PR or bundled with
-neighbours where the scope is tight.
-
-| # | Item | Effort | Files touched (rough) | Depends on |
-|---|---|---|---|---|
-| W1.1 | Webhook signature verification audit + fix | S | 2 routers | — |
-| W1.2 | Context-var leakage fix in 3 worker loops | S | `app/lifespan.py` | — |
-| W1.3 | Chunk dedup on re-ingest (delete-by-source in txn) | S | `framework/knowledge/vectordb/pgvector_db.py`, migration | — |
-| W1.4 | `embedding_dim` column + validation | S | `kb_documents` migration, search path | — |
-| W1.5 | Tenant-isolation test suite (first cut: conversations + KBs + artifacts) | M | `tests/security/`, fixtures | testcontainers fixture |
-| W1.6 | Outbox for `complete_execution_part` + pre-tool text/reasoning | M | `framework/services/`, 3 call sites, migration, new worker | — |
-| W1.7 | Emit terminal `Event.error` on every unhandled SSE exception | S | SSE generator wrapper | — |
-| W1.8 | `tenant_var` in `EnhancedLogger` + populate from auth middleware | S | `framework/logging/`, `framework/middleware/` | — |
-| W1.9 | Customer extension symmetry — wire `ADDITIONAL_CONTENT_PATHS` through skills + artifacts | S | `core/tenant_bootstrap.py`, tests | — |
-| W1.10 | `/api/v1/*` URL standardisation — **alias phase only** (new prefix mounts beside old paths; no deprecation yet) | M | all 32 routers, SDK, tests | — |
-
-**Estimated wave duration:** ~8–12 working days if attacked in parallel;
-14–20 sequentially.
-
-**Proposed PR grouping:**
-
-- **PR A — "small hygiene bundle"** (W1.1 + W1.2 + W1.7 + W1.8). Four small, isolated fixes. One commit per item for easy bisect. ~1 day.
-- **PR B — "KB hardening"** (W1.3 + W1.4). Single Alembic migration, touches the same files. ~1 day.
-- **PR C — "customer extension symmetry"** (W1.9). Tiny; could bundle with PR B but keep it separate for clarity given the customer-facing behaviour change. ~½ day.
-- **PR D — "outbox for streaming writes"** (W1.6). Load-bearing; its own PR. ~2–3 days.
-- **PR E — "tenant isolation test suite"** (W1.5). Needs fixture infra first. Land after PR A so the bundled fixes don't collide. ~2–3 days.
-- **PR F — "REST API v1 alias phase"** (W1.10). Adds `/api/v1/*` mounts as aliases; old paths keep working. SDK updated to hit v1 in same PR. No deprecation/sunset yet — that's Wave 2. ~2–3 days.
-
-### Wave 2 — first month after deploy
-
-- W2.1 SubAgent as first-class tool (remove fake-tool wrapper + string-match dispatch).
-- W2.2 Artifact-middleware partial-artifact persistence on stream failure.
-- W2.3 Sub-agent cancellation threading (via `ExecutionContext.cancellation_token` propagation).
-- W2.4 Explicit `bootstrap_tenant()` during `TenantProvisioner.provision_tenant`.
-- W2.5 Expand tenant-isolation test suite to remaining resource types.
-- W2.6 Real-tool-invocation test suite (one family at a time).
-- W2.7 Cache observability — hit/miss metrics on KB registry, Anthropic prompt cache.
-- W2.8 Reflection-preamble UX signal (emit "refining…" event when reflection rejects preamble).
-- W2.9 URL migration finalised — legacy paths deleted outright (no back-compat window; AgentFlow is pre-production). `/api/v1/*` is the one true customer-facing URL shape.
-
-### Wave 3 — quality & legibility sweep (when velocity allows)
-
-- W3.1 The ~27 quality-pass deletions, grouped into 3 PRs: validation-helper consolidation, exception-swallower fix, dead-code removal.
-- W3.2 Missing `docs/architecture.md` — request lifecycle + module boundaries + tenancy + prompt assembly + tool approval.
-- W3.3 README restructure (quick-start, local-dev database optionality, fix broken references).
-- W3.4 Router splits — `execution.py` → agent_execution + conversation moves; relocate `timeline_builder.py` out of `endpoints/`.
-- W3.5 Dead-endpoint removal (starting with the deprecated `PATCH /attachments/{id}`).
-- W3.6 Concurrency test suite.
-- W3.7 `@artifact` + `@tool(cache_ref=True)` consolidation — single decorator path.
-
-### Wave 4 — explicit deferrals (acknowledged tech debt)
-
-- `litellm_service.py` decomposition (user-deferred).
-- `framework/database/postgresql.py` repository split.
-- ~~URL migration phase 3 — delete old paths after sunset window.~~ (Completed in W2.9; no sunset window was needed.)
-
----
-
-## 9. Execution status
-
-Wave 1 plan agreed (2026-04-22). Six PRs scoped (A–F above), ordered so
-small-hygiene lands first and URL-alias phase lands last (largest surface
-change). Each PR branches off `dev`; this review branch holds the
-assessment artifacts only.
-
-Python SDK (`agentflow/`) is included in PR F's scope for URL updates.
-Any SDK integration tests still blocked on M2M auth are tracked
-separately; the URL migration doesn't unblock them.
-
----
-
-## 10. Tracking artifacts
-
-- `REVIEW.md` (this file) — architectural assessment + plan.
-- `review/` — per-axis deep-dive reports (9 files, Phase 2).
-- `review/flows/` — end-to-end flow walkthroughs (Phase 3 — not yet populated).
-- `CHANGELOG-REVIEW.md` — running log of code changes merged out of this work.
-
-No code changes yet. No commits yet beyond this document and the nine review files.
+| uv/tooling | Done | Local `uv` is 0.11.7; `pyproject.toml`, `Dockerfile`, and README references are aligned. |
+| Durable streaming state | Done | Added durable assistant stream states, unique stream part IDs, terminal fallback behavior, timeline partial metadata, and tests. |
+| Tenant hardening | Partially done | Removed the highest-risk singleton/ambient mismatches and fail-closed settings reads/writes without tenant; a full unified `TenantScope` primitive remains a structural follow-up. |
+| Ownership/API safety | Partially done | Batch, attachment, settings, LLM config update, and LLM SSE capacity issues fixed; admin/public route policy still needs a product decision. |
+| Scheduler | Partially done | Worker import/session issue, atomic due-job claim, and worker tenant context fixed; retry policy and tenant inventory remain open. |
+| KB/RAG | Partially done | Safer force-rebuilt replace/remove lifecycle, ambiguous removal guards, source-path cleanup, search timeout, and filter hardening landed; shared retrieval-service/auth policy remains open. |
+| Test gate/docs | Done | Quick profile is pytest-native and passing; CI profile delegates to the CI shell gate; docs now describe real DB/auth/Docker expectations. |
+| Discovery/runtime bloat | Partially done | Tool discovery is recursive/fail-loud and planning/reflection DTO exposure was trimmed; explicit extension manifest remains optional future work. |
+| Large-file splitting | Deferred | Left untouched per user direction. |
+
+## Architecture Map
+
+### Runtime Entry And API Layer
+
+- `main.py` is a thin shim that exposes `app.asgi:app`.
+- `app/asgi.py` constructs the FastAPI app, middleware, exception handler, and router mounts.
+- Customer-facing routers are mounted once under `/api/v1`.
+- Fixed exceptions remain outside `/api/v1`: `/internal/*`, Vapi paths, and root health probes.
+- Endpoint modules currently mix transport, auth checks, orchestration, persistence calls, and response shaping in several large files, especially `app/endpoints/execution.py`, `app/endpoints/llm.py`, `app/endpoints/conversations.py`, `app/endpoints/artifacts.py`, and KB endpoints.
+
+### Startup And Discovery
+
+- `app/lifespan.py` owns startup/shutdown, worker mode, LLM prewarm, and worker loops.
+- `core/startup.py` performs tenant-agnostic initialization first, then tenant bootstrap.
+- Agents are registered explicitly in `agents/__init__.py`.
+- Tools, prompt blocks, artifacts, skills, entity resolvers, result summarizers, and system KBs rely heavily on import-time registration side effects.
+- Content extension folders are discovered from framework roots and optional customer paths.
+
+### Tenant And Storage Boundaries
+
+- The intended isolation model is database-per-tenant.
+- DB routing uses `framework.database.connection._current_tenant`.
+- Tool/runtime context uses `framework.context.tool_context.current_tenant_id` plus user/bearer/context allowlists.
+- Tenant DB engines are cached per tenant.
+- PGVector refuses to construct without tenant context or explicit DSN.
+- S3 buckets are tenant-specific.
+- Several caches are explicitly tenant-keyed, but consistency and invalidation policy varies by cache.
+
+### Chat Request Lifecycle
+
+1. Auth resolves user or machine principal and sets tenant context.
+2. `POST /api/v1/agent/{id}/chat` runs request de-dup keyed by tenant/conversation/message.
+3. Endpoint prepares conversation, history, attachments, context refs, KB search, prompt blocks, archival memory, user profile, and prompt configs.
+4. User message is persisted, but current code treats persistence failure as best effort.
+5. `Agent.run()` starts a root `Executable` stream.
+6. `create_sse_response()` serializes typed `Event` objects over SSE and handles disconnect/cancel/timeout.
+7. `Agent._do()` drives LLM turns, tools, sub-agents, and final assistant persistence.
+8. Visible root assistant text now checkpoints to a durable assistant row while streaming, then transitions to completed/partial-failure/cancelled state.
+
+### Agent Execution Model
+
+- `Executable.run()` wraps agents and tools with execution context, call hierarchy, event sequencing, cancellation, metrics, tracing, and generic error handling.
+- `Agent._do()` owns prompt/context setup, chat loop, planning/reflection phases, tool turn handling, final persistence, and execution metrics.
+- `ToolExecutor` owns concurrent tool/sub-agent dispatch, event multiplexing, execution part persistence, tool result repair, non-blocking jobs, and LLM-history mutation.
+- Sub-agents are registered in the tool manager with `ExecutionType.SUB_AGENT` and are invoked through the same tool-call pathway.
+
+### RAG And Knowledge Bases
+
+- KB definitions live in tenant DB rows and load into `KnowledgeBase` instances.
+- `KnowledgeBase.search()` delegates to `SearchOrchestrator`.
+- `SearchOrchestrator` performs query rewriting/expansion, embedding, vector search, result processing, MMR, rerank, and formatting.
+- PGVector is the real backend and owns schema, document CRUD, hybrid SQL, keyword search, semantic search, metadata filters, and connection pooling.
+- Chat pre-retrieval, KB API routes, and the retrieval tool use overlapping but not identical search paths.
+
+### External Dependencies
+
+- FastAPI/Starlette for HTTP and SSE.
+- SQLAlchemy/Alembic/PostgreSQL for tenant DBs.
+- PGVector/PostgreSQL full-text search for RAG.
+- Redis for request de-dup, shared cache, budgets, and LiteLLM cache paths.
+- LiteLLM plus provider SDKs for model calls.
+- Auth0/JWT for user and machine auth.
+- S3/AWS services for files and secrets.
+- Datadog/ddtrace for observability.
+- Vapi webhook/call surfaces.
+
+## Core Primitive Assessment
+
+| Primitive | Verdict | Main Issue |
+|---|---|---|
+| Database-per-tenant | Keep | Correct coarse boundary, but ambient context is split and partial. |
+| ContextVar tenant routing | Reshape | Needs one `TenantScope` / request scope primitive that sets and resets DB, tool, user, bearer, request cache, and observability together. |
+| `Executable` + typed events | Keep but slim | Correct lifecycle center, but too broad for both agents and tools. |
+| SSE adapter | Keep | Good transport primitive; durable assistant state now lives below SSE rather than inside transport code. |
+| Persistence outbox | Keep | Strong primitive after a logical write intent exists; streaming partials now also have explicit assistant state. |
+| `Agent` | Keep but split | The base class owns too many concerns and should not keep absorbing execution behavior. |
+| `ToolExecutor` | Keep but split | Correct coordinator, too many responsibilities in one class. |
+| Tool/sub-agent unified registry | Keep | Good abstraction; sub-agent input/persistence details need fixes. |
+| Import-time discovery | Keep but constrain | Recursive fail-loud discovery is now shared for tools; explicit manifest remains the safer long-term extension boundary. |
+| `KnowledgeBase` + `SearchOrchestrator` + PGVector | Keep | Good layers, but KB lifecycle/update semantics and public search contract need simplification. |
+| Shared caching | Reshape | Needs named consistency policies and central Redis namespace/client ownership. |
+| Unified custom test runner | Replaced | The wrapper now delegates to pytest profiles; system/eval/live gates still need CI policy. |
+
+## Launch Blockers And Current Status
+
+### P0 - Durable Streaming State
+
+Original finding: visible assistant tokens were emitted before they were durably persisted. If model streaming failed, timed out, the client disconnected, or cancellation landed mid-stream, the database could contain only a generic error/cancel row or nothing matching the text the user saw.
+
+Phase 4 status: implemented. Root visible assistant streams now create a durable assistant text row on first visible delta, checkpoint partial content, complete successfully without duplicate text rows, and mark partial failures/cancellations explicitly. A follow-up pass also made stream part IDs unique per visible segment, kept no-token terminal failures on the generic assistant fallback path instead of writing empty partial rows, and exposes partial stream state in timeline metadata.
+
+- `streaming`
+- `completed`
+- `failed_partial`
+- `cancelled_partial`
+
+Remaining risk: reflection-buffered drafts and sub-agent-internal streams are not exposed as durable visible assistant output; that matches the current product behavior, but should be revisited if those streams become first-class UI surfaces.
+
+Relevant reports:
+
+- `review/streaming.md`
+- `review/flows/01-chat-streaming.md`
+- `review/flows/02-stream-failures-and-tool-errors.md`
+
+### P0 - Tenant Scope Is Too Implicit
+
+Original finding: database routing and tool/runtime context use separate ambient context systems. Request paths often set both indirectly, but background paths and helpers can set one without the other. Confirmed high-risk instances:
+
+- `SettingsService` stores the first tenant DB handle in a global service and can read/write the wrong tenant on cache miss.
+- Vapi call state is process-global and keyed only by call ID / phone number.
+- Data analysis tools use shared local DuckDB/workspace storage without tenant roots.
+- Attachment helpers set tenant context directly without reset.
+- Tenant LLM key resolution accepts an explicit tenant while reading ambient DB context.
+
+Phase 4 status: partially implemented. `SettingsService` no longer pins a tenant DB handle, fails closed without an active tenant, `tenant_context()` restores safely with ContextVar tokens, attachment ingestion uses scoped tenant context, scheduler polling runs inside tenant scope, and tenant LLM reads/writes use explicit tenant DB context.
+
+Remaining risk: Vapi call state and data-analysis tool workspace isolation were intentionally deferred; a full unified request/tenant scope primitive is still recommended before broad external use.
+
+Relevant reports:
+
+- `review/tenancy.md`
+- `review/flows/05-concurrency-and-tenant-isolation.md`
+
+### P0 - Same-Tenant Ownership Gaps
+
+Original finding: database-per-tenant prevents cross-tenant leaks, but same-tenant user/resource boundaries were inconsistent:
+
+- Batch status/output reads are authenticated but not owner-checked.
+- Universal attachment upload verifies conversation existence but not caller ownership.
+- Direct multi-KB search loads tenant KBs but does not enforce agent/resource assignment.
+- Admin budget/usage routes are URL-scoped as admin but currently user-auth scoped.
+
+Phase 4 status: partially implemented. Batch status/output/cancel now share fail-closed owner checks, universal attachment upload checks conversation ownership, settings response identity fields match the DTO, `/llm/chat` acquires SSE capacity before opening provider streams, and LLM config model preference updates go through a tenant-scoped service method instead of detached ORM mutation.
+
+Remaining risk: direct KB search scope and admin route semantics still need an explicit policy decision.
+
+Relevant reports:
+
+- `review/api.md`
+- `review/correctness.md`
+- `review/flows/04-rag-query.md`
+
+### P0 - Scheduler And Background Work
+
+Original finding: the scheduled-job worker imported `get_async_session` from `framework.database.connection`, but that helper did not exist. The scheduler also read due jobs without an atomic claim and keyed executions by wall-clock minute instead of the scheduled occurrence.
+
+Phase 4 status: partially implemented. Added the missing session helper, row-level `FOR UPDATE SKIP LOCKED` claiming, execution keys derived from the claimed scheduled occurrence, tenant-scoped scheduler polling, and tests for scheduler behavior.
+
+Remaining risk: retry/advance behavior still needs a production policy by job kind, and worker-only deployments still need explicit tenant inventory validation.
+
+Relevant reports:
+
+- `review/correctness.md`
+- `review/tenancy.md`
+- `review/flows/06-background-auth-and-scheduler.md`
+
+### P0 - Test Gate
+
+Original finding: the repo has many useful tests, but the previous custom runner discovered only 20 of 277 test files in the auditor's probe and should not be the production-readiness gate. The tree also contained stale testing docs and weak lifecycle coverage around the highest-risk paths.
+
+Phase 4 status: implemented for the approved scope. The unified runner is now a thin pytest profile wrapper, quick profile collection sees 1371 tests, the quick gate passes, and new focused tests cover durable streaming, scheduler claims, tenant context restoration, ownership checks, KB lifecycle/search hardening, and recursive discovery.
+
+Remaining risk: system/eval/live gates should still be wired into CI according to deployment appetite.
+
+Relevant report:
+
+- `review/tests.md`
+
+## Remaining P1 Before External Deployment
+
+- Add per-chunk model stream timeout, not just stream-open timeout.
+- Add end-to-end search latency/cost budgets across query processing, embedding, vector search, rerank, and multi-KB fan-out.
+- Decide whether public KB search is user-wide/admin or agent-scoped.
+- Consolidate duplicate conversation routes or explicitly support both.
+- Decide whether direct `/api/v1/llm/*` routes are a customer-facing product API.
+- Clarify admin route authorization semantics.
+- Tenant-scope or remove Vapi call state and data-analysis local workspace behavior before those surfaces are customer-facing.
+- Add system/eval/live CI gates once deployment environment assumptions are finalized.
+
+## Representative Flow Traces
+
+| Flow | Report | Key Finding |
+|---|---|---|
+| First chat to streaming response | `review/flows/01-chat-streaming.md` | Endpoint owns too much orchestration; user-message persistence is best effort despite comments claiming a guarantee. |
+| Stream interrupted by model/tool failure | `review/flows/02-stream-failures-and-tool-errors.md` | Partial model text can be lost; recoverable tool errors can look terminal. |
+| Long-running tool and sub-agent flow | `review/flows/03-tool-and-subagent-execution.md` | Sub-agent receives raw JSON args instead of delegated query; sub-agent start persistence can fail while execution continues. |
+| RAG hybrid search | `review/flows/04-rag-query.md` | Chat hides explicit RAG outages; API/tool/chat search paths disagree on auth and failure mode. |
+| Concurrency and tenant isolation | `review/flows/05-concurrency-and-tenant-isolation.md` | Tenant context hygiene is mostly task-local safe, but background inheritance and direct setters are fragile. |
+| Background auth and scheduler | `review/flows/06-background-auth-and-scheduler.md` | Machine-auth boundary is good; scheduled-job worker import and claim semantics need correction. |
+
+## Phase 2 Deep-Dive Map
+
+| Area | Report | Highest-Leverage Finding |
+|---|---|---|
+| API surface | `review/api.md` | Ownership/auth policy should be explicit at router/service boundaries. |
+| Code quality / AI smells | `review/quality.md` | Delete duplicate conversation API surface and stop silent production degradation. |
+| Duplication | `review/duplication.md` | Tool discovery and KB search have parallel implementations that should collapse. |
+| Over-engineering | `review/overengineering.md` | Import-time discovery and KB search expose too much hidden/future behavior. |
+| Correctness | `review/correctness.md` | Attachment ownership and scheduler idempotency are concrete bugs. |
+| Tenancy | `review/tenancy.md` | Unified tenant scope is the missing primitive. |
+| Streaming | `review/streaming.md` | Durable assistant partial state is the top launch blocker. |
+| Caching/latency | `review/caching.md` | Cache policies and Redis ownership need names and consistency guarantees. |
+| Developer onboarding | `review/onboarding.md` | First-run docs describe a runtime mode that no longer exists for real agent calls. |
+| Tests | `review/tests.md` | Custom runner should be replaced; production gate must exercise real lifecycles. |
+| KB/RAG | `review/kb.md` | KB document lifecycle and search budget need production hardening. |
+
+## Proposed Refactor Candidates, Ranked
+
+### 1. Durable Chat Turn / Assistant Message State
+
+Impact: highest.
+Type: structural.
+Status: implemented for visible root assistant streams.
+Why: fixes streaming partial persistence, disconnect recovery, terminal error consistency, and history reconstruction.
+
+Proposed shape:
+
+- Begin one durable assistant state before visible assistant deltas.
+- Append/checkpoint deltas idempotently.
+- Mark complete/failed/cancelled explicitly.
+- Let SSE and timeline read/project that state.
+- Keep outbox for at-least-once application where appropriate.
+
+### 2. Unified Tenant/Request Scope
+
+Impact: highest.
+Type: structural.
+Status: partially implemented via targeted tenant-hardening fixes; full primitive deferred.
+Why: closes tenant context split, DB-handle singleton risk, background context bleed, BYOK mismatch, cache key ambiguity, and observability attribution gaps.
+
+Proposed shape:
+
+- One async context manager for request/worker/webhook execution.
+- Sets DB tenant, tool tenant, user/principal, bearer token, request cache, usage/LLM context, and trace/log tags.
+- Resets everything with tokens.
+- Production DB access fails closed when no tenant scope exists.
+
+### 3. Ownership And API Policy Cleanup
+
+Impact: high.
+Type: mixed.
+Status: localized ownership fixes implemented; route-class/admin policy remains open.
+Why: several same-tenant leaks can be fixed locally, but admin/public/internal route semantics need a policy decision.
+
+Localized fixes completed:
+
+- Batch status/output owner check.
+- Universal attachment conversation ownership check.
+- Settings response DTO mismatch.
+- Direct LLM SSE slot acquisition/centralization.
+
+Structural follow-up:
+
+- Router constructors or dependencies for public, user, admin, machine, and webhook route classes.
+
+### 4. Scheduler Claim And Worker Tenant Inventory
+
+Impact: high.
+Type: structural.
+Status: scheduler session/import and atomic claim implemented; retry semantics and tenant inventory remain open.
+Why: current worker can fail at startup and claim logic is too weak for replicas.
+
+Proposed shape:
+
+- Use the actual tenant DB session factory.
+- Claim rows atomically with `FOR UPDATE SKIP LOCKED` or update-returning semantics.
+- Key executions by `(job_id, scheduled_for)`, not wall-clock minute.
+- Define retry/advance behavior by job kind.
+- Require explicit tenant inventory for worker-only production.
+
+### 5. KB Lifecycle And Retrieval Service
+
+Impact: high.
+Type: mixed.
+Status: lifecycle/search hardening implemented; shared retrieval-service boundary remains open.
+Why: stale chunks, upload split-brain, silent RAG failures, and duplicated search paths affect user trust.
+
+Proposed shape:
+
+- Shared retrieval service for chat enrichment, retrieval tool, and KB API.
+- Explicit failure modes: `strict` for selected KBs, `best_effort` for ambient context.
+- Document membership based on vector DB/S3 source of truth, not stale `source_paths`.
+- Top-level search budget with per-stage metrics.
+
+### 6. Test Gate Replacement
+
+Impact: high.
+Type: structural.
+Status: implemented for quick/unit/contract gate; system/eval/live gates remain deployment work.
+Why: current test suite cannot prove production readiness.
+
+Proposed shape:
+
+- Pytest-native gates: unit, contract, integration, system, eval.
+- Required integration scenarios for streaming lifecycle, tenant isolation, RAG, tools, failure injection, and concurrency.
+- Quarantine live scripts and delete generated bytecode/test artifacts.
+
+### 7. Extension Discovery Simplification
+
+Impact: medium-high.
+Type: structural.
+Status: recursive fail-loud tool discovery implemented; explicit checked manifest deferred.
+Why: import-time side effects are now a product architecture and are hard to reason about.
+
+Options:
+
+- Explicit checked manifest for code extensions, plus inert filesystem discovery for markdown content.
+- Or one recursive fail-loud discovery primitive with deterministic ordering and no manual package imports.
+
+### 8. LLM Service Split
+
+Impact: medium-high.
+Type: structural.
+Status: deferred per user direction to leave broad file-splitting work alone.
+Why: `LiteLLMService` combines provider adaptation, budget, Redis, observability, cache policy, Responses API, chat completions, streaming, and batch behavior.
+
+Suggested modules:
+
+- Provider/request normalization.
+- Streaming event adaptation.
+- Budget enforcement.
+- Observability wrapper.
+- Batch provider calls.
+
+### 9. Cache Policy Consolidation
+
+Impact: medium.
+Type: structural.
+Status: partially addressed through tenant/cache hardening and KB timeout work; broad cache taxonomy remains open.
+Why: cache keys and consistency semantics are too implicit.
+
+Proposed shape:
+
+- Named cache classes: durable refs, distributed locks/counters, stale-for-TTL shared values, process memoization, provider cache.
+- Central Redis client and namespace policy.
+- Versioned invalidation for prompt catalog blocks or explicit stale-for-TTL sign-off.
+
+### 10. Documentation And Onboarding Refresh
+
+Impact: medium.
+Type: localized plus documentation ownership decision.
+Status: implemented for approved onboarding scope.
+
+Completed or updated in approved scope:
+
+- Correct README quick start.
+- Correct `.env.sample` first-run guidance.
+- Normalize `/api/v1` route vocabulary.
+- Clarify server vs SDK directories.
+- Replace stale test docs.
+
+Still useful before handoff:
+
+- Add short operational recipes for streaming, RAG, tools, and tenant config.
+
+## Localized Cleanup Status
+
+Completed:
+
+- Fix batch status/output owner checks.
+- Fix universal attachment conversation ownership.
+- Fix direct LLM SSE slot accounting.
+- Fix settings response field mismatch.
+- Add endpoint-level KB search timeout and include KB init inside multi-KB timeout.
+- Make KB replacement safer by forcing replacement rebuilds and deleting old vector docs only after replacement build succeeds.
+- Reject ambiguous KB document-removal aliases, including mixed indexed/source-path duplicates, and keep exact source-path removals exact-only.
+- Avoid broad basename deletes when multiple KB documents share a filename.
+- Reject unknown metadata filter operators and bound filter depth/list lengths.
+- Delegate CI profile to `scripts/run_ci_tests.sh`.
+- Fix Docker `make dev-db`/README port guidance.
+
+Still open:
+
+- Fix remaining EnhancedLogger positional formatting violations if any remain after full lint/runtime sweeps.
+- Add model-stream per-chunk timeout.
+- Paginate S3 KB listings if customer corpora can exceed current list sizes.
+- Add result-cache metrics.
+
+## Open Decisions
+
+1. Should AgentFlow launch with durable partial assistant messages as a required contract? Decision implemented for visible root assistant streams.
+2. Should production DB access fail closed without an explicit tenant scope? Recommendation remains yes; partial hardening landed.
+3. Are Vapi call state and data-analysis DuckDB tools in production scope for this customer? Recommendation: remove or tenant-scope before launch.
+4. Are `/api/v1/llm/*` direct routes external product API, internal only, or removable? Recommendation: hide or delete unless a customer need exists.
+5. Are `/api/v1/admin/*` routes tenant-admin only or any authenticated user? Recommendation: require tenant-admin semantics or rename.
+6. Is KB search user-wide/admin or agent/resource-scoped? Recommendation: enforce explicit authorization per route.
+7. Should planning/reflection remain generic runtime toggles? Generic DTO exposure was trimmed; runtime internals remain for existing workflows.
+8. Should customer code extension loading be supported at launch? Recommendation: markdown/content extensions yes; arbitrary Python import extensions only with explicit manifest.
+9. Should the custom unified test runner remain in CI? Decision implemented: pytest profiles are now the source of truth.
+
+## Tooling Notes
+
+- Local `uv` on PATH is 0.11.7.
+- `pyproject.toml`, `Dockerfile`, and README now require/reference `uv` 0.11.7.
+- `uv lock --check` passes.
+- Quick test profile passes: 1385 passed, 1 skipped.
+
+## Phase 4 Status
+
+Approved scope complete.
+
+Implemented in small, tested slices: durable assistant message state, targeted tenant hardening, ownership/API fixes, scheduler claim/session/tenant-context fixes, KB lifecycle/search hardening, pytest-native quick gate, CI runner delegation, onboarding documentation, recursive tool discovery, and planning/reflection DTO trim.
+
+Deferred by design: broad large-file splitting, full unified request-scope primitive, Vapi/data-analysis tenant isolation, admin/public KB authorization policy, model-stream per-chunk timeout, and full system/eval/live CI gates.

@@ -6,12 +6,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints
-import framework.database.connection as db_connection
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 import framework.services.s3_service as s3_service_module
 
@@ -29,7 +29,6 @@ async def api_client() -> AsyncIterator[AsyncClient]:
 def universal_attachments_harness(monkeypatch):
     state: dict[str, Any] = {
         "valid_conversations": {"conv-1"},
-        "set_tenant_calls": [],
         "verify_calls": [],
         "ingest_result": {
             "metadata": {
@@ -65,16 +64,10 @@ def universal_attachments_harness(monkeypatch):
             name="Universal Attachment Tester",
         )
 
-    class _FakeDatabase:
-        async def verify_conversation_access(self, conversation_id: str) -> bool:
-            state["verify_calls"].append(conversation_id)
-            return conversation_id in state["valid_conversations"]
-
-    async def _get_database() -> _FakeDatabase:
-        return _FakeDatabase()
-
-    def _set_current_tenant(tenant_name: str) -> None:
-        state["set_tenant_calls"].append(tenant_name)
+    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+        state["verify_calls"].append(conversation_id)
+        if conversation_id not in state["valid_conversations"]:
+            raise HTTPException(status_code=404, detail="Conversation not found")
 
     async def _ingest_file(
         file_path: str,
@@ -134,8 +127,7 @@ def universal_attachments_harness(monkeypatch):
         return _FakeS3Service()
 
     app.dependency_overrides[get_current_user] = _current_user
-    monkeypatch.setattr(db_connection, "get_database", _get_database)
-    monkeypatch.setattr(db_connection, "set_current_tenant", _set_current_tenant)
+    monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
@@ -182,7 +174,6 @@ async def test_upload_universal_attachment_validates_known_conversation(
     )
 
     assert response.status_code == 200
-    assert universal_attachments_harness["set_tenant_calls"] == ["test-tenant"]
     assert universal_attachments_harness["verify_calls"] == ["conv-1"]
 
 

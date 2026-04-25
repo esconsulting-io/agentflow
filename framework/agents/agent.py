@@ -109,25 +109,27 @@ def _reflection_attempt_metadata(
     attempt: int,
     max_attempts: int,
 ) -> dict[str, Any]:
-    """Normalize a reflection tool result into durable attempt metadata."""
+    """Normalize a reflection tool result for durable replay/debug metadata."""
     adequate = bool(reflection_result.get("adequate", True))
     critique = reflection_result.get("critique")
-    return {
+    entry: dict[str, Any] = {
         "attempt": attempt,
         "max_attempts": max_attempts,
         "adequate": adequate,
-        "critique": critique if isinstance(critique, str) else "",
     }
+    if isinstance(critique, str) and critique.strip():
+        entry["critique"] = critique.strip()
+    return entry
 
 
 def _reflection_summary_metadata(
     reflection_history: list[dict[str, Any]],
     *,
     forced_final: bool,
-) -> dict[str, Any]:
-    """Build assistant-part metadata for reflection replay/debugging."""
+) -> dict[str, Any] | None:
+    """Build the flat metadata contract shared by live END and DB replay."""
     if not reflection_history:
-        return {}
+        return None
 
     latest = reflection_history[-1]
     critique = latest.get("critique")
@@ -135,8 +137,8 @@ def _reflection_summary_metadata(
         "reflection_adequate": bool(latest.get("adequate", True)) and not forced_final,
         "reflection_attempts": len(reflection_history),
         "reflection_max_attempts": latest.get("max_attempts"),
-        "reflection_forced_final": forced_final,
         "reflection_history": reflection_history,
+        "reflection_forced_final": forced_final,
     }
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
@@ -1017,6 +1019,7 @@ class Agent(PromptMixin, Executable):
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
 
@@ -1030,52 +1033,78 @@ class Agent(PromptMixin, Executable):
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
         turn_thinking_blocks: list[dict[str, Any]] | None = None
+        durable_text_part_id: str | None = None
+        durable_finalized = False
+        normal_chat_done = False
 
-        async for event in self.chat(
-            messages=context.conversation_history,
-            context=context,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            reasoning_effort=reasoning_effort,
-            reasoning_summary=reasoning_summary,
-            selected_tools=selected_tools,
-            request_context=request_context,
-            response_chain=response_chain,
-            system_messages=system_messages,
-            tools=tools,
-        ):
-            if event.type == EventType.DELTA:
-                if isinstance(event.content, dict) and "tool_calls" in event.content:
-                    final_response = event.content.get("final_response", "")
-                    if isinstance(final_response, str) and final_response:
-                        if not content_buffer:
-                            synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                            content_buffer = final_response
-                            content_segment_start_seq = synthetic_seq
-                            yield (
-                                Event.delta(
-                                    call_id=context.call_id,
-                                    content=final_response,
-                                    parent_call_id=context.parent_call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata,
-                                    seq=synthetic_seq,
-                                ),
-                                None,
-                            )
-                        elif final_response.startswith(content_buffer):
-                            missing_suffix = final_response[len(content_buffer) :]
-                            if missing_suffix:
+        async def _checkpoint_durable_text(
+            stream_state: str = "streaming",
+            error_info: dict[str, Any] | None = None,
+        ) -> None:
+            nonlocal durable_text_part_id, durable_finalized
+            if not durable_stream or not context.conversation_id or context.parent_call_id is not None:
+                return
+            if not content_buffer:
+                return
+            try:
+                created = False
+                if durable_text_part_id is None:
+                    new_part_id = f"seg_{uuid.uuid4().hex[:12]}"
+                    await ExecutionService.begin_assistant_message_state(
+                        conversation_id=context.conversation_id,
+                        call_id=context.call_id,
+                        parent_call_id=None,
+                        root_call_id=context.root_call_id,
+                        seq=content_segment_start_seq,
+                        part_id=new_part_id,
+                        content=content_buffer,
+                    )
+                    durable_text_part_id = new_part_id
+                    created = True
+                if stream_state != "streaming" or not created:
+                    await ExecutionService.checkpoint_assistant_message_state(
+                        part_id=durable_text_part_id,
+                        content=content_buffer,
+                        stream_state=stream_state,
+                        error_info=error_info,
+                    )
+                context.assistant_message_state_part_id = durable_text_part_id
+                context.assistant_message_state = stream_state
+                durable_finalized = stream_state != "streaming"
+            except Exception as exc:  # noqa: BLE001 — persistence must not break event streaming
+                _record_context_error(context, f"Agent.checkpoint assistant message ({stream_state})", exc)
+
+        try:
+            async for event in self.chat(
+                messages=context.conversation_history,
+                context=context,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
+                reasoning_effort=reasoning_effort,
+                reasoning_summary=reasoning_summary,
+                selected_tools=selected_tools,
+                request_context=request_context,
+                response_chain=response_chain,
+                system_messages=system_messages,
+                tools=tools,
+            ):
+                if event.type == EventType.DELTA:
+                    if isinstance(event.content, dict) and "tool_calls" in event.content:
+                        final_response = event.content.get("final_response", "")
+                        if isinstance(final_response, str) and final_response:
+                            if not content_buffer:
                                 synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                 content_buffer = final_response
+                                content_segment_start_seq = synthetic_seq
+                                await _checkpoint_durable_text()
                                 yield (
                                     Event.delta(
                                         call_id=context.call_id,
-                                        content=missing_suffix,
+                                        content=final_response,
                                         parent_call_id=context.parent_call_id,
                                         root_call_id=context.root_call_id,
                                         metadata=context.metadata,
@@ -1083,33 +1112,76 @@ class Agent(PromptMixin, Executable):
                                     ),
                                     None,
                                 )
-                        else:
-                            logger.warning(
-                                f"Streamed content diverged from final_response "
-                                f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
-                                f"keeping streamed buffer"
-                            )
-                    tool_calls = event.content.get("tool_calls", []) or []
-                    turn_reasoning = event.content.get("reasoning_summary") or ""
-                    raw_blocks = event.content.get("thinking_blocks")
-                    turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
-                    break
-                elif isinstance(event.content, str):
-                    if getattr(event.metadata, "content_type", None) == "reasoning":
-                        if reasoning_segment_start_seq is None:
-                            reasoning_segment_start_seq = (
-                                event.seq if isinstance(event.seq, int) else context.next_seq()
-                            )
+                            elif final_response.startswith(content_buffer):
+                                missing_suffix = final_response[len(content_buffer) :]
+                                if missing_suffix:
+                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                                    content_buffer = final_response
+                                    await _checkpoint_durable_text()
+                                    yield (
+                                        Event.delta(
+                                            call_id=context.call_id,
+                                            content=missing_suffix,
+                                            parent_call_id=context.parent_call_id,
+                                            root_call_id=context.root_call_id,
+                                            metadata=context.metadata,
+                                            seq=synthetic_seq,
+                                        ),
+                                        None,
+                                    )
+                            else:
+                                logger.warning(
+                                    f"Streamed content diverged from final_response "
+                                    f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
+                                    f"keeping streamed buffer"
+                                )
+                        tool_calls = event.content.get("tool_calls", []) or []
+                        turn_reasoning = event.content.get("reasoning_summary") or ""
+                        raw_blocks = event.content.get("thinking_blocks")
+                        turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
+                        break
+                    elif isinstance(event.content, str):
+                        if getattr(event.metadata, "content_type", None) == "reasoning":
+                            if reasoning_segment_start_seq is None:
+                                reasoning_segment_start_seq = (
+                                    event.seq if isinstance(event.seq, int) else context.next_seq()
+                                )
+                            yield event, None
+                            continue
+                        if not content_buffer:
+                            content_segment_start_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                        content_buffer += event.content
+                        await _checkpoint_durable_text()
                         yield event, None
-                        continue
-                    if not content_buffer:
-                        content_segment_start_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                    content_buffer += event.content
-                    yield event, None
-            elif event.type == EventType.ERROR:
-                error_message = (event.content or {}).get("error_message", "Unknown error")
-                error_type = (event.content or {}).get("error_type", "ChatError")
-                raise RuntimeError(f"{error_type}: {error_message}")
+                elif event.type == EventType.ERROR:
+                    error_message = (event.content or {}).get("error_message", "Unknown error")
+                    error_type = (event.content or {}).get("error_type", "ChatError")
+                    await _checkpoint_durable_text(
+                        "failed_partial",
+                        {"error_message": error_message, "error_type": error_type},
+                    )
+                    raise RuntimeError(f"{error_type}: {error_message}")
+            normal_chat_done = True
+        except OperationCancelled:
+            if not durable_finalized:
+                await _checkpoint_durable_text(
+                    "cancelled_partial",
+                    {"error_message": "Operation cancelled by user request", "error_type": "OperationCancelled"},
+                )
+            raise
+        except Exception as exc:
+            if not durable_finalized:
+                await _checkpoint_durable_text(
+                    "failed_partial",
+                    {"error_message": str(exc), "error_type": type(exc).__name__},
+                )
+            raise
+        finally:
+            if durable_text_part_id and not durable_finalized and not normal_chat_done:
+                await _checkpoint_durable_text(
+                    "cancelled_partial",
+                    {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
+                )
 
         yield (
             None,
@@ -1119,6 +1191,7 @@ class Agent(PromptMixin, Executable):
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,
                 reasoning_start_seq=reasoning_segment_start_seq,
+                durable_text_part_id=durable_text_part_id,
                 thinking_blocks=turn_thinking_blocks,
             ),
         )
@@ -1459,6 +1532,7 @@ class Agent(PromptMixin, Executable):
                 turn_kwargs = {**chat_kwargs, "tools": []} if ts.force_final_turn else chat_kwargs
                 async for event, result in self._process_chat_turn(
                     context,
+                    durable_stream=not will_reflect,
                     **turn_kwargs,
                 ):
                     if event is not None:
@@ -1512,21 +1586,13 @@ class Agent(PromptMixin, Executable):
                     except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
                         _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
                 if turn_result.content and context.conversation_id:
-                    try:
-                        await enqueue_outbox(
-                            HANDLER_RECORD_TEXT_SEGMENT,
-                            {
-                                "conversation_id": context.conversation_id,
-                                "call_id": context.call_id,
-                                "parent_call_id": text_parent,
-                                "root_call_id": context.root_call_id,
-                                "content": turn_result.content,
-                                "seq": turn_result.content_start_seq,
-                                "part_id": f"seg_{uuid.uuid4().hex[:12]}",
-                            },
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        _record_context_error(context, "Agent.enqueue pre-tool text", exc)
+                    await self._complete_or_record_turn_text(
+                        context=context,
+                        parent_call_id=text_parent,
+                        turn_result=turn_result,
+                        phase="pre-tool",
+                        use_outbox=True,
+                    )
 
                 async for tool_event in executor.execute(
                     tool_calls=turn_result.tool_calls,
@@ -1662,11 +1728,10 @@ class Agent(PromptMixin, Executable):
                             reflection_history and not reflection_history[-1].get("adequate", True) and not will_reflect
                         ),
                     )
-                    await self._record_text_segment_safe(
+                    await self._complete_or_record_turn_text(
                         context=context,
                         parent_call_id=text_parent,
-                        content=turn_result.content,
-                        seq=turn_result.content_start_seq,
+                        turn_result=turn_result,
                         phase="final",
                         extra_metadata=reflection_metadata,
                     )
@@ -1800,13 +1865,14 @@ class Agent(PromptMixin, Executable):
             )
             reflection_metadata = _reflection_summary_metadata(
                 reflection_history,
-                forced_final=bool(reflection_history and not reflection_history[-1].get("adequate", True)),
+                forced_final=bool(
+                    reflection_history and not reflection_history[-1].get("adequate", True) and not will_reflect
+                ),
             )
-            await self._record_text_segment_safe(
+            await self._complete_or_record_turn_text(
                 context=context,
                 parent_call_id=text_parent,
-                content=forced_result.content,
-                seq=forced_result.content_start_seq,
+                turn_result=forced_result,
                 phase="final_no_tools",
                 extra_metadata=reflection_metadata,
             )
@@ -1976,6 +2042,95 @@ class Agent(PromptMixin, Executable):
             content="",
             seq=seq,
             phase="refinement_event",
+            extra_metadata=extra_metadata,
+        )
+
+    async def _complete_or_record_turn_text(
+        self,
+        *,
+        context: ExecutionContext,
+        parent_call_id: str | None,
+        turn_result: ChatTurnResult,
+        phase: str,
+        use_outbox: bool = False,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Complete a durable streamed row, or persist the turn text normally."""
+        if not turn_result.content or not context.conversation_id:
+            return
+
+        durable_text_part_id = getattr(turn_result, "durable_text_part_id", None)
+        if durable_text_part_id:
+            try:
+                updated = await ExecutionService.checkpoint_assistant_message_state(
+                    part_id=durable_text_part_id,
+                    content=turn_result.content,
+                    stream_state="completed",
+                    extra_metadata=extra_metadata,
+                )
+                context.assistant_message_state_part_id = durable_text_part_id
+                if updated is not None:
+                    context.assistant_message_state = "completed"
+                    return
+                # Row was created earlier but is gone from the DB before completion
+                # (deleted by a parallel call, or never persisted). The buffer is
+                # all we have, so fall through to write a fresh segment.
+                _record_context_error(
+                    context,
+                    f"Agent.complete durable text ({phase})",
+                    RuntimeError(f"Durable assistant message row not found: {durable_text_part_id}"),
+                )
+            except Exception as exc:  # noqa: BLE001 — durable row exists; mark it failed_partial instead of duplicating it
+                _record_context_error(context, f"Agent.complete durable text ({phase})", exc)
+                context.assistant_message_state_part_id = durable_text_part_id
+                # The completion checkpoint failed but the durable row still
+                # exists in streaming state. Writing a fresh segment via the
+                # fallback below would orphan that row and create a duplicate.
+                # Best-effort: mark the row failed_partial so timeline
+                # reconstruction sees a coherent terminal state. If THAT also
+                # fails, the row stays in streaming and the next reload pass
+                # can compensate — but we still must not duplicate.
+                try:
+                    await ExecutionService.checkpoint_assistant_message_state(
+                        part_id=durable_text_part_id,
+                        content=turn_result.content,
+                        stream_state="failed_partial",
+                        error_info={"error_message": str(exc), "error_type": type(exc).__name__},
+                    )
+                    context.assistant_message_state = "failed_partial"
+                except Exception as inner_exc:  # noqa: BLE001 — the row remains in streaming state; logged for ops
+                    _record_context_error(
+                        context,
+                        f"Agent.complete durable text fallback ({phase})",
+                        inner_exc,
+                    )
+                return
+
+        if use_outbox:
+            try:
+                await enqueue_outbox(
+                    HANDLER_RECORD_TEXT_SEGMENT,
+                    {
+                        "conversation_id": context.conversation_id,
+                        "call_id": context.call_id,
+                        "parent_call_id": parent_call_id,
+                        "root_call_id": context.root_call_id,
+                        "content": turn_result.content,
+                        "seq": turn_result.content_start_seq,
+                        "part_id": f"seg_{uuid.uuid4().hex[:12]}",
+                        "extra_metadata": extra_metadata,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                _record_context_error(context, f"Agent.enqueue {phase} text", exc)
+            return
+
+        await self._record_text_segment_safe(
+            context=context,
+            parent_call_id=parent_call_id,
+            content=turn_result.content,
+            seq=turn_result.content_start_seq,
+            phase=phase,
             extra_metadata=extra_metadata,
         )
 

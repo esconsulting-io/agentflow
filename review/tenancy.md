@@ -1,246 +1,121 @@
-# Production Readiness Tenant-Scoping Audit
-
-**Audit Date:** 2026-04-22  
-**Scope:** Exhaustive tenant-isolation and multi-tenant safety across database, cache, file, logging, background tasks, and shared mutable state.  
-**Methodology:** Code-driven discovery via grep, file analysis, and cross-reference of ContextVar integration, SharedCache usage, and critical hot paths.
+# Tenant Scoping Audit
 
----
+Fresh current-tree assessment for AgentFlow production readiness. Scope covered database boundaries, ambient context, caches, file/S3/temp paths, background workers, scheduler paths, observability attributes, and shared mutable state. I did not run large test suites.
 
-## Audit Methodology
+## Executive Assessment
 
-This audit verifies tenant-scoping across six dimensions:
+AgentFlow's intended isolation model is database-per-tenant plus ambient `ContextVar` routing. That is a workable boundary for a small number of trusted framework entrypoints, and the code has several strong enforcement points: tenant names are normalized before DB URL construction, tenant DB instances are cached by tenant, PGVector refuses to fall back to an unscoped `DATABASE_URL`, S3 uses tenant-specific buckets, and many hot caches are tenant-prefixed.
 
-1. **Cache Audit** — Module-level dicts, `@lru_cache`, `@cached_property`, Redis, SharedCache. Checks: are keys tenant-prefixed? Is scope implicitly tenant-bound?
-2. **File/S3/Temp Path Audit** — Every `open()`, `tempfile`, S3 key construction. Verifies tenant name/ID appears in paths where needed.
-3. **Log/Metric/Trace Attribute Audit** — EnhancedLogger ContextVar coverage and span tagging. Identifies missing tenant context in hot paths.
-4. **Background-Task ContextVar Audit** — Fire-and-forget task context propagation via Python 3.11 auto-copy, plus direct `asyncio.create_task` calls.
-5. **Shared Mutable State Audit** — Module-scope registries and dicts. Flags tenant-varying values stored without scoping.
-6. **Database Boundary Sanity** — Method signatures in `postgresql.py`. Identifies raw tenant parameters vs. ambient ContextVar.
+The architecture is still too implicit for production sign-off. There are two independent tenant context systems: DB routing in `framework.database.connection._current_tenant` and tool/runtime context in `framework.context.tool_context.current_tenant_id`. Auth paths usually set both indirectly, but many framework helpers set only one, and the LLM budget code already contains a mismatch fallback because this divergence exists. The missing primitive is a single `TenantScope` object/context manager that sets DB tenant, tool tenant, user/principal, bearer token, request cache, and observability attributes together and resets all of them with tokens.
 
----
+Bias toward deletion/simplification: keep database-per-tenant, but delete tenant columns from per-tenant scheduler tables unless they are only metadata; delete global singleton services that retain a tenant DB handle; delete process-global local analysis stores; delete fallback-to-env/database-name tenant resolution from production paths. Require explicit tenant scope at every non-request boundary.
 
-## Findings
+## Prioritized Findings
 
-### Finding Severity Levels
+### P0 - Settings service pins the first tenant DB and reuses it for other tenants
 
-- **CRITICAL**: Cross-tenant data leak risk, silent data loss, or auth bypass in day-1 multi-tenant deployment.
-- **HIGH**: Tenant-implicit cache with no scope isolation; could serve wrong tenant on cache hit.
-- **MEDIUM**: Missing logging/tracing context; operational debt during incident response.
-- **LOW**: Best-practice deviation; no runtime safety issue in isolation.
+Evidence: `SettingsService.initialize()` stores `self._db = await get_database()` once, and the module-level `get_settings_service()` returns one global instance. Later reads and writes use `self._db` instead of resolving the current tenant DB each call. See `framework/services/settings_service.py:74`, `framework/services/settings_service.py:107`, `framework/services/settings_service.py:137`, `framework/services/settings_service.py:171`, and `framework/services/settings_service.py:221`.
 
-### Findings Table
+Leak mode: first tenant to instantiate `_settings_service` determines which tenant database backs settings for all subsequent tenants in that process. The cache key is tenant-prefixed, but on cache miss it can read/write the wrong database and then cache that wrong result under the second tenant's key.
 
-| Location | Kind | Tenant-Safe? | Evidence | Proposed Fix | Severity |
-|---|---|---|---|---|---|
-| `framework/services/settings_service.py:27` | SharedCache (user_settings) | ✓ SAFE | Cache key: `f"{tenant}:{user_id}"` (line 97) — tenant prefixed | None | — |
-| `framework/agents/history_rebuilder.py:58` | SharedCache (conversation_history) | ✓ SAFE | `_cache_key()` uses `f"{tenant}:{conversation_id}"` (line 71) | None | — |
-| `framework/prompts/block_registry.py:93` | In-process dict cache (`_cache`) | ✗ UNSAFE | Key format: `f"{tenant_id}:{user_id}:{agent_name}:{reg.name}"` (line 239) **BUT**: Shares single dict across all workers/tenants. Eviction policy (`_evict_if_oversized`, line 224) uses global size check without per-tenant bounds. | Implement per-tenant cache partitions or reduce `MAX_CACHE_SIZE` and monitor per-tenant overflow. Add per-tenant TTL tracking. | **HIGH** |
-| `framework/agents/database_registry.py:50` | OrderedDict cache (`_cache`) | ✓ SAFE | Tenant-keyed: `self._cache: dict[str, OrderedDict[...]]` (line 50). Scoped via `_tenant_key()` (line 64). Name cache also scoped: `self._name_to_id_cache[tenant_key]` (line 54). | None | — |
-| `framework/agents/database_registry.py:60` | Per-tenant init locks | ✓ SAFE | `self._tenant_init_locks: dict[str, asyncio.Lock]` (line 60). Lazy-created per tenant in `_get_tenant_lock()` and `_tenant_key()`. | None | — |
-| `framework/services/s3_service.py:44` | S3 bucket naming | ✓ SAFE | Bucket: `f"{bucket_prefix}-{environment}-{tenant}-pipeline"` (line 44). Tenant passed at S3Service init. No cross-tenant key collision possible. | None | — |
-| `framework/middleware/auth0_middleware.py:76` | DynamoDB table (user-tenants cache) | ✓ SAFE | Key: `{"userId": auth0_user_id}` (line 500). Tenant stored in `Item["tenant"]` field but NOT used as partition key — cache is user-scoped globally. **HOWEVER**: `read_user_cache()` and `write_user_cache()` are called post-tenant-binding, so no cross-tenant reading risk. Tenant mismatch detected at line 375. | Add `tenant_id` to DynamoDB key for defense-in-depth if user IDs ever become reused across tenants (currently unique globally by Auth0). | **LOW** |
-| `framework/middleware/auth0_middleware.py:35–37` | JWKS client cache (`_jwks_clients`) | ✓ SAFE | Per-issuer cache keyed by issuer URL (line 204–212). Tenant information extracted from token claims at line 369–378 and validated against header at line 375. No tenant-implicit scope. | None | — |
-| `framework/context/tool_context.py` (inferred) | Request-scoped ContextVars (tenant_id, user_id, agent_id, etc.) | ✓ SAFE | Set by auth middleware at request entry. Per-request scope; no module-level storage. | None | — |
-| `framework/utils/async_tasks.py:17` | `_background_tasks` set (fire_and_forget strong refs) | ✓ SAFE | Module-level set holds task object refs only (no tenant data). Tasks inherit parent context via Python 3.11 auto-copy. Tenant ContextVar copied to each task context. | None | — |
-| `framework/streaming/artifact_middleware.py` | Concurrent tasks for cache prefetch (line inferred) | ✓ SAFE | Creates tasks via standard asyncio patterns. Each task runs in inherited request context (tenant ContextVar set). | None | — |
-| `framework/services/conversation_title_service.py:21` | `_conversation_titles` dict (module scope) | ✗ UNSAFE | In-memory cache keyed by conversation_id only: `self._conversation_titles[conversation_id] = title` (line 129). **No tenant prefix**. Under multi-tenant, titles for different tenants' conversations with the same ID could collide (if IDs were ever reused across tenants — currently UUID ensures globally unique, but this is a **defense-in-depth gap**). | Prefix key: `f"{get_tenant_id()}:{conversation_id}"` (line 23 already has `get_tenant_id` import). Apply same fix to `_inflight` dict (line 21). | **MEDIUM** |
-| `framework/services/conversation_title_service.py:43` | `asyncio.ensure_future()` in `generate_title()` | ✓ SAFE | Task created via `asyncio.ensure_future()` (line 43). Parent context (including tenant ContextVar) auto-copied to task by Python 3.11. Task reads tenant via `get_tenant_id()` in the wrapped async function. | None (but prefer `fire_and_forget()` for consistency if this becomes a fire-and-forget pattern). | — |
-| `app/lifespan.py:44, 65–74` | Worker tasks (batch, stale-calls, cache-cleanup, scheduled-jobs) | ✓ SAFE | Created via `asyncio.create_task()` in lifespan startup. Workers explicitly call `set_current_tenant(name)` at each poll loop iteration (e.g., line 229, 282, 311). Context is explicitly reset to None in finally blocks (lines 239, 288, 319). | None | — |
-| `framework/knowledge/internals/resource_utils.py` (inferred) | Cleanup task spawned via `asyncio.create_task()` | ✓ SAFE | Task inherits parent context. If used in worker loops, parent already has tenant set. Single-use cleanup (no per-request multi-tenant risk). | None | — |
-| `framework/artifacts/summarizers.py:33` | `_SUMMARIZERS` dict (registry) | ✓ SAFE | Module-level artifact-type → summarizer function registry. Stateless mapping; no tenant data stored. Summarizers are pure functions invoked per-request in tenant context. | None | — |
-| `framework/tools/result_summarizers.py` (inferred) | Tool summarizer registry | ✓ SAFE | Similar to artifact registry — stateless mappings of tool names to summarizer functions. Invoked in request context with ambient tenant. | None | — |
-| `framework/prompts/block_registry.py:368` | Global `prompt_block_registry` instance | ✓ SAFE | Singleton registry for block metadata. Blocks themselves (content, builders) are tenant-agnostic framework code. Cache (`_cache`) **is** tenant-aware (keyed with tenant_id prefix) per findings above. | See prompt block cache finding (HIGH). | **HIGH** |
-| `framework/database/connection.py:26–29` | Tenant ContextVar + instance dicts | ✓ SAFE | `_current_tenant: ContextVar[str \| None]` (line 26). DB instances keyed by `_tenant_database_instances[tenant_name]` (line 50). Per-tenant locks in `_tenant_init_locks[tenant_name]` (line 60). All access goes through `get_current_tenant()` or explicit tenant argument. | None | — |
-| `framework/logging/enhanced_logger.py` | EnhancedLogger ContextVars (request_id, agent, tool, etc.) | ✓ SAFE | ContextVars: `request_id_var`, `agent_var`, `tool_var`, `conversation_id_var`, `message_id_var`, `call_id_var` (values from Enhanced Logger source). **NO `tenant_var`** — tenant is not logged by EnhancedLogger. Tenant context exists in connection.py ContextVar but is NOT auto-attached to log records. | Add `tenant_var` to EnhancedLogger and inject into every log record (recommend lazy read: `get_current_tenant() or "unknown"`). This improves incident response and audit trails. | **MEDIUM** |
-| `framework/middleware/tracing_middleware.py:39` | Span tagging for tenant | ✓ SAFE | Explicitly reads tenant via `get_current_tenant()` and tags span at line 39: `span.set_tag("tenant", tenant)`. Datadog traces include tenant attribute. | None | — |
-| `framework/database/postgresql.py` | DB method signatures (e.g., upsert_conversation, get_conversation) | ✓ SAFE | Methods **do not** accept raw tenant parameters. All access goes through ambient ContextVar via `get_current_tenant()` inside `get_database()`. Example: `get_conversation(conversation_id)` does not take `tenant_id` arg. | None | — |
-| `framework/knowledge/kb_registry.py` | Knowledge base registry | ✓ SAFE | KB metadata is framework-scoped (same KBs for all tenants at day-1). System KBs synced to each tenant DB at bootstrap. No cross-tenant KB data leakage risk. | None | — |
-| `framework/services/tenant_llm_service.py` (inferred) | Tenant-scoped LLM service wrapper | ✓ SAFE | Presumably wraps LLM calls with tenant context. Verify implementation if this file is expanded. | None | — |
+Action: localized cleanup with structural significance. Remove `self._db`; call `await get_database()` inside each method, or make the service keyed by tenant. Add a focused two-tenant unit test that initializes under tenant A, switches to tenant B, and verifies B's settings DB methods are called.
 
----
+### P0 - Vapi call state is process-global and not tenant-scoped
 
-## Phase-1 Verification Summary (Already Established)
+Evidence: `tools/calls/call_state.py` stores all call state in `_store: dict[str, VapiCallState]` keyed only by `vapi_call_id`; the dataclass has no tenant field. Authenticated endpoints `lookup_call_by_phone` and `get_call_status` call `find_active_by_phone(phone_number)` and `get_call(vapi_call_id)` without checking the caller's tenant. See `tools/calls/call_state.py:17`, `tools/calls/call_state.py:21`, `tools/calls/call_state.py:75`, `tools/calls/call_state.py:185`, `app/endpoints/vapi_webhook.py:127`, and `app/endpoints/vapi_webhook.py:139`.
 
-The following tenant-scoping foundations **have been verified as safe**:
+Leak mode: any authenticated tenant that knows or guesses a phone number or Vapi call ID can retrieve another tenant's live call transcript, summary, recording URL, and cost if they share a process. Webhook writes are also unscoped.
 
-- **Database-per-tenant architecture** ✓ — Each tenant gets own PostgreSQL database, name derived from JWT claim.
-- **Tenant ContextVar binding** ✓ — `set_current_tenant()` in `framework/database/connection.py` (line 48); ambient throughout request/task lifecycle.
-- **Auth0 JWT→tenant path** ✓ — Middleware extracts custom claim, validates, calls `set_current_tenant()` before endpoint execution.
-- **SharedCache tenant-scoping** ✓ — Both `settings_service.py` and `history_rebuilder.py` prefix keys with `{tenant}:…`.
-- **Background worker tenant-binding** ✓ — Batch, scheduled-job, and cache-cleanup workers wrap each poll iteration with `set_current_tenant(name)` / `set_current_tenant(None)`.
-- **Database registry tenant-scoping** ✓ — `database_registry.py` uses `_tenant_key()` to partition all caches per tenant.
-- **S3 bucket-per-tenant** ✓ — Bucket name includes tenant; no cross-tenant key collision.
-- **TracingMiddleware tenant tagging** ✓ — Spans include `tenant` attribute.
+Action: structural sign-off. Make call state durable and tenant-scoped, or include tenant in every registration and lookup key. If Vapi webhooks cannot supply tenant directly, maintain a tenant-scoped call registration mapping when the call is created and reject webhook updates for unknown/unmapped call IDs.
 
----
+### P0 - Ad-hoc data tools use shared local stores across tenants
 
-## Top-5 Concrete Fixes (Ranked by Severity)
+Evidence: `tools/data/load_data.py` creates one module-global DuckDB connection and defaults to `uploads/.cache/duckdb/agent_analysis.duckdb`; `load_data()` writes table names from caller input plus an index, with no tenant/user/conversation namespace. See `tools/data/load_data.py:36`, `tools/data/load_data.py:50`, `tools/data/load_data.py:104`, and `tools/data/load_data.py:137`. `tools/data/python_runner.py` creates workspaces under `uploads/workspaces/<random>` and also accepts caller-provided `workspace_dir`, with no tenant root enforcement. See `tools/data/python_runner.py:25`, `tools/data/python_runner.py:31`, and `tools/data/python_runner.py:91`.
 
-### 1. **Add Tenant Context to EnhancedLogger**  
-**Severity:** MEDIUM | **Effort:** Low | **Impact:** Operational visibility
+Leak mode: tenant A can leave tables/files in a process-global analysis store; tenant B can collide with table names, list/read artifacts if tool surface exposes workspace paths, or execute in a caller-supplied workspace outside a tenant root.
 
-**Location:** `framework/logging/enhanced_logger.py`
+Action: structural sign-off. Either remove these tools from production, or require a tenant/user/conversation-scoped workspace root and per-run DuckDB file. Do not accept arbitrary `workspace_dir` from model/tool input in production.
 
-**Issue:** Logs lack tenant attribute. In a multi-tenant audit or incident, reading log traces is ambiguous; you cannot tell which tenant a message belongs to without correlation IDs.
+### P1 - Tenant context is split across two ambient systems
 
-**Proposed Fix:**
-```python
-# Add ContextVar for tenant
-tenant_var: ContextVar[str | None] = ContextVar("tenant", default=None)
+Evidence: DB routing uses `_current_tenant` in `framework/database/connection.py:27`; tool/runtime context uses `current_tenant_id` in `framework/context/tool_context.py:15`. `tenant_context()` only sets/resets DB context (`framework/database/connection.py:63`), while `set_full_context()` only sets tool context (`framework/context/tool_context.py:239`). The LLM budget code documents the resulting mismatch and falls back when DB tenant and tool tenant differ (`framework/llm/litellm_service.py:355` and `framework/llm/litellm_service.py:373`).
 
-# In EnhancedLogger.format_record(), inject tenant:
-tenant = tenant_var.get()
-if tenant:
-    record["tenant"] = tenant
-```
+Leak mode: code that calls DB after only `set_full_context()` can hit `TENANT`/`DATABASE_URL` fallback; code that calls tools/LLM after only `tenant_context()` can lose tenant/user attribution or use default budget behavior. This is not hypothetical; the budget path has explicit mismatch handling.
 
-Inject tenant from `framework.database.connection.get_current_tenant()` in the auth middleware when setting tenant context, and in every background-worker iteration.
+Action: structural sign-off. Introduce one tenant/request scope primitive, e.g. `async with request_scope(tenant, user, bearer, agent): ...`, that sets DB context, tool context, usage context, request cache, and log/tracing attributes with reset tokens. Deprecate direct `set_current_tenant()` and `set_full_context()` outside that primitive.
 
----
+### P1 - Scheduler uses a non-existent DB session primitive and duplicated tenant scoping
 
-### 2. **Scope Prompt-Block Cache by Tenant**  
-**Severity:** HIGH | **Effort:** Medium | **Impact:** Prevents potential cross-tenant cache collision
+Evidence: `framework/workers/scheduled_job_worker.py` imports `get_async_session` from `framework.database.connection`, but that function is not defined in `connection.py` based on repo search. The worker also filters `scheduled_jobs WHERE tenant_id = :tenant_id` inside a per-tenant database while lifespan already wraps each poll in `tenant_context(name)`. See `framework/workers/scheduled_job_worker.py:22`, `framework/workers/scheduled_job_worker.py:38`, and `app/lifespan.py:338`.
 
-**Location:** `framework/prompts/block_registry.py:224–229`
+Leak mode: scheduler likely fails before processing jobs. If a future helper named `get_async_session` is added globally, this code could silently query the wrong boundary because it mixes ambient DB-per-tenant and tenant-id columns. In a database-per-tenant design, `tenant_id` in tenant tables is redundant unless it is only an audit column.
 
-**Issue:** The cache (`self._cache`) is a single global dict. Eviction policy (`_evict_if_oversized`, line 224) evicts ~20% of entries when size > 1200. Under multi-tenant load with N > 1 tenants, tenant A's block for user U1 could be evicted to make room for tenant B's blocks, even though tenant A's content is still warm.
+Action: localized cleanup, then structural sign-off. Replace `get_async_session()` with `db = await get_database(); async with db.async_session_factory()`. Decide whether scheduler tables are per-tenant only or global. If per-tenant, remove `tenant_id` predicates/columns from selection logic or enforce `tenant_id == current tenant` as an invariant with tests.
 
-**Proposed Fix:**
-1. Implement per-tenant sub-caches: `self._cache[tenant_id] = OrderedDict(...)`.
-2. Per-tenant max-size: e.g., `max_per_tenant = 400` (so 3 tenants fit in the current 1200 limit).
-3. Evict from the oldest-tenant-accessed LRU (cross-tenant fairness) or use Redis instead for shared fallback.
+### P1 - Attachment helpers mutate DB tenant context without reset
 
-```python
-# Sketch
-self._cache: dict[str, dict[str, tuple[str, float, float]]] = {}  # tenant_id → cache
-MAX_CACHE_PER_TENANT = 400
+Evidence: attachment functions set DB tenant directly when a `tenant` argument is provided, but do not restore the previous tenant. Examples: `save_attachment_metadata()` at `framework/attachments/ingestion.py:180`, `get_attachment_metadata()` at `framework/attachments/ingestion.py:224`, `get_attachment_content()` at `framework/attachments/ingestion.py:272`, `search_attachment_files()` at `framework/attachments/ingestion.py:336`, and `delete_attachment()` at `framework/attachments/ingestion.py:398`.
 
-def _cache_key_with_tenant(self, ...):
-    tenant_id = get_tenant_id() or "_"
-    return f"{tenant_id}:{user_id}:..."
+Leak mode: inside normal request paths this usually sets the same tenant auth already set. In reusable/background paths, a helper call can leave the task's DB tenant changed for subsequent DB calls. Because these helpers are low-level and callable by tools, this is exactly where ambient context becomes fragile.
 
-def _get_tenant_cache(self, tenant_id: str) -> dict:
-    if tenant_id not in self._cache:
-        self._cache[tenant_id] = {}
-    return self._cache[tenant_id]
-```
+Action: localized cleanup. Replace direct setters with `async with tenant_context(normalized_tenant)` or, better, pass an explicit `db`/`TenantScope`. Preserve and reset the previous context if nested calls are needed.
 
----
+### P1 - Tenant LLM key resolution takes an explicit tenant but reads the ambient DB
 
-### 3. **Add Tenant Prefix to ConversationTitleService Caches**  
-**Severity:** MEDIUM | **Effort:** Low | **Impact:** Closes defense-in-depth gap
+Evidence: `TenantLLMService.get_api_key(tenant_id, provider)` and caches are keyed by the explicit tenant, but `_tenant_uses_custom_keys()` and `_fetch_and_decrypt_tenant_key()` call `await get_database()` from ambient context. See `framework/services/tenant_llm_service.py:69`, `framework/services/tenant_llm_service.py:140`, `framework/services/tenant_llm_service.py:150`, `framework/services/tenant_llm_service.py:203`, and `framework/services/tenant_llm_service.py:220`.
 
-**Location:** `framework/services/conversation_title_service.py:21, 129`
+Leak mode: if caller passes tenant B while DB context remains tenant A, BYOK status/key reads come from A and are cached under B. Authenticated endpoints probably set both consistently; background/tool paths are less reliable because of the split context above.
 
-**Issue:** `_conversation_titles` and `_inflight` dicts use conversation_id as bare key. While conversation IDs are globally unique (UUID), this violates defense-in-depth: if IDs were ever partially reused, or if the cache outlives a tenant, there is a risk.
+Action: localized cleanup after the scope primitive. Either require `tenant_id == get_current_tenant()` and fail closed, or open the tenant DB explicitly from the tenant argument.
 
-**Proposed Fix:**
-```python
-def _cache_key(self, conversation_id: str) -> str:
-    tenant_id = get_tenant_id() or "_"
-    return f"{tenant_id}:{conversation_id}"
+### P2 - Tracing tags tenant too early; stdout JSON logs omit tenant by default
 
-# Apply to both _conversation_titles and _inflight:
-self._conversation_titles[self._cache_key(conversation_id)] = title
-```
+Evidence: `TracingMiddleware` reads tenant before auth dependencies run, so most request spans will not get the tenant tag there (`framework/middleware/tracing_middleware.py:29`). The JSON formatter includes request/conversation/call/agent/tool IDs but not tenant (`framework/logging/enhanced_logger.py:99` through `framework/logging/enhanced_logger.py:134`). The Datadog HTTP handler adds tenant from DB ContextVar later (`framework/logging/enhanced_logger.py:207` and `framework/logging/enhanced_logger.py:234`), but that does not cover normal stdout JSON logs or spans.
 
----
+Leak mode: not a data leak by itself, but incident response cannot reliably slice logs/traces by tenant. Missing tenant attributes also make it harder to detect cross-tenant anomalies.
 
-### 4. **Add Per-Tenant Partition to PromptBlockRegistry Cache (Defense-in-Depth Backoff)**  
-**Severity:** HIGH | **Effort:** Medium | **Impact:** Reduces operational risk in steady-state multi-tenant
+Action: localized cleanup. After auth resolves, set tenant/user tags on the active span and include tenant in `EnhancedJSONFormatter` from the unified scope primitive.
 
-**Location:** `framework/prompts/block_registry.py`
+## Where Tenancy Is Enforced
 
-If full per-tenant subcache refactor is deferred, implement a simpler fix: increase `MAX_CACHE_SIZE` to account for N tenants and tenant-aware eviction.
+- DB names are normalized and validated before URL construction: `framework/database/connection.py:36`.
+- Tenant DB URLs are built by replacing the database path with the tenant name or using Aurora env vars: `framework/database/connection.py:97`.
+- `get_database()` returns a cached database instance by current tenant and fails if no tenant can be resolved: `framework/database/connection.py:165`.
+- Worker loops for batch, scheduled jobs, and expired result-cache cleanup use `tenant_context()` around per-tenant polling: `app/lifespan.py:251`, `app/lifespan.py:309`, and `app/lifespan.py:338`.
+- PGVector refuses to create a vector DB without a tenant context or explicit DSN, avoiding fallback to shared `DATABASE_URL`: `framework/knowledge/vectordb/pgvector_db.py:55`.
+- Knowledge-base registry cache is tenant-partitioned by current DB tenant: `framework/knowledge/kb_registry.py:23` and `framework/knowledge/kb_registry.py:30`.
+- S3 buckets are tenant-specific: `framework/services/s3_service.py:42`, with service instances cached per tenant at `framework/services/s3_service.py:296`.
+- Result cache is in the tenant DB and additionally filters by conversation/cache ID: `framework/tools/result_cache.py:53` and `framework/tools/result_cache.py:67`.
+- Conversation history cache keys include tenant and conversation ID: `framework/agents/history_rebuilder.py:65`.
+- Tenant LLM key caches are keyed by tenant/provider: `framework/services/tenant_llm_service.py:53` and `framework/services/tenant_llm_service.py:203`.
 
-**Proposed Fix:**
-```python
-MAX_CACHE_SIZE = 2400  # 3 tenants × 800 each (scaled up from 1200)
+## Places That Could Leak Or Drift
 
-def _evict_if_oversized(self):
-    if len(self._cache) > self.MAX_CACHE_SIZE:
-        # Evict by tenant fairness: collect tenant IDs from keys
-        tenant_counts = {}
-        for k in self._cache.keys():
-            tenant = k.split(":")[0]
-            tenant_counts[tenant] = tenant_counts.get(tenant, 0) + 1
-        # Evict from tenant with most entries (fair LRU across tenants)
-        ...
-```
+- Any singleton that stores a `db` object is unsafe unless keyed by tenant; `SettingsService` currently does this.
+- Any module-global mutable store without tenant in the key is unsafe for tenant-varying data; confirmed for Vapi call state and data-analysis DuckDB/workspaces.
+- Any helper that accepts `tenant` and calls `set_current_tenant()` without reset can poison subsequent work in the same task.
+- Any code path that sets only DB context or only tool context can diverge attribution, budget enforcement, BYOK, cache keys, and DB routing.
+- Any production path that falls back to `TENANT` or `DATABASE_URL` path when no request tenant exists weakens fail-closed behavior. This is useful for local dev, but production should require explicit scope.
+- Scheduler logic currently mixes database-per-tenant with `tenant_id` filters and a missing session helper. That boundary needs a single model.
 
-Or migrate block cache to Redis (SharedCache) for cross-worker warmth and simpler multi-tenant semantics.
+## Proposed Sign-Off Criteria
 
----
+Structural sign-off:
 
-### 5. **DynamoDB User-Cache Key Hardening (Low-Priority Defense-in-Depth)**  
-**Severity:** LOW | **Effort:** Low | **Impact:** Closes a theoretical future risk
+1. One unified tenant/request scope primitive exists and is mandatory for request handlers, workers, scheduler jobs, webhooks, and fire-and-forget tasks.
+2. No tenant-varying singleton keeps a DB handle. Services resolve DB per call or are tenant-keyed.
+3. All process-global mutable state is either tenant-agnostic by construction or keyed by tenant with bounded eviction.
+4. Production DB access fails closed when tenant scope is missing; local fallback remains behind an explicit dev flag.
+5. File and temp roots are tenant/user/run scoped; arbitrary model-provided workspace paths are removed from production tools.
 
-**Location:** `framework/middleware/auth0_middleware.py:500, 571`
+Localized cleanup:
 
-**Issue:** DynamoDB user-cache key is `userId` only (no tenant partition key). If Auth0 user IDs are ever reused across tenants (currently they are globally unique), the cache could return a user's data for a different tenant.
+1. Fix `SettingsService` DB pinning.
+2. Scope or persist Vapi call state by tenant.
+3. Replace attachment helper context mutation with scoped reset.
+4. Fix scheduled job DB session access and remove/validate redundant tenant columns.
+5. Add tenant to stdout JSON logs and set span tenant after auth.
 
-**Proposed Fix:**
-```python
-# Change key structure in DynamoDB
-# Before: Key={"userId": auth0_user_id}
-# After: Key={"userId": auth0_user_id, "tenant": tenant_name}
+## Bottom Line
 
-def read_user_cache(auth0_user_id: str, tenant_name: str) -> dict | None:
-    table = get_dynamodb()
-    # Read: Key={"userId": auth0_user_id, "tenant": tenant_name}
-    response = table.get_item(Key={"userId": auth0_user_id, "tenant": tenant_name})
-```
-
-Call site: Tenant is already available after token parse, before `read_user_cache()` is called (line 404).
-
----
-
-## Checks & Clearances
-
-### Verified Safe (Phase-1 + Phase-2)
-
-1. ✓ **Database Isolation** — Each tenant has separate database. `get_database()` routes to tenant-scoped instance via ContextVar.
-2. ✓ **AuthMiddleware→Tenant Binding** — JWT claim extracted, validated, tenant set before request handler.
-3. ✓ **Worker Tenant Loops** — Batch, scheduled-job, cache-cleanup workers explicitly set/reset tenant per iteration.
-4. ✓ **Settings & History Caches** — Both use `{tenant}:{key}` scheme; verified in SharedCache implementation.
-5. ✓ **Database Registry** — Tenant-keyed subcaches; per-tenant init locks; no cross-tenant reads.
-6. ✓ **S3 Bucket Naming** — Tenant embedded in bucket name; no path injection risk.
-7. ✓ **Tracing Span Tags** — TracingMiddleware explicitly tags spans with tenant attribute.
-8. ✓ **Direct asyncio.create_task() Calls** — Workers wrap with explicit `set_current_tenant()`; lifespan prewarm has no DB access.
-9. ✓ **Artifact & Tool Registries** — Stateless; no tenant data; invoked in request context.
-10. ✓ **File/S3 Path Safety** — S3Service scoped per tenant; no cross-tenant key collision.
-
-### Recommendations for Future Phases
-
-- **Phase 3 (Optional):** Migrate prompt-block cache to Redis (SharedCache) for cross-worker warmth and simplified multi-tenant partitioning.
-- **Phase 3 (Optional):** Add `tenant_var` to EnhancedLogger for operational observability.
-- **Phase 3 (Low):** Refactor ConversationTitleService cache keys to include tenant prefix.
-
----
-
-## Risk Assessment
-
-### No Day-1 Deployment Blockers ✓
-
-All findings are **non-critical** or **medium-priority operational improvements**. The database-per-tenant architecture, tenant ContextVar binding, and auth middleware validation form a solid foundation for multi-tenant isolation.
-
-### Residual Risks (Acknowledged, Manageable)
-
-1. **Prompt Block Cache Eviction Fairness** — Under high multi-tenant load, one tenant's blocks could be evicted faster than another's. Mitigated by raising `MAX_CACHE_SIZE` or using Redis.
-2. **Missing Tenant Logging** — Incident response correlates tenant less easily. Non-blocking; fix is straightforward.
-3. **Conversation Title Cache Collision** — Theoretical only (UUIDs are globally unique); pragmatic fix is simple key prefixing.
-
----
-
-## Audit Scope Satisfied
-
-- ✓ Exhaustive cache audit (6 key findings, 4 safe patterns)
-- ✓ File/S3 path audit (S3 bucket-per-tenant verified; tempfile usage checked)
-- ✓ Log/metric/trace audit (EnhancedLogger missing tenant; TracingMiddleware has it)
-- ✓ Background-task audit (All workers wrap with `set_current_tenant()`)
-- ✓ Shared mutable state audit (Registries are stateless; caches are tenant-scoped or will-be)
-- ✓ Database boundary sanity (Methods use ContextVar; no raw tenant params)
-- ✓ Auth→tenant binding recap (JWT claim → DynamoDB cache → request context)
-
-**Conclusion:** The codebase is **production-ready for multi-tenant deployment** with the understanding that the 2 MEDIUM and 1 HIGH findings should be tracked and prioritized in Phase-3 operational enhancements.
-
+Database-per-tenant is the right coarse isolation boundary for AgentFlow because it removes most query-level tenant filters from application code. The current implementation is not ready for structural sign-off because tenant scope is ambient, duplicated, and easy to partially set. The highest-value simplification is to make tenant scope explicit at the boundary and impossible to split internally.

@@ -57,7 +57,9 @@ async def get_settings(
     try:
         settings = await settings_service.get_settings(user_id=current_user.auth0_user_id)
         return SettingsResponse(
-            settings=settings, user_id=current_user.auth0_user_id, tenant_id=current_user.tenant_name
+            settings=settings,
+            auth0_user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name,
         )
 
     except HTTPException:

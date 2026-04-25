@@ -58,10 +58,10 @@ class _StubDB:
         self.upserts.append((user_id, settings))
 
 
-async def _make_service(override: dict[str, Any] | None = None) -> tuple[SettingsService, _StubDB]:
+async def _make_service(monkeypatch, override: dict[str, Any] | None = None) -> tuple[SettingsService, _StubDB]:
     svc = SettingsService()
     stub_db = _StubDB(override=override)
-    svc._db = stub_db
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(return_value=stub_db))
     return svc, stub_db
 
 
@@ -69,7 +69,7 @@ async def _make_service(override: dict[str, Any] | None = None) -> tuple[Setting
 async def test_get_settings_writes_miss_through_to_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
 
-    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "Justin"}})
+    svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "Justin"}})
 
     first = await svc.get_settings("user-1")
     assert first["personalization"]["aboutUser"] == "Justin"
@@ -86,7 +86,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch, _isolate_settings_cache
     tenant_ctx = {"current": "tenant-a"}
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: tenant_ctx["current"])
 
-    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "A"}})
+    svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "A"}})
 
     await svc.get_settings("user-1")
     assert stub_db.get_calls == 1
@@ -101,7 +101,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch, _isolate_settings_cache
 async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
 
-    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "old"}})
+    svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "old"}})
 
     # Prime the cache with the initial value.
     await svc.get_settings("user-1")
@@ -122,7 +122,7 @@ async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_s
 async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
 
-    svc, stub_db = await _make_service(override={"personalization": {"aboutUser": "bob"}})
+    svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "bob"}})
 
     # Prime with the custom value.
     custom = await svc.get_settings("user-1")
@@ -135,27 +135,93 @@ async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _i
 
 
 @pytest.mark.asyncio
+async def test_get_settings_requires_tenant_context(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: None)
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock())
+
+    svc = SettingsService()
+
+    with pytest.raises(RuntimeError, match="requires an active tenant context"):
+        await svc.get_settings("user-1")
+
+    settings_service_module.get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_requires_tenant_context(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: None)
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock())
+
+    svc = SettingsService()
+
+    with pytest.raises(RuntimeError, match="requires an active tenant context"):
+        await svc.update_user_settings("user-1", {"personalization": {"aboutUser": "new"}})
+
+    settings_service_module.get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reset_user_settings_requires_tenant_context(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: None)
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock())
+
+    svc = SettingsService()
+
+    with pytest.raises(RuntimeError, match="requires an active tenant context"):
+        await svc.reset_user_settings("user-1")
+
+    settings_service_module.get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_settings_handles_db_error_without_caching_defaults(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
 
     svc = SettingsService()
-    svc._db = type(
+    broken_db = type(
         "BrokenDB",
         (),
         {
             "get_user_settings": AsyncMock(side_effect=RuntimeError("db down")),
         },
     )()
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(return_value=broken_db))
 
     first = await svc.get_settings("user-1")
     # Defaults come back on error but should NOT be cached — next call still
     # hits the DB so recovery is immediate once the backend comes back.
     assert first["personalization"]["aboutUser"] == DEFAULT_SETTINGS["personalization"]["aboutUser"]
 
-    svc._db.get_user_settings.assert_awaited()  # type: ignore[attr-defined]
-    first_call_count = svc._db.get_user_settings.await_count  # type: ignore[attr-defined]
+    broken_db.get_user_settings.assert_awaited()
+    first_call_count = broken_db.get_user_settings.await_count
 
     # Second call: should try the DB again (broken DB means error-path was
     # not cached).
     await svc.get_settings("user-1")
-    assert svc._db.get_user_settings.await_count == first_call_count + 1  # type: ignore[attr-defined]
+    assert broken_db.get_user_settings.await_count == first_call_count + 1
+
+
+@pytest.mark.asyncio
+async def test_service_resolves_database_per_tenant_call(monkeypatch, _isolate_settings_cache):
+    tenant_ctx = {"current": "tenant-a"}
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: tenant_ctx["current"])
+
+    tenant_a_db = _StubDB(override={"personalization": {"aboutUser": "tenant-a"}})
+    tenant_b_db = _StubDB(override={"personalization": {"aboutUser": "tenant-b"}})
+
+    async def _get_database():
+        return {"tenant-a": tenant_a_db, "tenant-b": tenant_b_db}[tenant_ctx["current"]]
+
+    monkeypatch.setattr(settings_service_module, "get_database", _get_database)
+
+    svc = SettingsService()
+    await svc.initialize()
+
+    tenant_a_settings = await svc.get_settings("user-1")
+    tenant_ctx["current"] = "tenant-b"
+    tenant_b_settings = await svc.get_settings("user-1")
+
+    assert tenant_a_settings["personalization"]["aboutUser"] == "tenant-a"
+    assert tenant_b_settings["personalization"]["aboutUser"] == "tenant-b"
+    assert tenant_a_db.get_calls == 1
+    assert tenant_b_db.get_calls == 1

@@ -58,6 +58,10 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
     kb._vector_db = vector_db
     kb.source_paths = ["/uploads/keep.pdf", "/uploads/drop_one.pdf", "/uploads/drop_two.pdf"]
     kb._source = None
+    # Default tests use non-DB-backed mode so save_to_database is skipped;
+    # tests that pin the persist contract flip _db_backed and patch
+    # save_to_database to a recording AsyncMock.
+    kb._db_backed = False
 
     async def _fake_build_or_load(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001
         # Mirror knowledge_base.build_or_load's plain-file document_id derivation:
@@ -77,6 +81,80 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
         lambda _tenant: s3_service,
     )
     return kb
+
+
+@pytest.mark.asyncio
+async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``replace_files`` must call ``save_to_database`` on a DB-backed KB so
+    the new ``source_paths`` (and ``updated_at``) actually land in
+    metadata storage. The JSON KB-update endpoint relies on the lifecycle
+    method's internal save — without it, ``replace`` silently drops
+    persistence even though the vector DB is updated.
+    """
+    from unittest.mock import AsyncMock
+
+    vector_db = _FakeVectorDB(
+        documents=[
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+        ]
+    )
+    s3 = _FakeS3Service()
+    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb._db_backed = True
+    save_mock = AsyncMock(return_value=kb._id)
+    monkeypatch.setattr(kb, "save_to_database", save_mock)
+
+    await kb.replace_files(["/uploads/keep.pdf", "/uploads/new.pdf"])
+
+    save_mock.assert_awaited_once()
+    assert kb.source_paths == ["/uploads/keep.pdf", "/uploads/new.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_remove_files_persists_source_paths_for_db_backed_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Symmetric to ``replace_files`` — ``remove_files`` must persist the
+    shrunken ``source_paths`` so the metadata DB matches the vector DB.
+    """
+    from unittest.mock import AsyncMock
+
+    vector_db = _FakeVectorDB(
+        documents=[
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+            {
+                "document_id": "drop_one",
+                "source_file": "/uploads/drop_one.pdf",
+                "s3_key": "knowledge_bases/kb-123/drop_one.pdf",
+            },
+        ]
+    )
+    s3 = _FakeS3Service()
+    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb._db_backed = True
+    save_mock = AsyncMock(return_value=kb._id)
+    monkeypatch.setattr(kb, "save_to_database", save_mock)
+
+    await kb.remove_files(["/uploads/drop_one.pdf"])
+
+    save_mock.assert_awaited_once()
+    assert kb.source_paths == ["/uploads/keep.pdf", "/uploads/drop_two.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_replace_files_skips_save_when_not_db_backed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-DB-backed KBs (legacy / in-memory) must not attempt to persist
+    — the ``_db_backed`` gate keeps them functional without a tenant DB.
+    """
+    from unittest.mock import AsyncMock
+
+    vector_db = _FakeVectorDB(documents=[{"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": None}])
+    s3 = _FakeS3Service()
+    kb = _make_kb(monkeypatch, vector_db, s3)
+    save_mock = AsyncMock()
+    monkeypatch.setattr(kb, "save_to_database", save_mock)
+
+    await kb.replace_files(["/uploads/keep.pdf"])
+
+    save_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

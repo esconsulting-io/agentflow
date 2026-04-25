@@ -18,13 +18,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import argparse
 import asyncio
-import importlib
 import json
 import os
-import pkgutil
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.discovery import ToolDiscoveryError, import_tool_modules
 
 logger = get_logger()
 
@@ -54,56 +53,6 @@ def _ensure_jsonable(value: Any) -> Any:
         return safe
     except TypeError:
         return str(safe)
-
-
-def discover_tool_modules() -> list[str]:
-    """
-    Discover all tool modules in the tools/ directory.
-
-    Returns:
-        List of module paths (e.g., 'tools.meetings.meetings_tools')
-    """
-    discovered = []
-
-    import tools
-
-    def scan_package(package, prefix: str = "tools"):
-        """Recursively scan package for modules."""
-        for _, module_name, is_pkg in pkgutil.iter_modules(package.__path__):
-            if module_name.startswith("_"):
-                continue
-
-            full_name = f"{prefix}.{module_name}"
-
-            if is_pkg:
-                try:
-                    subpkg = importlib.import_module(full_name)
-                    scan_package(subpkg, full_name)
-                except (ImportError, AttributeError) as e:
-                    logger.warning(f"Failed to import package {full_name}: {e}")
-            else:
-                discovered.append(full_name)
-
-    scan_package(tools)
-    return discovered
-
-
-def import_tool_modules(modules: list[str]) -> dict[str, Any]:
-    """
-    Import tool modules to trigger @tool decorator registration.
-    """
-    results = {}
-
-    for module_path in modules:
-        try:
-            module = importlib.import_module(module_path)
-            results[module_path] = {"status": "success", "module": module}
-            logger.debug(f"Imported {module_path}")
-        except (ImportError, AttributeError) as e:
-            results[module_path] = {"status": "error", "error": str(e)}
-            logger.warning(f"Failed to import {module_path}: {e}")
-
-    return results
 
 
 def get_registered_tools() -> list[dict[str, Any]]:
@@ -264,20 +213,10 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
 
     logger.info("Starting system tool seeding...")
 
-    # Discover and import tool modules
-    modules = discover_tool_modules()
-    logger.info(f"Discovered {len(modules)} tool modules")
-
-    import_results = import_tool_modules(modules)
-    successful_imports = sum(1 for r in import_results.values() if r["status"] == "success")
-    failed_imports = sum(1 for r in import_results.values() if r["status"] == "error")
-
-    logger.info(f"Successfully imported {successful_imports} modules, {failed_imports} failed")
-
-    if prune_missing and failed_imports > 0:
-        raise RuntimeError(
-            "Refusing to prune tools because one or more tool modules failed to import. Fix import errors and rerun."
-        )
+    # Discover and import tool modules. The shared scanner is strict by default:
+    # a partial tool registry is worse than a failed seed.
+    discovery = import_tool_modules("tools")
+    logger.info(f"Discovered and imported {discovery.loaded_count} tool modules")
 
     # Get all registered tools
     tools = get_registered_tools()
@@ -286,8 +225,8 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
     if not tools:
         logger.warning("No tools found in registry")
         return {
-            "modules_discovered": len(modules),
-            "modules_imported": successful_imports,
+            "modules_discovered": discovery.loaded_count,
+            "modules_imported": discovery.loaded_count,
             "tools_found": 0,
             "tools_seeded": 0,
             "errors": [],
@@ -299,8 +238,8 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
         raise RuntimeError("Database connection not available. Set DATABASE_URL environment variable.")
 
     results = {
-        "modules_discovered": len(modules),
-        "modules_imported": successful_imports,
+        "modules_discovered": discovery.loaded_count,
+        "modules_imported": discovery.loaded_count,
         "tools_found": len(tools),
         "tools_seeded": 0,
         "tools_updated": 0,
@@ -399,7 +338,7 @@ async def main():
         if results["errors"]:
             sys.exit(1)
 
-    except (RuntimeError, ValueError, OSError) as e:
+    except (ToolDiscoveryError, RuntimeError, ValueError, OSError) as e:
         logger.error(f"Tool seeding failed: {e}")
         sys.exit(1)
 

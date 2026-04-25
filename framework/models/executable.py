@@ -35,6 +35,13 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 
+def _has_durable_assistant_message_state(context: "ExecutionContext") -> bool:
+    return bool(
+        context.assistant_message_state_part_id
+        and context.assistant_message_state in {"streaming", "failed_partial", "cancelled_partial"}
+    )
+
+
 class EventType(str, Enum):
     """Core event types for execution streaming."""
 
@@ -135,6 +142,8 @@ class ExecutionContext:
     bearer_token: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    assistant_message_state_part_id: str | None = None
+    assistant_message_state: str | None = None
 
     class LLMMetrics(TypedDict):
         total_tokens: int
@@ -650,7 +659,12 @@ class Executable(ABC):
 
             # Persist a root-level cancelled assistant segment so timeline reconstruction
             # preserves the assistant turn across page refreshes.
-            if context.conversation_id and self.role == ExecutionType.AGENT and parent_call_id is None:
+            if (
+                context.conversation_id
+                and self.role == ExecutionType.AGENT
+                and parent_call_id is None
+                and not _has_durable_assistant_message_state(context)
+            ):
                 try:
                     from framework.services.execution_service import ExecutionService
 
@@ -709,6 +723,7 @@ class Executable(ABC):
                 context.conversation_id
                 and self.role == ExecutionType.AGENT
                 and parent_call_id is None  # Only root agent, not nested
+                and not _has_durable_assistant_message_state(context)
             ):
                 try:
                     from framework.services.execution_service import ExecutionService

@@ -27,7 +27,7 @@ Login writes `~/.agentflow/credentials.toml`. Pick your auth mode:
 
 - `--method device`  Auth0 device-code flow (browser).
 - `--method m2m`     Auth0 client-credentials grant (machines / CI).
-- `--method dev`     No auth header (only against `DEV_AUTH_BYPASS=true`).
+- `--method dev`     No auth header (local servers only: `DEV_AUTH_BYPASS=true` plus a tenant DB).
 
 You can also construct a client explicitly:
 
@@ -47,8 +47,8 @@ client = AgentFlow(
 
 ## Quickstart
 
-Agent calls take an agent UUID (matches the server's `/agent/{agent_id}/...`
-contract). Discover the id once and reuse it.
+Agent calls take an agent UUID (matches the server's
+`/api/v1/agent/{agent_id}/...` contract). Discover the id once and reuse it.
 
 ```python
 from agentflow import AgentFlow

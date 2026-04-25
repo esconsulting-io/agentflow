@@ -23,7 +23,6 @@ from config.settings import (
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
-from framework.database.connection import get_database
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -33,7 +32,7 @@ from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response
+from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -244,98 +243,110 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     try:
         prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-        stream_iter = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=True,
-            tools=request.tools,
-            tool_choice=request.tool_choice or "auto",
-            response_format=request.response_format,
-            max_tokens=max_tokens,
-            top_p=request.top_p,
-            frequency_penalty=request.frequency_penalty,
-            presence_penalty=request.presence_penalty,
-            stop=request.stop,
-            seed=request.seed,
-            reasoning_effort=reasoning_effort,
-            tenant_id=tenant_id,
-        )
+        if not await try_acquire_sse_slot():
+            raise HTTPException(status_code=503, detail="Server at streaming capacity")
 
-        async def normalized_stream():
-            call_id = build_call_id("llm_chat")
-            ctx = ExecutionContext(call_id=call_id)
-            metadata = EventMetadata(
-                icon="sparkles",
-                display_name="LLM Chat",
-                description=f"Streaming response from {model}",
-                content_type="text",
+        # Slot ownership transfers to ``create_sse_response``'s generator on
+        # success. Until then any exit path (including ``BaseException``)
+        # must release the slot to avoid leaks.
+        slot_handed_off = False
+        try:
+            stream_iter = await llm_service.create_chat_completion(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                stream=True,
+                tools=request.tools,
+                tool_choice=request.tool_choice or "auto",
+                response_format=request.response_format,
+                max_tokens=max_tokens,
+                top_p=request.top_p,
+                frequency_penalty=request.frequency_penalty,
+                presence_penalty=request.presence_penalty,
+                stop=request.stop,
+                seed=request.seed,
+                reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
             )
 
-            # Emit START event
-            yield Event.start(
-                call_id=call_id,
-                name="llm_chat",
-                role=ExecutionType.TOOL,
-                input={"model": model, "message_count": len(messages)},
-                metadata=metadata,
-                seq=ctx.next_seq(),
-            )
+            async def normalized_stream():
+                call_id = build_call_id("llm_chat")
+                ctx = ExecutionContext(call_id=call_id)
+                metadata = EventMetadata(
+                    icon="sparkles",
+                    display_name="LLM Chat",
+                    description=f"Streaming response from {model}",
+                    content_type="text",
+                )
 
-            llm_start = time.perf_counter()
-            first_logged = False
-            accumulated_content = ""
-            finish_reason = None
-
-            try:
-                async for chunk in stream_iter:
-                    if not first_logged:
-                        ttft_ms = (time.perf_counter() - llm_start) * 1000.0
-                        logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
-                        first_logged = True
-
-                    content_delta = _extract_chunk_content(chunk)
-                    finish_reason = _extract_finish_reason(chunk) or finish_reason
-
-                    if content_delta:
-                        accumulated_content += content_delta
-                        yield Event.delta(
-                            call_id=call_id,
-                            content=content_delta,
-                            metadata=metadata,
-                            seq=ctx.next_seq(),
-                        )
-
-            except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
-                yield Event.error(
+                # Emit START event
+                yield Event.start(
                     call_id=call_id,
-                    error_message=str(e),
-                    error_type=type(e).__name__,
+                    name="llm_chat",
+                    role=ExecutionType.TOOL,
+                    input={"model": model, "message_count": len(messages)},
                     metadata=metadata,
                     seq=ctx.next_seq(),
                 )
-                return
 
-            finally:
-                total_ms = (time.perf_counter() - llm_start) * 1000.0
-                logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+                llm_start = time.perf_counter()
+                first_logged = False
+                accumulated_content = ""
+                finish_reason = None
 
-            # Emit END event with result
-            yield Event.end(
-                call_id=call_id,
-                result={
-                    "content": accumulated_content,
-                    "model": model,
-                    "finish_reason": finish_reason,
-                },
-                metadata=metadata,
-                seq=ctx.next_seq(),
-            )
+                try:
+                    async for chunk in stream_iter:
+                        if not first_logged:
+                            ttft_ms = (time.perf_counter() - llm_start) * 1000.0
+                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
+                            first_logged = True
 
-        resp = create_sse_response(normalized_stream())
-        with contextlib.suppress(Exception):
-            resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
-        return resp
+                        content_delta = _extract_chunk_content(chunk)
+                        finish_reason = _extract_finish_reason(chunk) or finish_reason
+
+                        if content_delta:
+                            accumulated_content += content_delta
+                            yield Event.delta(
+                                call_id=call_id,
+                                content=content_delta,
+                                metadata=metadata,
+                                seq=ctx.next_seq(),
+                            )
+
+                except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
+                    yield Event.error(
+                        call_id=call_id,
+                        error_message=str(e),
+                        error_type=type(e).__name__,
+                        metadata=metadata,
+                        seq=ctx.next_seq(),
+                    )
+                    return
+
+                finally:
+                    total_ms = (time.perf_counter() - llm_start) * 1000.0
+                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+
+                # Emit END event with result
+                yield Event.end(
+                    call_id=call_id,
+                    result={
+                        "content": accumulated_content,
+                        "model": model,
+                        "finish_reason": finish_reason,
+                    },
+                    metadata=metadata,
+                    seq=ctx.next_seq(),
+                )
+
+            resp = create_sse_response(normalized_stream())
+            slot_handed_off = True
+            with contextlib.suppress(Exception):
+                resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
+            return resp
+        finally:
+            if not slot_handed_off:
+                release_sse_slot()
     except HTTPException:
         raise
     except Exception as e:
@@ -620,13 +631,12 @@ async def save_llm_configuration(
             )
         elif existing:
             # Update model preferences only (no API key change)
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                existing.model_preferences = request.model_preferences
-                existing.updated_by_user_id = current_user.auth0_user_id
-                await session.commit()
-                await session.refresh(existing)
-                config = existing
+            config = await tenant_service.update_model_preferences(
+                tenant_id=current_user.tenant_name,
+                provider=request.provider,
+                model_preferences=request.model_preferences,
+                user_id=current_user.auth0_user_id,
+            )
         else:
             # No config exists and no API key provided - can't create without key
             raise HTTPException(

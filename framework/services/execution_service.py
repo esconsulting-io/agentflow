@@ -262,6 +262,72 @@ class ExecutionService:
         )
 
     @staticmethod
+    async def begin_assistant_message_state(
+        *,
+        conversation_id: str,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        seq: int,
+        part_id: str,
+        content: str = "",
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData:
+        """Create the durable row for a streaming assistant message.
+
+        This row is updated as visible deltas are emitted, so refresh/recovery
+        can show the last checkpoint even if generation fails mid-stream.
+        """
+        metadata = {
+            "content_type": "text",
+            "stream_state": "streaming",
+            "partial": True,
+            **(extra_metadata or {}),
+        }
+        return await ExecutionService.record_text_segment(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            content=content,
+            seq=seq,
+            extra_metadata=metadata,
+            part_id=part_id,
+            status="streaming",
+        )
+
+    @staticmethod
+    async def checkpoint_assistant_message_state(
+        *,
+        part_id: str,
+        content: str,
+        stream_state: str = "streaming",
+        error_info: dict[str, Any] | None = None,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData | None:
+        """Update the durable streaming assistant row with the latest state."""
+        db = await get_database()
+        metadata: dict[str, Any] = {
+            "content_type": "text",
+            "stream_state": stream_state,
+            "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
+            **(extra_metadata or {}),
+        }
+        updates: dict[str, Any] = {
+            "content": content,
+            "status": stream_state,
+            "extra_metadata": metadata,
+        }
+        if error_info is not None:
+            updates["error_info"] = error_info
+            metadata["is_error"] = stream_state == "failed_partial"
+            metadata["error_type"] = error_info.get("error_type")
+            metadata["error_message"] = error_info.get("error_message")
+        if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
+            updates["completed_at"] = utc_now_naive()
+        return await db.update_conversation_part(part_id, updates)
+
+    @staticmethod
     async def record_interaction_event(
         conversation_id: str,
         call_id: str,

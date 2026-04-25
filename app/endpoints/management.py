@@ -343,7 +343,7 @@ async def patch_agent_config(
     """
     Update main agent configuration (partial update, authenticated).
 
-    Allows updating system prompt, capabilities, LLM settings.
+    Allows updating system prompt, LLM settings, and knowledge base assignments.
     Requires authentication.
     """
     try:

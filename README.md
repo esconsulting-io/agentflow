@@ -4,15 +4,16 @@ FastAPI backend for a production AI agent framework. Modular agents with
 tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
 database-per-tenant isolation, and cooperative cancellation.
 
-## Quick start (in-memory, no database)
+## Quick start (health/docs only)
 
 The fastest way to get a server up. Requires Python 3.11 and
-[`uv`](https://docs.astral.sh/uv/). No PostgreSQL, no Redis — agents and
-conversations run in memory.
+[`uv`](https://docs.astral.sh/uv/). This boots the API process and is useful
+for import, health, and OpenAPI checks; real agent chat needs the local stack
+in the next section.
 
 ```bash
 uv sync --locked                   # install dependencies
-cp .env.sample .env                # set OPENAI_API_KEY at minimum
+cp .env.sample .env                # set OPENAI_API_KEY for LLM-backed calls
 uv run python -m uvicorn main:app --reload --port 8000
 ```
 
@@ -23,26 +24,28 @@ curl http://localhost:8000/health  # {"status": "healthy", ...}
 open http://localhost:8000/docs    # OpenAPI explorer
 ```
 
-Leave `DATABASE_URL` unset in `.env`. The app will boot, expose endpoints,
-and accept requests without any database. Persistent features
-(conversations, artifacts, multi-tenant agent config) need the full
-stack below.
+Leaving `DATABASE_URL` unset may still let `/health` and `/docs` load, but
+tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
+PostgreSQL, migrations, and authentication or explicit local dev bypass.
 
 ## Quick start (full — PostgreSQL + Redis via Docker)
 
-Use this for persistent conversations, artifacts, and multi-tenant work.
+Use this for SDK examples, agent chat, conversations, artifacts, and
+multi-tenant work.
 Requires Docker.
 
 ```bash
-cp .env.sample .env                # set OPENAI_API_KEY and DATABASE_URL
-make dev                           # starts api + postgres + redis
+cp .env.sample .env                # set OPENAI_API_KEY, DATABASE_URL, DEV_AUTH_BYPASS=true
+make dev-db                        # starts dev api + postgres + redis
 make db-migrate-docker             # apply Alembic migrations
-make health                        # confirm http://localhost:8000 is up
+make health                        # confirm http://localhost:8001 is up
 ```
 
-`make dev` uses `docker/docker-start.sh dev` under the hood. `make help`
-lists every available target. Non-Docker local PostgreSQL is an option
-via `make db-setup` (runs `scripts/local-postgres-setup.sh`).
+`make dev-db` uses `docker/docker-start.sh dev --with-db` under the hood.
+The development container listens on `http://localhost:8001`; production
+`make start` listens on `http://localhost:8000`. `make help` lists every
+available target. Non-Docker local PostgreSQL is an option via `make db-setup`
+(runs `scripts/local-postgres-setup.sh`).
 
 ## Architecture
 
@@ -72,10 +75,10 @@ uv run ruff check . --fix && uv run ruff format .
 # Type check
 uv run pyright
 
-# Tests (unified runner; see tests/runners/unified_test_runner.py)
-uv run python tests/runners/unified_test_runner.py --profile quick   # ~30s
-uv run python tests/runners/unified_test_runner.py --profile core    # ~2-3m
-uv run python tests/runners/unified_test_runner.py --profile ci      # ~10-15m
+# Tests (pytest is the source of truth; see tests/README.md)
+uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
+uv run bash scripts/run_ci_tests.sh
 
 # Migrations (Alembic)
 make db-migrate                    # main database
@@ -87,7 +90,7 @@ uv lock                            # regenerate uv.lock after pyproject changes
 uv lock --check                    # verify lockfile is current (CI runs this)
 ```
 
-CI and Docker pin `uv==0.11.3`; keep your local `uv` on the same version
+CI and Docker pin `uv==0.11.7`; keep your local `uv` on the same version
 to avoid lockfile drift.
 
 ## Extending

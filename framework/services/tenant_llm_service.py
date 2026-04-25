@@ -1,6 +1,7 @@
 """Tenant-aware LLM configuration and API key management"""
 
 from collections import OrderedDict
+import contextlib
 from functools import cache
 import time
 import uuid
@@ -8,7 +9,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
 
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -66,6 +67,12 @@ class TenantLLMService:
                     "Set ENCRYPTION_KEY to a 64-character hex string (32 bytes)."
                 ) from e
         return self._encryption
+
+    @contextlib.asynccontextmanager
+    async def _database_for_tenant(self, tenant_id: str):
+        """Resolve the tenant DB under the explicit tenant argument."""
+        async with tenant_context(tenant_id):
+            yield await get_database()
 
     async def get_api_key(self, tenant_id: str, provider: str) -> str | None:
         """
@@ -148,40 +155,39 @@ class TenantLLMService:
             del self._custom_keys_cache[tenant_id]
 
         _emit_cache_metric("custom_keys", hit=False)
-        db = await get_database()
-
-        try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.select(LLMConfigurationModel)
-                    .where(
-                        sa.and_(
-                            LLMConfigurationModel.key_source == "tenant",
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.deleted_at.is_(None),
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with db.async_session_factory() as session:
+                    result = await session.execute(
+                        sa.select(LLMConfigurationModel)
+                        .where(
+                            sa.and_(
+                                LLMConfigurationModel.key_source == "tenant",
+                                LLMConfigurationModel.is_active,
+                                LLMConfigurationModel.deleted_at.is_(None),
+                            )
                         )
+                        .limit(1)
                     )
-                    .limit(1)
-                )
-                has_keys = result.scalar_one_or_none() is not None
-                if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
-                    self._custom_keys_cache.popitem(last=False)
-                self._custom_keys_cache[tenant_id] = (has_keys, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
-                return has_keys
+                    has_keys = result.scalar_one_or_none() is not None
+                    if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
+                        self._custom_keys_cache.popitem(last=False)
+                    self._custom_keys_cache[tenant_id] = (has_keys, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
+                    return has_keys
 
-        except ProgrammingError as e:
-            if "does not exist" in str(e):
-                # Same LRU bounding as the happy path above — without this the
-                # cache can grow past ``_CUSTOM_KEYS_CACHE_MAX`` on tenants
-                # whose configuration table hasn't been provisioned yet.
-                if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
-                    self._custom_keys_cache.popitem(last=False)
-                self._custom_keys_cache[tenant_id] = (False, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
+            except ProgrammingError as e:
+                if "does not exist" in str(e):
+                    # Same LRU bounding as the happy path above — without this the
+                    # cache can grow past ``_CUSTOM_KEYS_CACHE_MAX`` on tenants
+                    # whose configuration table hasn't been provisioned yet.
+                    if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
+                        self._custom_keys_cache.popitem(last=False)
+                    self._custom_keys_cache[tenant_id] = (False, time.monotonic() + _CUSTOM_KEYS_CACHE_TTL)
+                    return False
+                raise
+            except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
+                logger.warning(f"Error checking tenant custom keys for {tenant_id}: {e}. Defaulting to platform keys.")
                 return False
-            raise
-        except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
-            logger.warning(f"Error checking tenant custom keys for {tenant_id}: {e}. Defaulting to platform keys.")
-            return False
 
     async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
         """
@@ -220,51 +226,50 @@ class TenantLLMService:
 
     async def _fetch_and_decrypt_tenant_key(self, tenant_id: str, provider: str) -> str | None:
         """Fetch and decrypt tenant API key from database (uncached)."""
-        db = await get_database()
-
-        try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.select(LLMConfigurationModel).where(
-                        sa.and_(
-                            LLMConfigurationModel.provider == provider,
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.key_source == "tenant",
-                            LLMConfigurationModel.encrypted_api_key.isnot(None),
-                            LLMConfigurationModel.deleted_at.is_(None),
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with db.async_session_factory() as session:
+                    result = await session.execute(
+                        sa.select(LLMConfigurationModel).where(
+                            sa.and_(
+                                LLMConfigurationModel.provider == provider,
+                                LLMConfigurationModel.is_active,
+                                LLMConfigurationModel.key_source == "tenant",
+                                LLMConfigurationModel.encrypted_api_key.isnot(None),
+                                LLMConfigurationModel.deleted_at.is_(None),
+                            )
                         )
                     )
-                )
-                config = result.scalar_one_or_none()
+                    config = result.scalar_one_or_none()
 
-                if not config or not config.encrypted_api_key:
-                    return None
+                    if not config or not config.encrypted_api_key:
+                        return None
 
-                # Decrypt the API key - gracefully fall back to default keys if encryption unavailable
-                try:
-                    return self._get_encryption().decrypt(config.encrypted_api_key)
-                except ValueError as e:
-                    # Encryption not configured or decryption failed - fall back to default keys
-                    logger.warning(
-                        f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. "
-                        "Falling back to default platform-default API keys."
+                    # Decrypt the API key - gracefully fall back to default keys if encryption unavailable
+                    try:
+                        return self._get_encryption().decrypt(config.encrypted_api_key)
+                    except ValueError as e:
+                        # Encryption not configured or decryption failed - fall back to default keys
+                        logger.warning(
+                            f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. "
+                            "Falling back to default platform-default API keys."
+                        )
+                        return None
+                    except (TypeError, RuntimeError) as e:
+                        # Other decryption errors - log and fall back
+                        logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
+                        return None
+            except ProgrammingError as e:
+                # Table doesn't exist yet - migration hasn't been run
+                # This is fine, just fall back to default keys
+                if "does not exist" in str(e) or "llm_configurations" in str(e).lower():
+                    logger.debug(
+                        f"llm_configurations table not found (migration may not be run). "
+                        f"Falling back to default platform-default API keys for {tenant_id}/{provider}."
                     )
                     return None
-                except (TypeError, RuntimeError) as e:
-                    # Other decryption errors - log and fall back
-                    logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
-                    return None
-        except ProgrammingError as e:
-            # Table doesn't exist yet - migration hasn't been run
-            # This is fine, just fall back to default keys
-            if "does not exist" in str(e) or "llm_configurations" in str(e).lower():
-                logger.debug(
-                    f"llm_configurations table not found (migration may not be run). "
-                    f"Falling back to default platform-default API keys for {tenant_id}/{provider}."
-                )
-                return None
-            # Re-raise other database errors
-            raise
+                # Re-raise other database errors
+                raise
 
     async def save_tenant_key(
         self, tenant_id: str, provider: str, api_key: str, user_id: str, model_preferences: dict | None = None
@@ -284,11 +289,9 @@ class TenantLLMService:
         Returns:
             LLMConfigurationModel instance
         """
-        db = await get_database()
         encrypted_key = self._get_encryption().encrypt(api_key)
 
-        async with db.async_session_factory() as session:
-            # Check if config exists
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -338,7 +341,7 @@ class TenantLLMService:
             self._key_cache.pop((tenant_id, provider), None)
             return existing
 
-    async def get_tenant_configurations(self, _tenant_id: str) -> list[LLMConfigurationModel]:
+    async def get_tenant_configurations(self, tenant_id: str) -> list[LLMConfigurationModel]:
         """
         Get all active LLM configurations for a tenant.
 
@@ -348,9 +351,7 @@ class TenantLLMService:
         Returns:
             List of LLMConfigurationModel instances
         """
-        db = await get_database()
-
-        async with db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -360,6 +361,36 @@ class TenantLLMService:
                 )
             )
             return list(result.scalars().all())
+
+    async def update_model_preferences(
+        self,
+        tenant_id: str,
+        provider: str,
+        model_preferences: dict | None,
+        user_id: str,
+    ) -> LLMConfigurationModel:
+        """Update model preferences for an existing tenant LLM configuration."""
+        normalized_provider = provider.strip().lower()
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(LLMConfigurationModel).where(
+                    sa.and_(
+                        sa.func.lower(LLMConfigurationModel.provider) == normalized_provider,
+                        LLMConfigurationModel.is_active,
+                        LLMConfigurationModel.deleted_at.is_(None),
+                    )
+                )
+            )
+            config = result.scalar_one_or_none()
+            if config is None:
+                raise ValueError(f"LLM configuration not found for provider {provider!r}")
+
+            config.model_preferences = model_preferences
+            config.updated_by_user_id = user_id
+            await session.commit()
+            await session.refresh(config)
+            self._key_cache.pop((tenant_id, config.provider), None)
+            return config
 
     async def delete_tenant_key(self, tenant_id: str, config_uuid: str, user_id: str) -> bool:
         """
@@ -373,9 +404,7 @@ class TenantLLMService:
         Returns:
             True if deleted, False if not found
         """
-        db = await get_database()
-
-        async with db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(

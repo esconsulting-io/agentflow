@@ -11,6 +11,32 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 
 
+def _remove_deleted_document_source_path(
+    source_paths: list[str],
+    doc_info: dict,
+    document_id: str,
+) -> list[str]:
+    """Remove only the persisted source path tied to a deleted document."""
+    exact_refs = {document_id, str(doc_info.get("source_file") or ""), str(doc_info.get("s3_key") or "")}
+    exact_refs.discard("")
+
+    exact_filtered = [path for path in source_paths if path not in exact_refs]
+    if len(exact_filtered) != len(source_paths):
+        return exact_filtered
+
+    basename_refs = {PathLib(ref).name for ref in exact_refs if PathLib(ref).name}
+    basename_matches = [path for path in source_paths if PathLib(path).name in basename_refs]
+    if len(basename_matches) == 1:
+        match = basename_matches[0]
+        return [path for path in source_paths if path != match]
+    if len(basename_matches) > 1:
+        logger.warning(
+            f"Not removing source path for deleted document '{document_id}' because basename "
+            f"matches {len(basename_matches)} persisted source paths."
+        )
+    return source_paths
+
+
 @router.get("/{id}/documents")
 async def list_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
@@ -85,6 +111,10 @@ async def delete_kb_document(
             logger.info(f"Deleted S3 file: {s3_key}")
         except OSError as e:
             logger.warning(f"Failed to delete S3 file {s3_key}: {e}")
+
+    kb.source_paths = _remove_deleted_document_source_path(kb.source_paths, doc_info, document_id)
+    if kb._db_backed:
+        await kb.save_to_database()
 
     return {
         "message": f"Document '{document_id}' deleted",

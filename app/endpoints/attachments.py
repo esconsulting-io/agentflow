@@ -21,6 +21,7 @@ from framework.attachments import (
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
+from framework.services.access_control_service import require_conversation_access
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
@@ -504,13 +505,12 @@ async def upload_universal_attachment(
     conversation_id = _normalize_optional_conversation_id(conversation_id)
 
     if conversation_id:
-        from framework.database.connection import get_database, set_current_tenant
-
-        set_current_tenant(current_user.tenant_name)
-        db = await get_database()
-        conversation_exists = await db.verify_conversation_access(conversation_id)
-        if not conversation_exists:
-            raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}")
+        try:
+            await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}") from exc
+            raise
 
     # Validate file type
     if not file.filename:

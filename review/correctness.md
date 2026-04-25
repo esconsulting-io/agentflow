@@ -1,262 +1,80 @@
-# Correctness Sweep: AgentFlow Framework
+# Correctness & Bugs Deep Dive
 
-**Date:** 2026-04-22  
-**Scope:** Targeted audit focused on high-risk patterns: unawaited coroutines, missing awaits on DB calls, context var leakage, resource leaks, race conditions, error propagation, state transitions, and broad exception catches.  
-**Baseline:** Phase 1 established cooperative cancellation, fire-and-forget DB writes (handled by streaming audit), and in-memory safety of `_run_stale_calls_cleanup`.
+**Date:** 2026-04-25
+**Scope:** Current-tree review focused on off-by-ones, races, missing awaits, context leakage, broken error propagation, incorrect state transitions, silent failures, resource leaks, cancellation bugs, and dangerous broad exception handlers.
+**Constraints:** Review-only. No product-code changes. No large test suites run.
 
----
+## Holistic Read
 
-## Findings Summary
+The current tree has moved several previously risky areas toward the right primitives:
 
-**Total findings:** 6 (1 Critical, 3 High, 2 Medium)  
-**Patterns flagged:** Context var leakage (systematic), broad exception catches (defensive), error type loss in streaming paths
+- Tenant-scoped lifespan workers now use `tenant_context(...)` in the batch/cache/scheduled-job paths (`app/lifespan.py:224`, `app/lifespan.py:252`, `app/lifespan.py:289`, `app/lifespan.py:339`), which is the right boundary for per-tenant polling tasks.
+- SSE slot release now has an exactly-once release guard and early release on cancellation/generator exit (`framework/utils/sse.py:307`, `framework/utils/sse.py:312`, `framework/utils/sse.py:405`, `framework/utils/sse.py:419`, `framework/utils/sse.py:443`).
+- The persistence outbox is the right structural primitive for hot-path streaming writes. The remaining issue is not the primitive; it is the contract at the enqueue boundary when the durable write itself fails.
+- Conversation timeline construction is mostly treating persisted data as the source of truth and has graceful handling for missing assistant metrics (`framework/services/timeline_service.py:646`).
 
----
+Bias toward deletion: the places most worth simplifying are duplicate/legacy endpoint surfaces and bespoke ownership checks. Prefer routing user-facing paths through one access-control helper instead of adding local checks at each endpoint.
 
-## Findings by Pattern
+## Prioritized Findings
 
-| File | Line(s) | Pattern | Severity | Description | Proposed Fix |
-|------|---------|---------|----------|-------------|--------------|
-| `app/lifespan.py` | 228–239 | Context var leakage | **CRITICAL** | `set_current_tenant(name)` inside `async with sem:` at line 228–229, then reset in `finally` at line 239. However, if an exception escapes the `try` block *before* reaching the `finally`, the context var is not reset and will bleed into the next iteration's `_poll_tenant` call because the function is redefined inside the `while True` loop. The semaphore exit doesn't guarantee context cleanup. | Move `set_current_tenant(name)` into the `try` block's **first line** immediately after the semaphore is acquired, or wrap in `contextvars.reset_context()` at the async function boundary. Safer: extract `_poll_tenant` outside the loop and ensure context is set/reset as a context manager, not a bare set/finally. |
-| `app/lifespan.py` | 281–288 | Context var leakage (sequential) | **HIGH** | `_run_expired_cache_cleanup` iterates over tenants in a `for` loop, calling `set_current_tenant(tenant_name)` at line 282, `await cache.cleanup_expired()` at 284, then reset in `finally` at 288. If `cache.cleanup_expired()` spawns background tasks (via `fire_and_forget`), those tasks inherit the context and execute outside the `try`/`finally` scope. When the loop continues, they may still be running with the stale tenant context. | Ensure all fire-and-forget tasks spawned in `cleanup_expired()` capture the tenant context at spawn time or use context copying. Test: add logging to verify tenant context after each iteration. |
-| `app/lifespan.py` | 310–319 | Context var leakage (scheduled worker) | **HIGH** | Identical pattern to batch worker (line 311 sets tenant, line 319 resets in finally). The inner `_poll_tenant` function is defined inside the `while` loop body. If an exception occurs after semaphore acquire but before `set_current_tenant`, or if the semaphore is released before context cleanup, downstream coroutines in the event loop may see the wrong tenant. | Extract `_poll_tenant` outside the loop; wrap with explicit context reset. Add assertion: `current_tenant = get_current_tenant()` in finally to validate cleanup. |
-| `framework/utils/sse.py` | 384–401 | Resource leak (slot not released on early exception) | **HIGH** | Lines 384–401 release the SSE slot **before** re-raising `CancelledError`/`GeneratorExit`. However, if an exception occurs during `await _cancel_agent_on_disconnect()` (line 391 or 400), the slot release is not guaranteed atomic with the cleanup. If `asyncio.get_running_loop().create_task(...)` at line 400 raises `RuntimeError` (e.g., no running loop during shutdown), the exception propagates before `_release_slot_once()` completes. | Wrap slot release in a separate `try/finally`: `try: _release_slot_once() finally: await _cancel_agent_on_disconnect()`. Or: use `contextlib.ExitStack` to guarantee cleanup order. |
-| `framework/llm/litellm_service.py` | 1007–1011 | Error type loss in streaming | **MEDIUM** | `except OperationCancelled: raise` at line 1007–1008 re-raises the exception, but the handler at line 1009 `except Exception as stream_error:` catches it again and re-raises as `RuntimeError(...)` from the *outer* call. This loses the original `OperationCancelled` type info, converting it to a generic `RuntimeError`. Callers cannot distinguish user-initiated cancellation from a real streaming failure. | Check the intent: if `OperationCancelled` should always propagate, move its handler *outside* the broader `except Exception` block, or use `except Exception as e: if isinstance(e, OperationCancelled): raise` before the re-raise. |
-| `framework/agents/agent.py` | 733–738 | Typed exception handling (correct) | **MEDIUM** | `InvalidPreviousResponseIdError` is properly caught at line 733 and re-attempted. However, no re-raise of a narrower type occurs — if the retry also fails with `InvalidPreviousResponseIdError`, it propagates as-is (correct). But the exception type is *not* documented as part of the agent's public error contract, making it a potential breaking change if downstream code (e.g., streaming endpoints) assumes all exceptions inherit from a common base. | Document `InvalidPreviousResponseIdError` as a public exception in the agent's module docstring. Alternatively, wrap in a `ToolError` or `AgentExecutionError` that preserves the original exception chain. |
+### P1 - Universal attachment upload checks conversation existence, not caller ownership
 
----
+**Refs:** `app/endpoints/attachments.py:506`, `app/endpoints/attachments.py:511`; access helper contract at `framework/database/postgresql.py:2439`.
 
-## Deep Dives
+`upload_universal_attachment` verifies an optional `conversation_id` with `db.verify_conversation_access(conversation_id)` and omits `current_user.auth0_user_id`. Per the DB helper docstring, omitting `user_id` intentionally becomes an existence-only internal/system check (`framework/database/postgresql.py:2447`). This means any authenticated user in the same tenant who knows a conversation id can upload an attachment linked to another user's conversation.
 
-### 1. Context Var Leakage in Worker Loops (Critical + High)
+The bug is a boundary problem: endpoint code is calling the lower-level DB helper in its internal mode. User-facing routes should not decide whether ownership applies by remembering to pass a nullable parameter.
 
-**Issue:** The batch worker (`_run_batch_worker`), scheduled job worker (`_run_scheduled_job_worker`), and cache cleanup loop (`_run_expired_cache_cleanup`) all use the pattern:
+**Action:** Localized cleanup. Use `require_conversation_access(conversation_id, current_user.auth0_user_id)` or pass the user id explicitly before accepting the upload. Prefer deleting the direct `get_database()/verify_conversation_access()` branch from the endpoint and using the shared access-control service.
 
-```python
-for tenant_name in sorted(tenant_names):
-    set_current_tenant(tenant_name)
-    try:
-        await work()
-    except Exception:
-        logger.error(...)
-    finally:
-        set_current_tenant(None)
-```
+### P1 - Scheduled job idempotency is keyed to wall-clock minute, not the claimed scheduled run
 
-or:
+**Refs:** due-job select at `framework/workers/scheduled_job_worker.py:38`; execution key at `framework/workers/scheduled_job_worker.py:145`; next-run advance before handler at `framework/workers/scheduled_job_worker.py:151`.
 
-```python
-async def _poll_tenant(name: str) -> None:
-    async with sem:
-        set_current_tenant(name)
-        try:
-            ...
-        finally:
-            set_current_tenant(None)
-```
+`_get_due_jobs` reads active due jobs without claiming or locking the job row, and `poll_tenant` deduplicates executions with `execution_key = f"{job_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M')}"`. Two replicas polling the same overdue job in the same minute are mostly deduped by the unique execution key, but the key is based on processing time, not the scheduled fire time. If a due job remains visible across a minute boundary before one worker advances `next_run_at`, a second execution can be admitted for the same scheduled occurrence.
 
-**Why it's dangerous:**
+The current "advance before handler" choice prevents long handlers from being picked up repeatedly, but it also means a failed handler records failure and advances the schedule rather than retrying the missed run. That may be acceptable for cron-like "best effort" jobs, but it should be an explicit state-machine decision rather than an artifact of when `next_run_at` is updated.
 
-1. **Batch worker (line 228–239):** The `_poll_tenant` function is **redefined on every loop iteration** (inside the `while True: ... await asyncio.gather(*[_poll_tenant(t) for t in ...])` call). Each call to `_poll_tenant` is a coroutine object. If the semaphore raises an exception or if `set_current_tenant` is called but the subsequent `worker.poll()` is cancelled, the finally block may not execute due to how async generators handle `CancelledError`.
+**Action:** Structural sign-off required. Replace minute-based idempotency with a durable claim keyed by `(job_id, scheduled_run_at)` or a row-level `UPDATE ... WHERE next_run_at <= now() RETURNING ...` claim. Then decide explicitly whether handler failure should retry the same scheduled occurrence or advance to the next one.
 
-2. **Scheduled job worker (line 310–319):** Same redefinition issue. Additionally, the `await asyncio.wait_for(poll_tenant(name), timeout=120)` at line 313 can timeout, causing the code to jump to the `finally` block, but if the timeout occurs *during the context switch*, the tenant context may not be cleared before the next task is spawned.
+### P2 - Outbox enqueue failures are swallowed after the code has promised durability
 
-3. **Cache cleanup (line 281–288):** If `await cache.cleanup_expired()` internally schedules `fire_and_forget` tasks, those tasks will inherit the context var set at line 282. When the loop continues to the next tenant, the fire-and-forget task from the *previous* tenant may still be running, seeing the *new* tenant's context.
+**Refs:** pre-tool text/reasoning enqueue catches at `framework/agents/agent.py:1458` and `framework/agents/agent.py:1475`; tool completion enqueue catch at `framework/agents/tool_executor.py:1245` and `framework/agents/tool_executor.py:1256`.
 
-**Evidence:**
-- Phase 1 memory: "Cancellation is cooperative, not preemptive."
-- `fire_and_forget` uses `asyncio.create_task(coro)`, which inherits context vars at task creation time.
-- `ContextVar.set()` affects the current context; sub-tasks see the value set *at their creation*.
+The outbox contract says once `enqueue_outbox(...)` returns, the write intent is durable. That is good. But when enqueue itself fails, the agent/tool paths catch broad `Exception`, record only an in-context error, and keep the turn moving. The user can see streamed text or tool completion in-memory while the durable conversation row was never inserted. For tool completion, the comment explicitly accepts that the persistence is "lost for this tool" (`framework/agents/tool_executor.py:1267`).
 
-**Fix:**
-- Extract `_poll_tenant` outside the loop and pass tenant name as an argument.
-- Use `contextvars.copy_context()` to capture the context at the worker level (not per-iteration).
-- Add an assertion in the finally block: `assert get_current_tenant() == expected_tenant` to catch leaks.
-- Consider using `asynccontextmanager` to scope tenant context:
+This is a structural boundary issue, not a missing await. Either persistence is required for the turn contract, or the stream needs a first-class degraded-persistence state that callers/UI/operators can observe. Today it is neither: the turn may succeed from the client perspective while reload/history reconstruction silently diverges.
 
-```python
-@asynccontextmanager
-async def _tenant_context(name: str):
-    set_current_tenant(name)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
+**Action:** Structural sign-off required. Decide the product contract for "DB unavailable during streaming." If durable history is required, fail the turn or emit a terminal error when enqueue fails. If availability wins, persist an explicit degraded marker/metric outside the conversation row and surface it in SSE so the mismatch is not silent.
 
-async def _poll_tenant(name: str) -> None:
-    async with sem:
-        async with _tenant_context(name):
-            await worker.poll()
-```
+### P2 - Streaming LLM failures lose their original exception type
 
----
+**Refs:** `framework/llm/litellm_service.py:1308`, `framework/llm/litellm_service.py:1310`.
 
-### 2. SSE Slot Release Under Error (High)
+`_track_streaming_metrics` correctly lets `OperationCancelled` propagate, but every other stream exception is wrapped as `RuntimeError`. Endpoint streaming code has typed handlers for provider/network failures (`app/endpoints/llm.py:309`), but after wrapping those callers only see a generic runtime failure. This reduces retry/telemetry accuracy and makes semantic errors indistinguishable from implementation failures.
 
-**Issue:** `framework/utils/sse.py` lines 384–401 try to release the SSE slot before re-raising `CancelledError` or `GeneratorExit`, but the code is:
+**Action:** Localized cleanup. Preserve known operational exception types (`TimeoutError`, LiteLLM/OpenAI provider errors, response-state errors) and only wrap unknown exceptions. Keep `OperationCancelled` as-is.
 
-```python
-except asyncio.CancelledError:
-    logger.debug(...)
-    _sse_metrics.increment(...)
-    _release_slot_once()
-    await _cancel_agent_on_disconnect()  # ← Can raise RuntimeError
-    raise
-```
+### P3 - EnhancedLogger positional formatting masks failures in exception paths
 
-If `_cancel_agent_on_disconnect()` raises (e.g., `RuntimeError: no running event loop`), the exception propagates before `raise` is reached, and the slot release may not be atomic.
+**Refs:** `framework/database/postgresql.py:2463`; `app/endpoints/conversations.py:735`, `app/endpoints/conversations.py:835`, `app/endpoints/conversations.py:914`; `framework/prompts/discovery.py:69`, `framework/prompts/discovery.py:72`, `framework/prompts/discovery.py:82`; `app/endpoints/execution.py:874`.
 
-**Why it's dangerous:**
+The project rule is correct: `get_logger()` returns `EnhancedLogger`, whose positional arguments are `event`, `data`, `agent`, etc., not stdlib `%` format args. These calls leave `%s` placeholders in the message and misclassify the dynamic values as structured fields. In `framework/database/postgresql.py:2463`, for example, a DB access-control failure would log the literal template instead of the conversation/user/error values.
 
-- SSE slots are limited (`_MAX_SSE_CONNECTIONS = 200`).
-- If a slot is acquired but not released, the next 200 concurrent streams will 503 ("service unavailable") even after the original stream completes.
-- This can cascade into a persistent outage during load spikes or shutdown.
+This is mostly observability correctness, but it matters during production incidents because the error propagation path already converts many failures to generic HTTP 500s.
 
-**Fix:**
+**Action:** Localized cleanup. Convert to f-strings or pass `event=` / `data=` intentionally. Add a narrow lint/script check for `logger.*("%s", ...)` against `EnhancedLogger` call sites and delete existing stragglers.
 
-```python
-except asyncio.CancelledError:
-    logger.debug(...)
-    _sse_metrics.increment(...)
-    try:
-        _release_slot_once()
-    finally:
-        try:
-            await _cancel_agent_on_disconnect()
-        except Exception as cancel_error:
-            logger.warning(f"Error cancelling agent on disconnect: {cancel_error}")
-    raise
-```
+## Sign-Offs / No Current Finding
 
-or use a context manager:
+- **Lifespan tenant context leakage:** signed off for the reviewed paths. Batch/cache/scheduled-job workers now scope tenant state with `tenant_context(...)`; outbox worker sets/resets tenant in `framework/workers/outbox_worker.py:35`.
+- **SSE slot release leaks:** signed off. Release is guarded by `_slot_released` and called on cancel, generator exit, and finally.
+- **Missing awaits/unawaited coroutines:** no concrete hot-path missed await found in this pass.
+- **Conversation timeline missing metrics:** signed off. Missing assistant metrics log and degrade to `{}` rather than 500ing the timeline.
+- **Memory block multi-write CAS:** signed off. `cas_update_memory_blocks_atomic` uses one transaction and returns `None` before commit if any block CAS check fails (`framework/database/postgresql.py:2659`).
 
-```python
-async def _release_and_cleanup():
-    try:
-        yield
-    finally:
-        _release_slot_once()
-```
+## Suggested Next Review Slices
 
----
-
-### 3. Error Type Loss in Streaming (Medium)
-
-**Issue:** `framework/llm/litellm_service.py` lines 1007–1011:
-
-```python
-except OperationCancelled:
-    raise
-except Exception as stream_error:
-    logger.error(...)
-    raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
-```
-
-If `OperationCancelled` is raised, it bypasses the except block and is re-raised correctly. But if any other exception occurs, it's converted to `RuntimeError`, losing the original exception type.
-
-**Why it matters:**
-
-- Callers (e.g., streaming endpoints) may need to distinguish between:
-  - User cancellation (cooperative, expected)
-  - Actual streaming errors (bugs, external service failures)
-- Re-raising as `RuntimeError` masks the original semantics.
-
-**Examples:**
-- If `InvalidPreviousResponseIdError` (a semantic error about Responses API state) is raised during streaming, it's now a generic `RuntimeError`.
-- If `asyncio.TimeoutError` is raised, it's now a `RuntimeError`, and retry logic may not apply.
-
-**Fix:**
-
-```python
-except OperationCancelled:
-    raise
-except (InvalidPreviousResponseIdError, asyncio.TimeoutError) as specific_error:
-    logger.warning(f"Streaming specific error for model '{model}': {specific_error}")
-    raise  # Re-raise the original type
-except Exception as stream_error:
-    logger.error(...)
-    raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
-```
-
----
-
-## Patterns NOT Flagged (Defensible)
-
-1. **Broad `except Exception` in observability paths** (e.g., `framework/agents/tool_executor.py:687`):
-   ```python
-   except Exception as _llmobs_err:  # noqa: BLE001
-       logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
-   ```
-   → **Defensible:** Observability must never crash the hot path. The `# noqa: BLE001` comment acknowledges the linting rule.
-
-2. **Broad `except Exception` in shutdown paths** (e.g., `app/lifespan.py:128`):
-   ```python
-   except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
-       logger.error(...)
-   ```
-   → **Defensible:** Shutdown cleanup must be resilient. HTTP client closure shouldn't fail the entire process.
-
-3. **Fire-and-forget task error handling** (`framework/utils/async_tasks.py:44–47`):
-   ```python
-   try:
-       on_error(exc)
-   except (RuntimeError, ValueError, TypeError, OSError):
-       logger.warning(...)
-   ```
-   → **Defensible:** If the error handler itself fails, log it and move on. This prevents infinite recursion.
-
-4. **Semaphore acquire with timeout** (`framework/utils/sse.py:223`):
-   ```python
-   try:
-       await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
-       return True
-   except asyncio.TimeoutError:
-       return False
-   ```
-   → **Correct:** Non-blocking slot acquisition. Timeout is intentional; the slot is not acquired on failure.
-
----
-
-## Top 5 Fixes (by impact)
-
-1. **Extract worker functions outside loop** (app/lifespan.py:206–319)
-   - Move `_poll_tenant` definitions outside `while True` loops.
-   - Use explicit context reset via context manager.
-   - **Impact:** Eliminates context var leakage in critical worker threads.
-   - **Effort:** 30 min.
-
-2. **Fix SSE slot release atomicity** (framework/utils/sse.py:384–401)
-   - Wrap slot release and cleanup in separate try/finally blocks.
-   - **Impact:** Prevents SSE slot exhaustion during shutdown/errors.
-   - **Effort:** 15 min.
-
-3. **Preserve `OperationCancelled` type in streaming** (framework/llm/litellm_service.py:1007–1011)
-   - Reorder exception handlers to keep typed exceptions intact.
-   - **Impact:** Enables callers to distinguish user cancellation from real errors.
-   - **Effort:** 10 min.
-
-4. **Document `InvalidPreviousResponseIdError` public contract** (framework/llm/litellm_service.py:246–251)
-   - Add exception to agent module docstring or wrap in a public base exception.
-   - **Impact:** Clarifies API contract for downstream error handling.
-   - **Effort:** 10 min.
-
-5. **Add context var assertion in worker finally blocks** (app/lifespan.py:238–239, 318–319, 287–288)
-   - Log `assert get_current_tenant() is None` in finally blocks.
-   - **Impact:** Catches context leaks in production logs.
-   - **Effort:** 5 min.
-
----
-
-## Notes for Review
-
-- **No unawaited coroutines found** in hot paths. Ruff + type checking are effective here.
-- **DB calls are properly awaited** across execution_service.py and conversation_service.py.
-- **No bare `except: pass` or `except Exception: pass`** found; exception handling is explicit.
-- **Race conditions on shared state** (workers dict, SSE semaphore): guarded by semaphore or append-only patterns. No unsafe read-modify-write.
-- **State transitions:** Execution parts (request→running→completed) are atomic via `complete_execution_part_atomic`. Approval workflow uses futures and timeouts (safe).
-
-**Recommendation:** Fix the three context var leakage issues before the next release. The SSE slot and error type issues are lower priority but should be addressed in the next sprint.
-
----
-
-**Generated:** 2026-04-22 | **Auditor:** Claude Haiku 4.5
+1. Delete or consolidate duplicate conversation title/list/read endpoints under the canonical conversation router so access and response semantics live in one place.
+2. Add focused tests for attachment ownership, scheduled-job duplicate prevention across minute boundaries, and outbox enqueue failure behavior.
+3. Add a small static check for EnhancedLogger positional formatting before release.

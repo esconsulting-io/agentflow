@@ -1,129 +1,134 @@
-# Test-Suite Rebuild Plan — Phase 2 Deep Dive
+# Test Suite Audit
 
-**Context:** ~237 test files, CI coverage 44.19% (up from 21% per older memory, confirmed by recent CI runs). Existing suite relies heavily on mocks that don't exercise the real auth/DB/LLM boundaries. Multi-tenant on day 1 means **tenant isolation tests are non-negotiable before external deployment.**
+Fresh current-tree assessment for production readiness. Scope: `AGENTS.md`, `.cursor/rules/05-testing-and-ops.mdc`, `pyproject.toml`, `tests/README.md`, `tests/runners/unified_test_runner.py`, `tests/conftest.py`, and representative tests across unit/component/integration/e2e/security/api.
 
-*Note: captured from sub-agent analysis under read-only constraints. Expand with per-file annotations in a follow-up pass if needed before Phase 4.*
+Lightweight commands run:
+- `find tests -type f -name 'test*.py' | wc -l`: 277 test files.
+- `find tests -type f -name '*.pyc' | wc -l`: 813 checked/leftover bytecode files under `tests/`.
+- `.venv/bin/python - <<'PY' ... UnifiedTestRunner() ...`: runner discovered only 20 test files. `quick=3`, `core=7`, `ci=10`, `full=16`, `production=2`, `security=20`, `smoke=5`.
+- `uv run ...` was not usable in this checkout because `pyproject.toml` requires `uv==0.11.3` while the installed `uv` is `0.11.2`.
 
----
+## Overall Assessment
 
-## 1. Triage summary
+The suite should not keep its current taxonomy/runner shape as the production-readiness gate. There are valuable tests here, but the suite has accreted categories, custom runner metadata, live scripts, mock-heavy ASGI endpoint tests, and old acceptance files faster than it has built a small set of trusted system tests.
 
-| Bucket | File count | Criterion |
-|---|---|---|
-| **KEEP** | ~94 | Test exercises real behaviour (real fixtures, DB constraints, or framework mechanics). No changes needed. |
-| **REWRITE** | ~67 | Correct invariant being tested, but the mocks obscure the bug a real test would catch. Same intent, swap mocks for real fixtures. |
-| **DELETE** | ~76 | No signal: duplicate coverage (28), mock-theatre (32), or unmaintainable (16). |
+The docs claim clean separation by scope and speed (`tests/README.md:30-66`, `.cursor/rules/05-testing-and-ops.mdc:7-37`), but the actual execution model is incoherent:
+- `pyproject.toml:200-232` has broad marker support and direct pytest can discover all tests.
+- `tests/runners/unified_test_runner.py:335-552` hard-codes 20 files out of 277.
+- Runner profiles in `tests/config/test_runner_config.yaml` are more ambitious than what the runner can execute.
+- Marker filtering is partially ignored by the runner (`tests/runners/unified_test_runner.py:554-616`), so named profiles can run the wrong tests.
 
-Deletion is the largest bucket. CI runtime drops and the remaining suite gets sharper.
+Recommendation: simplify to pytest-native suites and delete or quarantine low-signal tests. Keep the best unit/component tests as regression checks, then build a small number of real integration gates around streaming lifecycle, tenant isolation, RAG correctness, tool invocation, failure injection, and concurrency.
 
-### KEEP examples
-- `tests/unit/framework/test_cancellation_core.py` — asyncio.Event mechanics are the whole point; no mocks needed.
-- `tests/unit/framework/test_framework_contracts.py` — registry invariants, import-time checks.
-- `tests/unit/framework/test_artifact_type_cache.py`, `test_prompt_block_cache_invalidation.py` (added in PR #313) — real DB, real invalidation, real signal.
-- Contract tests that assert on Pydantic model shape / message normalisation.
+## What Catches Regressions
 
-### REWRITE examples
-- `tests/api/test_attachments_api.py`, `test_cancellation_api.py` — large monkeypatch fixtures stubbing out DB, S3, auth. Convert to testcontainers + real Auth0-shaped JWTs.
-- `tests/integration/agent_workflows/` — many rely on `TestServiceFactory.create_mock_llm_service()`. Swap for a small VCR-style record/replay layer keyed by test name.
-- `tests/e2e/test_integration_mock.py` — 850 LOC testing framework event streaming against fake agents. Keep the structure, swap mocks for a fixture agent with one real tool.
+- Tenant isolation has real signal when `DATABASE_URL` is configured. `tests/security/test_tenant_isolation.py:1-22` states the property clearly, seeds tenant-specific rows directly, and probes through the REST API. The client identity regression guard at `tests/security/test_tenant_isolation.py:114-161` is exactly the kind of test that catches a real production class of bug. This should be promoted, not hidden behind optional local state.
+- Tool invocation has a good model in `tests/component/tools/test_user_tools_real_invocation.py:1-18`. It drives the real `Tool.run()` path and fakes only the outbound GraphQL transport at `tests/component/tools/test_user_tools_real_invocation.py:92-121`. This is the right boundary for deterministic component coverage.
+- Some streaming component tests validate event ordering and persistence contracts through the real agent runner. Example: `tests/component/agents/test_final_response_marker_streaming.py:99-135` checks text-before-tool ordering and final response assembly; `tests/component/agents/test_final_response_marker_streaming.py:137-186` checks timeline segment persistence. These are useful, though they are still not full SSE/API lifecycle tests.
+- API contract tests that use ASGI and assert auth/validation behavior are useful as route-level tests. `tests/e2e/test_smoke.py:21-47` is a small, clean boot/auth smoke check. `tests/api/test_attachments_api.py:149-168` catches request parsing and tenant propagation at the route boundary.
 
-### DELETE examples
-- Duplicate payload tests (e.g., 5 parametrised variants of the same endpoint call where only the payload wording differs).
-- Tests marked `mock_only` or `development_only` that don't exercise framework invariants.
-- Legacy workflow tests targeting code paths that no longer exist (surface via `pytest --collect-only` + import-error check).
+## Mock Theatre / Low-Signal Areas
 
-## 2. Critical new tests — shape, not code
+- Many "API" tests replace the behavior that production most needs tested. `tests/api/test_cancellation_api.py:26-140` monkeypatches cancellation tracking, active-call lookup, async job status, execution status updates, child cancellation, and `asyncio.sleep`; the assertions at `tests/api/test_cancellation_api.py:151-196` mainly prove the route calls the fakes. This is contract coverage, not cancellation lifecycle coverage.
+- Attachment endpoint tests similarly monkeypatch ingestion, search, metadata/content lookup, deletion, and S3 (`tests/api/test_attachments_api.py:31-138`). Keep a few request/response tests, but do not count this as storage, retrieval, or tenant-safety proof.
+- `tests/e2e/system_scenarios/test_production_readiness.py` is marked both `mock_only` and `real_api` at `tests/e2e/system_scenarios/test_production_readiness.py:42-48`. That contradiction makes it unusable as a sign-off artifact.
+- `tests/api/test_api_comprehensive.py` is a monolithic live-server script disguised as pytest. It is marked `flaky`, `live`, `real_api`, `slow`, `streaming`, and `sub_agents` at `tests/api/test_api_comprehensive.py:43-51`, uses a hard-coded localhost server at `tests/api/test_api_comprehensive.py:58-68`, and has ad hoc skip/fail behavior such as `tests/api/test_api_comprehensive.py:430-455`, `tests/api/test_api_comprehensive.py:679-681`, and `tests/api/test_api_comprehensive.py:1137-1139`. Delete or quarantine it.
+- `tests/api/test_tool_approval_api.py:21-59` skips on environment/server parse errors and uses hard-coded conversation/message IDs. This conflicts with the project's own rules against skip-heavy and fake-ID tests (`.cursor/rules/05-testing-and-ops.mdc:75-101`).
+- The RAG quality tests have intent but weak or broken grounding. `tests/e2e/user_journeys/test_kb_retrieval_accuracy.py:53-102` hard-codes keyword expectations, then computes approximate recall from `expected_min_results` at `tests/e2e/user_journeys/test_kb_retrieval_accuracy.py:117-128`. `tests/integration/knowledge_integration/test_knowledge_base_search_integration.py:153-165` looks under `tests/integration/fixtures/sample_documents`, but the sample files are actually under `tests/fixtures/sample_documents`, so this fixture is stale.
 
-### `tests/security/test_tenant_isolation.py` — **most load-bearing new test**
-Multi-tenant on day 1 makes this the #1 prod-readiness gate. Matrix shape:
-- Provision 2 real test tenants via `TenantProvisioner` in a fixture.
-- For each resource type (conversation, KB, artifact, attachment, setting, approval, task, skill, prompt_config, scheduled_job):
-  - Tenant A creates one.
-  - Tenant B authenticates with a valid Auth0-shaped JWT scoped to B.
-  - B attempts to GET / LIST / UPDATE / DELETE A's resource by ID.
-  - Assert HTTP 404 or 403, **never** a 200 with A's data.
-- Also assert that A's row doesn't appear in B's LIST responses (silent leak is harder to catch than a direct GET).
-- Run inside CI using testcontainers Postgres.
+## Runner / Taxonomy Findings
 
-### `tests/integration/streaming/test_stream_failures.py`
-Four scenarios, each a separate test with a named fixture:
-1. **Model timeout mid-stream.** Patch LiteLLM to raise `asyncio.TimeoutError` after yielding 10 chunks. Assert: terminal `Event.error` emitted, conversation_part row for that turn exists with `status != 'running'`, pre-failure content persisted (once outbox lands), dedup lock released.
-2. **Tool exception mid-stream.** One tool raises after 1s. Assert: sibling tools complete, tool-completion row for the failed tool has `status='failed'`, error_info populated, terminal event emitted.
-3. **Client disconnect.** Client drops after 5 chunks. Assert: dedup lock released, SSE slot released, fire-and-forget persistence completes (once outbox lands).
-4. **SIGTERM simulation.** `app.state` shutdown triggered mid-stream. Assert: in-flight stream completes or errors cleanly, outbox table has the pending writes, reconciler picks them up in a next-tick test.
+### P0 - Structural Sign-Off: Replace The Unified Runner As The Source Of Truth
 
-### `tests/integration/test_real_tool_invocation.py`
-One happy-path test per tool family. Requires WireMock or equivalent for external APIs (Salesforce, Gmail, Asana, etc.):
-- `test_records_tool_happy_path` — records tool → real DB read → result returned.
-- `test_emails_tool_happy_path` — emails tool → WireMock'd Gmail/Graph API → result returned.
-- `test_tasks_tool_happy_path`, etc.
-- Assert correct arguments sent to external API (parameter binding), correct response parsing, conversation_part rows written.
+`tests/runners/unified_test_runner.py` should not be the production-readiness gate. Discovery is hard-coded (`tests/runners/unified_test_runner.py:340-543`) and misses ~93% of test files. It duplicates `tests/integration/knowledge_integration/test_knowledge_base_search_integration.py` under two names (`tests/runners/unified_test_runner.py:435-475`). It marks API tests as `requires_server=True` while invoking them as plain scripts (`tests/runners/unified_test_runner.py:476-505`), even though several are ASGI in-process tests.
 
-### `tests/integration/test_concurrency.py`
-Race conditions that mocks hide:
-- **Same-conversation concurrent messages (N=10).** All post to one conversation in parallel. Assert `conversation_parts.seq` is strictly monotonic, no gaps, no duplicates, no FK violations.
-- **Different-tenant concurrent requests (M=20 across 2 tenants).** Mixed load. Assert no cross-tenant leakage in logs, metrics, or DB.
-- **Cache invalidation race.** Update a KB while another request is reading it. Assert reader sees either pre- or post-state, never a mix.
-- **Approval race.** Two admins approve the same request concurrently. Assert one succeeds, one gets a 409, no double-approval.
+The filter logic ignores profile `markers` (`tests/runners/unified_test_runner.py:569-604` only copies categories/speeds/exclude markers). Result: the `security` profile from `tests/config/test_runner_config.yaml` selected all 20 hard-coded tests, not security tests. The `production` profile selected only two tests and excluded `test_production_readiness.py` because it is `medium` speed despite being category `real`.
 
-## 3. Fixture architecture
+Action: stop routing CI through this runner. Replace it with 3-5 pytest commands backed by marker/path selection. Keep a tiny wrapper only if it shells out to pytest path/marker expressions without maintaining a second discovery system.
 
-New `tests/fixtures/` layout:
+### P1 - Structural Sign-Off: Collapse The Taxonomy
 
-```
-tests/fixtures/
-├── tenants.py           # TenantFactory — provisions real tenant DBs via TenantProvisioner, cleans up after each test
-├── jwts.py              # JWTFactory — generates Auth0-shaped JWTs with valid signatures for a test issuer
-├── containers.py        # testcontainers setup: Postgres (with pgvector), Redis, WireMock
-├── agents.py            # AgentFactory — seeds a minimal MainAgent + one SubAgent + one tool in a test tenant
-├── conversations.py     # ConversationFactory — creates a conversation with seeded history
-├── http_client.py       # Async HTTPX client wired to the FastAPI app + a valid JWT
-└── vcr_llm.py           # VCR-style record/replay for LLM responses, keyed by test name
-```
+Current labels overlap too much: `api`, `integration`, `e2e`, `live`, `real_api`, `mock_only`, `slow`, and `streaming` are combined inconsistently. The README says e2e uses full system integration (`tests/README.md:56-60`) while actual e2e includes ASGI smoke tests (`tests/e2e/test_smoke.py:1-4`) and mock-only production readiness (`tests/e2e/system_scenarios/test_production_readiness.py:42-48`).
 
-**Session-scoped:** container lifecycle (containers stay up for the whole test run).
-**Function-scoped:** tenant lifecycle (fresh tenant per test, drop-at-teardown for isolation).
+Action: simplify to:
+- `unit`: pure functions/classes, no network, no DB.
+- `contract`: ASGI route/schema/auth tests with mocked collaborators.
+- `integration`: real Postgres/Redis/storage where relevant; external LLMs mocked at transport.
+- `system`: live server or deployed env, explicit credentials, small count.
+- `eval`: LLM/RAG quality scoring, not normal regression CI.
 
-## 4. CI profile proposal
+Delete `core` as a category and stop using speed as taxonomy. Use `slow` only as an execution hint.
 
-Two-stage:
+### P1 - Localized Cleanup: Remove Stubs From Global Root Fixtures
 
-| Profile | Runtime | Scope | When it runs |
-|---|---|---|---|
-| **fast** | 3–5 min | Unit tests + contract tests + invariants that don't need containers | Every PR, every push (blocking) |
-| **comprehensive** | 15–30 min | All real-fixture tests (tenant isolation, streaming failures, tool invocation, concurrency) plus the fast set | Nightly + merge-to-main (blocking on main, informational on PR) |
+`tests/conftest.py` globally replaces modules such as `fitz`, `sentence_transformers`, `bs4`, `framework.knowledge.sources.url`, and `faiss` (`tests/conftest.py:51-105`). That makes collection easier but can mask missing dependencies and disable real document/RAG behavior for tests that think they are integration tests.
 
-Keep the existing `quick` / `core` / `real` profiles for ad-hoc local runs. Retire `ci` / `full` once the two-stage CI lands.
+Action: move these stubs into the few unit tests that need them. Integration and RAG tests should fail loudly if their dependency contract is missing.
 
-## 5. Invariants covered vs. not
+### P1 - Localized Cleanup: Quarantine Live/Real Scripts
 
-| Invariant | Before | After |
-|---|---|---|
-| Tenant isolation | ❌ | ✅ `test_tenant_isolation.py` |
-| Streaming durability under failure | ❌ | ✅ `test_stream_failures.py` (once outbox lands) |
-| Tool contract correctness | Weak (mocked) | ✅ `test_real_tool_invocation.py` |
-| Concurrency / race safety | ❌ | ✅ `test_concurrency.py` |
-| Cache invalidation | Partial (new unit tests from PR #313) | ✅ extended in concurrency test |
-| Registry idempotency | ✅ (framework contracts) | ✅ |
-| Auth enforcement | Weak (mocked) | ✅ covered by tenant isolation tests |
-| RAG retrieval correctness | ❌ (out of scope) | Still out of scope — per engagement decision |
+Files like `tests/api/test_api_comprehensive.py`, `tests/api/test_llm_service_api.py`, and `tests/e2e/system_scenarios/test_real_end_to_end.py` should not sit in the same discoverable path as normal CI tests. They mix live localhost, real APIs, ad hoc test clients, print-based reporting, and environment skips.
 
-## 6. Implementation sequencing
+Action: move to `tests/system/live/` or `scripts/probes/`, require explicit `--run-live` or environment gates, and rewrite only the handful of scenarios worth keeping as deterministic integration tests.
 
-Land the rebuild incrementally, not all at once. User preference for incremental builds applies doubly here.
+### P2 - Localized Cleanup: Delete Noise And Generated Artifacts
 
-| Week | Landing | Gates |
-|---|---|---|
-| 1 | Fixture infrastructure (`tests/fixtures/*`) + testcontainers wiring + delete the 76 no-signal tests in one PR | Per-fixture unit tests prove the fixtures work |
-| 2 | `test_tenant_isolation.py` (all resource types) + CI "comprehensive" profile definition | Tenant isolation passing in comprehensive, not yet gating |
-| 3 | `test_concurrency.py` + make comprehensive profile gating on main | Concurrency tests stable (no flakes) |
-| 4–5 | `test_stream_failures.py` — lands *after* the outbox (Tier-1 fix), since it asserts on outbox behaviour | Outbox PR merged first |
-| 6–7 | `test_real_tool_invocation.py` — one tool family per PR | WireMock recordings checked in per family |
-| 8–9 | Rewrite the REWRITE-bucket tests incrementally; retire mocked versions as real versions land | Coverage number trends up as rewrites land |
+There are 813 `.pyc` files under `tests/`. They add noise to review and discovery. There are also many duplicate endpoint tests that only assert status codes or fake-call plumbing after monkeypatching the full implementation.
 
-## 7. Things explicitly NOT part of this plan
+Action: remove bytecode artifacts from the tree and add/verify ignore coverage. For tests, bias toward deletion unless a file protects a named contract or real state transition.
 
-- **Coverage % as a goal.** Coverage is a proxy metric. The goal is "every invariant the customer cares about has a test that catches regression." We track invariants, not percentages.
-- **RAG correctness golden-set.** Out of scope per engagement decision.
-- **Load tests.** Separate effort; not part of this rebuild.
-- **Fuzzing / property-based tests.** Deferred. Hypothesis could find edge cases in artifact parsing and message normalisation, but not urgent.
+## Proposed Replacement Strategy
+
+### CI Gate
+
+Use pytest directly:
+- Fast PR gate: `pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov`
+- Integration gate: `pytest tests/integration tests/security -m "not real_api and not live"`, with Postgres and Redis provisioned.
+- Nightly system gate: `pytest tests/system -m "live or real_api"` against an ephemeral environment.
+- Eval gate: run RAG/LLM quality datasets separately from unit/integration regressions.
+
+Keep coverage reporting, but do not force coverage through every local command. `pyproject.toml:203` currently enables coverage globally, which is why the custom runner disables coverage in subprocesses at `tests/runners/unified_test_runner.py:632-639`.
+
+### Required Integration Tests
+
+Build a small sign-off suite with real state and bounded mocks:
+
+1. Streaming lifecycle: ASGI or live-server test that starts an agent run, consumes SSE through start/delta/tool/approval/end events, verifies monotonic seq values, persists timeline rows, disconnects mid-stream, then verifies cancellation/cleanup.
+
+2. Tenant isolation: promote `tests/security/test_tenant_isolation.py` into required integration CI with ephemeral tenant DBs. Extend it to files/attachments, executions, background jobs, vector tables, and cache keys. Keep the direct DB seed plus REST probe pattern.
+
+3. RAG correctness: create a fixed corpus in Postgres/pgvector, ingest through the real pipeline, search through the same API/tool path production uses, and assert top-k document IDs plus citation/source metadata. Replace keyword-only "accuracy" with golden query expectations and failure diagnostics.
+
+4. Tool invocation: copy the pattern from `tests/component/tools/test_user_tools_real_invocation.py`. Drive real `Tool.run()` and agent tool dispatch. Fake only external HTTP with `httpx.MockTransport`; assert schema validation, auth propagation, event ordering, result serialization, and error wrapping.
+
+5. Failure injection: inject DB timeout, Redis outage, vector-search error, tool exception, LLM stream interruption, S3 failure, and cancelled background job. Assert user-visible SSE/API errors, retry boundaries, persisted terminal status, and no leaked active calls.
+
+6. Concurrency: run parallel executions for the same tenant and different tenants. Assert sequence reservation uniqueness, no contextvar tenant bleed, cancellation only affects the targeted call, and concurrent RAG/tool calls do not cross-pollinate caches.
+
+## Delete / Keep Guidance
+
+Delete or quarantine:
+- `tests/api/test_api_comprehensive.py`
+- live localhost scripts under `tests/api/` that skip on environment availability
+- mock-only "production readiness" files
+- duplicated endpoint files that patch every collaborator and only assert fake-call plumbing
+- stale RAG tests with broken fixture paths or approximate keyword metrics
+
+Keep and strengthen:
+- `tests/security/test_tenant_isolation.py`
+- `tests/component/tools/test_user_tools_real_invocation.py`
+- focused streaming component tests that validate event order and persistence contracts
+- small ASGI contract tests for auth, validation, and response schemas
+- unit tests around pure parsing, filtering, SQL safety, prompt/artifact discovery, and deterministic service logic
+
+## Sign-Off Bar
+
+Production readiness should not mean "large suite passes." It should mean these six properties are covered by trusted tests:
+- A streamed run can complete, persist, cancel, and recover correctly.
+- Tenant/user boundaries hold across REST, DB, cache, tools, attachments, and vector search.
+- RAG returns the expected source documents for known corpora.
+- Tool calls exercise the real framework dispatch path.
+- Failures land in terminal states without orphaned jobs or active calls.
+- Concurrent runs preserve ordering, isolation, and idempotency.
+
+Until that exists, the current suite is useful as a regression mine, but not as a production sign-off gate.

@@ -1,0 +1,316 @@
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.agents._models import ChatTurnResult
+from framework.agents.agent import Agent
+from framework.models.executable import Event, ExecutionContext
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_checkpoints_visible_deltas(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="hel", root_call_id="call_1", seq=3)
+        yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4)
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    events = []
+    result = None
+    async for event, maybe_result in agent._process_chat_turn(context):
+        if event is not None:
+            events.append(event)
+        if maybe_result is not None:
+            result = maybe_result
+
+    assert [event.content for event in events] == ["hel", "lo"]
+    assert result is not None
+    assert result.content == "hello"
+    begin.assert_awaited_once()
+    durable_part_id = begin.await_args.kwargs["part_id"]
+    assert durable_part_id.startswith("seg_")
+    assert result.durable_text_part_id == durable_part_id
+    assert begin.await_args.kwargs["content"] == "hel"
+    checkpoint.assert_awaited_once()
+    assert checkpoint.await_args.kwargs["part_id"] == durable_part_id
+    assert checkpoint.await_args.kwargs["content"] == "hello"
+    assert checkpoint.await_args.kwargs["stream_state"] == "streaming"
+    assert context.assistant_message_state_part_id == durable_part_id
+    assert context.assistant_message_state == "streaming"
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2)
+        raise TimeoutError("provider stalled")
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    with pytest.raises(TimeoutError):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    begin.assert_awaited_once()
+    assert checkpoint.await_args.kwargs["stream_state"] == "failed_partial"
+    assert checkpoint.await_args.kwargs["content"] == "partial"
+    assert checkpoint.await_args.kwargs["error_info"] == {
+        "error_message": "provider stalled",
+        "error_type": "TimeoutError",
+    }
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapper(monkeypatch):
+    """An ``EventType.ERROR`` is checkpointed with the provider's accurate
+    error_message/error_type, then re-raised as ``RuntimeError`` to abort the
+    turn. The outer ``except Exception`` must NOT checkpoint a second time
+    with the wrapper's stringified RuntimeError — that would overwrite the
+    accurate provider info recorded by the ERROR-event branch.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2)
+        yield Event.error(
+            call_id="call_1",
+            error_message="rate limit hit",
+            error_type="RateLimitError",
+            root_call_id="call_1",
+            seq=3,
+        )
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    with pytest.raises(RuntimeError, match="RateLimitError: rate limit hit"):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    failed_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") == "failed_partial"]
+    assert len(failed_calls) == 1, (
+        "failed_partial must be checkpointed exactly once — the outer except "
+        "Exception clobbered the ERROR-event branch's accurate error info"
+    )
+    assert failed_calls[0].kwargs["error_info"] == {
+        "error_message": "rate limit hit",
+        "error_type": "RateLimitError",
+    }
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_does_not_create_empty_partial_for_error_before_text(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        raise TimeoutError("provider stalled")
+        yield  # pragma: no cover
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    with pytest.raises(TimeoutError):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    begin.assert_not_awaited()
+    checkpoint.assert_not_awaited()
+    assert context.assistant_message_state_part_id is None
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=3)
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    results = []
+    for _ in range(2):
+        async for _event, maybe_result in agent._process_chat_turn(context):
+            if maybe_result is not None:
+                results.append(maybe_result)
+
+    part_ids = [call.kwargs["part_id"] for call in begin.await_args_list]
+    assert len(part_ids) == 2
+    assert part_ids[0] != part_ids[1]
+    assert [result.durable_text_part_id for result in results] == part_ids
+
+
+@pytest.mark.asyncio
+async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    turn_result = ChatTurnResult(
+        content="visible text",
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=7,
+        reasoning_start_seq=None,
+        durable_text_part_id="seg_missing",
+    )
+    checkpoint = AsyncMock(return_value=None)
+    record_text = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="final",
+    )
+
+    checkpoint.assert_awaited_once_with(
+        part_id="seg_missing",
+        content="visible text",
+        stream_state="completed",
+        extra_metadata=None,
+    )
+    record_text.assert_awaited_once()
+    assert record_text.await_args.kwargs["content"] == "visible text"
+    assert record_text.await_args.kwargs["seq"] == 7
+
+
+@pytest.mark.asyncio
+async def test_complete_or_record_turn_text_marks_failed_partial_on_checkpoint_error(monkeypatch):
+    """When the completion checkpoint raises but the durable row exists,
+    we MUST NOT fall through to ``_record_text_segment_safe`` — that would
+    leave the original row stuck in ``streaming`` state AND create a
+    second row with identical content (timeline reconstruction would see
+    both). Instead, mark the durable row ``failed_partial`` so timeline
+    rendering has a coherent terminal state, and skip the fallback write.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    turn_result = ChatTurnResult(
+        content="visible text",
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=7,
+        reasoning_start_seq=None,
+        durable_text_part_id="seg_existing",
+    )
+
+    completed_error = RuntimeError("DB lock timeout on completion checkpoint")
+    checkpoint = AsyncMock(side_effect=[completed_error, None])
+    record_text = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="final",
+    )
+
+    assert checkpoint.await_count == 2
+    first_call, second_call = checkpoint.await_args_list
+    assert first_call.kwargs["stream_state"] == "completed"
+    assert second_call.kwargs["stream_state"] == "failed_partial"
+    assert second_call.kwargs["error_info"] == {
+        "error_message": "DB lock timeout on completion checkpoint",
+        "error_type": "RuntimeError",
+    }
+    record_text.assert_not_awaited()  # no duplicate segment written
+    assert context.assistant_message_state == "failed_partial"
+    assert context.assistant_message_state_part_id == "seg_existing"
+
+
+@pytest.mark.asyncio
+async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_also_errors(monkeypatch):
+    """If even the failed_partial fallback checkpoint raises, the durable
+    row stays in ``streaming`` state (operator-visible inconsistency,
+    logged via ``_record_context_error``) — but we still must not write
+    a duplicate segment via ``record_text_segment``.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    turn_result = ChatTurnResult(
+        content="visible text",
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=7,
+        reasoning_start_seq=None,
+        durable_text_part_id="seg_existing",
+    )
+
+    checkpoint = AsyncMock(
+        side_effect=[
+            RuntimeError("completion failed"),
+            RuntimeError("failed_partial also failed"),
+        ]
+    )
+    record_text = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="final",
+    )
+
+    assert checkpoint.await_count == 2
+    record_text.assert_not_awaited()
+    assert context.assistant_message_state_part_id == "seg_existing"
+    # State remains None because both checkpoints failed; row is stuck streaming.
+    assert context.assistant_message_state != "completed"

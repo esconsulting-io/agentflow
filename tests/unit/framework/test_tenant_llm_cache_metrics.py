@@ -10,7 +10,9 @@ so future refactors don't silently regress it.
 
 from __future__ import annotations
 
+import contextlib
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -218,3 +220,67 @@ async def test_repeated_tenant_key_reads_hit_cache_after_first(_mock_metrics_cli
     hit_count = sum(1 for c in tenant_key_calls if "outcome:hit" in c.kwargs["tags"])
     assert miss_count == 1
     assert hit_count == 4
+
+
+@pytest.mark.asyncio
+async def test_update_model_preferences_filters_to_active_configuration():
+    svc = TenantLLMService()
+    config = SimpleNamespace(
+        provider="OPENAI",
+        model_preferences={"chat": "old"},
+        updated_by_user_id=None,
+    )
+
+    class _FakeResult:
+        def scalar_one_or_none(self):
+            return config
+
+    class _FakeSession:
+        def __init__(self):
+            self.statement = None
+            self.committed = False
+            self.refreshed = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def execute(self, statement):
+            self.statement = statement
+            return _FakeResult()
+
+        async def commit(self):
+            self.committed = True
+
+        async def refresh(self, refreshed_config):
+            self.refreshed = refreshed_config
+
+    session = _FakeSession()
+
+    class _FakeDB:
+        def async_session_factory(self):
+            return session
+
+    @contextlib.asynccontextmanager
+    async def _fake_database_for_tenant(_tenant_id):
+        yield _FakeDB()
+
+    svc._database_for_tenant = _fake_database_for_tenant  # type: ignore[method-assign]
+    svc._key_cache[("tenant-a", "OPENAI")] = ("sk-old", time.monotonic() + 30)
+
+    updated = await svc.update_model_preferences(
+        tenant_id="tenant-a",
+        provider="openai",
+        model_preferences={"chat": "new"},
+        user_id="auth0|user",
+    )
+
+    compiled = str(session.statement.compile(compile_kwargs={"literal_binds": True}))
+    assert "llm_configurations.is_active" in compiled
+    assert updated.model_preferences == {"chat": "new"}
+    assert updated.updated_by_user_id == "auth0|user"
+    assert session.committed is True
+    assert session.refreshed is config
+    assert ("tenant-a", "OPENAI") not in svc._key_cache

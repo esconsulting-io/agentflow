@@ -47,6 +47,8 @@ def test_get_settings_returns_merged_settings():
     assert response.status_code == 200
     body = response.json()
     assert body["settings"] == merged
+    assert body["auth0_user_id"] == "auth0|user_test"
+    assert body["tenant_name"] == "tenant-a"
 
 
 def test_get_settings_propagates_service_error_as_500():

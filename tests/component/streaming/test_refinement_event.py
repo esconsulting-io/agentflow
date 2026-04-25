@@ -324,7 +324,6 @@ async def test_refinement_event_payload_shape():
             "attempt": 2,
             "max_attempts": 2,
             "adequate": True,
-            "critique": "",
         },
     ]
 

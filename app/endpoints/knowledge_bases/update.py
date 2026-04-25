@@ -1,3 +1,5 @@
+from collections import defaultdict
+from pathlib import Path as PathLib
 from typing import Any
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
@@ -10,6 +12,83 @@ from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fe
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
+
+
+async def _resolve_remove_targets(kb, names: list[str]) -> list[str]:
+    """Resolve user-facing filenames against persisted paths and PGVector document membership."""
+    import re
+
+    def _strip_random_prefix(filename: str) -> str:
+        m = re.match(r"^[0-9a-fA-F]{8}_(.+)$", filename)
+        return m.group(1) if m else filename
+
+    requested: set[str] = set()
+    for name in names:
+        if not name:
+            continue
+        requested.add(name)
+        filename = PathLib(name).name
+        if filename == name:
+            requested.add(_strip_random_prefix(filename))
+
+    aliases: defaultdict[str, set[str]] = defaultdict(set)
+    indexed_refs: set[str] = set()
+
+    def _add_aliases(value: str, target: str) -> None:
+        filename = PathLib(value).name
+        for alias in (value, filename, _strip_random_prefix(filename)):
+            if not alias:
+                continue
+            aliases[alias].add(target)
+
+    persisted_source_paths = set(kb.source_paths)
+    if kb.vector_db_type == "pgvector":
+        for doc_info in await kb.vector_db.list_documents():
+            document_id = str(doc_info.get("document_id") or "")
+            source_file = str(doc_info.get("source_file") or "")
+            s3_key = str(doc_info.get("s3_key") or "")
+            # Prefer a target that matches kb.source_paths, since remove_files
+            # set-differences against source_paths to drop the file. Returning
+            # a document_id here would silently no-op the removal.
+            if source_file and source_file in persisted_source_paths:
+                target = source_file
+            elif s3_key and s3_key in persisted_source_paths:
+                target = s3_key
+            else:
+                target = source_file or s3_key or document_id
+            if not target:
+                continue
+            for key in ("document_id", "source_file", "s3_key"):
+                value = doc_info.get(key)
+                if value:
+                    value_str = str(value)
+                    _add_aliases(value_str, target)
+                    indexed_refs.add(value_str)
+
+    for source_path in kb.source_paths:
+        # Source paths fill gaps for files that are not represented in PGVector yet.
+        # Only exact PGVector refs prove the path is already indexed; a shared
+        # basename is ambiguous and must remain visible to the resolver.
+        if source_path not in indexed_refs:
+            _add_aliases(source_path, source_path)
+
+    targets: list[str] = []
+    for name in requested:
+        matches = aliases.get(name)
+        if not matches:
+            continue
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Ambiguous file name '{name}'. Use an exact document_id, source_file, s3_key, "
+                    "or persisted source path."
+                ),
+            )
+        target = next(iter(matches))
+        if target not in targets:
+            targets.append(target)
+    return targets
 
 
 class UpdateKnowledgeBaseRequest(BaseModel):
@@ -221,13 +300,19 @@ async def update_kb_files(
             saved = await save_uploaded_files(files, kb.name)
             new_paths.extend(saved)
 
+        # Set updated_at BEFORE the lifecycle call so the internal
+        # ``save_to_database`` inside add_content / replace_files /
+        # remove_files persists this timestamp alongside source_paths.
+        # Each of those methods already saves on real changes, so an
+        # outer save here would be a redundant write.
+        kb.updated_at = utc_now_naive()
+
         if action == "append":
             for path in new_paths:
                 await kb.add_content(path=path, skip_if_exists=True)
         elif action == "replace":
             await kb.replace_files(new_paths)
         elif action == "remove":
-            targets: list[str] = []
             names: list[str] = []
             if remove_filenames:
                 try:
@@ -241,24 +326,7 @@ async def update_kb_files(
                 except (json.JSONDecodeError, KeyError):
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
-            # Map basenames (with and without random prefix) to full paths in current kb
-
-            def _strip_random_prefix(filename: str) -> str:
-                # If filename starts with 8-hex chars + '_' then strip that prefix
-                import re
-
-                m = re.match(r"^[0-9a-fA-F]{8}_(.+)$", filename)
-                return m.group(1) if m else filename
-
-            existing = {}
-            for p in kb.source_paths:
-                fname = Path(p).name
-                existing[fname] = p
-                existing[_strip_random_prefix(fname)] = p
-
-            for n in names:
-                if n in existing:
-                    targets.append(existing[n])
+            targets = await _resolve_remove_targets(kb, names)
             if not targets:
                 raise HTTPException(
                     status_code=400,
@@ -271,8 +339,6 @@ async def update_kb_files(
                 detail="Invalid action. Use append, replace, or remove.",
             )
 
-        kb.updated_at = utc_now_naive()
-        # No manifest persistence (database is the source of truth)
         stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
@@ -309,6 +375,13 @@ async def update_kb_files_json(
 
         action = str(request.get("action", "")).strip().lower()
 
+        # Set updated_at BEFORE the lifecycle call so the internal
+        # ``save_to_database`` inside add_content / replace_files /
+        # remove_files persists this timestamp alongside source_paths.
+        # Each of those methods already saves on real changes, so an
+        # outer save here would be a redundant write.
+        kb.updated_at = utc_now_naive()
+
         if action == "remove":
             names: list[str] = []
             raw = request.get("remove_filenames")
@@ -318,22 +391,7 @@ async def update_kb_files_json(
                 parts = [s.strip() for s in raw.split(",") if s.strip()]
                 names = parts if parts else [raw]
 
-            # Support matching either the stored filename (with random prefix) or the original basename
-            def _strip_random_prefix(filename: str) -> str:
-                import re
-
-                m = re.match(r"^[0-9a-fA-F]{8}_(.+)$", filename)
-                return m.group(1) if m else filename
-
-            existing = {}
-            for p in kb.source_paths:
-                fname = Path(p).name
-                existing[fname] = p
-                existing[_strip_random_prefix(fname)] = p
-            targets: list[str] = []
-            for n in names:
-                if n in existing:
-                    targets.append(existing[n])
+            targets = await _resolve_remove_targets(kb, names)
             if not targets:
                 raise HTTPException(
                     status_code=400,
@@ -352,10 +410,10 @@ async def update_kb_files_json(
             # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
 
             sanitized: list[str] = []
-            kb_root = Path("uploads/knowledge_bases").resolve(strict=False)
+            kb_root = PathLib("uploads/knowledge_bases").resolve(strict=False)
             for p in paths_raw:
-                sp = Path(str(p)).expanduser()
-                sp = (Path.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
+                sp = PathLib(str(p)).expanduser()
+                sp = (PathLib.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
                 # Ensure the resolved path is within kb_root
                 try:
                     # Python 3.11: use is_relative_to for clarity
@@ -376,13 +434,6 @@ async def update_kb_files_json(
                 status_code=400,
                 detail="Invalid action. Use append, replace, or remove.",
             )
-
-        kb.updated_at = utc_now_naive()
-
-        # Save changes to database (critical - this was missing!)
-        await kb.save_to_database()
-        logger.info(f"Saved KB '{id}' file updates to database")
-        # No manifest persistence (database is the source of truth)
 
         stats = await kb.get_stats()
         return {

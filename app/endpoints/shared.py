@@ -105,6 +105,11 @@ class BaseAgentRequest(BaseModel):
     stream: bool = True
     verbose: bool = False
 
+    # Conversation-specific capability overrides. These default from user
+    # settings when absent and are passed through to Agent._do().
+    enable_planning: bool | None = None
+    enable_reflection: bool | None = None
+
     # LLM overrides
     model: str | None = None
     temperature: float | None = None
@@ -119,10 +124,6 @@ class BaseAgentRequest(BaseModel):
     # Vision options
     image_detail: str | None = "auto"  # "low", "high", or "auto" for OpenAI vision API
 
-    # Capability overrides
-    enable_planning: bool | None = None
-    enable_reflection: bool | None = None
-    max_reflection_attempts: int | None = None
     # Conversation-aware KB query rewriting (off by default — costs one
     # extra LLM call per KB search). When True and there's prior
     # conversation history, the rewriter resolves pronouns/ellipsis
@@ -353,14 +354,13 @@ class AgentConfigResponse(BaseModel):
 class AgentConfigUpdate(BaseModel):
     """Request model for updating agent configuration."""
 
+    model_config = ConfigDict(extra="forbid")
+
     llm_config: dict[str, Any] | None = None
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int | None = None
-    enable_planning: bool | None = None
-    enable_reflection: bool | None = None
-    max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None
 
 

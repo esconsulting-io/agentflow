@@ -524,7 +524,7 @@ class ResultProcessor:
         # Context expansion handled in retrieval tool after MMR
         # (This simplifies orchestrator and avoids metadata complexity)
 
-        if self.kb.reranker and documents:
+        if self._should_rerank(request) and documents:
             from framework.utils.timeout_utils import get_timeout
 
             documents = await asyncio.wait_for(
@@ -565,9 +565,14 @@ class ResultProcessor:
         results.sort(key=lambda r: (-float(r.score or 0.0), str(getattr(r.document, "id", ""))))
 
         # Keep extra results for potential reranking (3x if reranker configured)
-        expansion_factor = RERANKER_EXPANSION_FACTOR if self.kb.reranker else 1
+        expansion_factor = RERANKER_EXPANSION_FACTOR if self._should_rerank(request) else 1
         limit = request.top_k * expansion_factor
         return results[:limit]
+
+    def _should_rerank(self, request: SearchParams) -> bool:
+        if request.rerank is False:
+            return False
+        return bool(self.kb.reranker)
 
     def _convert_to_documents(self, results: list[SearchResult], request: SearchParams) -> list[Document]:
         """Convert SearchResult objects to final Document format."""

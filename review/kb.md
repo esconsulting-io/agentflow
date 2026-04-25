@@ -1,554 +1,217 @@
-# KB Correctness & Durability Audit — Phase 2
-
-**Date:** 2026-04-22  
-**Scope:** Ingestion transactions, embedding dimension tracking, chunk dedup, retry semantics, cache invalidation, multi-vector edge cases, search determinism, tenancy  
-**Phase 1 findings:** Hybrid search ✓, Cohere reranking ✓, contextual retrieval ✓, multi-vector ✓; gaps: chunk dedup on reprocess, 1536 hardcoded with no validation, silent model-swap corruption.
-
----
-
-## 1. Findings Table
-
-| Category | Issue | Severity | File:Line | Impact |
-|----------|-------|----------|-----------|--------|
-| **Embedding Dimension** | `DEFAULT_EMBEDDING_DIMENSION = 1536` hardcoded; no storage in KB config or database | High | `constants.py:32`, `knowledge_base.py:305` | Embedding model swap silently produces wrong-dim vectors → silent search corruption |
-| **Embedding Dimension** | `embedding_dim` passed to PGVectorDB but never persisted; next KB load uses embedder's inferred dim | High | `pgvector_db.py:95`, `knowledge_base.py:308` | KB load with different model auto-infers dim; no validation mismatch detected |
-| **Chunk Dedup on Reprocess** | No unique constraint on `(kb_id, source_file, chunking_strategy)` tuple | High | `pgvector_db.py:186-205` (schema) | Re-ingesting same file with new chunking strategy creates duplicate chunks; no dedup |
-| **Chunk Dedup on Reprocess** | Ingestion computes `document_uuid` from `(kb_id, source_filename)` + UUIDv5, not chunking strategy | High | `knowledge_base.py:627`, `pgvector_db.py:527` | Different chunking on same file → same `document_uuid` → ON CONFLICT overwrites only matching IDs, old chunks remain |
-| **Ingestion Transaction Boundaries** | `add_document_chunks()` spans multiple `executemany()` calls (main insert, title, field embeddings) with no transaction wrapper | Medium | `pgvector_db.py:587–636` | Embedding failure mid-batch leaves partial chunks indexed; no rollback |
-| **Retry Semantics** | LiteLLM embedding calls have no retry loop; single timeout propagates as RuntimeError to caller | Medium | `litellm_embedder.py:225`, `knowledge_base.py:559` | Transient API failure (e.g., 429, connection drop) fails entire KB ingestion; no exponential backoff |
-| **Cache Invalidation** | KB registry (`kb_registry.py`) has no `unregister()` trigger when KB config mutates | Medium | `kb_registry.py:70–74` | User updates chunking strategy via API; in-memory KB still uses old config until process restart |
-| **Cache Invalidation** | PGVector pool cached by DSN; no flush when KB's embedding dimension changes | Medium | `pgvector_db.py:144–147` | New KB loaded with different dim; old pool reused → INSERT uses wrong VECTOR column type |
-| **Multi-Vector Edge Case** | `multi_vector_fields` accepts arbitrary strings (e.g., "custom_field") without validation | Low | `knowledge_base.py:570–574` | "custom_field" passed to embedder; embeddings collected but field never wired in search (silently unused) |
-| **Multi-Vector Edge Case** | Search filters to configured fields only; non-existent field embeddings silently skipped | Low | `pgvector_db.py:476–487` | KB config lists "custom_field" in `multi_vector_fields`; embeddings stored but never queried |
-| **Search Result Determinism** | RRF fusion uses doc ID as tiebreaker; ID format is `kb_id:document_uuid:chunk_index` (deterministic) | Low | `result_fusion.py:190`, `pgvector_db.py:934–935` | Identical query + corpus should return same top-k; tiebreaker ensures ordering stability ✓ |
-| **Tenancy on Ingestion Path** | Every DB insert, S3 write, embed call inherits `get_current_tenant()` correctly | Low | `pgvector_db.py:65–74`, `knowledge_base.py:689–695` | Tenant context verified inline; leakage risk is low ✓ |
+# Knowledge Base / RAG Production Readiness Review
 
----
-
-## 2. Detailed Analysis
-
-### 2.1 Ingestion Transaction Boundaries (Issue #1)
-
-**File:** `framework/knowledge/vectordb/pgvector_db.py:490–636` (`add_document_chunks`)
-
-The ingestion flow inserts chunks in multiple `executemany()` calls:
-
-1. **Main insert** (line 587–602): id, kb_id, document_id, content, chunk_metadata, embedding
-2. **Title embeddings** (line 604–621): UPDATE title_embedding column
-3. **Field embeddings** (line 623–636): UPDATE per-field embedding columns
-
-Each call is independent. If embedding provider fails or DB connection drops between call 1 and call 2, the main chunks are committed but title/field embeddings are missing — partial data is permanently stored.
+Fresh current-tree assessment for `framework/knowledge`, `app/endpoints/knowledge_bases`, KB registry/bootstrap, PGVector ingestion/search, metadata filtering, reranking, query rewriting, S3-backed files, and tenant scoping.
 
-**Proposal:**
+## Overall Assessment
 
-Wrap all three executemany calls in a single `conn.transaction()` block:
+The KB system is directionally production-capable: PGVector is the only real backend, tenant-scoped DSN selection is enforced, raw SQL filters are rejected, metadata filter keys are identifier-validated, and document re-ingest uses per-KB `DELETE` + transactional insert to prevent same-document stale chunks.
 
-```python
-async with self._pool.acquire() as conn:
-    async with conn.transaction():
-        # Main insert
-        await conn.executemany(INSERT..., records)
-        
-        # Title embeddings (if any)
-        if title_embeddings:
-            await conn.executemany(UPDATE..., title_updates)
-        
-        # Field embeddings (if any)
-        if additional_field_embeddings:
-            for field, embs in ...:
-                await conn.executemany(UPDATE..., field_updates)
-```
+Status update after the approved remediation pass: direct PGVector-backed replace/remove operations are now safer, uploaded/S3 source paths are persisted and restored, top-level KB search timeout coverage is broader, multi-KB timeout budgets include initialization and the inner KB search call, `rerank=False` suppresses configured rerankers, and unsupported metadata filter operators fail loudly. The remaining KB work is now mostly about cleaner boundaries, explicit policy, and operational lifecycle rather than the original stale-document bugs.
 
-**Migration:** No schema change; code-only fix.
+The main readiness blockers are not exotic RAG quality problems. They are lifecycle and boundary bugs:
 
----
+- KB document lifecycle now removes stale PGVector chunks for the direct replace/remove paths, but the implementation is still a lifecycle method on `KnowledgeBase` rather than a small document service with transaction/shadow-swap semantics.
+- Existing-KB upload state is improved for source persistence, but S3-backed document membership still needs one authoritative model across refresh, remove, and re-ingest.
+- Search has no coherent end-to-end latency budget across query rewrite, HyDE, multi-query, embeddings, vector search, reranking, MMR, and multi-KB fan-out.
+- The object boundaries are halfway between a god-object and a service-oriented design: `KnowledgeBase` still owns persistence, ingestion, S3 refresh, search orchestration entry, registry delegation, and stats; `PGVectorDB` owns schema, migrations, document repository, hybrid SQL, metadata DSL, and connection pooling.
 
-### 2.2 Embedding Dimension Tracking (Issue #2–3)
+## Prioritized Findings
 
-**Files:**
-- `framework/knowledge/constants.py:32` — `DEFAULT_EMBEDDING_DIMENSION = 1536`
-- `framework/knowledge/knowledge_base.py:305–313` — `_create_vector_db()`
-- `framework/knowledge/embedders/litellm_embedder.py:67` — `_embedding_dim = dimensions or self._default_dimension(model)`
-- `framework/knowledge/kb_persistence.py:18–56` — `build_kb_config_dict()` (NO embedding_dim field)
+### P0 - None Found
 
-**The Gap:**
+I did not find an obvious current-tree tenant-crossing issue in the KB/PGVector path. `PGVectorDB` refuses to build from ambient `DATABASE_URL` without a tenant or explicit DSN (`framework/knowledge/vectordb/pgvector_db.py:63`), and per-KB mutations/searches consistently include `kb_id` when operating through normal KB instances.
 
-1. Embedder dimension is inferred at runtime from model name (e.g., "text-embedding-3-small" → 1536).
-2. Column type `VECTOR(1536)` is created at first KB load (`pgvector_db._bootstrap()`).
-3. If user swaps embedding model (e.g., to "text-embedding-3-large" → 3072), the KB's config is updated but **no new dimension is stored**.
-4. Next KB load calls `get_embedding_dimension()` which re-infers from the **new** model name → 3072.
-5. Insert tries to write 3072-dim vector into a 1536-dim column → **silent truncation or error (vendor-dependent)**.
+### P1 - File lifecycle correctness is safer but still needs a service boundary
 
-**Why This Matters:**
+References:
 
-- OpenAI's API returns 3072-dim vectors for text-embedding-3-large.
-- PGVector column is typed `VECTOR(1536)`.
-- asyncpg's pgvector codec either silently truncates (wrong semantics) or raises an error that corrupts the batch.
-
-**Minimal Fix:**
+- `framework/knowledge/knowledge_base.py:281`
+- `framework/knowledge/knowledge_base.py:520`
+- `framework/knowledge/knowledge_base.py:655`
+- `framework/knowledge/knowledge_base.py:660`
+- `app/endpoints/knowledge_bases/update.py:103`
 
-1. **Add `embedding_dimension` column to `knowledge_bases` table** (tracks the dim of vectors in kb_documents).
-2. **Update `KBConfig` and `build_kb_config_dict()`** to include `embedding_dimension`.
-3. **Validate on search**: If inferred dim != stored dim, raise error (don't silently use new dim).
-4. **Alembic migration:**
+Original finding: `replace_files()` and `remove_files()` mutated `self.source_paths` and then relied on `build_or_load()`, which treated existing chunks as a valid cache. That could leave replaced or removed documents searchable while returning `"status": "completed"`.
 
-```python
-# Migration: 040_add_embedding_dimension_to_kbs.py
-def upgrade():
-    op.add_column('knowledge_bases', sa.Column(
-        'embedding_dimension', sa.Integer(), nullable=True,
-        comment='Embedding dimension of vectors in kb_documents'
-    ))
-    op.create_index('idx_kbs_embedding_dimension', 'knowledge_bases', ['embedding_dimension'])
+Phase 4 status: **partially remediated**. `remove_files()` now explicitly deletes matching PGVector documents and refuses broad basename deletion when two files share the same basename. `replace_files()` now snapshots existing documents, forces replacement content to rebuild instead of accepting the old vector cache, deletes old vector rows only after that build succeeds, restores the previous source config on failure, and persists source changes.
 
-def downgrade():
-    op.drop_index('idx_kbs_embedding_dimension', 'knowledge_bases')
-    op.drop_column('knowledge_bases', 'embedding_dimension')
-```
+Remaining risk: this is still lifecycle logic inside the `KnowledgeBase` facade, not a small transactional document service. A full production version should use a shadow-build or explicit transaction model so replace is atomic from the caller's perspective and can report rollback/partial-cleanup state precisely.
 
-5. **KnowledgeBase.save_to_database()** stores `embedding_dimension`:
+### P1 - Existing-KB document upload still needs one authoritative membership model
 
-```python
-# In kb_persistence.py
-"embedding_dimension": kb.embedder.get_embedding_dimension() if kb._embedder else None,
+References:
 
-# In knowledge_base.py::save_to_database()
-existing.embedding_dimension = self.embedder.get_embedding_dimension()
-```
+- `app/endpoints/knowledge_bases/documents.py:99`
+- `app/endpoints/knowledge_bases/documents.py:117`
+- `app/endpoints/knowledge_bases/documents.py:130`
+- `framework/batch/processor.py:1094`
+- `framework/knowledge/knowledge_base.py:668`
 
-6. **KnowledgeBase.load_from_database()** validates on search init:
+Original finding: `POST /{id}/documents` uploaded files to S3 and queued a `kb_ingest` job, but durable KB file/source state could diverge from the indexed chunks.
 
-```python
-async def search(self, query: str, ...):
-    actual_dim = self.embedder.get_embedding_dimension()
-    stored_dim = self._embedding_dimension  # loaded from DB
-    if stored_dim and actual_dim != stored_dim:
-        raise ValueError(
-            f"Embedding model mismatch: KB was built with dim={stored_dim}, "
-            f"but current model {self.embedder.model} has dim={actual_dim}"
-        )
-    # Proceed with search
-```
+Phase 4 status: source paths are now persisted and restored for uploaded/S3-backed KB content, which removes the worst split-brain behavior. The remaining design issue is that document membership is still represented across S3 prefixes, KB config, and PGVector rows.
 
----
+The remaining lifecycle risks are:
 
-### 2.3 Chunk Dedup on Reprocess (Issue #4–5)
+- `list_documents()` is PGVector-backed while refresh is S3-backed, so users can observe different truth sources after partial failures.
+- Remove/replace behavior is safer, but it still depends on path/source metadata matching rather than a stable document UUID lifecycle.
+- Refresh can resurrect S3 files unless delete/refresh semantics are made explicit.
+- Duplicate uploaded filenames can still collide unless S3 keys and document identifiers become collision-resistant.
 
-**Files:**
-- `framework/knowledge/knowledge_base.py:587–656` (`build_or_load()` chunking and grouping)
-- `framework/knowledge/vectordb/pgvector_db.py:490–602` (`add_document_chunks()`)
+Proposed action: **localized cleanup**. Make S3-backed KBs treat one store as authoritative for document membership. Prefer `kb_documents` plus collision-resistant S3 keys for PGVector-backed KBs, with config acting as settings rather than membership state.
 
-**The Problem:**
-
-User uploads `report.pdf` → chunks into 5 pieces with chunking strategy A → inserted with `document_uuid = uuid5(kb_id + "report.pdf")`.
-
-Next week, user re-uploads `report.pdf` with chunking strategy B → chunks into 7 pieces with **same** `document_uuid`.
-
-Ingestion:
-1. Compute `document_uuid = uuid5(kb_id + "report.pdf")` (unchanged).
-2. Generate canonical IDs: `kb_id:uuid:0`, `kb_id:uuid:1`, ..., `kb_id:uuid:6` (7 new chunks).
-3. INSERT with `ON CONFLICT ... DO UPDATE` for each ID.
-
-Result: Old chunks with IDs `kb_id:uuid:5`, `kb_id:uuid:6`, ..., `kb_id:uuid:99` (if original had 100 chunks) are still in the database. Dedup is **incomplete**.
-
-**Root Cause:**
-
-Dedup key should include chunking strategy (or a content hash), not just filename. Currently:
-
-```python
-# knowledge_base.py:627
-canonical_key = f"{self.id}/{effective_source_file}"  # No chunking strategy!
-document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
-```
-
-**Solution:**
-
-1. **Delete old chunks by hash before insert**, or
-2. **Include chunking strategy in the canonical key**, or
-3. **Store `source_file_hash` on each chunk and delete by hash match**.
-
-**Cleanest approach: Delete by source_file + document_id before insert**
-
-```python
-# In knowledge_base.py::build_or_load(), before add_document_chunks():
-for source_file, doc_chunks in doc_groups.items():
-    document_id = ...  # Computed as before
-    
-    # Delete old chunks for this document (handles chunking strategy changes)
-    await self.vector_db.delete_document_chunks(document_id)
-    
-    # Then insert new chunks
-    await self.vector_db.add_document_chunks(
-        document_id=document_id,
-        chunks=doc_chunks,
-        ...
-    )
-```
-
-**Why this works:**
+### P1 - Search lacks an end-to-end latency/cost budget
 
-- `delete_document_chunks(document_id)` uses `DELETE FROM ... WHERE kb_id = $1 AND document_id = $2`, which matches all old chunks regardless of their canonical ID format or count.
-- Atomic delete-then-insert within the `add_document_chunks()` transaction (see section 2.1) ensures no orphaned chunks.
+References:
 
-**Alembic migration:**
+- `framework/knowledge/search_orchestrator.py:64`
+- `framework/knowledge/search_orchestrator.py:131`
+- `framework/knowledge/search_orchestrator.py:291`
+- `framework/knowledge/search_orchestrator.py:397`
+- `framework/knowledge/search_orchestrator.py:459`
+- `framework/knowledge/knowledge_base.py:1142`
+- `framework/knowledge/multi_kb_search.py:187`
 
-No schema change required. The solution is a procedural change to the ingestion flow.
+Phase 4 added a top-level timeout around `KnowledgeBase.search()` and makes multi-KB search pass its per-KB timeout into the inner KB search call. That closes the most obvious shadow-timeout gap. The remaining issue is cost and stage budgeting: the single-KB request path can still perform query rewriting, HyDE, multi-query generation, pre-embedding all generated queries, concurrent hybrid searches, reranking, and MMR re-embedding without a coherent remaining-budget object shared across stages. With `limit <= 100`, multi-query expansion, reranker expansion, and multi-KB fan-out, one API call can consume substantial LLM/embedding/provider time before the user sees a typed timeout or partial result.
 
----
+The risk is unbounded tail latency and cost amplification rather than one bad SQL query.
 
-### 2.4 Retry Semantics (Issue #6)
+Proposed action: **localized cleanup**. Replace the coarse top-level timeout with a remaining-budget object passed to processors/reranker/MMR, and return typed timeout errors. Cap generated query count from config, cap reranker candidate count independently of user `limit`, and record per-stage durations in `SearchResponse.debug_info`/metrics.
 
-**File:** `framework/knowledge/embedders/litellm_embedder.py:151–199` (`embed_documents`)
-
-Current behavior:
+### P2 - Rerank request flag now has the right disable semantics; enable semantics should stay explicit
 
-```python
-try:
-    batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
-    batch_results = await semaphore_gather(*[self._embed_batch(b) for b in batches], max_concurrent=5)
-    return flatten(batch_results)
-except RuntimeError:
-    raise  # Budget errors
-except Exception as e:
-    logger.error(f"LiteLLM embedding failed: {e}")
-    raise RuntimeError(...) from e
-```
-
-**Issues:**
-
-1. No retry loop. If `_embed_batch()` times out or returns 429 (rate limit), the entire batch fails.
-2. No exponential backoff. A transient network hiccup fails the KB ingestion.
-3. Budget errors are re-raised (correct); but other errors are not retried.
-
-**Proposal:**
-
-Wrap batch embedding in a simple retry loop:
-
-```python
-async def _embed_batch_with_retry(
-    self,
-    documents: list[str],
-    max_retries: int = 3,
-    initial_backoff_sec: float = 1.0,
-) -> list[list[float]]:
-    """Embed with exponential backoff on transient errors."""
-    backoff = initial_backoff_sec
-    last_error = None
-    
-    for attempt in range(max_retries):
-        try:
-            return await self._embed_batch(documents)
-        except RuntimeError:
-            raise  # Budget errors — don't retry
-        except Exception as e:
-            last_error = e
-            if attempt < max_retries - 1:
-                await asyncio.sleep(backoff)
-                backoff *= 2  # Exponential backoff: 1s, 2s, 4s
-                logger.warning(
-                    f"Embedding batch attempt {attempt + 1} failed: {e}. "
-                    f"Retrying in {backoff}s..."
-                )
-                continue
-            else:
-                logger.error(f"Embedding batch failed after {max_retries} attempts")
-                raise RuntimeError(f"Failed to embed batch after {max_retries} retries: {last_error}") from last_error
-```
-
-Update `embed_documents()` to call `_embed_batch_with_retry()` instead of `_embed_batch()`.
-
-**Config:**
-
-Add to `config/settings.py`:
-
-```python
-EMBEDDING_RETRY_MAX_ATTEMPTS = int(os.getenv("EMBEDDING_RETRY_MAX_ATTEMPTS", "3"))
-EMBEDDING_RETRY_BACKOFF_SEC = float(os.getenv("EMBEDDING_RETRY_BACKOFF_SEC", "1.0"))
-```
-
-Pass to embedder init (optional; defaults to 3 attempts, 1s backoff).
-
----
-
-### 2.5 Cache Invalidation (Issue #7–8)
-
-**Files:**
-- `framework/knowledge/kb_registry.py` — in-memory KB cache
-- `framework/knowledge/vectordb/pgvector_db.py:144–147` — shared pool cache
-
-**The Problem:**
-
-When a user updates a KB's config (e.g., chunking strategy) via the API:
-
-1. Config is persisted to database.
-2. In-memory KB in the registry is **not updated** or invalidated.
-3. Next search uses the stale KB (old chunking strategy).
-4. Only after process restart is the new config loaded.
-
-Similarly, the PGVector pool is cached by DSN. If embedding dimension changes and a new KB instance is created, the old pool is reused → new column type doesn't match stored chunks.
-
-**Solution 1: KB Registry Invalidation**
-
-Add an `invalidate()` method to the registry:
-
-```python
-# kb_registry.py
-def invalidate_kb(kb_id: str) -> None:
-    """Invalidate a KB from the registry; next lookup will reload from DB."""
-    tenant = _tenant_key()
-    kb = _knowledge_bases.get(tenant, {}).pop(kb_id, None)
-    if kb:
-        logger.info(f"Invalidated KB {kb_id} from cache")
-```
-
-Call from KB update endpoints:
+References:
 
-```python
-# In app/endpoints/knowledge.py (or equivalent)
-async def update_kb_config(kb_id: str, new_config: dict):
-    # ... persist to DB ...
-    
-    # Invalidate in-memory cache
-    from framework.knowledge.kb_registry import invalidate_kb
-    invalidate_kb(kb_id)
-    
-    return {"status": "updated", "kb_id": kb_id}
-```
+- `app/endpoints/knowledge_bases/models.py:99`
+- `app/endpoints/knowledge_bases/search.py:110`
+- `framework/knowledge/search_models.py:96`
+- `framework/knowledge/search_orchestrator.py:491`
 
-**Solution 2: Pool Flush on New Embedding Dimension**
+Original finding: the API accepted `rerank`, but `ResultProcessor.process_results()` reranked whenever `self.kb.reranker` existed, regardless of `request.rerank`. That meant callers could not turn off reranking for latency-sensitive requests against a reranker-enabled KB.
 
-In `pgvector_db.py`, check if the embedding dimension mismatches before bootstrap:
+Phase 4 status: `rerank=False` now suppresses configured rerankers. `rerank=True` remains intentionally limited to enabling a KB-configured reranker rather than accepting per-request model overrides.
 
-```python
-async def _ensure_pool(self):
-    # (existing pool reuse logic)
-    await self._bootstrap()  # This now checks dim
-    
-async def _bootstrap(self):
-    await self._ensure_pool()
-    async with self._pool.acquire() as conn:
-        # Verify column type matches embedding_dim
-        existing_cols = await conn.fetch("""
-            SELECT column_name, column_default
-            FROM information_schema.columns
-            WHERE table_name = $1 AND column_name = 'embedding'
-        """, self.table_name)
-        
-        if existing_cols and self.embedding_dim:
-            col_type = existing_cols[0]['column_default']  # Parse for VECTOR(N)
-            if "VECTOR" in col_type and self.embedding_dim not in col_type:
-                raise ValueError(
-                    f"Column type mismatch: table has {col_type} but embedder dim={self.embedding_dim}"
-                )
-```
+Proposed action: **localized cleanup**. Define the contract explicitly:
 
-This catches mismatch at runtime (prevents silent corruption).
+- `rerank=None`: use KB default.
+- `rerank=False`: skip reranker even if configured.
+- `rerank=True`: use KB-configured reranker only; do not accept per-request model override.
 
----
+Then gate `self.kb.reranker` on that resolved boolean and test both true/false cases.
 
-### 2.6 Multi-Vector & Contextual Retrieval Edge Cases (Issue #9–10)
+### P2 - Metadata filter DSL is safer now, but under-specified and partially foot-gunny
 
-**File:** `framework/knowledge/knowledge_base.py:566–574` (multi-vector field embedding)
+References:
 
-Current code:
+- `app/endpoints/knowledge_bases/models.py:73`
+- `app/endpoints/knowledge_bases/models.py:117`
+- `framework/knowledge/vectordb/pgvector_db.py:116`
+- `framework/knowledge/vectordb/pgvector_db.py:1440`
+- `framework/knowledge/vectordb/pgvector_db.py:1480`
 
-```python
-for field in self.multi_vector_fields:
-    if field in ("title", "section_title"):
-        continue
-    values = [d.metadata.get(field, "") for d in final_docs]
-    embed_jobs[field] = self.embedder.embed_documents(values)
-```
+Good news: non-empty `filters_sql` is rejected at the API and PGVector guard, `_compile_filters()` validates metadata keys before splicing them into JSON path SQL, and unsupported `$` operators now raise instead of silently becoming equality. This addresses the highest-risk SQL injection and typo surfaces.
 
-**Issue:**
+Remaining concerns:
 
-User passes `multi_vector_fields=["custom_field", "title"]`. Embedder is asked to embed "custom_field" from metadata. If metadata doesn't have "custom_field", it embeds empty strings (→ zero vectors). These embeddings are stored but never used in search (no column `custom_field_embedding` wired in pgvector).
+- Date filters cast arbitrary JSON text to `date`; malformed stored metadata can make otherwise valid searches fail.
+- `metadata_filters` has no Pydantic shape limit. Deeply nested `$and`/`$or` trees or huge arrays can create very large SQL predicates.
 
-**Why:**
+Proposed action: **localized cleanup**. Keep the direct PGVector fail-loud behavior, validate supported operator grammar at the API layer too, and use safe date parsing clauses or documented date-only fields.
 
-Search only queries fields in `pgvector_db.py:912`:
+### P2 - Embedding dimension safety is improved but model-change lifecycle remains operationally sharp
 
-```python
-for field, alpha in local_field_alphas.items():
-    if field not in self.additional_vector_fields:
-        continue
-    col = f"{field}_embedding"
-    # Search against this column
-```
+References:
 
-If field is not in `additional_vector_fields`, the embedding is unused. But in KB init, `multi_vector_fields` and `additional_vector_fields` may diverge.
+- `framework/knowledge/vectordb/pgvector_db.py:98`
+- `framework/knowledge/vectordb/pgvector_db.py:595`
+- `framework/knowledge/vectordb/pgvector_db.py:1319`
+- `framework/knowledge/embedders/litellm_embedder.py:113`
 
-**Fix:**
+The current code stores `embedding_dim`, validates mixed-dimension batches, and checks query dimension before semantic search. That is the right direction.
 
-Validate `multi_vector_fields` at KB init:
+The remaining risk is operational: KB config does not persist the embedder model/dimension used for ingestion. A global `EMBEDDING_MODEL` or `DEFAULT_EMBEDDING_DIMENSION` change can make old KBs fail at query time until re-indexed, and the error tells the caller to reinitialize but there is no first-class migration/reindex flow tied to the config mismatch.
 
-```python
-# In KnowledgeBase._init_from_config()
-ALLOWED_MULTI_VECTOR_FIELDS = {"title", "section_title", "summary", "description", "context"}
+Proposed action: **localized cleanup**. Persist `embedding_model` and `embedding_dim` in KB config/document metadata, expose a "needs reindex" status when current embedder differs from stored rows, and add an admin reindex endpoint/job before changing embedding defaults in production.
 
-invalid_fields = set(self.multi_vector_fields) - ALLOWED_MULTI_VECTOR_FIELDS
-if invalid_fields:
-    logger.warning(f"Ignoring unknown multi-vector fields: {invalid_fields}")
-    self.multi_vector_fields = [f for f in self.multi_vector_fields if f in ALLOWED_MULTI_VECTOR_FIELDS]
-```
+### P2 - S3 operations are tenant-scoped but prefix and pagination behavior need hardening
 
-Or accept custom fields but require they're populated in metadata *before* chunking. Add a docstring.
+References:
 
----
+- `framework/services/s3_service.py:100`
+- `framework/services/s3_service.py:197`
+- `framework/services/s3_service.py:278`
+- `framework/knowledge/knowledge_base.py:777`
+- `app/endpoints/knowledge_bases/documents.py:78`
 
-### 2.7 Search Result Determinism (Issue #11)
+Tenant bucket selection is scoped through `get_s3_service(current_user.tenant_name)` or current tenant context, which is good. The reliability gaps are:
 
-**Files:**
-- `framework/knowledge/mixins/result_fusion.py:189–191` — RRF sort
-- `framework/knowledge/vectordb/pgvector_db.py:934–935` — semantic search sort
+- `list_files()` uses a single `list_objects_v2(..., MaxKeys=1000)` call and does not paginate, so `refresh_from_s3()` silently ignores files after the first page.
+- S3 deletes are best-effort after PGVector deletion; failed S3 cleanup leaves orphan files that future `refresh_from_s3()` can re-index.
+- Key generation uses raw filenames under `knowledge_bases/{kb_id}/{filename}`; duplicate uploads with the same filename overwrite S3 content while PGVector document IDs are also filename-stem based in incremental ingestion.
 
-RRF sort (line 190):
+Proposed action: **localized cleanup**. Paginate S3 listings, make delete/refresh semantics explicit, and move to stable document UUIDs or collision-resistant S3 keys for existing-KB uploads. If S3 deletion fails, mark the document as delete-pending or prevent refresh from resurrecting it.
 
-```python
-fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-```
+### P3 - System KB auto-ingestion is idempotent but can leave stale seed content after source changes
 
-Semantic search sort (line 935):
+References:
 
-```python
-sql += "ORDER BY similarity DESC NULLS LAST, id ASC LIMIT ..."
-```
+- `framework/knowledge/system_kbs.py:219`
+- `framework/knowledge/system_kbs.py:240`
+- `framework/knowledge/system_kbs.py:259`
 
-**Conclusion:**
+System KB bootstrap skips auto-ingestion when any rows already exist for the KB. That keeps startup cheap, but code-defined seed KB source edits will not propagate automatically. Because these are system/default KBs, stale content may be mistaken for current canonical documentation.
 
-Both use `id ASC` as tiebreaker. Chunk IDs are deterministic (`kb_id:document_uuid:chunk_index`), so identical query + corpus returns identical top-k. ✓
+Proposed action: **localized cleanup**. Store source file hash for system KB seeds and re-ingest when the hash changes. Keep startup cheap by doing this in a background/bootstrap job if needed.
 
----
+## Boundary / Structure Review
 
-### 2.8 Tenancy on Ingestion Path (Issue #12)
+### KnowledgeBase
 
-**Files:**
-- `framework/knowledge/vectordb/pgvector_db.py:65–74` — DSN from tenant context
-- `framework/knowledge/knowledge_base.py:689–695` — S3 service from tenant context
+Current responsibilities:
 
-**Verification:**
+- Config normalization and lazy component creation.
+- DB persistence (`save_to_database`, load by ID/name).
+- Initial build, incremental ingestion, S3 refresh, document upsert/delete.
+- Search entrypoint and LLMObs/metrics.
+- Registry delegation and stats.
 
-1. **DB:** `PGVectorDB.__init__()` calls `_build_tenant_database_url(tenant)` or uses explicit DSN. Fallback to DATABASE_URL removed (raises error). ✓
-2. **S3:** `process_file_incrementally()` calls `get_s3_service(tenant)` where tenant comes from `get_current_tenant()`. ✓
-3. **Embedder:** `LiteLLMEmbedder._embed_batch()` resolves tenant API key via `resolve_tenant_api_key(get_tenant_id(), self.model)`. ✓
+Assessment: **structural sign-off with split recommendation**. Do not remove `KnowledgeBase`; it is a useful domain facade. But it should become thinner. Split ingestion/S3/document lifecycle into a `KnowledgeBaseIngestionService` or mixin, and split persistence into repository helpers. Keep `KnowledgeBase.search()` as the public facade around `SearchOrchestrator`.
 
-**Conclusion:**
+### PGVectorDB
 
-Tenancy is correctly enforced on ingestion. ✓
+Current responsibilities:
 
----
+- Tenant DSN/pool management.
+- Table/bootstrap/index creation.
+- Document CRUD and chunk fetching.
+- Metadata filter SQL compiler.
+- Semantic/keyword/hybrid retrieval backend details.
+- Embedding-dimension checks.
 
-## 3. Proposed Migration Summary
+Assessment: **structural sign-off with split recommendation**. PGVector as the sole backend is the right simplification. The class itself should be split before more features land:
 
-### 3.1 Alembic Revision: Add `embedding_dimension` Tracking
+- `PGVectorSchema` / bootstrap/index management.
+- `PGVectorDocumentRepository` / list, add, delete, metadata updates.
+- `PGVectorSearchRepository` / semantic and keyword SQL.
+- `MetadataFilterCompiler` / isolated unit-tested DSL.
 
-**File:** `migrations/versions/041_add_embedding_dimension_to_kbs.py`
+This would also make SQL safety review much easier.
 
-```python
-"""Add embedding_dimension column to knowledge_bases table."""
-from alembic import op
-import sqlalchemy as sa
+### SearchOrchestrator
 
-def upgrade():
-    op.add_column('knowledge_bases', sa.Column(
-        'embedding_dimension',
-        sa.Integer(),
-        nullable=True,
-        comment='Vector dimension of embeddings stored for this KB'
-    ))
-    op.create_index('idx_kbs_embedding_dimension', 'knowledge_bases', ['embedding_dimension'])
+Assessment: **structural sign-off**. The orchestrator boundary should exist. Query processing, execution, and result processing are distinct enough to justify this layer. The current implementation is a good extraction from `KnowledgeBase.search()`, but it needs one end-to-end budget and clearer policy resolution for `rerank`, `enable_mmr`, expansion counts, and fallbacks.
 
-def downgrade():
-    op.drop_index('idx_kbs_embedding_dimension', 'knowledge_bases')
-    op.drop_column('knowledge_bases', 'embedding_dimension')
-```
+### Endpoint Boundaries
 
-**Changes to code:**
+Assessment: **mixed**. The endpoint package is split into focused files, which is good for a 20-route KB API. The weak boundary is that endpoints still know too much about `kb.source_paths`, PGVector-only behavior, S3 behavior, and ad hoc file update semantics. Move document membership/update semantics behind a service so API routes call "append documents", "replace documents", "remove document", "refresh document" without deciding whether `source_paths`, S3, or `kb_documents` is authoritative.
 
-- `KBConfig`: Add `embedding_dimension: int | None = None` field.
-- `kb_persistence.build_kb_config_dict()`: Include `embedding_dimension`.
-- `KnowledgeBase.save_to_database()`: Store `self.embedder.get_embedding_dimension()`.
-- `KnowledgeBase.load_from_database()`: Load stored dim and validate on search.
+## Testing Gaps To Close
 
-### 3.2 Chunk Dedup: Delete-Before-Insert
+- Integration-level replace/remove regression: create KB with two docs, replace with one doc, verify old doc is not searchable and not listed after a DB reload.
+- Existing-KB upload job: upload via `POST /{id}/documents`, run/process `kb_ingest`, reload KB from DB, verify document can be listed, refreshed, removed, and not resurrected.
+- Metadata filter compiler: SQL injection keys rejected, API-layer unknown operators rejected, nested depth bounded, empty arrays match nothing, invalid stored date values do not 500 valid searches.
+- Embedding mismatch: old KB indexed with one dimension, query with different dimension returns typed 4xx/operational error and exposes reindex guidance.
+- Latency budget: fake slow rewriter/embedder/reranker and assert top-level search timeout/cancellation behavior.
+- S3 pagination: >1000 files under a KB prefix are all refreshed or explicitly paginated.
 
-**File:** `framework/knowledge/knowledge_base.py:648`
-
-Before calling `add_document_chunks()`, call:
-
-```python
-await self.vector_db.delete_document_chunks(document_id)
-```
-
-This deletes all old chunks for the document, then inserts new ones (handles chunking strategy changes).
-
-### 3.3 Ingestion Transactions
-
-**File:** `framework/knowledge/vectordb/pgvector_db.py:587–636`
-
-Wrap all three `executemany()` calls in a single `async with conn.transaction()` block to ensure atomicity.
-
-### 3.4 Retry Semantics
-
-**File:** `framework/knowledge/embedders/litellm_embedder.py`
-
-Add `_embed_batch_with_retry()` method with exponential backoff (3 retries, 1s–4s backoff). Call from `embed_documents()`.
-
-### 3.5 Cache Invalidation
-
-**Files:**
-- `framework/knowledge/kb_registry.py`: Add `invalidate_kb(kb_id)` function.
-- `app/endpoints/<KB_endpoint>`: Call `invalidate_kb(kb_id)` after config update.
-
----
-
-## 4. Top-5 Fixes Ranked by Impact
-
-1. **Embedding Dimension Tracking** (High Impact)
-   - **Why:** Silent dimension mismatch leads to corrupted embeddings on model swap.
-   - **Effort:** Medium (1 migration, 3 code locations).
-   - **Recommendation:** Implement immediately (blocks model swap safety).
-
-2. **Chunk Dedup on Reprocess** (High Impact)
-   - **Why:** Chunking strategy change leaves orphaned old chunks; queries return duplicates.
-   - **Effort:** Low (1-line deletion call; no schema change).
-   - **Recommendation:** Implement immediately (quick win).
-
-3. **Ingestion Transaction Boundaries** (Medium Impact)
-   - **Why:** Mid-batch embedding failure leaves partial chunks indexed.
-   - **Effort:** Low (wrap in transaction block).
-   - **Recommendation:** Implement immediately (data integrity).
-
-4. **Retry Semantics for Embeddings** (Medium Impact)
-   - **Why:** Transient API failures fail entire KB ingestion; no recovery.
-   - **Effort:** Medium (add retry loop with backoff).
-   - **Recommendation:** Implement in phase 3 (production resilience).
-
-5. **Cache Invalidation on KB Mutation** (Low Impact)
-   - **Why:** KB config updates don't invalidate in-memory cache; stale reads until restart.
-   - **Effort:** Low (add invalidation call in update endpoint).
-   - **Recommendation:** Implement in phase 3 (operational UX).
-
----
-
-## 5. Answer: "Can I Swap a KB's Embedding Model Today Without Silent Corruption?"
-
-**No.** Here's why:
-
-1. **No embedding dimension stored:** When you swap from "text-embedding-3-small" (1536) to "text-embedding-3-large" (3072), the KB's config is updated but the stored dimension is lost.
-2. **Next load infers new dimension:** On the next KB load/search, the embedder infers 3072 from the new model name.
-3. **Column type mismatch:** PGVector column is still typed `VECTOR(1536)` (created at first load). Inserting a 3072-dim vector either fails or silently truncates.
-4. **No validation:** There's no check comparing inferred dimension to stored dimension, so mismatches go undetected until queries fail or return nonsense.
-
-**Fix:** Store `embedding_dimension` on the KB record. On search, compare inferred dim to stored dim and raise an error if they mismatch (see section 2.2).
-
----
-
-## 6. Surprises & Observations
-
-1. **Multi-Vector Field Wiring:** Only "title", "section_title", "summary", "description", "context" are hardwired in search. Custom fields accepted but silently unused (see section 2.6).
-2. **Deterministic Results:** RRF and semantic search both use doc ID as tiebreaker (`id ASC`), ensuring stable top-k ordering (good design).
-3. **Tenancy Enforcement:** Tenant context is correctly inherited on all ingestion paths (DB, S3, embeddings). No data leakage detected.
-4. **Pool Caching:** PGVector pools are cached by DSN; embedding dimension changes don't auto-flush the pool (potential source of silent corruption if combined with Issue #2).
-5. **LiteLLM Retry:** LiteLLM library itself has built-in retry logic, but the embedder doesn't use it—all retries are delegated to the caller (KB ingestion).
-
+Phase 4 added focused unit coverage for replace failure rollback, ambiguous basename removal, top-level/multi-KB timeouts, rerank suppression, and direct PGVector unknown operators. The larger knowledge/integration suites remain to be run against real PostgreSQL/PGVector/S3 before deployment.

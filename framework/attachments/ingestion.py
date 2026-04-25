@@ -5,6 +5,7 @@ Handles the processing pipeline: upload -> parse -> validate -> store metadata.
 Metadata is stored in PostgreSQL database (attachments table).
 """
 
+import contextlib
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -25,6 +26,18 @@ logger = get_logger()
 # Configuration constants
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
+
+
+@contextlib.asynccontextmanager
+async def _optional_tenant_context(tenant: str | None):
+    """Temporarily pin DB tenant context when a helper receives an explicit tenant."""
+    if tenant:
+        from framework.database.connection import tenant_context
+
+        async with tenant_context(tenant):
+            yield
+    else:
+        yield
 
 
 def estimate_tokens(text: str, model: str = "gpt-5.4") -> int:
@@ -174,77 +187,68 @@ async def ingest_file(
 async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
     """Save metadata for a single attachment to database."""
     from framework.database.base import AttachmentData
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
     from framework.utils.datetime_utils import utc_now_naive
 
-    # Set tenant context if provided (ensures correct DB for background tasks)
-    if tenant:
-        set_current_tenant(tenant)
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
 
-    db = await get_database()
+        uploaded_at = metadata.get("uploaded_at")
+        if isinstance(uploaded_at, str):
+            parsed = datetime.fromisoformat(uploaded_at)
+            uploaded_at = parsed.replace(tzinfo=None)
+        elif uploaded_at is None:
+            uploaded_at = utc_now_naive()
+        elif hasattr(uploaded_at, "tzinfo") and uploaded_at.tzinfo is not None:
+            uploaded_at = uploaded_at.replace(tzinfo=None)
 
-    # Parse uploaded_at if it's a string, ensure naive datetime for DB
-    uploaded_at = metadata.get("uploaded_at")
-    if isinstance(uploaded_at, str):
-        parsed = datetime.fromisoformat(uploaded_at)
-        # Strip timezone info for TIMESTAMP WITHOUT TIME ZONE column
-        uploaded_at = parsed.replace(tzinfo=None)
-    elif uploaded_at is None:
-        uploaded_at = utc_now_naive()
-    elif hasattr(uploaded_at, "tzinfo") and uploaded_at.tzinfo is not None:
-        # Strip timezone if datetime is already parsed but tz-aware
-        uploaded_at = uploaded_at.replace(tzinfo=None)
+        attachment_data = AttachmentData(
+            id=metadata["file_id"],
+            conversation_id=metadata["conversation_id"],
+            part_id=None,
+            filename=metadata["original_name"],
+            file_type=metadata["file_type"],
+            file_size=metadata["file_size"],
+            content_type=metadata.get("content_type"),
+            file_path=metadata.get("file_path", ""),
+            metadata={
+                "agent_id": metadata.get("agent_id"),
+                "estimated_tokens": metadata.get("estimated_tokens"),
+                "summary": metadata.get("summary"),
+                "s3_key": metadata.get("s3_key"),
+            },
+            uploaded_at=uploaded_at,
+        )
 
-    attachment_data = AttachmentData(
-        id=metadata["file_id"],
-        conversation_id=metadata["conversation_id"],
-        part_id=None,  # Will be linked when the user part is created
-        filename=metadata["original_name"],
-        file_type=metadata["file_type"],
-        file_size=metadata["file_size"],
-        content_type=metadata.get("content_type"),
-        file_path=metadata.get("file_path", ""),
-        metadata={
-            "agent_id": metadata.get("agent_id"),
-            "estimated_tokens": metadata.get("estimated_tokens"),
-            "summary": metadata.get("summary"),
-            "s3_key": metadata.get("s3_key"),
-        },
-        uploaded_at=uploaded_at,
-    )
-
-    await db.create_attachment(attachment_data)
+        await db.create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
 
 
 async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
     """Get metadata for a specific attachment from database."""
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
 
-    # Set tenant context if provided
-    if tenant:
-        set_current_tenant(tenant)
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        attachment = await db.get_attachment(file_id)
 
-    db = await get_database()
-    attachment = await db.get_attachment(file_id)
+        if not attachment:
+            return None
 
-    if not attachment:
-        return None
-
-    # Convert to dict format expected by callers
-    return {
-        "file_id": attachment.id,
-        "original_name": attachment.filename,
-        "file_type": attachment.file_type,
-        "file_size": attachment.file_size,
-        "conversation_id": attachment.conversation_id,
-        "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
-        "file_path": attachment.file_path,
-        "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
-        "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
-        "summary": attachment.metadata.get("summary") if attachment.metadata else None,
-        "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
-    }
+        # Convert to dict format expected by callers
+        return {
+            "file_id": attachment.id,
+            "original_name": attachment.filename,
+            "file_type": attachment.file_type,
+            "file_size": attachment.file_size,
+            "conversation_id": attachment.conversation_id,
+            "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
+            "file_path": attachment.file_path,
+            "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
+            "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
+            "summary": attachment.metadata.get("summary") if attachment.metadata else None,
+            "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
+        }
 
 
 async def get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
@@ -258,8 +262,6 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
     Returns:
         Dict with keys: 'metadata' and 'content', or None if not found
     """
-    from framework.database.connection import set_current_tenant
-
     normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
     if not normalized_file_id:
         raise ValueError("file_id is required")
@@ -269,44 +271,44 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
     if not normalized_tenant:
         raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
 
-    set_current_tenant(normalized_tenant)
+    async with _optional_tenant_context(normalized_tenant):
+        metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
+        if not metadata:
+            return None
 
-    metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
-    if not metadata:
-        return None
+        s3_key = metadata.get("s3_key")
 
-    s3_key = metadata.get("s3_key")
-
-    # Get file from S3 (no local fallback)
-    if not s3_key:
-        raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
-
-    try:
-        s3_service = get_s3_service(normalized_tenant)
-
-        # Download file from S3 to temp location
-        temp_file_path = await s3_service.download_file(s3_key)
+        # Get file from S3 (no local fallback)
+        if not s3_key:
+            raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
         try:
-            # Parse the downloaded file
-            parser = get_parser(temp_file_path)
-            content = await parser.parse(temp_file_path)
-        finally:
-            # Always clean up temp file, even if parsing fails
+            s3_service = get_s3_service(normalized_tenant)
+
+            # Download file from S3 to temp location
+            temp_file_path = await s3_service.download_file(s3_key)
+
             try:
-                os.remove(temp_file_path)
-            except OSError:
-                logger.warning(f"Failed to cleanup temp attachment file {temp_file_path}", exc_info=True)
+                # Parse the downloaded file
+                parser = get_parser(temp_file_path)
+                content = await parser.parse(temp_file_path)
+            finally:
+                # Always clean up temp file, even if parsing fails
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    logger.warning(f"Failed to cleanup temp attachment file {temp_file_path}", exc_info=True)
 
-        logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
+            logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
 
-        return {"metadata": metadata, "content": content}
-    except Exception as e:
-        logger.error(
-            f"Error reading attachment from S3 file_id={normalized_file_id} s3_key={s3_key} tenant={normalized_tenant}",
-            exc_info=True,
-        )
-        raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
+            return {"metadata": metadata, "content": content}
+        except Exception as e:
+            logger.error(
+                f"Error reading attachment from S3 file_id={normalized_file_id} "
+                f"s3_key={s3_key} tenant={normalized_tenant}",
+                exc_info=True,
+            )
+            raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
 
 
 async def search_attachment_files(
@@ -331,46 +333,43 @@ async def search_attachment_files(
     Returns:
         List of matching attachment metadata
     """
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
 
-    # Set tenant context if provided
-    if tenant:
-        set_current_tenant(tenant)
-
-    db = await get_database()
-    attachments = await db.search_attachments(
-        query=query,
-        file_type=file_type if file_type else None,
-        conversation_id=conversation_id if conversation_id else None,
-        limit=limit,
-    )
-
-    # Convert to dict format and optionally filter by agent_id (stored in metadata)
-    results = []
-    for att in attachments:
-        att_agent_id = att.metadata.get("agent_id") if att.metadata else None
-
-        # Skip if agent_id filter is provided and doesn't match
-        if agent_id and att_agent_id != agent_id:
-            continue
-
-        results.append(
-            {
-                "file_id": att.id,
-                "original_name": att.filename,
-                "file_type": att.file_type,
-                "file_size": att.file_size,
-                "conversation_id": att.conversation_id,
-                "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
-                "file_path": att.file_path,
-                "agent_id": att_agent_id,
-                "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
-                "summary": att.metadata.get("summary") if att.metadata else None,
-                "s3_key": att.metadata.get("s3_key") if att.metadata else None,
-            }
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        attachments = await db.search_attachments(
+            query=query,
+            file_type=file_type if file_type else None,
+            conversation_id=conversation_id if conversation_id else None,
+            limit=limit,
         )
 
-    return results[:limit]
+        # Convert to dict format and optionally filter by agent_id (stored in metadata)
+        results = []
+        for att in attachments:
+            att_agent_id = att.metadata.get("agent_id") if att.metadata else None
+
+            # Skip if agent_id filter is provided and doesn't match
+            if agent_id and att_agent_id != agent_id:
+                continue
+
+            results.append(
+                {
+                    "file_id": att.id,
+                    "original_name": att.filename,
+                    "file_type": att.file_type,
+                    "file_size": att.file_size,
+                    "conversation_id": att.conversation_id,
+                    "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
+                    "file_path": att.file_path,
+                    "agent_id": att_agent_id,
+                    "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
+                    "summary": att.metadata.get("summary") if att.metadata else None,
+                    "s3_key": att.metadata.get("s3_key") if att.metadata else None,
+                }
+            )
+
+        return results[:limit]
 
 
 async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
@@ -384,7 +383,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     Returns:
         True if deleted successfully, False if not found
     """
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
 
     normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
     if not normalized_file_id:
@@ -395,36 +394,35 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     if not normalized_tenant:
         raise ValueError(f"tenant is required to delete attachment {normalized_file_id}")
 
-    set_current_tenant(normalized_tenant)
+    async with _optional_tenant_context(normalized_tenant):
+        metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
+        if not metadata:
+            return False
 
-    metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
-    if not metadata:
-        return False
+        # Delete local file if it exists
+        file_path = metadata.get("file_path")
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+                logger.debug(f"Deleted local file: {file_path}")
+            except OSError as e:
+                raise RuntimeError(f"Failed to delete local attachment file for {normalized_file_id}") from e
 
-    # Delete local file if it exists
-    file_path = metadata.get("file_path")
-    if file_path and os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-            logger.debug(f"Deleted local file: {file_path}")
-        except OSError as e:
-            raise RuntimeError(f"Failed to delete local attachment file for {normalized_file_id}") from e
+        # Delete from S3 when key exists
+        s3_key = metadata.get("s3_key")
+        if s3_key:
+            try:
+                s3_service = get_s3_service(normalized_tenant)
+                await s3_service.delete_file(s3_key)
+                logger.debug(f"Deleted S3 file: {s3_key}")
+            except Exception as e:
+                raise RuntimeError(f"Failed to delete S3 object for attachment {normalized_file_id}") from e
 
-    # Delete from S3 when key exists
-    s3_key = metadata.get("s3_key")
-    if s3_key:
-        try:
-            s3_service = get_s3_service(normalized_tenant)
-            await s3_service.delete_file(s3_key)
-            logger.debug(f"Deleted S3 file: {s3_key}")
-        except Exception as e:
-            raise RuntimeError(f"Failed to delete S3 object for attachment {normalized_file_id}") from e
-
-    # Delete from database
-    db = await get_database()
-    deleted = await db.delete_attachment(normalized_file_id)
-    if not deleted:
-        raise RuntimeError(f"Attachment deletion failed after metadata lookup: {normalized_file_id}")
+        # Delete from database
+        db = await get_database()
+        deleted = await db.delete_attachment(normalized_file_id)
+        if not deleted:
+            raise RuntimeError(f"Attachment deletion failed after metadata lookup: {normalized_file_id}")
 
     logger.info(f"Deleted attachment: {normalized_file_id}")
     return True
@@ -443,7 +441,7 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     """
     from datetime import timedelta
 
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
 
     if not isinstance(days, int) or days <= 0:
         raise ValueError("days must be a positive integer")
@@ -453,29 +451,28 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     if not normalized_tenant:
         raise ValueError("tenant is required to cleanup attachments")
 
-    set_current_tenant(normalized_tenant)
+    async with _optional_tenant_context(normalized_tenant):
+        db = await get_database()
+        # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
+        cutoff_date = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
 
-    db = await get_database()
-    # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
-    cutoff_date = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        # Get all attachments and filter by date
+        # Note: In production, this should be a database query with date filter
+        all_attachments = await db.search_attachments(limit=10000)
 
-    # Get all attachments and filter by date
-    # Note: In production, this should be a database query with date filter
-    all_attachments = await db.search_attachments(limit=10000)
+        to_delete = []
+        for att in all_attachments:
+            if not hasattr(att, "id"):
+                raise ValueError("Invalid attachment row: missing id")
+            if not hasattr(att, "uploaded_at"):
+                raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.id}")
+            if att.uploaded_at and att.uploaded_at < cutoff_date:
+                to_delete.append(att.id)
 
-    to_delete = []
-    for att in all_attachments:
-        if not hasattr(att, "id"):
-            raise ValueError("Invalid attachment row: missing id")
-        if not hasattr(att, "uploaded_at"):
-            raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.id}")
-        if att.uploaded_at and att.uploaded_at < cutoff_date:
-            to_delete.append(att.id)
-
-    deleted_count = 0
-    for file_id in to_delete:
-        if await delete_attachment(file_id, tenant=normalized_tenant):
-            deleted_count += 1
+        deleted_count = 0
+        for file_id in to_delete:
+            if await delete_attachment(file_id, tenant=normalized_tenant):
+                deleted_count += 1
 
     if deleted_count > 0:
         logger.info(f"Cleaned up {deleted_count} old attachments (older than {days} days)")
@@ -495,10 +492,8 @@ async def link_attachment_to_part(
     Also backfills conversation_id on the attachment when it was uploaded
     without one (universal uploads).
     """
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.connection import get_database
 
-    if tenant:
-        set_current_tenant(tenant)
-
-    db = await get_database()
-    return await db.update_attachment_part(file_id, part_id, conversation_id)
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        return await db.update_attachment_part(file_id, part_id, conversation_id)
