@@ -15,7 +15,7 @@ from datetime import datetime
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 class _Base(BaseModel):
@@ -225,14 +225,20 @@ def parse_event(payload: dict[str, Any]) -> Event:
     if wire_type == "approval_required":
         if not isinstance(content, dict):
             return _raw(payload, wire_type)
-        return ApprovalRequired(
-            approval_id=str(content.get("id", "")),
-            tool=str(content.get("tool_name", "")),
-            arguments=content.get("arguments") or {},
-            timeout=_coerce_float(content.get("timeout")),
-            conversation_id=content.get("conversation_id"),
-            **base,
-        )
+        try:
+            return ApprovalRequired(
+                approval_id=str(content.get("id", "")),
+                tool=str(content.get("tool_name", "")),
+                arguments=content.get("arguments") or {},
+                timeout=content.get("timeout"),
+                conversation_id=content.get("conversation_id"),
+                **base,
+            )
+        except ValidationError:
+            # Pydantic v2 coerces None/int/float/numeric-string for `timeout`;
+            # anything else (e.g. malformed object) falls through to RawEvent
+            # so a buggy server can't crash the SSE stream.
+            return _raw(payload, wire_type)
 
     if wire_type in _APPROVAL_RESOLVED_TYPES:
         decision = wire_type.removeprefix("approval_")
@@ -286,15 +292,6 @@ def _coerce_duration_ms(value: Any) -> int | None:
         return None
     try:
         return int(float(value) * 1000)
-    except (TypeError, ValueError):
-        return None
-
-
-def _coerce_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
     except (TypeError, ValueError):
         return None
 
