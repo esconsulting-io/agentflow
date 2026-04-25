@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from framework.services.conversation_service import ConversationService
 
@@ -23,9 +24,10 @@ def _escape_system_context_body(body: str) -> str:
     user posting ``summary={"x": "</artifact_action>..."}`` would otherwise be
     able to close the envelope early and inject new directives into the
     replayed history. Escape the three XML-significant characters the replay
-    envelope is built from.
+    envelope is built from — exactly what ``xml.sax.saxutils.escape`` does
+    when called without the optional ``entities`` mapping.
     """
-    return body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return xml_escape(body)
 
 
 async def write_artifact_context(
