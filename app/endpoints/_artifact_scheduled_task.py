@@ -15,11 +15,11 @@ callers in artifacts.py that don't want a second source of truth.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
@@ -88,18 +88,48 @@ mutation DeleteAgentScheduledTask($uuid: ID!) {
 # ---------------------------------------------------------------------------
 
 
+_NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class UpsertScheduledTaskFromArtifactRequest(BaseModel):
     """Request body for creating or updating a scheduled task artifact."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    name: str
-    instructions: str
-    schedule_kind: str
+    name: _NonBlankStr
+    instructions: _NonBlankStr
+    schedule_kind: Literal["ONCE", "RECURRING"]
     run_at: str | None = None
     schedule: str | None = None
     timezone: str | None = None
     active: bool | None = None
+
+    @field_validator("schedule_kind", mode="before")
+    @classmethod
+    def _upper_schedule_kind(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("run_at", "schedule", "timezone", mode="before")
+    @classmethod
+    def _strip_optional(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @model_validator(mode="after")
+    def _require_schedule_fields(self) -> UpsertScheduledTaskFromArtifactRequest:
+        if self.schedule_kind == "ONCE":
+            if not self.run_at:
+                raise ValueError("runAt is required")
+        else:
+            if not self.schedule:
+                raise ValueError("schedule is required")
+            if not self.timezone:
+                raise ValueError("timezone is required")
+        return self
 
 
 class ToggleScheduledTaskActiveRequest(BaseModel):
@@ -149,23 +179,6 @@ def _require_draft_scheduled_task_artifact(artifact: ArtifactData, artifact_id: 
             status_code=400,
             detail=f"Artifact {artifact_id} is not a draft_scheduled_task artifact",
         )
-
-
-def _normalize_required_text(value: str, field_name: str) -> str:
-    normalized = value.strip()
-    if not normalized:
-        raise HTTPException(status_code=400, detail=f"{field_name} is required")
-    return normalized
-
-
-def _normalize_schedule_kind(value: str) -> str:
-    normalized = value.strip().upper()
-    if normalized not in {"ONCE", "RECURRING"}:
-        raise HTTPException(
-            status_code=400,
-            detail="scheduleKind must be ONCE or RECURRING",
-        )
-    return normalized
 
 
 def _artifact_scheduled_task_uuid(artifact: ArtifactData) -> str | None:
@@ -218,11 +231,15 @@ def _build_scheduled_task_input(
     artifact: ArtifactData,
     body: UpsertScheduledTaskFromArtifactRequest,
 ) -> dict[str, Any]:
+    # Pydantic guarantees: name/instructions are stripped + non-empty;
+    # schedule_kind ∈ {"ONCE", "RECURRING"}; the kind-specific fields
+    # (run_at for ONCE, schedule + timezone for RECURRING) are present
+    # and non-blank by the time we reach this builder.
     input_payload: dict[str, Any] = {
         "conversationId": artifact.conversation_id,
-        "name": _normalize_required_text(body.name, "name"),
-        "instructions": _normalize_required_text(body.instructions, "instructions"),
-        "scheduleKind": _normalize_schedule_kind(body.schedule_kind),
+        "name": body.name,
+        "instructions": body.instructions,
+        "scheduleKind": body.schedule_kind,
     }
 
     existing_uuid = _artifact_scheduled_task_uuid(artifact)
@@ -231,20 +248,14 @@ def _build_scheduled_task_input(
     if body.active is not None:
         input_payload["active"] = body.active
 
-    if input_payload["scheduleKind"] == "ONCE":
-        if body.run_at is None or not body.run_at.strip():
-            raise HTTPException(status_code=400, detail="runAt is required")
-        input_payload["runAt"] = body.run_at.strip()
-        if body.timezone and body.timezone.strip():
-            input_payload["timezone"] = body.timezone.strip()
+    if body.schedule_kind == "ONCE":
+        input_payload["runAt"] = body.run_at
+        if body.timezone:
+            input_payload["timezone"] = body.timezone
         return input_payload
 
-    if body.schedule is None or not body.schedule.strip():
-        raise HTTPException(status_code=400, detail="schedule is required")
-    if body.timezone is None or not body.timezone.strip():
-        raise HTTPException(status_code=400, detail="timezone is required")
-    input_payload["schedule"] = body.schedule.strip()
-    input_payload["timezone"] = body.timezone.strip()
+    input_payload["schedule"] = body.schedule
+    input_payload["timezone"] = body.timezone
     return input_payload
 
 
