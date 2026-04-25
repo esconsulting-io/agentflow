@@ -77,7 +77,18 @@ class QueryProcessor:
 
         # Apply query rewriting first (conversation-aware)
         rewrite_applied = False
-        if await self._should_use_query_rewrite(request):
+        if request.enable_query_rewrite and not self.kb.query_rewriter:
+            # User opted in but the LLM service isn't registered. Don't fail
+            # the search — surface the no-op so the caller can see what
+            # happened in `processing_metadata`/`SearchResponse.debug_info`
+            # and (for multi-KB) `advanced_features.query_rewrite_skipped`.
+            logger.warning(
+                "enable_query_rewrite=True but no llm_service is registered; "
+                "skipping query rewrite. Register an LLM service via "
+                "ServiceRegistry.register('llm_service', ...) to enable it."
+            )
+            processed.add_processing_step("query_rewrite_skipped", {"reason": "no_llm_service"})
+        elif await self._should_use_query_rewrite(request):
             rewritten = await self._apply_query_rewrite(
                 processed.processed_query, processed, request.conversation_history
             )
@@ -153,7 +164,25 @@ class QueryProcessor:
         has_llm_service = ServiceRegistry.has("llm_service")
 
         if not has_llm_service:
-            logger.debug("LLM service not available, skipping query enhancement processors")
+            opted_in: list[str] = []
+            if request.enable_hyde:
+                opted_in.append("hyde")
+            if request.enable_query_expansion:
+                opted_in.append("query_expansion")
+            if opted_in:
+                # The user explicitly enabled processors that need an LLM.
+                # Don't fail the search — surface the no-op via processing
+                # metadata so it shows up in the response debug_info.
+                logger.warning(
+                    f"Query enhancement processors {opted_in} were requested but no "
+                    "llm_service is registered; skipping enhancement."
+                )
+                processed.add_processing_step(
+                    "pipeline_processing_skipped",
+                    {"reason": "no_llm_service", "requested": opted_in},
+                )
+            else:
+                logger.debug("LLM service not available, skipping query enhancement processors")
             return [query]
 
         processor_config_overrides = request.query_processor_config or {}
@@ -405,6 +434,13 @@ class SearchExecutor:
         """Execute a single search operation."""
         threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
 
+        # Inner per-query timeout reads from the same YAML key as the outer
+        # multi-KB layer (multi_kb_search). Keeping them in sync prevents the
+        # inner ceiling from capping a request whose outer budget was raised.
+        from framework.knowledge.search_config import get_performance_constant
+
+        per_query_timeout = float(get_performance_constant("kb_search_timeout", 120))
+
         # API verified: PGVectorDB.search() via asyncpg
         return await asyncio.wait_for(
             self.kb.vector_db.search(
@@ -423,7 +459,7 @@ class SearchExecutor:
                 title_alpha=request.title_alpha or self.kb.default_title_alpha,
                 field_alphas=request.field_alphas or self.kb.default_field_alphas,
             ),
-            timeout=30.0,
+            timeout=per_query_timeout,
         )
 
 
@@ -624,6 +660,16 @@ class SearchOrchestrator:
         response.add_debug_info("search_queries_count", len(search_queries))
         response.add_debug_info("raw_results_count", len(search_results))
         response.add_debug_info("kb_name", self.kb.name)
+
+        # Surface skip reasons (if any) so callers can detect silent no-ops
+        # without having to inspect processing_metadata.
+        rewrite_skip_meta = processed_query.processing_metadata.get("query_rewrite_skipped")
+        if rewrite_skip_meta:
+            response.add_debug_info("query_rewrite_skipped", rewrite_skip_meta.get("reason"))
+
+        pipeline_skip_meta = processed_query.processing_metadata.get("pipeline_processing_skipped")
+        if pipeline_skip_meta:
+            response.add_debug_info("pipeline_processing_skipped", pipeline_skip_meta)
 
         return response
 

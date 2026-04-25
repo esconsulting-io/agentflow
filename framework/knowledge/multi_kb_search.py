@@ -223,6 +223,37 @@ async def search_multiple_kbs(
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)
 
+    advanced_features: dict[str, Any] = {
+        "query_rewrite": params.enable_query_rewrite,
+        "query_expansion": params.enable_query_expansion,
+        "hyde": params.enable_hyde,
+        "surrounding_chunks": params.enable_surrounding_chunks,
+        "neighboring_chunks_count": params.neighboring_chunks_count if params.enable_surrounding_chunks else 0,
+        "enable_mmr": params.enable_mmr,
+        "mmr_lambda": params.mmr_lambda,
+    }
+
+    # Surface LLM-dependent processor skips so callers see silent no-ops.
+    # The orchestrator skips query_rewrite/hyde/query_expansion when
+    # ServiceRegistry has no "llm_service" registered; check here so the
+    # signal is visible in the multi-KB response without inspecting each
+    # underlying SearchResponse.debug_info.
+    from framework.services.service_registry import ServiceRegistry
+
+    if not ServiceRegistry.has("llm_service"):
+        skipped: list[str] = []
+        if params.enable_query_rewrite:
+            skipped.append("query_rewrite")
+        if params.enable_hyde:
+            skipped.append("hyde")
+        if params.enable_query_expansion:
+            skipped.append("query_expansion")
+        if skipped:
+            advanced_features["llm_processors_skipped"] = {
+                "reason": "no_llm_service",
+                "requested": skipped,
+            }
+
     return {
         "results": formatted_results,
         "total_results": len(formatted_results),
@@ -233,15 +264,7 @@ async def search_multiple_kbs(
             "per_kb_limit": effective_per_kb_limit,
             "similarity_threshold": params.similarity_threshold,
             "explanation": (f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search"),
-            "advanced_features": {
-                "query_rewrite": params.enable_query_rewrite,
-                "query_expansion": params.enable_query_expansion,
-                "hyde": params.enable_hyde,
-                "surrounding_chunks": params.enable_surrounding_chunks,
-                "neighboring_chunks_count": params.neighboring_chunks_count if params.enable_surrounding_chunks else 0,
-                "enable_mmr": params.enable_mmr,
-                "mmr_lambda": params.mmr_lambda,
-            },
+            "advanced_features": advanced_features,
             "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
             "knowledge_bases_searched": kb_names_searched,
             "errors": per_kb_errors if per_kb_errors else None,

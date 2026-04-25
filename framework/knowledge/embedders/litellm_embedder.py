@@ -69,8 +69,12 @@ class LiteLLMEmbedder(BaseEmbedder):
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
 
-        # LRU cache for query embeddings (deterministic per model config)
-        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
+        # LRU cache for query embeddings, keyed by (model, query). Including
+        # the model in the key keeps stale entries from being returned if the
+        # embedder's model attribute is rotated in place — entries cached
+        # against the old model simply won't match the new key and sit
+        # unused until LRU eviction clears them.
+        self._query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
 
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
@@ -245,9 +249,10 @@ class LiteLLMEmbedder(BaseEmbedder):
         if not query or not query.strip():
             return []
 
-        cached = self._query_cache.get(query)
+        cache_key = (self.model, query)
+        cached = self._query_cache.get(cache_key)
         if cached is not None:
-            self._query_cache.move_to_end(query)
+            self._query_cache.move_to_end(cache_key)
             self._emit_cache_metric(hit=True)
             return list(cached)
         self._emit_cache_metric(hit=False)
@@ -278,8 +283,8 @@ class LiteLLMEmbedder(BaseEmbedder):
             response = await litellm.aembedding(**kwargs)
             embedding = response.data[0]["embedding"]
 
-            # Store in LRU cache
-            self._query_cache[query] = list(embedding)
+            # Store in LRU cache keyed by (model, query)
+            self._query_cache[cache_key] = list(embedding)
             if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
                 self._query_cache.popitem(last=False)
 

@@ -83,7 +83,7 @@ async def test_embed_query_cache_miss_emits_miss_metric(_mock_metrics_client, _m
 @pytest.mark.asyncio
 async def test_embed_query_cache_hit_emits_hit_metric(_mock_metrics_client, _mock_budget):
     embedder = _build_embedder()
-    embedder._query_cache["warm query"] = [0.5, 0.6, 0.7]
+    embedder._query_cache[(embedder.model, "warm query")] = [0.5, 0.6, 0.7]
 
     # Guard: aembedding should NOT be called on a cache hit.
     async def _should_not_be_called(**_kwargs):
