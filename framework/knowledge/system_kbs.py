@@ -2,6 +2,8 @@
 System knowledge base registry.
 
 ``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
+Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds; the direct
+function remains the lower-level API used by the template loader.
 ``sync_system_kbs(db)`` upserts those specs into ``knowledge_bases`` and
 ``agent_knowledge_bases`` — called by ``bootstrap_tenant`` on startup and first tenant access.
 
@@ -123,9 +125,9 @@ def system_kb(
 # ---------------------------------------------------------------------------
 # System KB definitions
 #
-# Tenant-specific KBs live in core/seed_kbs.py rather than the framework
-# layer. Call ``register_seed_kbs(tenant_name)`` during tenant bootstrap
-# to register any KBs appropriate for that tenant.
+# Tenant-specific code-managed KBs live as KB.yaml templates and are loaded by
+# core/seed_kbs.py. Call ``register_seed_kbs(tenant_name)`` during tenant
+# bootstrap to register any KBs appropriate for that tenant.
 # ---------------------------------------------------------------------------
 
 
@@ -155,12 +157,18 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
 
     async with db.async_session_factory() as session:
         for spec in specs:
+            upsert_config = dict(spec.config)
+            # Persist source_paths in the row config for url/website seeds so
+            # load_from_database() rehydrates the URL — system KBs have no
+            # tenant and can't fall back to save_to_database() for this.
+            if spec.source_path and spec.config.get("source_type") in {"url", "website"}:
+                upsert_config["source_paths"] = [spec.source_path]
             params = {
                 "id": spec.id,
                 "name": spec.name,
                 "description": spec.description,
                 "is_public": spec.is_public,
-                "config": _json.dumps(spec.config),
+                "config": _json.dumps(upsert_config),
             }
 
             result = await session.execute(
@@ -243,10 +251,6 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
 
             if not spec.source_path:
                 continue
-            source_file = project_root / spec.source_path
-            if not source_file.exists():
-                logger.debug(f"System KB source not found: {source_file}")
-                continue
 
             try:
                 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -254,6 +258,28 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                 kb = await KnowledgeBase.load_from_database(spec.id)
                 if not kb:
                     continue
+                if spec.config.get("source_type") == "website":
+                    # source_paths/source_config were rehydrated by
+                    # load_from_database() from the upserted row config above.
+                    await kb.initialize()
+                    indexed_documents = await kb.vector_db.list_documents()
+                    if indexed_documents:
+                        docs_ingested += 1
+                        logger.info(
+                            f"Auto-ingested website '{spec.source_path}' into '{spec.name}' "
+                            f"({len(indexed_documents)} documents)"
+                        )
+                    else:
+                        logger.warning(
+                            f"Auto-ingestion of website '{spec.source_path}' for '{spec.name}' produced no documents"
+                        )
+                    continue
+
+                source_file = project_root / spec.source_path
+                if not source_file.exists():
+                    logger.debug(f"System KB source not found: {source_file}")
+                    continue
+
                 if not kb._initialized:
                     await kb.initialize()
                 result = await kb.add_content(path=str(source_file), force_reprocess=True)

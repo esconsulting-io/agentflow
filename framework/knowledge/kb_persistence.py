@@ -28,7 +28,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     Returns:
         Dictionary of configuration values
     """
-    return {
+    config = {
         "tenant": kb._tenant,
         "source_type": kb.source_type,
         "chunk_size": kb.chunk_size,
@@ -54,3 +54,6 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "query_processor_config": kb.query_processor_config,
         "source_config": kb.source_config,
     }
+    if kb.source_type in {"url", "website"} and kb.source_paths:
+        config["source_paths"] = kb.source_paths
+    return config

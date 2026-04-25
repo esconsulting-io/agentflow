@@ -6,14 +6,15 @@ whether you're adding static guidance, a live-data block, a structured output
 type, or a playbook:
 
 ```
-prompts/<name>/PROMPT.md      # static prompt block (markdown + YAML frontmatter)
-prompts/<name>/PROMPT.py      # dynamic prompt block (@prompt_block async fn)
-artifacts/<type>/ARTIFACT.py  # structured output the LLM emits (@artifact fn)
-skills/<name>/SKILL.md        # on-demand playbook loaded by the agent
+prompts/<name>/PROMPT.md             # static prompt block (markdown + YAML frontmatter)
+prompts/<name>/PROMPT.py             # dynamic prompt block (@prompt_block async fn)
+artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
+skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
+knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
 ```
 
 Folder name = canonical identifier. Template folders (`prompts/_template/`,
-`artifacts/_template/`, `skills/_template/`) exist as copy-starting-points.
+`artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) exist as copy-starting-points.
 
 ---
 
@@ -76,7 +77,7 @@ artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 
 
 @artifact(
@@ -84,9 +85,9 @@ from framework.artifacts import artifact
     label="Follow-up",
     icon="clock",
     agent=["MainAgent"],
-    actions={"scheduled": "scheduled_at"},
+    actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
 )
-def summarize(content, _type):
+def summarize(content):
     """**Follow-up:** `<schedule_followup><when>ISO</when><who>email</who></schedule_followup>`
     To revise: add `id="art_xxx"` attribute.
     """
@@ -95,10 +96,10 @@ def summarize(content, _type):
 
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
-- **Docstring** — the teaching prompt that tells the LLM when and how to emit this XML. Auto-registered as a prompt block named `artifact_<type>` targeting the same agents.
+- **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 
-The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the teaching block, and `inspect_agent MainAgent` lists the artifact.
+The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
 
 What stays manual (by design — domain business logic):
 - HTTP handlers for user-initiated actions (e.g. `POST /artifacts/{id}/send-email`) live in `app/endpoints/artifacts.py`.
@@ -124,6 +125,35 @@ description: How to prepare for a customer QBR
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
+## Adding a code-managed KB template
+
+Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed, demo KB, or customer onboarding recipe:
+
+```yaml
+schema_version: 1
+kind: knowledge_base_template
+template_only: true
+name: Customer Website
+description: Public website content for a customer tenant.
+agents: [MainAgent]
+source:
+  type: website
+  url_from: tenant.website_url
+  crawl:
+    max_depth: 3
+    max_pages: 20
+    delay_seconds: 1.0
+defaults:
+  group: Customer
+  icon: web-crawl
+  chunking:
+    strategy: html
+    chunk_size: 1200
+    overlap_percentage: 0.125
+```
+
+`template_only: true` exposes the recipe to tooling/UI without auto-creating a KB. Concrete system seeds add a stable `id`, optional `tenants: [...]`, and a concrete `source.path` or `source.url`; bootstrap syncs those into the tenant DB and assigns them to the listed agents. Dynamic bindings such as `tenant.website_url` are resolved by onboarding/UI flows, not by developers editing YAML per tenant.
+
 ---
 
 ## Customer / external extension
@@ -138,6 +168,8 @@ my_app/content/
     my_custom_type/ARTIFACT.py
   skills/
     my_playbook/SKILL.md
+  knowledge_bases/
+    customer_website/KB.yaml
 ```
 
 Set the env var:
@@ -153,6 +185,9 @@ export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
 ## Verifying changes
 
 ```bash
+# Scaffold a starting point
+uv run python scripts/new_content.py artifact schedule_followup --agent MainAgent
+
 # Text table of everything MainAgent sees
 uv run python scripts/inspect_agent.py MainAgent
 
@@ -166,7 +201,7 @@ uv run python tests/runners/unified_test_runner.py --profile quick
 Startup emits a one-line summary log:
 
 ```
-[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8. Validation: OK.
+[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6. Validation: OK.
 ```
 
 Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion — typos don't silently hide.

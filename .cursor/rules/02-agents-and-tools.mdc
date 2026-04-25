@@ -132,9 +132,9 @@ async def build_crm_context() -> str:
 ```
 - `name`: unique block id
 - `agent`: `""` / `str` / `list[str]` — which agents receive this block (empty = all)
-- `tier`: `"agent"` | `"session"` | `"turn"` — cache scope (session = per-request, agent = per-agent, turn = ephemeral)
+- `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content
-- `needs_agent_name=True` — if the builder takes `agent_name: str` (for per-agent customization)
+- If the builder takes `agent_name: str`, the registry detects that parameter and passes the current agent name.
 
 `static_block(name, content, *, category, description)` — immediate one-shot registration for fixed content (no builder function).
 
@@ -150,9 +150,11 @@ async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
 ```
 Files in `framework/context/resolvers/*.py` are auto-imported on startup.
 
-## system_kb(...) — Knowledge Base Declaration
+## KB.yaml / system_kb(...) — Knowledge Base Declaration
 
-Not a decorator; a direct call at import time that declares a KB synced to every tenant DB by `bootstrap_tenant()`:
+Prefer `knowledge_bases/<name>/KB.yaml` for code-managed KB seeds and onboarding templates. Tenant-created KBs and tenant data sources remain DB/API owned.
+
+`system_kb(...)` is the lower-level direct call that declares a KB synced to tenant DBs by `bootstrap_tenant()`:
 ```python
 from framework.knowledge.system_kbs import system_kb
 
@@ -165,14 +167,14 @@ system_kb(
     icon="book-open",
 )
 ```
-Tenant-specific KBs live in `core/seed_kbs.py` (gated by tenant name).
+Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `core/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
 
 ## Artifact Catalog (DB-Backed)
 
 Artifact type metadata is loaded from defaults and stored in tenant tables:
 - `framework/artifacts/defaults.py` — framework-shipped artifact defaults (`load_artifact_defaults()`)
 - `core/tenant_bootstrap.py` — upserts artifacts and agent assignments (`agent_artifacts`)
-- `framework/artifacts/artifact.py` — DB-backed artifact type lookup/listing
+- `framework/artifacts/catalog.py` — DB-backed artifact type lookup/listing
 
 Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
 
@@ -197,7 +199,7 @@ async def render() -> str:
 
 **Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents."
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; a customer entry whose name matches a framework entry is skipped with a WARN log (first-wins semantics). Rename to include the customer version alongside.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first, but collision behavior differs by content type: for `skills/`, `artifacts/`, and `knowledge_bases/`, a customer entry whose name matches a framework entry is skipped with a WARN log (first-wins); for `prompts/`, the later registration replaces the earlier block with the same name (last-wins). Rename to keep both versions.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 

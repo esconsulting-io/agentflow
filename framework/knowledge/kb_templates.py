@@ -1,0 +1,257 @@
+"""Filesystem-authored knowledge-base templates.
+
+Tenant-created KBs remain DB/API owned. These templates are for code-managed
+defaults, demo seeds, and repeatable customer packs. A template may also be a
+pure recipe with dynamic bindings such as ``tenant.website_url``; those are
+listed for tooling/UI but are not auto-synced until concrete tenant source
+values are provided.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from framework.content_layout import normalize_agents
+from framework.content_paths import customer_knowledge_base_roots
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_MANIFEST_NAMES = ("KB.yaml", "KB.yml")
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseTemplate:
+    """Declarative KB recipe loaded from ``knowledge_bases/<name>/KB.yaml``."""
+
+    key: str
+    manifest_path: Path
+    name: str
+    description: str
+    agents: tuple[str, ...]
+    id: str | None = None
+    tenants: tuple[str, ...] = ()
+    is_public: bool = True
+    template_only: bool = False
+    source: dict[str, Any] = field(default_factory=dict)
+    defaults: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def source_type(self) -> str:
+        return str(self.source.get("type") or "file")
+
+    def applies_to_tenant(self, tenant_name: str) -> bool:
+        return not self.tenants or tenant_name in self.tenants
+
+    def to_system_kb_kwargs(self, tenant_name: str) -> dict[str, Any] | None:
+        """Convert a concrete, code-managed template to ``system_kb`` kwargs."""
+        if self.template_only or not self.id or not self.applies_to_tenant(tenant_name):
+            return None
+
+        source_path = _resolve_source_path(self)
+        config = _build_config(self, concrete_source_path=source_path)
+
+        tags = _string_list(self.defaults.get("tags"), field_name=f"{self.key}.defaults.tags")
+        icon = str(self.defaults.get("icon") or "circle-stack")
+        icon_color = str(self.defaults.get("icon_color") or "blue")
+
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "agents": list(self.agents),
+            "is_public": self.is_public,
+            "source_path": source_path,
+            "tags": tags,
+            "icon": icon,
+            "icon_color": icon_color,
+            **config,
+        }
+
+
+def default_kb_template_root() -> Path:
+    return _PROJECT_ROOT / "knowledge_bases"
+
+
+def scan_kb_template_root(root: Path) -> list[KnowledgeBaseTemplate]:
+    """Load every non-underscore ``knowledge_bases/<name>/KB.yaml`` under ``root``."""
+    templates: list[KnowledgeBaseTemplate] = []
+    if not root.is_dir():
+        return templates
+
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.name.startswith("_"):
+            continue
+        manifest = next((entry / name for name in _MANIFEST_NAMES if (entry / name).is_file()), None)
+        if not manifest:
+            continue
+        templates.append(_load_manifest(entry.name, manifest))
+
+    return templates
+
+
+def load_kb_templates() -> list[KnowledgeBaseTemplate]:
+    """Return framework templates plus customer content-pack templates.
+
+    Framework templates load first. Customer templates with the same folder key
+    are skipped with a warning, matching the first-wins discovery semantics
+    used by skills and artifacts. (Prompt blocks differ — they are last-wins.)
+    """
+    by_key: dict[str, KnowledgeBaseTemplate] = {}
+    for template in scan_kb_template_root(default_kb_template_root()):
+        by_key[template.key] = template
+
+    framework_keys = set(by_key)
+    for root in customer_knowledge_base_roots():
+        for template in scan_kb_template_root(root):
+            if template.key in by_key:
+                source = "framework KB template" if template.key in framework_keys else "earlier customer KB template"
+                logger.warning(
+                    f"Customer KB template {template.key!r} at {root} shadows a {source}; "
+                    "keeping the earlier version. Rename the customer template to include it.",
+                    data={"name": template.key, "customer_root": str(root)},
+                )
+                continue
+            by_key[template.key] = template
+
+    return list(by_key.values())
+
+
+def load_system_kb_template_kwargs(tenant_name: str) -> list[dict[str, Any]]:
+    """Return ``system_kb`` kwargs for templates that should sync for a tenant."""
+    kwargs: list[dict[str, Any]] = []
+    for template in load_kb_templates():
+        converted = template.to_system_kb_kwargs(tenant_name)
+        if converted is not None:
+            kwargs.append(converted)
+    return kwargs
+
+
+def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
+    with open(manifest, encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{manifest} must contain a YAML mapping")
+    if raw.get("schema_version") != 1:
+        raise ValueError(f"{manifest}: schema_version must be 1")
+    if raw.get("kind") != "knowledge_base_template":
+        raise ValueError(f"{manifest}: kind must be 'knowledge_base_template'")
+
+    source = raw.get("source") or {}
+    defaults = raw.get("defaults") or {}
+    if not isinstance(source, dict):
+        raise TypeError(f"{manifest}: source must be a mapping")
+    if not isinstance(defaults, dict):
+        raise TypeError(f"{manifest}: defaults must be a mapping")
+
+    agents = tuple(normalize_agents(raw.get("agents")))
+    tenants = tuple(_string_list(raw.get("tenants"), field_name=f"{key}.tenants"))
+
+    name = str(raw.get("name") or raw.get("title") or key)
+    description = str(raw.get("description") or "")
+    if not description:
+        raise ValueError(f"{manifest}: description is required")
+
+    return KnowledgeBaseTemplate(
+        key=key,
+        manifest_path=manifest,
+        id=str(raw["id"]) if raw.get("id") else None,
+        name=name,
+        description=description,
+        agents=agents,
+        tenants=tenants,
+        is_public=bool(raw.get("is_public", True)),
+        template_only=bool(raw.get("template_only", False)),
+        source=source,
+        defaults=defaults,
+    )
+
+
+def _build_config(template: KnowledgeBaseTemplate, *, concrete_source_path: str | None) -> dict[str, Any]:
+    defaults = template.defaults
+    chunking = defaults.get("chunking") or {}
+    retrieval = defaults.get("retrieval") or {}
+    if not isinstance(chunking, dict):
+        raise TypeError(f"{template.manifest_path}: defaults.chunking must be a mapping")
+    if not isinstance(retrieval, dict):
+        raise TypeError(f"{template.manifest_path}: defaults.retrieval must be a mapping")
+
+    source_config = dict(defaults.get("source_config") or {})
+    config: dict[str, Any] = {
+        "source_type": template.source_type,
+        "group": defaults.get("group", "Knowledge Bases"),
+        "chunk_size": chunking.get("chunk_size"),
+        "overlap_percentage": chunking.get("overlap_percentage"),
+        "chunking_strategy": chunking.get("strategy"),
+        "reranker_model": retrieval.get("reranker_model"),
+        "reranker_top_n": retrieval.get("reranker_top_n"),
+        "source_config": source_config,
+    }
+    config = {key: value for key, value in config.items() if value is not None}
+
+    if template.source_type == "website":
+        crawl = template.source.get("crawl") or {}
+        if not isinstance(crawl, dict):
+            raise TypeError(f"{template.manifest_path}: source.crawl must be a mapping")
+
+        website_config = dict(source_config.get("website") or {})
+        _copy_if_present(crawl, website_config, "max_depth", "max_crawl_depth")
+        _copy_if_present(crawl, website_config, "max_pages", "max_crawl_pages")
+        _copy_if_present(crawl, website_config, "delay_seconds", "crawl_delay")
+        _copy_if_present(crawl, website_config, "include_patterns", "include_patterns")
+        _copy_if_present(crawl, website_config, "exclude_patterns", "exclude_patterns")
+
+        if url_from := template.source.get("url_from"):
+            website_config["url_from"] = str(url_from)
+        if concrete_source_path:
+            config["source_paths"] = [concrete_source_path]
+        source_config["website"] = website_config
+        config["source_config"] = source_config
+
+    return config
+
+
+def _resolve_source_path(template: KnowledgeBaseTemplate) -> str | None:
+    if template.source_type == "website":
+        return str(template.source["url"]) if template.source.get("url") else None
+
+    raw_path = template.source.get("path")
+    if not raw_path:
+        return None
+
+    source_path = Path(str(raw_path))
+    resolved = source_path if source_path.is_absolute() else (template.manifest_path.parent / source_path).resolve()
+    try:
+        return str(resolved.relative_to(_PROJECT_ROOT))
+    except ValueError:
+        return str(resolved)
+
+
+def _copy_if_present(source: dict[str, Any], dest: dict[str, Any], source_key: str, dest_key: str) -> None:
+    if source_key in source:
+        dest[dest_key] = source[source_key]
+
+
+def _string_list(value: Any, *, field_name: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise TypeError(f"{field_name} must be a string or list of strings")
+
+
+__all__ = [
+    "KnowledgeBaseTemplate",
+    "default_kb_template_root",
+    "load_kb_templates",
+    "load_system_kb_template_kwargs",
+    "scan_kb_template_root",
+]

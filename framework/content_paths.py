@@ -9,6 +9,7 @@ framework's top-level layout:
       prompts/<name>/PROMPT.md|PROMPT.py
       artifacts/<type>/ARTIFACT.py
       skills/<name>/SKILL.md
+      knowledge_bases/<name>/KB.yaml
 
 This module is the single source of truth for converting the env-var
 setting into a list of ``Path`` objects for each content kind.
@@ -46,4 +47,14 @@ def customer_skill_roots() -> list[Path]:
     return [base / "skills" for base in _base_dirs() if (base / "skills").is_dir()]
 
 
-__all__ = ["customer_artifact_roots", "customer_prompt_roots", "customer_skill_roots"]
+def customer_knowledge_base_roots() -> list[Path]:
+    """Return ``<base>/knowledge_bases`` for each configured ``ADDITIONAL_CONTENT_PATHS``."""
+    return [base / "knowledge_bases" for base in _base_dirs() if (base / "knowledge_bases").is_dir()]
+
+
+__all__ = [
+    "customer_artifact_roots",
+    "customer_knowledge_base_roots",
+    "customer_prompt_roots",
+    "customer_skill_roots",
+]

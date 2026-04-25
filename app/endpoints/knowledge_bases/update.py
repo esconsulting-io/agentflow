@@ -1,12 +1,47 @@
+import math
 from typing import Any
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
+from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
+
+
+def _coerce_pattern_list(value: Any, field_name: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise HTTPException(status_code=400, detail=f"{field_name} must be a list of strings")
+
+
+def _coerce_int_at_least(value: Any, field_name: str, minimum: int) -> int:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be an integer")
+    try:
+        coerced = int(value)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=f"{field_name} must be an integer") from e
+    if coerced < minimum:
+        raise HTTPException(status_code=400, detail=f"{field_name} must be at least {minimum}")
+    return coerced
+
+
+def _coerce_float_at_least(value: Any, field_name: str, minimum: float) -> float:
+    try:
+        coerced = float(value)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a number") from e
+    if not math.isfinite(coerced):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a finite number")
+    if coerced < minimum:
+        raise HTTPException(status_code=400, detail=f"{field_name} must be at least {minimum:g}")
+    return coerced
 
 
 @router.put("/{id}")
@@ -55,7 +90,69 @@ async def update_knowledge_base(
             except (TypeError, ValueError) as e:
                 logger.warning(f"Invalid overlap_percentage for KB '{id}': {e}")
 
+        website_fields = {
+            "website_url",
+            "max_crawl_depth",
+            "max_crawl_pages",
+            "crawl_delay",
+            "include_patterns",
+            "exclude_patterns",
+        }
+        if website_fields.intersection(request):
+            website_config = dict((kb.source_config or {}).get("website") or {})
+            website_settings_changed = False
+
+            if "website_url" in request:
+                raw_url = str(request.get("website_url") or "").strip()
+                if not raw_url:
+                    raise HTTPException(status_code=400, detail="website_url cannot be empty")
+                try:
+                    safe_url = await assert_url_fetch_allowed(raw_url)
+                except UnsafeUrlError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                # Compare via yarl so re-saving an equivalent URL (host case
+                # difference, root trailing slash) doesn't trigger a spurious
+                # recrawl. Storage still uses safe_url unchanged.
+                same_url = bool(kb.source_paths) and URL(kb.source_paths[0]) == URL(safe_url)
+                website_settings_changed = kb.source_type != "website" or not same_url
+                kb.source_type = "website"
+                kb.source_paths = [safe_url]
+                updated_fields.append("website_url")
+
+            if "max_crawl_depth" in request:
+                value = _coerce_int_at_least(request["max_crawl_depth"], "max_crawl_depth", 0)
+                website_settings_changed = website_settings_changed or website_config.get("max_crawl_depth") != value
+                website_config["max_crawl_depth"] = value
+                updated_fields.append("max_crawl_depth")
+            if "max_crawl_pages" in request:
+                value = _coerce_int_at_least(request["max_crawl_pages"], "max_crawl_pages", 1)
+                website_settings_changed = website_settings_changed or website_config.get("max_crawl_pages") != value
+                website_config["max_crawl_pages"] = value
+                updated_fields.append("max_crawl_pages")
+            if "crawl_delay" in request:
+                value = _coerce_float_at_least(request["crawl_delay"], "crawl_delay", 0)
+                website_settings_changed = website_settings_changed or website_config.get("crawl_delay") != value
+                website_config["crawl_delay"] = value
+                updated_fields.append("crawl_delay")
+            if "include_patterns" in request:
+                value = _coerce_pattern_list(request.get("include_patterns"), "include_patterns")
+                website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
+                website_config["include_patterns"] = value
+                updated_fields.append("include_patterns")
+            if "exclude_patterns" in request:
+                value = _coerce_pattern_list(request.get("exclude_patterns"), "exclude_patterns")
+                website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
+                website_config["exclude_patterns"] = value
+                updated_fields.append("exclude_patterns")
+
+            if website_settings_changed:
+                website_config["needs_refresh"] = True
+
+            kb.source_config = {**(kb.source_config or {}), "website": website_config}
+
         kb.updated_at = utc_now_naive()
+        if not getattr(kb, "_tenant", None):
+            kb._tenant = current_user.tenant_name
 
         # Save changes to database (critical - this was missing!)
         if updated_fields:
@@ -73,6 +170,8 @@ async def update_knowledge_base(
             "updated_fields": updated_fields,
             "configuration": kb.to_dict(),
         }
+        if getattr(kb, "source_type", None) == "website":
+            result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
         logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
         return result
     except HTTPException:

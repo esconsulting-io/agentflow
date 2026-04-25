@@ -10,9 +10,8 @@ To add a new artifact:
      (one-sentence summary shown in the /artifact-types catalog), and
      optional ``icon``.
   4. Declare ``content_schema`` (a Pydantic model describing the content
-     dict) so the schema is published to the ``/artifacts/schemas``
-     endpoint — the frontend uses it for type generation and runtime
-     validation, and the summarizer receives validated input.
+     dict) so the schema is published to the ``/artifact-types/schemas``
+     endpoint for API consumers and frontend type generation.
   5. Declare ``actions`` as a dict keyed by action name. Use
      ``StateAction(timestamp_key="...")`` for flags that fire on
      ``PATCH /state`` transitions (e.g. ``sent``) and
@@ -30,8 +29,10 @@ To add a new artifact:
      validated content to a compact preview dict for message history.
   8. Build the frontend component at
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/components/MyTypeTag.vue``
-     and add a literal entry to ``ACTION_ARTIFACT_REGISTRY`` in
+     and add the component import to ``ACTION_ARTIFACT_REGISTRY`` in
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/registry.ts``.
+     Backend metadata should own labels, icons, display mode, and action
+     semantics wherever possible.
 
 Run ``python scripts/inspect_artifact.py my_type`` to verify discovery
 picked it up and the schemas resolved correctly.

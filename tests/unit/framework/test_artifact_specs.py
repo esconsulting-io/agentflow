@@ -345,7 +345,7 @@ EXPECTED_ARTIFACTS = {
         "streaming_status": "Composing",
         "actions": {"sent": "sent_at"},
         "default_agents": ["MainAgent"],
-        "display_mode": "panel",
+        "display_mode": "canvas",
     },
     "draft_meeting_invite": {
         "label": "Meeting Invitation",
@@ -362,6 +362,7 @@ EXPECTED_ARTIFACTS = {
         "streaming_status": "Composing",
         "actions": {"sent": "sent_at", "scheduled": "scheduled_at"},
         "default_agents": ["MainAgent"],
+        "display_mode": "canvas",
     },
     "draft_task": {
         "label": "Task",
@@ -416,6 +417,7 @@ EXPECTED_ARTIFACTS = {
         "streaming_status": "Loading",
         "supports_streaming": False,
         "default_agents": [],
+        "display_mode": "canvas",
     },
     "calendar": {
         "label": "Calendar",

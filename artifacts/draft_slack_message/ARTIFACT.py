@@ -12,6 +12,7 @@ from framework.artifacts import StateAction, artifact
         "scheduled": StateAction(timestamp_key="scheduled_at"),
     },
     streaming_status="Composing",
+    display_mode="canvas",
     description="A Slack message draft the user can review and send/schedule.",
     agent=["MainAgent"],
 )

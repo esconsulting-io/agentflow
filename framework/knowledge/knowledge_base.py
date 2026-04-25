@@ -492,10 +492,16 @@ class KnowledgeBase:
         """Get the unique ID of the knowledge base."""
         return self._id
 
-    async def initialize(self) -> None:
+    async def initialize(self, *, load_source: bool = True) -> None:
         """
         Initialize the knowledge base (load embeddings, build vector DB).
         This method builds or loads the vector database from source files.
+
+        Args:
+            load_source: When True (default), source documents are loaded into
+                the vector DB via ``build_or_load()``. Pass False when the
+                caller will immediately invoke ``build_or_load(force_rebuild=True)``
+                itself, to avoid double-crawling website sources.
         """
         async with self._init_lock:
             if self._initialized:
@@ -506,7 +512,7 @@ class KnowledgeBase:
             if not self._db_backed:
                 await self.save_to_database()
 
-            if self.source_paths:
+            if load_source and self.source_paths:
                 await self.build_or_load()
             elif self._db_backed and self.vector_db_type == "pgvector":
                 # For database-backed PGVector KBs with no source paths (files in S3),
@@ -517,18 +523,23 @@ class KnowledgeBase:
 
             self._initialized = True
 
-    async def build_or_load(self):
+    async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
         """
         Loads the vector DB from cache if valid, otherwise builds it from source.
+
+        Returns the document IDs indexed during this run. Cache hits return an
+        empty set because no source documents were reprocessed.
         """
         if not self.source_paths:
             self._source = None
             self._vector_db = self._create_vector_db()
-            return
+            return set()
 
-        if await self._is_cache_valid():
+        if not force_rebuild and await self._is_cache_valid():
             await self.vector_db.load("")
+            return set()
         else:
+            indexed_document_ids: set[str] = set()
             docs_to_embed: list[BaseDocument] = []
 
             self._source = self._create_source()
@@ -617,14 +628,18 @@ class KnowledgeBase:
                     canonical_key = f"{self.id}/{effective_source_file}"
                     document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
 
-                    filename = os.path.basename(effective_source_file)
-                    document_id = os.path.splitext(filename)[0]
-
-                    # Handle URLs with empty basenames (like homepages)
-                    if not document_id and effective_source_file:
-                        # For URLs, use a hash if we can't extract a good ID
+                    if self.source_type in {"url", "website"} and effective_source_file:
+                        # Distinct URLs can share a basename (e.g. /docs/index
+                        # and /blog/index), so hash the full URL to keep
+                        # document_ids unique-per-page.
                         document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
-                        logger.warning(f"Generated fallback document_id for: {effective_source_file}")
+                    else:
+                        filename = os.path.basename(effective_source_file)
+                        document_id = os.path.splitext(filename)[0]
+                        if not document_id and effective_source_file:
+                            document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
+                            logger.warning(f"Generated fallback document_id for: {effective_source_file}")
+                    indexed_document_ids.add(document_id)
 
                     s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
 
@@ -644,6 +659,8 @@ class KnowledgeBase:
                         title_embeddings=doc_title_embeddings,
                         additional_field_embeddings=doc_additional_field_embeddings,
                     )
+
+            return indexed_document_ids
 
     async def append_files(self, new_paths: list[str]) -> None:
         if not new_paths:
@@ -1309,6 +1326,7 @@ class KnowledgeBase:
             "icon_color": self.icon_color,
             "animation_type": self.animation_type,
             "source_type": self.source_type,
+            "source_paths": self.source_paths if self.source_type in {"url", "website"} else [],
             "vector_db_type": self.vector_db_type,
             "chunk_size": self.chunk_size,
             "overlap_percentage": self.overlap_percentage,
@@ -1440,7 +1458,7 @@ class KnowledgeBase:
             kb = cls(
                 name=record.name,
                 description=record.description or "",
-                source_paths=[],
+                source_paths=config.get("source_paths") or [],
                 source_type=config["source_type"],
                 is_public=record.is_public,
                 created_by_user_id=record.created_by_user_id,

@@ -21,6 +21,7 @@ import difflib
 
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.defaults import load_artifact_defaults
+from framework.knowledge.kb_templates import load_kb_templates
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills.defaults import load_skill_defaults
@@ -34,6 +35,7 @@ class ContentCounts:
     prompt_blocks_dynamic: int = 0
     artifacts: int = 0
     skills: int = 0
+    knowledge_base_templates: int = 0
     validation_warnings: list[str] = field(default_factory=list)
 
     @property
@@ -89,12 +91,20 @@ def _validate_targeting(counts: ContentCounts) -> None:
                 counts.validation_warnings.append(msg)
                 logger.warning(f"[validation] {msg}")
 
+    for template in load_kb_templates():
+        for name in template.agents:
+            if name not in known:
+                msg = f"KB template {template.key!r} targets unknown agent {name!r}{_suggest(name, known)}"
+                counts.validation_warnings.append(msg)
+                logger.warning(f"[validation] {msg}")
+
 
 def validate_and_summarize() -> ContentCounts:
     counts = ContentCounts()
     counts.prompt_blocks_static, counts.prompt_blocks_dynamic = _count_prompt_blocks()
     counts.artifacts = len(load_artifact_defaults())
     counts.skills = len(load_skill_defaults())
+    counts.knowledge_base_templates = len(load_kb_templates())
 
     _validate_targeting(counts)
 
@@ -102,7 +112,8 @@ def validate_and_summarize() -> ContentCounts:
     logger.info(
         f"[startup] Content discovered — prompts: {counts.prompt_blocks_total} "
         f"({counts.prompt_blocks_static} static, {counts.prompt_blocks_dynamic} dynamic), "
-        f"artifacts: {counts.artifacts}, skills: {counts.skills}. Validation: {validation}."
+        f"artifacts: {counts.artifacts}, skills: {counts.skills}, "
+        f"KB templates: {counts.knowledge_base_templates}. Validation: {validation}."
     )
     return counts
 

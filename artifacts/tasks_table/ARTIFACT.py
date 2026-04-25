@@ -12,6 +12,7 @@ from framework.artifacts.action_specs import EventAction
     default_status="Loaded",
     streaming_status="Loading",
     supports_streaming=False,
+    display_mode="canvas",
     # Events are per-event, not state transitions: each user mutation posts
     # to ``POST /artifacts/{id}/action`` with its own ``at``. ``EventAction``
     # routes them to the ``/action`` endpoint and away from the state-diff

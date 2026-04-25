@@ -1,0 +1,58 @@
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints.knowledge_bases import search as search_endpoint
+from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
+from framework.middleware.auth0_middleware import Auth0User
+
+
+def _auth_user(tenant_name: str) -> Auth0User:
+    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+
+
+class _FakeSearchKB:
+    name = "Website KB"
+    source_type = "website"
+    source_config = {"website": {"needs_refresh": True}}
+    _initialized = True
+
+    async def initialize(self) -> None:
+        raise AssertionError("stale website KBs should not initialize before search")
+
+    async def search(self, **_kwargs):
+        raise AssertionError("stale website KBs should not be searched")
+
+
+@pytest.mark.asyncio
+async def test_website_search_requires_refresh_when_index_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_kb_from_database(_id: str) -> _FakeSearchKB:
+        return _FakeSearchKB()
+
+    monkeypatch.setattr(search_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_endpoint.search_knowledge_base(
+            KBSearchRequest(query="pricing"),
+            id="kb-id",
+            current_user=_auth_user("syncly"),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Website knowledge base 'Website KB' must be refreshed before search"
+
+
+@pytest.mark.asyncio
+async def test_multi_kb_search_requires_refresh_for_stale_website_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_kb_from_database(_id: str) -> _FakeSearchKB:
+        return _FakeSearchKB()
+
+    monkeypatch.setattr(search_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_endpoint.search_multiple_knowledge_bases(
+            MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
+            current_user=_auth_user("syncly"),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Website knowledge base 'Website KB' must be refreshed before search"

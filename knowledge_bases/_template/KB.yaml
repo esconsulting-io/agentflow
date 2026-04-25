@@ -1,0 +1,24 @@
+schema_version: 1
+kind: knowledge_base_template
+template_only: true
+name: Customer Website
+description: Public website content for a customer tenant.
+agents: [MainAgent]
+source:
+  type: website
+  url_from: tenant.website_url
+  crawl:
+    max_depth: 3
+    max_pages: 20
+    delay_seconds: 1.0
+    include_patterns: []
+    exclude_patterns: []
+defaults:
+  tags: [customer, website]
+  group: Customer
+  icon: web-crawl
+  icon_color: blue
+  chunking:
+    strategy: html
+    chunk_size: 1200
+    overlap_percentage: 0.125

@@ -9,6 +9,7 @@ from framework.artifacts import StateAction, artifact
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},
     streaming_status="Composing",
+    display_mode="canvas",
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent"],
 )

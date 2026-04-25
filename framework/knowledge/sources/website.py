@@ -3,7 +3,6 @@ import asyncio
 from collections.abc import AsyncGenerator
 import ipaddress
 import logging
-import random
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -39,7 +38,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         chunking_config: ChunkingConfig | None = None,
         # Rate limiting
         delay_between_requests: float = 1.0,
-        random_delay_range: tuple[float, float] = (0.5, 2.0),
         # Content filtering
         exclude_patterns: list[str] | None = None,
         include_patterns: list[str] | None = None,
@@ -52,8 +50,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.start_url = parsed_start_url.geturl()
         self.max_depth = max_depth
         self.max_pages = max_pages
-        self.delay_between_requests = delay_between_requests
-        self.random_delay_range = random_delay_range
+        self.delay_between_requests = max(0.0, float(delay_between_requests))
         self.exclude_patterns = exclude_patterns or []
         self.include_patterns = include_patterns or []
         self.timeout = timeout
@@ -67,6 +64,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.visited_urls: set[str] = set()
         self.urls_to_visit: list[tuple[str, int]] = []  # (url, depth)
         self.crawled_pages: dict[str, dict] = {}  # url -> metadata
+        self.crawl_errors: list[dict[str, str | int]] = []
 
         # Extract netlocs for same-origin crawl restriction. Keep this
         # port-sensitive so a crawl from example.com:8080 cannot discover
@@ -237,6 +235,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     "status_code": response.status,
                     "error": f"HTTP {response.status}",
                     "depth": 0,
+                    "success": False,
                 }
 
             content = response.text
@@ -316,6 +315,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 if fetched_url != current_url:
                     self.visited_urls.add(fetched_url)
 
+                if metadata.get("success") is False or metadata.get("error"):
+                    self.crawl_errors.append(
+                        {
+                            "url": str(fetched_url),
+                            "status_code": int(metadata.get("status_code") or 0),
+                            "error": str(metadata.get("error") or "fetch failed"),
+                        }
+                    )
+
                 if content.strip():
                     results[fetched_url] = (content, metadata)
 
@@ -346,11 +354,17 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                                         self.urls_to_visit.append((clean_url, current_depth + 1))
                         except Exception as e:  # noqa: BLE001 — link extraction; skip on parse errors
                             logger.warning(f"Error extracting links from {current_url}: {e}")
+                            self.crawl_errors.append(
+                                {
+                                    "url": str(current_url),
+                                    "status_code": 0,
+                                    "error": f"link extraction failed: {e}",
+                                }
+                            )
 
                 # Rate limiting - add delay between requests
-                if self.urls_to_visit:
-                    delay = random.uniform(*self.random_delay_range)
-                    await asyncio.sleep(delay)
+                if self.urls_to_visit and self.delay_between_requests > 0:
+                    await asyncio.sleep(self.delay_between_requests)
 
         return results
 

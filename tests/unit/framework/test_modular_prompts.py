@@ -10,6 +10,7 @@ from framework.prompts.builder import (
     PromptBuilder,
     build_prompt_preview,
     get_block_details,
+    list_prompt_blocks,
     validate_prompt_configuration,
 )
 from framework.prompts.models import PromptResult
@@ -157,6 +158,11 @@ class TestPromptValidation:
         assert details["block_type"] == "static"
         assert "description" in details
         assert len(details["description"]) > 0  # Descriptions are now populated
+
+    def test_list_prompt_blocks_without_agent_returns_agent_specific_blocks(self):
+        blocks = list_prompt_blocks()
+
+        assert any(block.id == "action_guidance" for block in blocks)
 
     def test_decorator_role_requires_role_block(self):
         from framework.decorators._prompt_assembly import build_system_prompt_from_decorator

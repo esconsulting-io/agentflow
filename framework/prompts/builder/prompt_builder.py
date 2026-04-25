@@ -85,9 +85,13 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
     )
 
 
-def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
+def list_available_blocks(agent_name: str | None = None) -> list[PromptBlock]:
     """List all available configurable blocks with metadata."""
-    return [_reg_to_prompt_block(reg) for reg in prompt_block_registry.get_configurable_blocks()]
+    return [
+        _reg_to_prompt_block(reg)
+        for reg in prompt_block_registry.list(agent_name, renderable_only=True)
+        if reg.configurable
+    ]
 
 
 # =============================================================================
@@ -97,7 +101,7 @@ def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
 
 def list_prompt_blocks(agent_name: str | None = None) -> list[PromptBlock]:
     """List all available prompt blocks with metadata."""
-    return list_available_blocks(agent_name or "default")
+    return list_available_blocks(agent_name)
 
 
 def get_agent_defaults(agent_name: str) -> dict[str, Any]:
@@ -169,9 +173,9 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
 
-def get_block_details(block_id: str, _agent_name: str = "default") -> dict[str, Any] | None:
+def get_block_details(block_id: str, agent_name: str | None = None) -> dict[str, Any] | None:
     """Get detailed information about a specific block."""
-    block_metadata = next((block for block in list_available_blocks(_agent_name) if block.id == block_id), None)
+    block_metadata = next((block for block in list_available_blocks(agent_name) if block.id == block_id), None)
     if block_metadata is None:
         return None
 

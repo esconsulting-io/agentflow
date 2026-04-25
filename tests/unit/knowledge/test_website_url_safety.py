@@ -13,6 +13,14 @@ class _Session:
     pass
 
 
+class _Response:
+    def __init__(self, url: str, text: str):
+        self.status = 200
+        self.url = url
+        self.text = text
+        self.headers = {"content-type": "text/html"}
+
+
 def _source() -> WebsiteKnowledgeSource:
     return WebsiteKnowledgeSource(
         "https://example.test",
@@ -74,3 +82,53 @@ async def test_discovered_page_unsafe_redirect_is_skipped(monkeypatch) -> None:
     assert content == ""
     assert metadata["success"] is False
     assert "non-public" in metadata["error"]
+
+
+@pytest.mark.asyncio
+async def test_crawl_uses_configured_delay_between_requests(monkeypatch) -> None:
+    async def _allow_url(url: str) -> str:
+        return url
+
+    async def _fetch_page(_session, url: str, **_kwargs):
+        if url.endswith("/next"):
+            return _Response(
+                url,
+                (
+                    "<html><title>Next</title><main><p>"
+                    "Enough page text for extraction from the next page."
+                    "</p></main></html>"
+                ),
+            )
+        return _Response(
+            url,
+            """
+            <html>
+              <title>Home</title>
+              <main>
+                <p>Enough page text for extraction from the starting page.</p>
+                <a href="/next">Next</a>
+              </main>
+            </html>
+            """,
+        )
+
+    observed_delays: list[float] = []
+
+    async def _sleep(delay: float) -> None:
+        observed_delays.append(delay)
+
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("framework.knowledge.sources.website.asyncio.sleep", _sleep)
+
+    source = WebsiteKnowledgeSource(
+        "https://example.test",
+        max_depth=1,
+        max_pages=2,
+        delay_between_requests=0.25,
+        chunking_config=get_document_type_config("website"),
+    )
+
+    await source._crawl_website()
+
+    assert observed_delays == [0.25]
