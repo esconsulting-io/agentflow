@@ -247,6 +247,13 @@ class KnowledgeBase:
         self._contextual_processor = None
         self._search_orchestrator = None
         self._initialized = False
+        # Tracks whether ``build_or_load`` (the source-loading path) has
+        # actually run. The connection-only init (``load_source=False``)
+        # leaves this False so a subsequent ``initialize(load_source=True)``
+        # still runs the loader instead of short-circuiting on
+        # ``_initialized``.
+        self._source_loaded = False
+        self._force_rebuild_after_failure = False
         self._init_lock = asyncio.Lock()
 
         # Database-backed KB tracking
@@ -256,11 +263,25 @@ class KnowledgeBase:
 
         self.created_at = datetime.now(timezone.utc)
         self.updated_at = datetime.now(timezone.utc)
+        self.enrichment_completed_at: datetime | None = None
 
     @property
     def chunk_overlap(self) -> int:
         """Calculate chunk overlap from overlap_percentage."""
         return int(self.chunk_size * self.overlap_percentage)
+
+    def _enrichment_source_kwargs(self) -> dict[str, Any]:
+        """Common ``enrichment_schema`` + ``kb_metadata`` kwargs for source loaders.
+
+        File-format sources that accept enrichment (file, url, website) all
+        forward the same two attributes from the KB. Centralizing avoids the
+        risk of one site silently dropping a field when the source signature
+        evolves.
+        """
+        return {
+            "enrichment_schema": self.enrichment_schema,
+            "kb_metadata": self.kb_metadata,
+        }
 
     def _create_chunking_config(self) -> Any:
         """Create a ChunkingConfig from KB settings."""
@@ -341,25 +362,26 @@ class KnowledgeBase:
                 )
             chunking_config.strategy = strategy_map[strategy_str]
 
+        enrichment_kwargs = self._enrichment_source_kwargs()
+
         # Create source
         if self.source_type == "file":
             return FileKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "pdf":
             return PdfKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "docx":
             return DocxKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "powerpoint" or self.source_type == "pptx":
             from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
@@ -367,7 +389,7 @@ class KnowledgeBase:
             return PowerPointKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "excel" or self.source_type == "xlsx":
             from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
@@ -375,14 +397,13 @@ class KnowledgeBase:
             return ExcelKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
                 chunking_config=chunking_config,
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         elif self.source_type == "website":
             if not self.source_paths or len(self.source_paths) != 1:
@@ -397,15 +418,13 @@ class KnowledgeBase:
                 delay_between_requests=website_cfg.get("crawl_delay", 1.0),
                 exclude_patterns=website_cfg.get("exclude_patterns"),
                 include_patterns=website_cfg.get("include_patterns"),
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
         else:
             return FileKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=self.kb_metadata,
+                **enrichment_kwargs,
             )
 
     @property
@@ -504,7 +523,16 @@ class KnowledgeBase:
                 itself, to avoid double-crawling website sources.
         """
         async with self._init_lock:
+            # Re-entry: connection already opened, but the new caller wants
+            # source loading too. Promote without re-running embedder /
+            # save / orchestrator setup. Without this, a connection-only
+            # ``initialize(load_source=False)`` leaves ``_initialized=True``
+            # and the next caller's ``load_source=True`` short-circuits
+            # before ``build_or_load`` runs.
             if self._initialized:
+                if load_source and self.source_paths and not self._source_loaded:
+                    await self.build_or_load()
+                    self._source_loaded = True
                 return
 
             await self.embedder.initialize()  # type: ignore[attr-defined]
@@ -514,6 +542,7 @@ class KnowledgeBase:
 
             if load_source and self.source_paths:
                 await self.build_or_load()
+                self._source_loaded = True
             elif self._db_backed and self.vector_db_type == "pgvector":
                 # For database-backed PGVector KBs with no source paths (files in S3),
                 # still create the vector DB connection to access existing chunks
@@ -535,10 +564,11 @@ class KnowledgeBase:
             self._vector_db = self._create_vector_db()
             return set()
 
-        if not force_rebuild and await self._is_cache_valid():
-            await self.vector_db.load("")
-            return set()
-        else:
+        try:
+            if not force_rebuild and not self._force_rebuild_after_failure and await self._is_cache_valid():
+                await self.vector_db.load("")
+                return set()
+
             indexed_document_ids: set[str] = set()
             docs_to_embed: list[BaseDocument] = []
 
@@ -660,7 +690,38 @@ class KnowledgeBase:
                         additional_field_embeddings=doc_additional_field_embeddings,
                     )
 
+                # ``source.load()`` yielded chunks for this build; record
+                # completion when chunk-level enrichment was wired up.
+                # Targeted UPDATE so a concurrent description-generation task
+                # (``update_kb_description``) isn't clobbered by a full-row
+                # save snapshotting a stale description. Not used as a gate
+                # today — chunks may need rebuilding for legitimate reasons
+                # and would need a fresh enrichment pass — but exposed so the
+                # SPA can show "this KB has been enriched".
+                if self.enrichment_schema is not None:
+                    self.enrichment_completed_at = datetime.now(timezone.utc)
+                    if self._db_backed:
+                        from framework.knowledge.kb_persistence import mark_enrichment_completed
+
+                        try:
+                            await mark_enrichment_completed(self._id, self.enrichment_completed_at)
+                        except (sa.exc.SQLAlchemyError, RuntimeError) as e:
+                            logger.warning(
+                                f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}"
+                            )
+
+            self._force_rebuild_after_failure = False
             return indexed_document_ids
+        except Exception:
+            # A partial build leaves ``_vector_db`` referencing a half-populated
+            # index; reset state and force the next caller past the cache gate
+            # so it does a clean rebuild rather than accepting stale chunks.
+            # Re-raise so the failure surfaces to the caller instead of
+            # silently leaving a broken KB.
+            self._vector_db = None
+            self._source_loaded = False
+            self._force_rebuild_after_failure = True
+            raise
 
     async def append_files(self, new_paths: list[str]) -> None:
         if not new_paths:
@@ -805,8 +866,7 @@ class KnowledgeBase:
             source = FileKnowledgeSource(
                 paths=[local_path],
                 chunking_config=chunk_cfg,
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=self.kb_metadata,
+                **self._enrichment_source_kwargs(),
             )
 
             chunks = []
@@ -1452,6 +1512,9 @@ class KnowledgeBase:
             "reranker_top_n": self.reranker_top_n,
             "query_processor_config": self.query_processor_config,
             "source_config": self.source_config,
+            "enrichment_completed_at": (
+                self.enrichment_completed_at.isoformat() if self.enrichment_completed_at else None
+            ),
             "capabilities": {
                 "search_types": ["semantic", "keyword", "hybrid"],
                 "features": {
@@ -1531,6 +1594,11 @@ class KnowledgeBase:
                 existing.s3_bucket = s3_bucket
                 existing.s3_prefix = s3_prefix
                 existing.extra_metadata = self.kb_metadata
+                # ``enrichment_completed_at`` is owned by ``mark_enrichment_completed``;
+                # writing it here from ``self`` would clobber a fresh DB value with a
+                # stale in-memory snapshot whenever a concurrent build_or_load races
+                # an unrelated metadata save. The insert branch below still seeds it
+                # because that row is brand new — no concurrent writer.
             else:
                 kb_record = KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
@@ -1542,6 +1610,7 @@ class KnowledgeBase:
                     s3_bucket=s3_bucket,
                     s3_prefix=s3_prefix,
                     extra_metadata=self.kb_metadata,
+                    enrichment_completed_at=self.enrichment_completed_at,
                 )
                 session.add(kb_record)
 
@@ -1611,6 +1680,7 @@ class KnowledgeBase:
                 kb.created_at = record.created_at
             if record.updated_at:
                 kb.updated_at = record.updated_at
+            kb.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
 
             return kb
 

@@ -41,13 +41,18 @@ async def resolve_history_for_rewrite(
     return await ConversationService.recent_history_for_rewrite(conversation_id)
 
 
-async def ensure_kb_initialized(kb: KnowledgeBase) -> None:
-    """Initialize a KB's vector DB connection if not already initialized."""
+async def ensure_kb_connected(kb: KnowledgeBase) -> None:
+    """Open the vector DB connection without re-running source loading.
+
+    Read paths (list / detail) only need metadata + chunk counts, never
+    ``source.load()``. ``initialize(load_source=False)`` skips the work that
+    would re-trigger enrichment for a fully-built KB.
+    """
     if not kb._initialized:
         try:
-            await kb.initialize()
+            await kb.initialize(load_source=False)
         except (RuntimeError, OSError) as e:
-            logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+            logger.warning(f"Could not connect KB '{kb.name}': {e}")
 
 
 async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
@@ -57,7 +62,7 @@ async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
     Handles initialization, PGVector-aware file counting, and chunk counting.
     Callers can merge additional fields (e.g. ``agents``) onto the result.
     """
-    await ensure_kb_initialized(kb)
+    await ensure_kb_connected(kb)
     stats = await kb.get_stats()
 
     file_count = 0

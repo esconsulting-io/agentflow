@@ -171,30 +171,11 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     continue
 
         # Step 2: Batch enrich all URLs if configured
-        if self.enrichment_schema and urls_to_process:
-            try:
-                from framework.knowledge.enrichment import EnrichmentProcessor
-
-                processor = EnrichmentProcessor(self.enrichment_schema)
-
-                # Prepare batch items: (content, context) tuples
-                batch_items = [
-                    (url_data["content"], {"url": url_data["url"], "source_type": "html"})
-                    for url_data in urls_to_process
-                ]
-
-                # Batch enrich in parallel
-                enrichment_results = await processor.enrich_batch(batch_items)
-
-                # Apply enrichment results to metadata
-                for url_data, result in zip(urls_to_process, enrichment_results, strict=False):
-                    if result["success"]:
-                        url_data["metadata"].update(result["metadata"])
-                    else:
-                        logger.warning(f"Enrichment failed for {url_data['url']}: {result.get('warnings', [])}")
-
-            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
-                logger.warning(f"Batch enrichment failed, skipping: {e}")
+        await self._apply_batch_enrichment(
+            urls_to_process,
+            identifier_key="url",
+            build_context=lambda url_data: {"url": url_data["url"], "source_type": "html"},
+        )
 
         # Step 3: Chunk and yield documents
         for url_data in urls_to_process:
@@ -204,7 +185,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     url_data["content"],
                     url_data["url"],
                     url_data["metadata"],
-                    enable_llm_enrichment=bool(self.enrichment_schema),
+                    enable_llm_enrichment=False,
                 )
 
                 for enhanced_doc in enhanced_chunks:

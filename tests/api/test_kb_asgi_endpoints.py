@@ -145,7 +145,7 @@ def _build_test_kb(
     kb.initialize_calls = 0
     kb.search_calls = 0
 
-    async def _initialize() -> None:
+    async def _initialize(*, load_source: bool = True) -> None:  # noqa: ARG001 — match real signature
         kb.initialize_calls += 1
         kb._initialized = True
 

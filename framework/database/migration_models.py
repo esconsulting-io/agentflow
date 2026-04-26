@@ -424,8 +424,9 @@ class KnowledgeBaseModel(Base):
     config = Column(postgresql.JSONB, nullable=False)
     s3_bucket = Column(String(255))
     s3_prefix = Column(String(500))
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
+    enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     extra_metadata = Column(postgresql.JSONB)
 

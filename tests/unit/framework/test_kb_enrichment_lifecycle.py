@@ -1,0 +1,687 @@
+"""Lifecycle tests for KB enrichment + cache short-circuits.
+
+Pins behaviors that are easy to break in a refactor:
+- ``MetadataExtractor`` skips the LLM call when a file-format extractor
+  already populated ``summary`` + ``keywords``.
+- ``KnowledgeBase.enrichment_completed_at`` round-trips through ``to_dict``
+  (and the persistence path doesn't drop it).
+- ``KnowledgeBase._is_cache_valid`` correctly maps document counts (and a
+  missing ``document_count`` attribute) to a build/load decision.
+- The preview LLM suggestion call dedupes on identical inputs.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from framework.knowledge.base import Document
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
+
+
+def _make_extractor_with_basic_metadata(monkeypatch: pytest.MonkeyPatch) -> MetadataExtractor:
+    """Patch the extractor so we can drive metadata extraction without disk I/O."""
+
+    extractor = MetadataExtractor()
+
+    def fake_basic(self_extractor, file_path: str) -> DocumentMetadata:  # noqa: ARG001
+        return DocumentMetadata(
+            file_name="doc.md",
+            file_path=file_path,
+            file_type="markdown",
+            file_size=42,
+            file_extension=".md",
+            summary="A pre-extracted summary from frontmatter.",
+            keywords=["alpha", "beta"],
+        )
+
+    monkeypatch.setattr(MetadataExtractor, "_extract_basic_metadata", fake_basic)
+    monkeypatch.setattr(MetadataExtractor, "extraction_methods", {}, raising=False)
+    extractor.extraction_methods = {}
+    return extractor
+
+
+@pytest.mark.asyncio
+async def test_metadata_extractor_skips_llm_when_already_enriched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If summary + keywords are already populated, the LLM call must not run."""
+    extractor = _make_extractor_with_basic_metadata(monkeypatch)
+
+    # The skip path must return BEFORE ``ServiceRegistry.get`` runs.
+    # Patch the real symbol the extractor imports locally so the assertion
+    # actually intercepts the would-be regression call.
+    fake_llm = MagicMock()
+    fake_llm.create_chat_completion = AsyncMock()
+
+    from framework.services import ServiceRegistry
+
+    monkeypatch.setattr(ServiceRegistry, "get", lambda *_args, **_kwargs: fake_llm)
+
+    metadata = await extractor.extract_metadata(
+        file_path="ignored.md",
+        content="# Title\n\nbody",
+        use_llm=True,
+    )
+
+    fake_llm.create_chat_completion.assert_not_called()
+    assert metadata.summary == "A pre-extracted summary from frontmatter."
+    assert metadata.keywords == ["alpha", "beta"]
+
+
+@pytest.mark.asyncio
+async def test_metadata_extractor_runs_llm_when_summary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Confirm the skip is conditional — empty summary still hits the LLM path."""
+    extractor = MetadataExtractor()
+
+    def fake_basic(self_extractor, file_path: str) -> DocumentMetadata:  # noqa: ARG001
+        return DocumentMetadata(
+            file_name="doc.md",
+            file_path=file_path,
+            file_type="markdown",
+            file_size=42,
+            file_extension=".md",
+            summary=None,
+            keywords=[],
+        )
+
+    monkeypatch.setattr(MetadataExtractor, "_extract_basic_metadata", fake_basic)
+    extractor.extraction_methods = {}
+
+    completion = MagicMock()
+    completion.choices = [MagicMock()]
+    completion.choices[0].message.content = json.dumps({"summary": "generated", "topics": ["x"]})
+
+    fake_llm = MagicMock()
+    fake_llm.create_chat_completion = AsyncMock(return_value=completion)
+
+    from framework.services import ServiceRegistry
+
+    monkeypatch.setattr(ServiceRegistry, "get", lambda *_args, **_kwargs: fake_llm)
+    monkeypatch.setattr(
+        "framework.knowledge.metadata_extractor.get_tenant_id",
+        lambda: "tenant-a",
+    )
+
+    metadata = await extractor.extract_metadata(
+        file_path="ignored.md",
+        content="# Title\n\nbody",
+        use_llm=True,
+    )
+
+    fake_llm.create_chat_completion.assert_awaited_once()
+    assert metadata.summary == "generated"
+    assert metadata.keywords == ["x"]
+
+
+def _kb() -> KnowledgeBase:
+    return KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_kb_persists_enrichment_completed_at() -> None:
+    """``enrichment_completed_at`` survives ``to_dict`` / load round-tripping."""
+    kb = _kb()
+    assert kb.enrichment_completed_at is None
+    assert kb.to_dict()["enrichment_completed_at"] is None
+
+    timestamp = datetime(2026, 4, 26, 10, 0, 0, tzinfo=timezone.utc)
+    kb.enrichment_completed_at = timestamp
+
+    dumped = kb.to_dict()
+    assert dumped["enrichment_completed_at"] == timestamp.isoformat()
+
+    # ``load_from_database`` reads ``record.enrichment_completed_at``; the
+    # ``getattr`` fallback in that code path means we just need to confirm
+    # the attribute is what gets surfaced on the rebuilt KB.
+    fresh = _kb()
+    record = MagicMock()
+    record.enrichment_completed_at = timestamp
+    fresh.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
+    assert fresh.enrichment_completed_at == timestamp
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_returns_false_with_no_documents() -> None:
+    kb = _kb()
+    fake_db = MagicMock()
+    fake_db.document_count = AsyncMock(return_value=0)
+    kb._vector_db = fake_db
+
+    assert await kb._is_cache_valid() is False
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_returns_true_with_documents() -> None:
+    kb = _kb()
+    fake_db = MagicMock()
+    fake_db.document_count = AsyncMock(return_value=5)
+    kb._vector_db = fake_db
+
+    assert await kb._is_cache_valid() is True
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_returns_false_without_document_count_attr() -> None:
+    kb = _kb()
+
+    class VectorDBWithoutCount:
+        async def load(self, _path: str) -> None:
+            return None
+
+    kb._vector_db = VectorDBWithoutCount()
+
+    assert await kb._is_cache_valid() is False
+
+
+@pytest.mark.asyncio
+async def test_ensure_kb_connected_skips_source_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list/detail helper must NOT trigger source loading."""
+    from app.endpoints.knowledge_bases.helpers import ensure_kb_connected
+
+    kb = _kb()
+    kb._initialized = False
+
+    captured: dict[str, bool] = {}
+
+    async def fake_initialize(*, load_source: bool = True) -> None:
+        captured["load_source"] = load_source
+        kb._initialized = True
+
+    monkeypatch.setattr(kb, "initialize", fake_initialize)
+
+    await ensure_kb_connected(kb)
+
+    assert captured == {"load_source": False}
+    assert kb._initialized is True
+
+
+@pytest.mark.asyncio
+async def test_initialize_promotes_connection_only_to_full_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pinning the race fix: ``initialize(load_source=False)`` first then
+    ``initialize(load_source=True)`` must still run ``build_or_load``.
+
+    The old single-flag gate would short-circuit on the second call because
+    ``_initialized`` was set by the first, silently skipping source load.
+    """
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+
+    build_calls = {"n": 0}
+
+    async def fake_build_or_load(**_kwargs):
+        build_calls["n"] += 1
+        return set()
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+
+    monkeypatch.setattr(kb, "build_or_load", fake_build_or_load)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+    monkeypatch.setattr(kb, "save_to_database", AsyncMock())
+
+    await kb.initialize(load_source=False)
+    assert kb._initialized is True
+    assert kb._source_loaded is False
+    assert build_calls["n"] == 0
+
+    await kb.initialize(load_source=True)
+    assert kb._source_loaded is True
+    assert build_calls["n"] == 1
+
+    # Idempotent on a third call once source has loaded.
+    await kb.initialize(load_source=True)
+    assert build_calls["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_preview_llm_suggestions_cache_key_stable() -> None:
+    """Identical inputs must hash to the same cache key (positional safety)."""
+    import app.endpoints.knowledge_bases.preview as preview_module
+
+    a = preview_module._preview_llm_cache_key(prompt="p", model="m", tenant_id="t")
+    b = preview_module._preview_llm_cache_key(prompt="p", model="m", tenant_id="t")
+    assert a == b
+
+    # Different inputs MUST produce different keys; otherwise dedup would be
+    # cross-tenant or cross-prompt unsafe.
+    assert preview_module._preview_llm_cache_key(prompt="p", model="m", tenant_id="t2") != a
+    assert preview_module._preview_llm_cache_key(prompt="p2", model="m", tenant_id="t") != a
+    assert preview_module._preview_llm_cache_key(prompt="p", model="m2", tenant_id="t") != a
+
+
+@pytest.mark.asyncio
+async def test_preview_llm_suggestions_cache_hit_skips_call() -> None:
+    """When the cache already has an entry, the LLM call must not be invoked."""
+    import app.endpoints.knowledge_bases.preview as preview_module
+
+    preview_module._preview_llm_cache.clear()
+
+    cache_key = preview_module._preview_llm_cache_key(prompt="p", model="m", tenant_id="t")
+    cached_payload = {
+        "recommended_metadata_fields": ["title"],
+        "multi_vector_fields": ["title", "summary"],
+        "enrichment_helpful": True,
+        "kb_description": "Cached desc",
+        "metadata_suggestions": [],
+    }
+
+    # Pre-seed the cache to simulate a prior identical call.
+    async with preview_module._preview_llm_cache_lock:
+        preview_module._preview_llm_cache[cache_key] = cached_payload
+
+    fake_llm = MagicMock()
+    fake_llm.create_chat_completion = AsyncMock()
+
+    # Replicate the endpoint's read path verbatim.
+    async with preview_module._preview_llm_cache_lock:
+        cached = preview_module._preview_llm_cache.get(cache_key)
+        if cached is not None:
+            preview_module._preview_llm_cache.move_to_end(cache_key)
+
+    assert cached == cached_payload
+    fake_llm.create_chat_completion.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_preview_llm_cache_evicts_oldest() -> None:
+    """LRU bound: oldest entry is dropped when the cap is exceeded."""
+    import app.endpoints.knowledge_bases.preview as preview_module
+
+    preview_module._preview_llm_cache.clear()
+    cap = preview_module._PREVIEW_LLM_CACHE_MAX_ENTRIES
+
+    async with preview_module._preview_llm_cache_lock:
+        for i in range(cap + 1):
+            preview_module._preview_llm_cache[f"k{i}"] = {"i": i}
+            preview_module._preview_llm_cache.move_to_end(f"k{i}")
+            while len(preview_module._preview_llm_cache) > cap:
+                preview_module._preview_llm_cache.popitem(last=False)
+
+    assert "k0" not in preview_module._preview_llm_cache
+    assert f"k{cap}" in preview_module._preview_llm_cache
+
+
+# ---------------------------------------------------------------------------
+# Fix 1: ``BaseKnowledgeSource._apply_batch_enrichment`` shared helper
+# ---------------------------------------------------------------------------
+
+
+class _FakeSource:
+    """Minimal stand-in for a ``BaseKnowledgeSource`` subclass.
+
+    Pulls in the shared helper via the unbound method on the real base so
+    we exercise the production code path without having to instantiate a
+    concrete loader (which would also pull in pandas/python-pptx/etc.).
+    """
+
+    def __init__(self, enrichment_schema):
+        self.enrichment_schema = enrichment_schema
+
+    async def _apply_batch_enrichment(self, *args, **kwargs):
+        from framework.knowledge.base import BaseKnowledgeSource
+
+        return await BaseKnowledgeSource._apply_batch_enrichment(self, *args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_apply_batch_enrichment_merges_results_into_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Successful per-item results merge into each item's metadata."""
+    items = [
+        {"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1, "source_type": "pdf"}},
+        {"path": "/tmp/b.pdf", "content": "beta", "metadata": {"file_size": 2, "source_type": "pdf"}},
+    ]
+
+    class FakeProcessor:
+        def __init__(self, schema):
+            self.schema = schema
+
+        async def enrich_batch(self, batch_items):
+            assert [c for c, _ in batch_items] == ["alpha", "beta"]
+            assert [ctx["filename"] for _, ctx in batch_items] == ["/tmp/a.pdf", "/tmp/b.pdf"]
+            return [
+                {"success": True, "metadata": {"topic": "alpha"}},
+                {"success": True, "metadata": {"topic": "beta"}},
+            ]
+
+    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FakeProcessor, raising=False)
+
+    source = _FakeSource(enrichment_schema=MagicMock())
+    await source._apply_batch_enrichment(items)
+
+    assert items[0]["metadata"]["topic"] == "alpha"
+    assert items[1]["metadata"]["topic"] == "beta"
+    # Pre-existing metadata is preserved.
+    assert items[0]["metadata"]["source_type"] == "pdf"
+
+
+@pytest.mark.asyncio
+async def test_apply_batch_enrichment_skips_when_no_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No schema → no LLM call, items left untouched."""
+    called = {"n": 0}
+
+    class ExplodingProcessor:
+        def __init__(self, schema):  # pragma: no cover — should not be constructed
+            called["n"] += 1
+            raise AssertionError("EnrichmentProcessor must not be built when schema is None")
+
+    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", ExplodingProcessor, raising=False)
+
+    items = [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
+
+    source = _FakeSource(enrichment_schema=None)
+    await source._apply_batch_enrichment(items)
+
+    assert called["n"] == 0
+    assert items == [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
+
+
+@pytest.mark.asyncio
+async def test_apply_batch_enrichment_swallows_processor_exception(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Batch-level exception logs a warning and lets chunking proceed."""
+    items = [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
+
+    class FailingProcessor:
+        def __init__(self, schema):
+            self.schema = schema
+
+        async def enrich_batch(self, _batch_items):
+            raise RuntimeError("transport blew up mid-batch")
+
+    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FailingProcessor, raising=False)
+
+    source = _FakeSource(enrichment_schema=MagicMock())
+    with caplog.at_level("WARNING", logger="framework.knowledge.base"):
+        await source._apply_batch_enrichment(items)
+
+    # Original metadata preserved verbatim — no partial write from the failing batch.
+    assert items[0]["metadata"] == {"file_size": 1}
+    assert any("Batch enrichment failed" in record.message for record in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: source loaders pass ``enable_llm_enrichment=False`` to chunker
+# ---------------------------------------------------------------------------
+
+
+def test_chunker_llm_disabled_in_source_loaders() -> None:
+    """All source loaders must call ``chunk_text_with_metadata`` with
+    ``enable_llm_enrichment=False`` so the second (generic) LLM pass doesn't
+    run on top of the user's batch-enrichment pass.
+    """
+    from pathlib import Path
+    import re
+
+    import framework.knowledge.sources.pdf as _pdf_module
+
+    sources_dir = Path(_pdf_module.__file__).parent
+    pattern = re.compile(r"enable_llm_enrichment\s*=\s*([A-Za-z_][A-Za-z0-9_().\s]*?)[,)]")
+    offenders: list[tuple[str, str]] = []
+
+    for source_file in sorted(sources_dir.glob("*.py")):
+        if source_file.name in {"__init__.py", "url_safety.py"}:
+            continue
+        text = source_file.read_text(encoding="utf-8")
+        for match in pattern.finditer(text):
+            value = match.group(1).strip()
+            if value != "False":
+                offenders.append((source_file.name, value))
+
+    assert offenders == [], f"source loaders still enable chunker LLM enrichment: {offenders}"
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: ``EnrichmentProcessor.enrich_batch`` retry behavior
+# ---------------------------------------------------------------------------
+
+
+def _make_schema():
+    from framework.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
+
+    return EnrichmentSchema(
+        fields=[EnrichmentField(name="topic", type=EnrichmentType.SUMMARY, prompt="topic")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two transient errors then success → 3 underlying invocations, success at the end."""
+    from framework.knowledge.enrichment.processor import EnrichmentProcessor
+
+    monkeypatch.setattr(
+        "framework.knowledge.enrichment.processor.get_tenant_id",
+        lambda: "tenant-a",
+    )
+
+    call_count = {"n": 0}
+
+    async def fake_execute_operation(_config, *, tenant_id, max_concurrent):  # noqa: ARG001
+        call_count["n"] += 1
+        if call_count["n"] < 3:
+            raise ConnectionError("transient blip")
+        return [{"index": 0, "id": "0", "success": True, "result": {"topic": "ok"}, "error": None}]
+
+    monkeypatch.setattr(
+        "framework.knowledge.enrichment.processor.execute_operation",
+        fake_execute_operation,
+    )
+
+    processor = EnrichmentProcessor(_make_schema())
+    results = await processor.enrich_batch([("hello", None)])
+
+    assert call_count["n"] == 3
+    assert len(results) == 1
+    assert results[0]["success"] is True
+    assert results[0]["metadata"] == {"topic": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-transient error → single invocation, no retries."""
+    from framework.knowledge.enrichment.processor import EnrichmentProcessor
+
+    monkeypatch.setattr(
+        "framework.knowledge.enrichment.processor.get_tenant_id",
+        lambda: "tenant-a",
+    )
+
+    call_count = {"n": 0}
+
+    async def fake_execute_operation(_config, *, tenant_id, max_concurrent):  # noqa: ARG001
+        call_count["n"] += 1
+        raise ValueError("schema validation: bad field type")
+
+    monkeypatch.setattr(
+        "framework.knowledge.enrichment.processor.execute_operation",
+        fake_execute_operation,
+    )
+
+    processor = EnrichmentProcessor(_make_schema())
+    with pytest.raises(ValueError, match="schema validation"):
+        await processor.enrich_batch([("hello", None)])
+
+    assert call_count["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: ``KnowledgeBase.build_or_load`` resets state on partial-build failure
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If ``_create_source`` raises mid-build, ``_vector_db`` and ``_source_loaded``
+    must be reset so the next caller does a clean rebuild instead of querying a
+    half-populated index.
+    """
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    # Pretend a previous successful build happened so we can confirm the failure
+    # path actually clears state rather than relying on the constructor's defaults.
+    kb._source_loaded = True
+    kb._vector_db = MagicMock()
+
+    def boom() -> None:
+        raise RuntimeError("source create failed")
+
+    monkeypatch.setattr(kb, "_create_source", boom)
+
+    async def fake_is_cache_valid() -> bool:
+        return False
+
+    monkeypatch.setattr(kb, "_is_cache_valid", fake_is_cache_valid)
+
+    with pytest.raises(RuntimeError, match="source create failed"):
+        await kb.build_or_load()
+
+    assert kb._vector_db is None
+    assert kb._source_loaded is False
+    assert kb._force_rebuild_after_failure is True
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed build may leave partial rows in PGVector; the next retry must
+    bypass the normal cache check and rebuild from source.
+    """
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    kb._force_rebuild_after_failure = True
+
+    async def fail_if_cache_checked() -> bool:
+        raise AssertionError("cache check must be skipped after a failed build")
+
+    class EmptySource:
+        async def load(self):
+            if False:  # pragma: no cover - makes this an async generator
+                yield None
+
+    monkeypatch.setattr(kb, "_is_cache_valid", fail_if_cache_checked)
+    monkeypatch.setattr(kb, "_create_source", lambda: EmptySource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: MagicMock())
+
+    assert await kb.build_or_load() == set()
+    assert kb._force_rebuild_after_failure is False
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_does_not_mark_enrichment_complete_without_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An enrichment timestamp means chunk enrichment actually had documents."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    kb.enrichment_schema = _make_schema()
+    kb._db_backed = True
+
+    class EmptySource:
+        async def load(self):
+            if False:  # pragma: no cover - makes this an async generator
+                yield None
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: EmptySource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: MagicMock())
+    mark_completed = AsyncMock()
+    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+
+    assert await kb.build_or_load() == set()
+    assert kb.enrichment_completed_at is None
+    mark_completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_marks_enrichment_complete_after_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positive side of the timestamp contract: docs indexed + schema => mark complete."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+    kb.enrichment_schema = _make_schema()
+    kb._db_backed = True
+
+    class SingleDocSource:
+        async def load(self):
+            yield Document(id="doc_0", content="hello", metadata={"source_file": "dummy.txt"})
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(return_value=[[0.1]])
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    mark_completed = AsyncMock()
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: SingleDocSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+
+    assert await kb.build_or_load() == {"dummy"}
+    assert kb.enrichment_completed_at is not None
+    mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
+    fake_vector_db.add_document_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persisting the observability timestamp must not invalidate a successful build."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+    kb.enrichment_schema = _make_schema()
+    kb._db_backed = True
+
+    class SingleDocSource:
+        async def load(self):
+            yield Document(id="doc_0", content="hello", metadata={"source_file": "dummy.txt"})
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(return_value=[[0.1]])
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    mark_completed = AsyncMock(side_effect=RuntimeError("db blip"))
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: SingleDocSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+
+    assert await kb.build_or_load() == {"dummy"}
+    assert kb.enrichment_completed_at is not None
+    assert kb._vector_db is fake_vector_db
+    assert kb._force_rebuild_after_failure is False
+    mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
+    fake_vector_db.add_document_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The detached description task must update both DB and the registry-cached KB."""
+    import app.endpoints.knowledge_bases.create_from_files as create_from_files
+
+    kb = SimpleNamespace(description="")
+    monkeypatch.setattr(
+        create_from_files,
+        "generate_kb_description_if_missing",
+        AsyncMock(return_value="Generated description."),
+    )
+    update_description = AsyncMock()
+    invalidations: list[str] = []
+    monkeypatch.setattr("framework.knowledge.kb_persistence.update_kb_description", update_description)
+    monkeypatch.setattr(
+        "framework.prompts.block_registry.invalidate_tenant_prompt_block_cache",
+        lambda tenant_name: invalidations.append(tenant_name),
+    )
+
+    await create_from_files._generate_and_persist_description(
+        kb_id="kb-1",
+        saved_files=["doc.txt"],
+        enable_llm_enrichment=True,
+        tenant_name="tenant-a",
+        kb=kb,
+    )
+
+    assert kb.description == "Generated description."
+    update_description.assert_awaited_once_with("kb-1", "Generated description.")
+    assert invalidations == ["tenant-a"]

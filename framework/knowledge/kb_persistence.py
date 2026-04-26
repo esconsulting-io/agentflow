@@ -7,6 +7,8 @@ The main save/load methods are on KnowledgeBase class directly.
 
 from typing import TYPE_CHECKING, Any
 
+import sqlalchemy as sa
+
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -58,3 +60,43 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     if kb.source_type in {"url", "website"} and kb.source_paths:
         config["source_paths"] = kb.source_paths
     return config
+
+
+async def update_kb_description(kb_id: str, description: str) -> None:
+    """Persist a freshly generated KB description without rewriting the full row.
+
+    The create-from-files path moves description generation off the request
+    critical path; the detached task uses this to write the result back when
+    the LLM call eventually returns. Targeted UPDATE so a concurrent
+    ``save_to_database`` rebuild can't clobber it with a stale full-row
+    snapshot.
+    """
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KnowledgeBaseModel
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id).values(description=description)
+        )
+        await session.commit()
+
+
+async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
+    """Set ``enrichment_completed_at`` on a single KB row without rewriting siblings.
+
+    Used after ``build_or_load`` ran chunk enrichment. A targeted UPDATE
+    avoids the race where a concurrent ``update_kb_description`` write is
+    overwritten by a full-row save that snapshots an older description.
+    """
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KnowledgeBaseModel
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(KnowledgeBaseModel)
+            .where(KnowledgeBaseModel.id == kb_id)
+            .values(enrichment_completed_at=completed_at)
+        )
+        await session.commit()

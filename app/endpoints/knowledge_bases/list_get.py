@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import ensure_kb_initialized, serialize_kb_summary
+from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, serialize_kb_summary
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
@@ -86,7 +86,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
-        await ensure_kb_initialized(kb)
+        await ensure_kb_connected(kb)
         kb_info = kb.to_dict()
         kb_stats = await kb.get_stats()
 

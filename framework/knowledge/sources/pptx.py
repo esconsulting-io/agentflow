@@ -131,33 +131,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                 continue
 
         # Step 2: Batch enrich all files if configured
-        if self.enrichment_schema and files_to_process:
-            try:
-                from framework.knowledge.enrichment import EnrichmentProcessor
-
-                processor = EnrichmentProcessor(self.enrichment_schema)
-
-                # Prepare batch items: (content, context) tuples
-                batch_items = [
-                    (
-                        file_data["content"],
-                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]},
-                    )
-                    for file_data in files_to_process
-                ]
-
-                # Batch enrich in parallel
-                enrichment_results = await processor.enrich_batch(batch_items)
-
-                # Apply enrichment results to metadata
-                for file_data, result in zip(files_to_process, enrichment_results, strict=False):
-                    if result["success"]:
-                        file_data["metadata"].update(result["metadata"])
-                    else:
-                        logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
-
-            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
-                logger.warning(f"Batch enrichment failed, skipping: {e}")
+        await self._apply_batch_enrichment(files_to_process)
 
         # Step 3: Chunk and yield documents
         for file_data in files_to_process:
@@ -167,7 +141,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=bool(self.enrichment_schema),
+                    enable_llm_enrichment=False,
                 )
 
                 for enhanced_doc in enhanced_chunks:

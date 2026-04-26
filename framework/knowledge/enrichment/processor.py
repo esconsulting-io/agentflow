@@ -25,8 +25,10 @@ from framework.knowledge.enrichment.models import (
     EnrichmentType,
 )
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.retry_manager import RetryManager
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import RetryStrategy
 
 logger = get_logger()
 
@@ -116,7 +118,19 @@ class EnrichmentProcessor:
 
         config = self._build_operation_config(items, runtime_categories)
 
-        results = await execute_operation(
+        # Wrap the whole-batch LLM call in retry/backoff so transient network or
+        # provider-side rate-limit blips don't drop enrichment for the entire batch.
+        # Per-item failures are already handled inside ``execute_operation`` and
+        # surface as ``record["success"] == False``; only top-level transport
+        # exceptions reach here, and those are exactly the ones worth retrying.
+        retry_config = RetryManager.configure_retry(
+            strategy=RetryStrategy.EXPONENTIAL,
+            max_retries=3,
+        )
+
+        results = await RetryManager.execute_with_retry(
+            execute_operation,
+            retry_config,
             config,
             tenant_id=get_tenant_id(),
             max_concurrent=self.max_concurrent,

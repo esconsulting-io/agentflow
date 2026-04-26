@@ -10,6 +10,7 @@ import mimetypes
 import os as _os
 from pathlib import Path
 import tempfile
+from typing import Any
 import zipfile
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
@@ -37,6 +38,45 @@ from framework.utils.file_utils import (
     save_uploaded_files,
     validate_uploaded_files,
 )
+
+
+async def _generate_and_persist_description(
+    *,
+    kb_id: str,
+    saved_files: list[str],
+    enable_llm_enrichment: bool,
+    tenant_name: str | None = None,
+    kb: Any | None = None,
+) -> None:
+    """Detached task: generate a KB description via LLM and patch the row.
+
+    Scheduled via ``fire_and_forget``, which holds a strong reference (so
+    the task can't be GC'd mid-flight) and drains on lifespan shutdown
+    (so a SIGTERM during the LLM call doesn't silently abandon the row).
+    Done-callback error logging is centralized there too — no local
+    try/except needed.
+    """
+    generated = await generate_kb_description_if_missing(
+        description="",
+        enable_llm_enrichment=enable_llm_enrichment,
+        saved_files=saved_files,
+    )
+    if not generated or not generated.strip():
+        return
+
+    # Keep the registry-cached KB instance in sync with the targeted DB
+    # patch below; otherwise a later save on that object can write its stale
+    # empty description back over the generated one.
+    if kb is not None:
+        kb.description = generated
+
+    from framework.knowledge.kb_persistence import update_kb_description
+
+    await update_kb_description(kb_id, generated)
+    if tenant_name:
+        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+        invalidate_tenant_prompt_block_cache(tenant_name)
 
 
 @router.post("", status_code=201)
@@ -215,9 +255,6 @@ async def create_kb_from_files(
         fields_list = parse_multi_vector_fields(multi_vector_fields)
         default_field_alphas_map = parse_field_alphas(default_field_alphas)
 
-        # Auto-generate description if missing
-        description = await generate_kb_description_if_missing(description, bool(enrichment_schema), saved_files)
-
         # Create KB instance
         kb = create_kb_instance(
             name=name,
@@ -260,6 +297,23 @@ async def create_kb_from_files(
         from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+
+        # Auto-generate description in the background so the POST returns
+        # immediately. The KB row already exists at this point — the task
+        # just patches ``description`` once the LLM call returns.
+        if not (description and description.strip()):
+            from framework.utils.async_tasks import fire_and_forget
+
+            fire_and_forget(
+                _generate_and_persist_description(
+                    kb_id=kb.id,
+                    saved_files=saved_files,
+                    enable_llm_enrichment=bool(enrichment_schema),
+                    tenant_name=current_user.tenant_name,
+                    kb=kb,
+                ),
+                description=f"kb-description-gen kb_id={kb.id}",
+            )
 
         logger.info(f"Created KB '{name}' from {len(saved_files)} files")
 

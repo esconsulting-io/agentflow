@@ -387,38 +387,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             if content.strip():
                 pages_to_process.append({"url": url, "content": content, "metadata": metadata})
 
-        if self.enrichment_schema and pages_to_process:
-            try:
-                from framework.knowledge.enrichment import EnrichmentProcessor
-
-                processor = EnrichmentProcessor(self.enrichment_schema)
-
-                # Prepare batch items: (content, context) tuples
-                batch_items = [
-                    (
-                        page_data["content"],
-                        {
-                            "url": page_data["url"],
-                            "source_type": "website",
-                            "crawl_depth": page_data["metadata"].get("depth", 0),
-                        },
-                    )
-                    for page_data in pages_to_process
-                ]
-
-                # Batch enrich in parallel
-                enrichment_results = await processor.enrich_batch(batch_items)
-
-                # Apply enrichment results to metadata
-                for page_data, result in zip(pages_to_process, enrichment_results, strict=False):
-                    if result["success"]:
-                        page_data["metadata"].update(result["metadata"])
-                        logger.info(f"Enriched {page_data['url']} with: {list(result['metadata'].keys())}")
-                    else:
-                        logger.warning(f"Enrichment failed for {page_data['url']}: {result.get('warnings', [])}")
-
-            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
-                logger.warning(f"Batch enrichment failed, skipping: {e}")
+        await self._apply_batch_enrichment(
+            pages_to_process,
+            identifier_key="url",
+            build_context=lambda page_data: {
+                "url": page_data["url"],
+                "source_type": "website",
+                "crawl_depth": page_data["metadata"].get("depth", 0),
+            },
+        )
 
         # Step 3: Process and yield documents from enriched pages
         for page_data in pages_to_process:
@@ -453,7 +430,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 content,
                 None,  # Don't try to extract file metadata from URLs
                 chunking_metadata,  # This contains URL information
-                enable_llm_enrichment=bool(self.enrichment_schema),
+                enable_llm_enrichment=False,
             )
 
             for enhanced_doc in enhanced_chunks:

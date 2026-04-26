@@ -6,7 +6,8 @@ bases used across the knowledge system.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
+import logging
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -31,6 +32,8 @@ from framework.knowledge.base.processor import (
     ProcessingResult,
     ProcessingStage,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ChunkingResult(BaseModel):  # minimal fallback for type stability
@@ -73,6 +76,59 @@ class BaseKnowledgeSource(ABC):
             config.chunk_size = chunk_size
             config.chunk_overlap = chunk_overlap
             return config
+
+    async def _apply_batch_enrichment(
+        self,
+        items_to_process: list[dict[str, Any]],
+        *,
+        content_key: str = "content",
+        metadata_key: str = "metadata",
+        identifier_key: str = "path",
+        build_context: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
+        """Run batch LLM enrichment over already-loaded items, merging results into each item's metadata.
+
+        Skips when no enrichment schema is configured or there are no items.
+        Per-item failures log a warning and leave that item's metadata unchanged.
+        Batch-level failures (network, transport) log a warning and leave all items unchanged so
+        chunking can proceed.
+
+        Args:
+            items_to_process: list of dicts each carrying at least content + identifier + metadata.
+            content_key: dict key holding the text content to enrich.
+            metadata_key: dict key holding the per-item metadata to merge enrichment results into.
+            identifier_key: dict key whose value is used in log messages to identify the item.
+            build_context: optional callable that maps an item dict to the context dict passed
+                alongside its content into ``EnrichmentProcessor.enrich_batch``. Defaults to
+                ``{"filename": item[identifier_key], "file_size": item[metadata_key]["file_size"]}``,
+                which fits the file-based loaders.
+        """
+        if self.enrichment_schema is None or not items_to_process:
+            return
+
+        def _default_context(item: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "filename": item[identifier_key],
+                "file_size": item[metadata_key]["file_size"],
+            }
+
+        context_builder = build_context or _default_context
+
+        try:
+            from framework.knowledge.enrichment import EnrichmentProcessor
+
+            processor = EnrichmentProcessor(self.enrichment_schema)
+            batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
+            enrichment_results = await processor.enrich_batch(batch_items)
+
+            for item, result in zip(items_to_process, enrichment_results, strict=False):
+                if result["success"]:
+                    item[metadata_key].update(result["metadata"])
+                else:
+                    logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
+
+        except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure so chunking still runs
+            logger.warning(f"Batch enrichment failed, skipping: {e}")
 
 
 class BaseEmbedder(ABC):

@@ -1,5 +1,8 @@
 # pyright: reportArgumentType=false
+import asyncio
+from collections import OrderedDict
 import contextlib
+import hashlib
 import json
 import os as _os
 from pathlib import Path
@@ -17,6 +20,24 @@ from framework.llm.response_formats import strict_json_schema
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
+
+# Process-local dedup for the preview LLM suggestion call. Uploads of the same
+# files with the same chunking knobs produce the same prompt; cache the parsed
+# response so back-to-back UI tweaks don't re-bill the model.
+_PREVIEW_LLM_CACHE_MAX_ENTRIES = 64
+_preview_llm_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_preview_llm_cache_lock = asyncio.Lock()
+
+
+def _preview_llm_cache_key(*, prompt: str, model: str, tenant_id: str | None) -> str:
+    """Stable hash of inputs that determine the LLM suggestion output."""
+    payload = json.dumps(
+        {"prompt": prompt, "model": model, "tenant_id": tenant_id},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 # KB preview suggestions response — drives UX chips for metadata/multi-vector
 # field recommendations. Strict schema so a missing/renamed field fails loudly
@@ -433,39 +454,58 @@ async def preview_knowledge_base(
             )
             from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
 
-            completion = await llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": prompt}],
+            cache_key = _preview_llm_cache_key(
+                prompt=prompt,
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
-                temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-                stream=False,
-                response_format=_KB_PREVIEW_SCHEMA,
                 tenant_id=current_user.tenant_name,
             )
-            content = completion.choices[0].message.content if completion and completion.choices else None
-            if content:
-                parsed = json.loads(content)
+            parsed: dict[str, Any] | None = None
+            async with _preview_llm_cache_lock:
+                cached = _preview_llm_cache.get(cache_key)
+                if cached is not None:
+                    _preview_llm_cache.move_to_end(cache_key)
+                    parsed = cached
+
+            if parsed is None:
+                completion = await llm_service.create_chat_completion(
+                    messages=[{"role": "user", "content": prompt}],
+                    model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                    temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+                    stream=False,
+                    response_format=_KB_PREVIEW_SCHEMA,
+                    tenant_id=current_user.tenant_name,
+                )
+                content = completion.choices[0].message.content if completion and completion.choices else None
+                if content:
+                    raw = json.loads(content)
+                    if isinstance(raw, dict):
+                        parsed = raw
+                        async with _preview_llm_cache_lock:
+                            _preview_llm_cache[cache_key] = parsed
+                            _preview_llm_cache.move_to_end(cache_key)
+                            while len(_preview_llm_cache) > _PREVIEW_LLM_CACHE_MAX_ENTRIES:
+                                _preview_llm_cache.popitem(last=False)
+
+            if parsed is not None:
                 # Strict schema SHOULD enforce these shapes, but LiteLLM can
                 # silently degrade `json_schema` → `json_object` on providers
                 # that don't support structured output, so we still type-check
                 # each field before slicing / assigning.
-                if isinstance(parsed, dict):
-                    recommended = parsed.get("recommended_metadata_fields")
-                    if isinstance(recommended, list):
-                        suggestions["kb_metadata_keys"] = list(
-                            {*suggestions["kb_metadata_keys"], *(str(x) for x in recommended[:10])}
-                        )[:20]
-                    mv_fields = parsed.get("multi_vector_fields")
-                    if isinstance(mv_fields, list):
-                        suggestions["multi_vector_fields"] = [str(x) for x in mv_fields[:4]]
-                    if isinstance(parsed.get("enrichment_helpful"), bool):
-                        suggestions["llm_enrichment_recommended"] = parsed["enrichment_helpful"]
-                    if isinstance(parsed.get("kb_description"), str):
-                        suggestions["kb_description"] = parsed["kb_description"] or None
-                    meta_sugs = parsed.get("metadata_suggestions")
-                    if isinstance(meta_sugs, list):
-                        suggestions["metadata_suggestions"] = [
-                            item for item in meta_sugs[:10] if isinstance(item, dict)
-                        ]
+                recommended = parsed.get("recommended_metadata_fields")
+                if isinstance(recommended, list):
+                    suggestions["kb_metadata_keys"] = list(
+                        {*suggestions["kb_metadata_keys"], *(str(x) for x in recommended[:10])}
+                    )[:20]
+                mv_fields = parsed.get("multi_vector_fields")
+                if isinstance(mv_fields, list):
+                    suggestions["multi_vector_fields"] = [str(x) for x in mv_fields[:4]]
+                if isinstance(parsed.get("enrichment_helpful"), bool):
+                    suggestions["llm_enrichment_recommended"] = parsed["enrichment_helpful"]
+                if isinstance(parsed.get("kb_description"), str):
+                    suggestions["kb_description"] = parsed["kb_description"] or None
+                meta_sugs = parsed.get("metadata_suggestions")
+                if isinstance(meta_sugs, list):
+                    suggestions["metadata_suggestions"] = [item for item in meta_sugs[:10] if isinstance(item, dict)]
         except (
             json.JSONDecodeError,
             KeyError,

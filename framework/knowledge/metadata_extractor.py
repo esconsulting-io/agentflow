@@ -164,6 +164,13 @@ class MetadataExtractor:
             metadata = self._merge_metadata(metadata, structural_metadata)
 
         if use_llm:
+            # Skip the LLM call entirely if a file-format extractor (PDF
+            # properties, DOCX core props, MD frontmatter) already populated
+            # both ``summary`` and ``keywords``. The enrichment fields produced
+            # by this path duplicate that work — no need to spend tokens.
+            if metadata.summary and metadata.summary.strip() and metadata.keywords:
+                return metadata
+
             # API verified: litellm completion v1.0+
             from framework.llm.llm_protocol import LLMService
             from framework.services import ServiceRegistry
