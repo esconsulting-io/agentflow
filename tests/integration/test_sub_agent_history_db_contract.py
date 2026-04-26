@@ -98,7 +98,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa_tasks_1_agent",
-                part_type="agent",
+                part_type="agent_text",
                 seq=102,
                 parent_call_id="call_tasks_1",
                 call_id="call_tasks_1",
@@ -129,7 +129,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa_emails_1_agent",
-                part_type="agent",
+                part_type="agent_text",
                 seq=112,
                 parent_call_id="call_emails_1",
                 call_id="call_emails_1",
@@ -160,7 +160,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa_tasks_2_agent",
-                part_type="agent",
+                part_type="agent_text",
                 seq=122,
                 parent_call_id="call_tasks_2",
                 call_id="call_tasks_2",

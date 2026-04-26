@@ -120,7 +120,7 @@ class KBSearchResponse(_Base):
 
 
 class Message(_Base):
-    id: str
+    id: str = Field(validation_alias=AliasChoices("id", "message_id", "part_id"))
     conversation_id: str | None = None
     role: str
     content: str
@@ -131,7 +131,7 @@ class Message(_Base):
 class ConversationInfo(_Base):
     """Server-side metadata for a conversation."""
 
-    id: str
+    id: str = Field(validation_alias=AliasChoices("id", "conversation_id"))
     agent_id: str | None = None
     title: str | None = None
     message_count: int = 0
@@ -291,9 +291,11 @@ class RunResult(_Base):
     `Conversation.send(...)`.
 
     `events` is the typed event stream collected during the run (drained from
-    SSE). `text` is the aggregated assistant response. `tool_calls` summarizes
-    the tools the agent invoked. `structured` is populated when the call passed
-    a `response_model` and the SDK successfully parsed the response.
+    SSE). `text` is the aggregated visible assistant response. `reasoning_summary`
+    is aggregated separately so clients can render reasoning without mixing it
+    into visible answer text. `tool_calls` summarizes the tools the agent invoked.
+    `structured` is populated when the call passed a `response_model` and the SDK
+    successfully parsed the response.
     """
 
     text: str = ""
@@ -301,6 +303,7 @@ class RunResult(_Base):
     conversation_id: str | None = None
     message_id: str | None = None
     final_response: Any = None
+    reasoning_summary: str | None = None
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     events: list[Any] = Field(default_factory=list, repr=False)
     structured: Any = None

@@ -972,7 +972,7 @@ class ToolExecutor:
                         _ir = context.root_call_id
                         # event_with_seq.seq was just set by dataclasses.replace(..., seq=context.next_seq())
                         # which returns int, but Event.seq is typed int | None. Capture explicitly so the
-                        # inner closure doesn't pass Optional into record_text_segment.
+                        # inner closure doesn't pass Optional into record_agent_text_segment.
                         if _ie.seq is None:
                             logger.warning(
                                 f"Skipping interaction persistence: seq is None after reassignment "

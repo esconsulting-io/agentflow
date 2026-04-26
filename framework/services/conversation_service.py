@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-from framework.database.base import ConversationData, ConversationPartData
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationData, ConversationPartData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
@@ -347,7 +347,7 @@ class ConversationService:
                     sa.select(ConversationPart.part_type, ConversationPart.content)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
-                        ConversationPart.part_type.in_(("user", "agent")),
+                        ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
                     )
                     .order_by(ConversationPart.seq.desc())
                     .limit(limit)

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents._models import ChatTurnResult
 from framework.agents.agent import _stringify_user_input_for_capabilities
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
@@ -276,7 +277,7 @@ async def test_agent_do_normalizes_multimodal_input_before_planning(monkeypatch:
     async def _fake_process_chat_turn(self, context, **kwargs):  # noqa: ANN001, ARG001
         yield (
             None,
-            SimpleNamespace(
+            ChatTurnResult(
                 content="ok",
                 tool_calls=[],
                 reasoning="",

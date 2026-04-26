@@ -5,7 +5,7 @@ Problem being solved
 
 Three streaming-path writes are dispatched via ``fire_and_forget`` today:
 ``ExecutionService.complete_execution_part``, and the pre-tool
-``record_text_segment`` / ``record_reasoning_segment`` calls in
+``record_agent_text_segment`` / ``record_agent_reasoning_segment`` calls in
 ``Agent._do``. They all queue through ``drain_background_tasks`` on
 graceful shutdown, but an OOM, SIGKILL, or ALB-timeout mid-stream drops
 them — leaving conversations with an in-memory "tool finished" view
@@ -221,7 +221,7 @@ async def drain_outbox(limit: int = 50) -> int:
     rows 1..N-1. Handlers persist their side effects in independent
     sessions — batching the DELETEs would risk re-running a handler
     whose write already committed, duplicating ``conversation_parts``
-    (each ``record_text_segment`` call mints a fresh ``seg_{uuid4}``).
+    (each ``record_agent_text_segment`` call mints a fresh ``seg_{uuid4}``).
 
     ``FOR UPDATE SKIP LOCKED`` lets multiple workers drain concurrently
     without double-processing; rows in flight on one worker are invisible

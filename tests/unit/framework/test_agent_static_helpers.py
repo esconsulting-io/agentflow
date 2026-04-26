@@ -109,7 +109,7 @@ def test_build_sub_agent_scoped_history_empty_input():
 def test_build_sub_agent_scoped_history_basic_alternation():
     parts = [
         _part("user", "ask"),
-        _part("agent", "response"),
+        _part("agent_text", "response"),
     ]
     assert Agent._build_sub_agent_scoped_history(parts) == [
         {"role": "user", "content": "ask"},
@@ -123,8 +123,8 @@ def test_build_sub_agent_scoped_history_merges_consecutive_agent_parts():
     # so the LLM sees clean user/assistant alternation.
     parts = [
         _part("user", "q"),
-        _part("agent", "pre-tool"),
-        _part("agent", "post-tool"),
+        _part("agent_text", "pre-tool"),
+        _part("agent_text", "post-tool"),
     ]
     result = Agent._build_sub_agent_scoped_history(parts)
     assert result == [
@@ -139,8 +139,8 @@ def test_build_sub_agent_scoped_history_skips_empty_content():
     # assistant message.
     parts = [
         _part("user", "q"),
-        _part("agent", ""),
-        _part("agent", "real response"),
+        _part("agent_text", ""),
+        _part("agent_text", "real response"),
     ]
     assert Agent._build_sub_agent_scoped_history(parts) == [
         {"role": "user", "content": "q"},
@@ -155,7 +155,7 @@ def test_build_sub_agent_scoped_history_ignores_other_part_types():
         _part("user", "q"),
         _part("tool_request", "search meetings"),
         _part("tool_response", "meeting results"),
-        _part("agent", "answer"),
+        _part("agent_text", "answer"),
     ]
     assert Agent._build_sub_agent_scoped_history(parts) == [
         {"role": "user", "content": "q"},
@@ -167,7 +167,7 @@ def test_build_sub_agent_scoped_history_agent_before_user_creates_assistant():
     # Edge case: a sub-agent may have emitted a proactive agent message
     # first. The helper still produces a valid assistant message.
     parts = [
-        _part("agent", "greeting"),
+        _part("agent_text", "greeting"),
         _part("user", "q"),
     ]
     assert Agent._build_sub_agent_scoped_history(parts) == [

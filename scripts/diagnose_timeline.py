@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from framework.database.base import AGENT_TEXT_PART_TYPE
+
 
 async def main():
     engine = create_async_engine("postgresql+asyncpg://postgres:postgres@localhost:5432/syncly")
@@ -101,7 +103,7 @@ async def main():
 
         # Process the first turn
         turn_parts = turns[0]
-        agent_parts = [p for p in turn_parts if p.part_type == "agent"]
+        agent_parts = [p for p in turn_parts if p.part_type == AGENT_TEXT_PART_TYPE]
         root_call_id = agent_parts[0].call_id if agent_parts else None
 
         print("\n=== Agent parts (root-level) ===")
@@ -131,7 +133,7 @@ async def main():
             )
             if ep.call_id and ep.call_id in children_by_parent:
                 for child in children_by_parent[ep.call_id]:
-                    if child.part_type == "agent" and child.content:
+                    if child.part_type == AGENT_TEXT_PART_TYPE and child.content:
                         events.append(
                             {
                                 "type": "delta",

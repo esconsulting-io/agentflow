@@ -3,10 +3,13 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 import uuid
 
 from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
     ConversationPartData,
     ExecutionMetricData,
 )
@@ -29,6 +32,18 @@ logger = get_logger()
 
 def _build_execution_response_part_id(call_id: str) -> str:
     return build_execution_response_part_id(call_id)
+
+
+def _coerce_datetime(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
 class ExecutionService:
@@ -231,7 +246,7 @@ class ExecutionService:
         )
 
     @staticmethod
-    async def record_text_segment(
+    async def record_agent_text_segment(
         conversation_id: str,
         call_id: str,
         parent_call_id: str | None,
@@ -241,23 +256,60 @@ class ExecutionService:
         extra_metadata: dict[str, Any] | None = None,
         part_id: str | None = None,
         status: str | None = None,
+        started_at: datetime | str | None = None,
+        completed_at: datetime | str | None = None,
     ) -> ConversationPartData:
-        """Write an agent text segment as a conversation_part."""
+        """Write a visible assistant text segment as a conversation_part."""
         db = await get_database()
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
         return await db.create_conversation_part(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
-                part_type="agent",
+                part_type=AGENT_TEXT_PART_TYPE,
                 seq=seq,
                 content=content,
                 call_id=call_id,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                started_at=utc_now_naive(),
+                started_at=_coerce_datetime(started_at) or utc_now_naive(),
+                completed_at=_coerce_datetime(completed_at),
                 extra_metadata=extra_metadata,
                 status=status,
+            )
+        )
+
+    @staticmethod
+    async def record_agent_reasoning_segment(
+        conversation_id: str,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        content: str,
+        seq: int,
+        extra_metadata: dict[str, Any] | None = None,
+        part_id: str | None = None,
+        started_at: datetime | str | None = None,
+        completed_at: datetime | str | None = None,
+    ) -> ConversationPartData:
+        """Write a reasoning-summary segment as a first-class conversation_part."""
+        db = await get_database()
+        generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
+        persisted_started_at = _coerce_datetime(started_at) or utc_now_naive()
+        persisted_completed_at = _coerce_datetime(completed_at)
+        return await db.create_conversation_part(
+            ConversationPartData(
+                id=generated_part_id,
+                conversation_id=conversation_id,
+                part_type=AGENT_REASONING_PART_TYPE,
+                seq=seq,
+                content=content,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                started_at=persisted_started_at,
+                completed_at=persisted_completed_at,
+                extra_metadata=extra_metadata,
             )
         )
 
@@ -272,6 +324,7 @@ class ExecutionService:
         part_id: str,
         content: str = "",
         extra_metadata: dict[str, Any] | None = None,
+        started_at: datetime | str | None = None,
     ) -> ConversationPartData:
         """Create the durable row for a streaming assistant message.
 
@@ -284,7 +337,7 @@ class ExecutionService:
             "partial": True,
             **(extra_metadata or {}),
         }
-        return await ExecutionService.record_text_segment(
+        return await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=call_id,
             parent_call_id=parent_call_id,
@@ -294,6 +347,7 @@ class ExecutionService:
             extra_metadata=metadata,
             part_id=part_id,
             status="streaming",
+            started_at=started_at,
         )
 
     @staticmethod
@@ -304,6 +358,7 @@ class ExecutionService:
         stream_state: str = "streaming",
         error_info: dict[str, Any] | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        completed_at: datetime | str | None = None,
     ) -> ConversationPartData | None:
         """Update the durable streaming assistant row with the latest state."""
         db = await get_database()
@@ -324,7 +379,7 @@ class ExecutionService:
             metadata["error_type"] = error_info.get("error_type")
             metadata["error_message"] = error_info.get("error_message")
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
-            updates["completed_at"] = utc_now_naive()
+            updates["completed_at"] = _coerce_datetime(completed_at) or utc_now_naive()
         return await db.update_conversation_part(part_id, updates)
 
     @staticmethod
@@ -365,7 +420,7 @@ class ExecutionService:
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
-                part_type="agent",
+                part_type=AGENT_TEXT_PART_TYPE,
                 seq=seq,
                 content="",
                 call_id=call_id,

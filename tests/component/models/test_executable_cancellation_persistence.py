@@ -22,10 +22,16 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
     token = asyncio.Event()
     token.set()
 
-    with patch(
-        "framework.services.execution_service.ExecutionService.record_text_segment",
-        new=AsyncMock(),
-    ) as record_text_segment:
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+            new=AsyncMock(),
+        ) as record_agent_text_segment,
+        patch(
+            "framework.services.execution_service.ExecutionService.log_execution_metrics",
+            new=AsyncMock(),
+        ),
+    ):
         events = []
         async for event in exe.run(
             "hello",
@@ -36,8 +42,8 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
             events.append(event)
 
     assert any(e.type == "error" for e in events)
-    record_text_segment.assert_awaited_once()
-    kwargs = record_text_segment.await_args.kwargs
+    record_agent_text_segment.assert_awaited_once()
+    kwargs = record_agent_text_segment.await_args.kwargs
     assert kwargs["conversation_id"] == "conv_cancel_1"
     assert kwargs["status"] == "cancelled"
     assert kwargs["content"] == ""

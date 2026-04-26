@@ -7,11 +7,17 @@ that it delegates to the atomic helper rather than racing the request
 and response writes across multiple sessions.
 """
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.database.base import ConversationPartData, ExecutionMetricData
+from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    ConversationPartData,
+    ExecutionMetricData,
+)
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
 from framework.services.execution_service import (
@@ -380,18 +386,18 @@ async def test_complete_execution_part_omits_extra_metadata_when_unset(mock_db):
 
 
 # ---------------------------------------------------------------------------
-# record_text_segment
+# record_agent_text_segment
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_record_text_segment_generates_part_id_when_missing(mock_db):
+async def test_record_agent_text_segment_generates_part_id_when_missing(mock_db):
     async def _echo(part):
         return part
 
     mock_db.create_conversation_part.side_effect = _echo
 
-    result = await ExecutionService.record_text_segment(
+    result = await ExecutionService.record_agent_text_segment(
         conversation_id="conv_1",
         call_id="call_1",
         parent_call_id=None,
@@ -401,19 +407,19 @@ async def test_record_text_segment_generates_part_id_when_missing(mock_db):
     )
 
     assert result.id.startswith("seg_")
-    assert result.part_type == "agent"
+    assert result.part_type == AGENT_TEXT_PART_TYPE
     assert result.content == "hello world"
     assert result.seq == 3
 
 
 @pytest.mark.asyncio
-async def test_record_text_segment_uses_supplied_part_id(mock_db):
+async def test_record_agent_text_segment_uses_supplied_part_id(mock_db):
     async def _echo(part):
         return part
 
     mock_db.create_conversation_part.side_effect = _echo
 
-    result = await ExecutionService.record_text_segment(
+    result = await ExecutionService.record_agent_text_segment(
         conversation_id="conv_1",
         call_id="call_1",
         parent_call_id=None,
@@ -428,6 +434,60 @@ async def test_record_text_segment_uses_supplied_part_id(mock_db):
     assert result.id == "fixed_part_id"
     assert result.status == "completed"
     assert result.extra_metadata == {"origin": "test"}
+
+
+@pytest.mark.asyncio
+async def test_record_agent_reasoning_segment_persists_with_completed_timestamp(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+    started_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    completed_at = datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc)
+
+    result = await ExecutionService.record_agent_reasoning_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="call_1",
+        content="Reasoning summary.",
+        seq=2,
+        extra_metadata={"show_in_timeline": False},
+        part_id="reasoning_1",
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+
+    assert result.id == "reasoning_1"
+    assert result.part_type == AGENT_REASONING_PART_TYPE
+    assert result.content == "Reasoning summary."
+    assert result.extra_metadata == {"show_in_timeline": False}
+    assert result.started_at == started_at.replace(tzinfo=None)
+    assert result.completed_at == completed_at.replace(tzinfo=None)
+
+
+@pytest.mark.asyncio
+async def test_record_agent_reasoning_segment_allows_missing_completed_timestamp(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.create_conversation_part.side_effect = _echo
+    started_at = datetime(2026, 4, 26, 12, 5, tzinfo=timezone.utc)
+
+    result = await ExecutionService.record_agent_reasoning_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="call_1",
+        content="Reasoning summary.",
+        seq=2,
+        part_id="reasoning_2",
+        started_at=started_at,
+    )
+
+    assert result.part_type == AGENT_REASONING_PART_TYPE
+    assert result.started_at == started_at.replace(tzinfo=None)
+    assert result.completed_at is None
 
 
 @pytest.mark.asyncio
@@ -448,7 +508,7 @@ async def test_begin_assistant_message_state_creates_streaming_agent_part(mock_d
     )
 
     assert result.id == "msg_message_1"
-    assert result.part_type == "agent"
+    assert result.part_type == AGENT_TEXT_PART_TYPE
     assert result.content == "hello"
     assert result.status == "streaming"
     assert result.extra_metadata["stream_state"] == "streaming"
@@ -460,7 +520,7 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
     mock_db.update_conversation_part.return_value = ConversationPartData(
         id="msg_1",
         conversation_id="conv_1",
-        part_type="agent",
+        part_type=AGENT_TEXT_PART_TYPE,
         seq=7,
         content="partial",
         status="failed_partial",
@@ -513,7 +573,7 @@ async def test_record_interaction_event_persists_timeline_projection(mock_db):
     )
 
     assert result.id == "interaction_part_1"
-    assert result.part_type == "agent"
+    assert result.part_type == AGENT_TEXT_PART_TYPE
     assert result.content == ""
     assert result.call_id == "tool_1"
     assert result.parent_call_id == "tool_1"

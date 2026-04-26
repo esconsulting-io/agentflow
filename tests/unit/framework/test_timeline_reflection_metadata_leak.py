@@ -30,8 +30,8 @@ def _part(
         part_type=part_type,
         seq=seq,
         content=content,
-        call_id="root_call" if part_type == "agent" else None,
-        root_call_id="root_call" if part_type == "agent" else None,
+        call_id="root_call" if part_type == "agent_text" else None,
+        root_call_id="root_call" if part_type == "agent_text" else None,
         started_at=datetime(2026, 4, 25, 12, 0, seq, tzinfo=timezone.utc),
         extra_metadata=extra_metadata,
     )
@@ -59,7 +59,7 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
         _part(part_id="user_1", part_type="user", seq=1, content="Question"),
         _part(
             part_id="refine_1",
-            part_type="agent",
+            part_type="agent_text",
             seq=2,
             content="",
             extra_metadata={
@@ -74,7 +74,7 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
         ),
         _part(
             part_id="agent_final",
-            part_type="agent",
+            part_type="agent_text",
             seq=3,
             content="Final answer",
             extra_metadata={
@@ -137,7 +137,7 @@ def test_forced_final_keeps_reason_from_summary_not_event():
         _part(part_id="user_1", part_type="user", seq=1, content="Question"),
         _part(
             part_id="refine_1",
-            part_type="agent",
+            part_type="agent_text",
             seq=2,
             content="",
             extra_metadata={
@@ -152,7 +152,7 @@ def test_forced_final_keeps_reason_from_summary_not_event():
         ),
         _part(
             part_id="agent_final",
-            part_type="agent",
+            part_type="agent_text",
             seq=3,
             content="Final answer",
             extra_metadata={

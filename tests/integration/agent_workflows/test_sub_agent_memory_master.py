@@ -125,7 +125,7 @@ async def test_scoped_memory_via_call_sub_agent():
             return_value=prior_parts,
         ),
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),
@@ -173,7 +173,7 @@ async def test_no_prior_history_first_invocation():
             return_value=[],  # No prior invocations
         ),
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),

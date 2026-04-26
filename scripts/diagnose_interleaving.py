@@ -16,6 +16,8 @@ import sys
 
 import asyncpg
 
+from framework.database.base import AGENT_TEXT_PART_TYPE
+
 DB_URL = "postgresql://postgres:postgres@localhost:5432/agentflow"
 # Also check the tenant DB
 TENANT_DB = "postgresql://postgres:postgres@localhost:5432/syncly"
@@ -143,7 +145,7 @@ async def run(conversation_id: str | None = None) -> None:
 
         for turn_idx, turn_parts in enumerate(turns):
             user_part = turn_parts[0] if turn_parts and turn_parts[0]["part_type"] == "user" else None
-            agent_parts = [p for p in turn_parts if p["part_type"] == "agent"]
+            agent_parts = [p for p in turn_parts if p["part_type"] == AGENT_TEXT_PART_TYPE]
 
             if user_part:
                 print(f"\n--- Turn {turn_idx}: User = {(user_part['content'] or '')[:60]}...")
@@ -211,7 +213,7 @@ async def run(conversation_id: str | None = None) -> None:
                 # Children of this execution
                 if ep_call_id in children_by_parent:
                     for child in children_by_parent[ep_call_id]:
-                        if child["part_type"] == "agent" and child["content"]:
+                        if child["part_type"] == AGENT_TEXT_PART_TYPE and child["content"]:
                             events.append(
                                 {
                                     "type": "delta",

@@ -11,6 +11,7 @@ from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import BLOCK_SIZE_LIMITS, Scope
@@ -26,6 +27,7 @@ _FILTERED_PART_TYPES = frozenset(
         "sub_agent_request",
         "sub_agent_response",
         "system_context",
+        AGENT_REASONING_PART_TYPE,
     }
 )
 
@@ -651,5 +653,6 @@ def _format_parts(parts: list[Any]) -> str:
     for part in parts:
         if part.part_type in _FILTERED_PART_TYPES or not part.content:
             continue
-        lines.append(f"{part.part_type}: {part.content[:500]}")
+        display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
+        lines.append(f"{display_type}: {part.content[:500]}")
     return "\n".join(lines[-20:])

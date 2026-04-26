@@ -122,7 +122,7 @@ async def test_resolve_scheduled_sleep_origin_detects_root_agent_origin():
                     )
                 ],
                 # Root agent call has no marker row where part_id == call_id.
-                [SimpleNamespace(id="seg_abc", conversation_id="conv_root", part_type="agent")],
+                [SimpleNamespace(id="seg_abc", conversation_id="conv_root", part_type="agent_text")],
             ]
         )
     )
@@ -211,7 +211,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
             new=AsyncMock(),
         ) as complete_part_mock,
         patch(
-            "framework.batch.processor.ExecutionService.record_text_segment",
+            "framework.batch.processor.ExecutionService.record_agent_text_segment",
             new=AsyncMock(),
         ) as record_text_mock,
     ):

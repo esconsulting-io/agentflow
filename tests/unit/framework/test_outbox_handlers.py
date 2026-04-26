@@ -19,7 +19,11 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.services.outbox_handlers import _absorb_integrity_error
+from framework.services.outbox_handlers import (
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    _absorb_integrity_error,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -46,15 +50,20 @@ def _wrap_asyncpg(asyncpg_exc: Exception) -> IntegrityError:
     return IntegrityError(statement="INSERT ...", params=None, orig=_DialectWrapper(asyncpg_exc))
 
 
+def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
+    assert HANDLER_RECORD_AGENT_TEXT_SEGMENT == "record_text_segment"
+    assert HANDLER_RECORD_AGENT_REASONING_SEGMENT == "record_reasoning_segment"
+
+
 def test_absorbs_unique_violation_through_dialect_wrapper() -> None:
     exc = _wrap_asyncpg(UniqueViolationError("duplicate key"))
-    assert _absorb_integrity_error(exc, "record_text_segment", {"part_id": "seg_x"}) is True
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is True
 
 
 def test_absorbs_foreign_key_violation_through_dialect_wrapper() -> None:
     exc = _wrap_asyncpg(ForeignKeyViolationError("conversation_id fk"))
     payload = {"conversation_id": "conv_gone", "part_id": "seg_y"}
-    assert _absorb_integrity_error(exc, "record_text_segment", payload) is True
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", payload) is True
 
 
 def test_absorbs_when_sqlstate_lives_on_raw_asyncpg_without_dialect_wrapper() -> None:
@@ -62,12 +71,12 @@ def test_absorbs_when_sqlstate_lives_on_raw_asyncpg_without_dialect_wrapper() ->
     raw = UniqueViolationError("duplicate key")
     assert raw.sqlstate == "23505"
     exc = IntegrityError(statement="INSERT ...", params=None, orig=raw)
-    assert _absorb_integrity_error(exc, "record_text_segment", {"part_id": "seg_z"}) is True
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_z"}) is True
 
 
 def test_propagates_other_integrity_errors_for_retry() -> None:
     exc = _wrap_asyncpg(CheckViolationError("check constraint"))
-    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
 
 
 def test_propagates_when_orig_is_none() -> None:
@@ -75,7 +84,7 @@ def test_propagates_when_orig_is_none() -> None:
     (e.g. ORM-layer constraint check) is propagated so the worker retries.
     """
     exc = IntegrityError(statement="INSERT ...", params=None, orig=None)  # type: ignore[arg-type]
-    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
 
 
 def test_propagates_when_pgcode_is_unknown() -> None:
@@ -85,4 +94,4 @@ def test_propagates_when_pgcode_is_unknown() -> None:
         pgcode = "42P01"  # undefined_table — unrelated to idempotency/FK
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
-    assert _absorb_integrity_error(exc, "record_text_segment", {}) is False
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False

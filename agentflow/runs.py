@@ -127,13 +127,13 @@ class RunOptions:
             "verbose": bool(self.verbose),
         }
         if self.knowledge_base_ids is not None:
-            payload["knowledge_base_ids"] = self.knowledge_base_ids
+            payload["knowledge_bases"] = self.knowledge_base_ids
         if self.attachment_ids is not None:
             payload["attachment_ids"] = self.attachment_ids
         if self.sfdc_context_ids is not None:
-            payload["sfdc_context_ids"] = self.sfdc_context_ids
+            payload["context_refs"] = self.sfdc_context_ids
         if self.model_override is not None:
-            payload["model_override"] = self.model_override
+            payload["model"] = self.model_override
         payload.update(self.extra)
         return payload
 

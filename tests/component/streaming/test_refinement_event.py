@@ -138,7 +138,7 @@ async def test_refinement_event_emitted_when_preamble_rejected():
     events: list[Event] = []
     with (
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),
@@ -206,7 +206,7 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
     events: list[Event] = []
     with (
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),
@@ -259,10 +259,10 @@ async def test_refinement_event_payload_shape():
     events: list[Event] = []
     with (
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
-        ) as record_text_segment,
+        ) as record_agent_text_segment,
         patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
             new_callable=AsyncMock,
@@ -295,7 +295,7 @@ async def test_refinement_event_payload_shape():
     assert isinstance(refining_event.metadata, EventMetadata)
     assert refining_event.metadata.show_in_timeline is False
 
-    persisted_calls = [call.kwargs for call in record_text_segment.await_args_list]
+    persisted_calls = [call.kwargs for call in record_agent_text_segment.await_args_list]
     refinement_part = next(call for call in persisted_calls if call["content"] == "")
     assert refinement_part["seq"] == refining_event.seq
     assert refinement_part["extra_metadata"] == {
@@ -345,7 +345,7 @@ async def test_refinement_event_omits_conversation_id_when_absent():
     events: list[Event] = []
     with (
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),
@@ -404,7 +404,7 @@ async def test_refinement_event_absent_when_reflection_disabled():
     events: list[Event] = []
     with (
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
         ),

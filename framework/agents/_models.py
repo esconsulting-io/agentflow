@@ -1,6 +1,7 @@
 """Shared data models for the agent module."""
 
 import dataclasses
+from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,10 @@ class ChatTurnResult:
     reasoning: str
     content_start_seq: int
     reasoning_start_seq: int | None
+    content_started_at: datetime | None = None
+    content_completed_at: datetime | None = None
+    reasoning_started_at: datetime | None = None
+    reasoning_completed_at: datetime | None = None
     durable_text_part_id: str | None = None
     # Provider-native reasoning blocks (Anthropic extended thinking). Each
     # block carries a signature required for round-trip on continuation

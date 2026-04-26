@@ -219,9 +219,7 @@ class ConversationPart(Base):
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    part_type = Column(
-        String(50), nullable=False
-    )  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response
+    part_type = Column(String(50), nullable=False)
     seq = Column(Integer, nullable=False)
 
     content = Column(Text)  # Transcript text only (user/system/agent)
@@ -255,7 +253,8 @@ class ConversationPart(Base):
             "part_type IN ("
             "'user', "
             "'system', "
-            "'agent', "
+            "'agent_text', "
+            "'agent_reasoning', "
             "'tool_request', "
             "'tool_response', "
             "'sub_agent_request', "
@@ -278,7 +277,7 @@ class ConversationPart(Base):
             name="check_part_status",
         ),
         CheckConstraint(
-            "feedback IS NULL OR (part_type = 'agent' AND feedback IN ('thumbs_up', 'thumbs_down'))",
+            "feedback IS NULL OR (part_type = 'agent_text' AND feedback IN ('thumbs_up', 'thumbs_down'))",
             name="check_part_feedback",
         ),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),

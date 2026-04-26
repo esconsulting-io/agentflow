@@ -72,9 +72,9 @@ async def test_rebuild_llm_history_user_and_agent():
     """Reconstruct user + agent parts into LLM history."""
     parts = [
         _make_part("user", "Hello", 0),
-        _make_part("agent", "Hi there!", 1, call_id="a1"),
+        _make_part("agent_text", "Hi there!", 1, call_id="a1"),
         _make_part("user", "How are you?", 2),
-        _make_part("agent", "I'm doing well.", 3, call_id="a2"),
+        _make_part("agent_text", "I'm doing well.", 3, call_id="a2"),
     ]
 
     with patch(
@@ -101,13 +101,12 @@ async def test_rebuild_llm_history_skips_reasoning_segments():
     parts = [
         _make_part("user", "What is 2+2?", 0),
         _make_part(
-            "agent",
+            "agent_reasoning",
             "Simple arithmetic.",
             1,
             call_id="a1",
-            extra_metadata={"content_type": "reasoning"},
         ),
-        _make_part("agent", "Four.", 2, call_id="a1"),
+        _make_part("agent_text", "Four.", 2, call_id="a1"),
     ]
 
     with patch(
@@ -129,11 +128,10 @@ async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
     parts = [
         _make_part("user", "Look up the weather", 0),
         _make_part(
-            "agent",
+            "agent_reasoning",
             "I should call the weather tool.",
             1,
             call_id="a1",
-            extra_metadata={"content_type": "reasoning"},
         ),
         _make_part(
             "tool_request",
@@ -156,7 +154,7 @@ async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
             status="completed",
             output_data={"temperature": 72},
         ),
-        _make_part("agent", "It's 72 degrees.", 4, call_id="a1"),
+        _make_part("agent_text", "It's 72 degrees.", 4, call_id="a1"),
     ]
 
     with patch(
@@ -183,7 +181,7 @@ async def test_rebuild_llm_history_with_tool_results():
     """
     parts = [
         _make_part("user", "Look up the weather", 0),
-        _make_part("agent", "I'll check the weather.", 1, call_id="a1"),
+        _make_part("agent_text", "I'll check the weather.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -205,7 +203,7 @@ async def test_rebuild_llm_history_with_tool_results():
             status="completed",
             output_data={"temperature": 72},
         ),
-        _make_part("agent", "It's 72 degrees.", 4, call_id="a1"),
+        _make_part("agent_text", "It's 72 degrees.", 4, call_id="a1"),
     ]
 
     with patch(
@@ -247,7 +245,7 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
     """Assistant tool-call seq should remain ordered before tool result seqs."""
     parts = [
         _make_part("user", "Run two lookups", 0),
-        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part("agent_text", "Calling tools.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -312,7 +310,7 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
 async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     """A valid seq=0 assistant turn must not be replaced by tool seq."""
     parts = [
-        _make_part("agent", "Calling tool at seq zero.", 0, call_id="a0"),
+        _make_part("agent_text", "Calling tool at seq zero.", 0, call_id="a0"),
         _make_part(
             "tool_request",
             None,
@@ -358,8 +356,8 @@ async def test_rebuild_consecutive_agent_segments_merged():
     """Multiple consecutive agent segments with the same call_id merge into one message."""
     parts = [
         _make_part("user", "Tell me a story", 0),
-        _make_part("agent", "Once upon a time...", 1, call_id="a1"),
-        _make_part("agent", "The end.", 2, call_id="a1"),
+        _make_part("agent_text", "Once upon a time...", 1, call_id="a1"),
+        _make_part("agent_text", "The end.", 2, call_id="a1"),
     ]
 
     with patch(
@@ -476,7 +474,7 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
     """Pending non-blocking sub-agent calls should reconstruct as pending tool messages."""
     parts = [
         _make_part("user", "Fetch my upcoming meetings", 0),
-        _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
+        _make_part("agent_text", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
             "sub_agent_request",
             None,
@@ -509,7 +507,7 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
     """Completed non-blocking background result should be a later assistant turn in history."""
     parts = [
         _make_part("user", "Fetch my upcoming meetings", 0),
-        _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
+        _make_part("agent_text", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
             "sub_agent_request",
             None,
@@ -532,7 +530,7 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
             output_data={"result": "No upcoming meetings found."},
         ),
         _make_part(
-            "agent",
+            "agent_text",
             "No upcoming meetings found.",
             4,
             call_id="a1",
@@ -560,7 +558,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
     """Pending non-blocking tool calls should reconstruct as pending tool messages."""
     parts = [
         _make_part("user", "Fetch latest CRM activity", 0),
-        _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
+        _make_part("agent_text", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -593,7 +591,7 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
     """Completed non-blocking tool result should be a later assistant turn in history."""
     parts = [
         _make_part("user", "Fetch latest CRM activity", 0),
-        _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
+        _make_part("agent_text", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -616,7 +614,7 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
             output_data={"result": "3 activities found"},
         ),
         _make_part(
-            "agent",
+            "agent_text",
             "3 activities found",
             4,
             call_id="a1",
@@ -644,7 +642,7 @@ async def test_rebuild_history_skips_tool_part_missing_call_id():
     """Missing tool call IDs are logged as warnings and the part is skipped."""
     parts = [
         _make_part("user", "Run tool", 0),
-        _make_part("agent", "Calling tool.", 1, call_id="a1"),
+        _make_part("agent_text", "Calling tool.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -675,7 +673,7 @@ async def test_rebuild_history_deduplicates_tool_call_ids():
     """Duplicate tool call IDs are logged as warnings and deduplicated (latest kept)."""
     parts = [
         _make_part("user", "Run two tools", 0),
-        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part("agent_text", "Calling tools.", 1, call_id="a1"),
         _make_part(
             "tool_request",
             None,
@@ -720,7 +718,7 @@ async def test_rebuild_history_trailing_system_context():
     see the trailing user-role and silently discard the actual message."""
     parts = [
         _make_part("user", "Show me the report", 0),
-        _make_part("agent", "Here is the report.", 1, call_id="a1"),
+        _make_part("agent_text", "Here is the report.", 1, call_id="a1"),
         _make_part("system_context", "<system_context>Report viewed</system_context>", 2),
     ]
 

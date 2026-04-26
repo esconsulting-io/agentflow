@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from agents import register_agent_implementations
 from framework.agents.agent_factory import AgentFactory
+from framework.database.base import AGENT_TEXT_PART_TYPE
 
 register_agent_implementations()
 DEFAULT_AGENT_IDS = {
@@ -122,7 +123,7 @@ async def seed_database():
                 ConversationPartData(
                     id=f"seed_agent_{uuid4().hex[:12]}",
                     conversation_id=conv.id,
-                    part_type="agent",
+                    part_type=AGENT_TEXT_PART_TYPE,
                     seq=1,
                     call_id=call_id_1,
                     root_call_id=call_id_1,
@@ -140,7 +141,7 @@ async def seed_database():
                 ConversationPartData(
                     id=f"seed_agent_{uuid4().hex[:12]}",
                     conversation_id=conv.id,
-                    part_type="agent",
+                    part_type=AGENT_TEXT_PART_TYPE,
                     seq=3,
                     call_id=call_id_2,
                     root_call_id=call_id_2,

@@ -15,6 +15,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TRANSCRIPT_PART_TYPES,
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
@@ -265,9 +267,7 @@ def _min_seq(values: list[int | None]) -> int | None:
 
 
 def _is_reasoning_segment(part: Any) -> bool:
-    raw_metadata = getattr(part, "extra_metadata", None)
-    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-    return metadata.get("content_type") == "reasoning"
+    return getattr(part, "part_type", None) == AGENT_REASONING_PART_TYPE
 
 
 class _HistoryRebuilder:
@@ -317,7 +317,11 @@ class _HistoryRebuilder:
 
         if self._parent_call_id is None:
             # Root scope: root parts + direct tool/sub-agent children of root agents
-            root_agent_call_ids = {p.call_id for p in root_parts if p.part_type == "agent" and p.call_id}
+            root_agent_call_ids = {
+                p.call_id
+                for p in root_parts
+                if getattr(p, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES and p.call_id
+            }
             scoped = list(root_parts)
             for call_id in root_agent_call_ids:
                 for child in children_by_parent.get(call_id, []):
@@ -415,10 +419,10 @@ class _HistoryRebuilder:
                 )
                 i += 1
 
-            elif part.part_type == "agent":
+            elif getattr(part, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:
                 agent_texts: list[str] = []
                 agent_seqs: list[int | None] = []
-                while i < n and parts[i].part_type == "agent":
+                while i < n and getattr(parts[i], "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:
                     if _is_reasoning_segment(parts[i]):
                         i += 1
                         continue

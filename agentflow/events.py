@@ -38,6 +38,15 @@ class TextDelta(_Base):
     text: str
 
 
+class ReasoningDelta(_Base):
+    """Streaming reasoning-summary chunk from the agent's LLM."""
+
+    type: Literal["reasoning_delta"] = "reasoning_delta"
+    text: str
+    reasoning_summary_index: int | None = None
+    reasoning_item_id: str | None = None
+
+
 class ToolCallStarted(_Base):
     """A tool call has begun execution."""
 
@@ -81,12 +90,13 @@ class AgentStarted(_Base):
 
 
 class FinalResponse(_Base):
-    """The root agent run has finished. `text` aggregates streamed deltas."""
+    """The root agent run has finished. `text` aggregates visible streamed deltas."""
 
     type: Literal["final_response"] = "final_response"
     agent: str | None = None
     text: str = ""
     result: Any = None
+    reasoning_summary: str | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -134,6 +144,7 @@ class RawEvent(_Base):
 Event = Annotated[
     (
         TextDelta
+        | ReasoningDelta
         | ToolCallStarted
         | ToolCallCompleted
         | SubAgentStarted
@@ -180,6 +191,15 @@ def parse_event(payload: dict[str, Any]) -> Event:
 
     if wire_type == "delta":
         if isinstance(content, str):
+            if metadata.get("content_type") == "reasoning":
+                summary_index = metadata.get("reasoning_summary_index")
+                item_id = metadata.get("reasoning_item_id")
+                return ReasoningDelta(
+                    text=content,
+                    reasoning_summary_index=summary_index if isinstance(summary_index, int) else None,
+                    reasoning_item_id=item_id if isinstance(item_id, str) else None,
+                    **base,
+                )
             return TextDelta(text=content, **base)
         return _raw(payload, wire_type)
 
@@ -211,7 +231,15 @@ def parse_event(payload: dict[str, Any]) -> Event:
         if is_root:
             text = result if isinstance(result, str) else ""
             agent = metadata.get("display_name")
-            return FinalResponse(agent=agent, text=text, result=result, metrics=metrics, **base)
+            reasoning_summary = content.get("reasoning_summary")
+            return FinalResponse(
+                agent=agent,
+                text=text,
+                result=result,
+                reasoning_summary=reasoning_summary if isinstance(reasoning_summary, str) else None,
+                metrics=metrics,
+                **base,
+            )
         name = metadata.get("display_name") or ""
         # Verbose runs emit nested end events; tool ends carry content_type=json + duration.
         if metadata.get("content_type") == "json" and "duration" in content:
@@ -312,6 +340,7 @@ __all__ = [
     "Event",
     "FinalResponse",
     "RawEvent",
+    "ReasoningDelta",
     "SubAgentCompleted",
     "SubAgentStarted",
     "TextDelta",

@@ -24,6 +24,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_skills,
 )
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal
@@ -345,12 +346,7 @@ async def execute_journey_agentflow_chat(
         if existing_parts:
             has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
             assistant_parts = sorted(
-                [
-                    p
-                    for p in existing_parts
-                    if p.part_type == "agent"
-                    and (getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning"
-                ],
+                [p for p in existing_parts if p.part_type == AGENT_TEXT_PART_TYPE],
                 key=lambda p: p.seq,
             )
             conv_id = existing_parts[0].conversation_id
@@ -507,9 +503,7 @@ async def execute_journey_agentflow_chat(
         assistant_parts = [
             part
             for part in sorted(parts, key=lambda p: p.seq)
-            if part.part_type == "agent"
-            and part.root_call_id == runtime_call_id
-            and (getattr(part, "extra_metadata", None) or {}).get("content_type") != "reasoning"
+            if part.part_type == AGENT_TEXT_PART_TYPE and part.root_call_id == runtime_call_id
         ]
         if not assistant_parts:
             return NodeExecutionResponse(success=False, error="Agent produced no response")

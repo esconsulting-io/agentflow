@@ -43,7 +43,7 @@ def _metric(call_id: str):
 def test_timeline_projects_async_tool_approval_event():
     parts = [
         _part("user", 0, content="Send this email"),
-        _part("agent", 1, content="Starting background send.", call_id="a1"),
+        _part("agent_text", 1, content="Starting background send.", call_id="a1"),
         _part(
             "tool_request",
             2,
@@ -55,7 +55,7 @@ def test_timeline_projects_async_tool_approval_event():
             input_data={"to": "x@example.com", "blocking": False},
         ),
         _part(
-            "agent",
+            "agent_text",
             3,
             content="",
             call_id="t1",
@@ -88,7 +88,7 @@ def test_timeline_projects_async_tool_approval_event():
 def test_timeline_projects_nested_tool_approval_into_main_timeline():
     parts = [
         _part("user", 0, content="Send the customer update"),
-        _part("agent", 1, content="Checking the send workflow.", call_id="a_root"),
+        _part("agent_text", 1, content="Checking the send workflow.", call_id="a_root"),
         _part(
             "sub_agent_request",
             2,
@@ -110,7 +110,7 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
             input_data={"to": "x@example.com", "blocking": False},
         ),
         _part(
-            "agent",
+            "agent_text",
             4,
             content="",
             call_id="tool_nested",
@@ -136,7 +136,7 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
             status="completed",
             completed_at=utc_now_naive(),
         ),
-        _part("agent", 6, content="Waiting for your approval.", call_id="a_root"),
+        _part("agent_text", 6, content="Waiting for your approval.", call_id="a_root"),
     ]
 
     messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_root")], attachments=None)
@@ -156,7 +156,7 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
 def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     parts = [
         _part("user", 0, content="Do the thing"),
-        _part("agent", 1, content="", call_id="a_cancel", status="cancelled"),
+        _part("agent_text", 1, content="", call_id="a_cancel", status="cancelled"),
     ]
 
     messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_cancel")], attachments=None)
@@ -179,7 +179,7 @@ def test_timeline_marks_rehydrated_root_error_assistant_message():
     parts = [
         _part("user", 0, content="Do the thing"),
         _part(
-            "agent",
+            "agent_text",
             1,
             content="**Error**: Raw backend failure details",
             call_id="a_error",
@@ -214,7 +214,7 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
                 "trigger_display": "Scheduled wake-up after 5 minutes",
             },
         ),
-        _part("agent", 1, content="Waking up now.", call_id="a_event"),
+        _part("agent_text", 1, content="Waking up now.", call_id="a_event"),
     ]
 
     messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_event")], attachments=None)
@@ -266,12 +266,11 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
     parts = [
         _part("user", 0, content="Pull the first Salesforce account"),
         _part(
-            "agent",
+            "agent_reasoning",
             1,
             content="**Handling missing Salesforce connection**",
             call_id="a_reason",
             extra_metadata={
-                "content_type": "reasoning",
                 "show_in_timeline": False,
             },
         ),
@@ -297,19 +296,18 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             completed_at=utc_now_naive(),
         ),
         _part(
-            "agent",
+            "agent_reasoning",
             4,
             content="**Preparing task creation and SOQL query**",
             call_id="salesforce_sub",
             parent_call_id="salesforce_sub",
             root_call_id="a_reason",
             extra_metadata={
-                "content_type": "reasoning",
                 "show_in_timeline": True,
             },
         ),
         _part(
-            "agent",
+            "agent_text",
             5,
             content="I can't execute the query right now because Salesforce isn't connected.",
             call_id="salesforce_sub",
@@ -317,7 +315,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             root_call_id="a_reason",
         ),
         _part(
-            "agent",
+            "agent_text",
             6,
             content="Here's the exact SOQL I'll run once Salesforce is connected.",
             call_id="a_reason",

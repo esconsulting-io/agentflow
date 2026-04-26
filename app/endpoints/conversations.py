@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
 
 from framework.agents.agent import Agent
-from framework.database.base import ConversationPartData
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -283,26 +283,27 @@ async def get_conversation_timeline(
             db.get_conversation_attachments(conversation_id),
             ConversationService.get_conversation_parts(conversation_id, limit=None),
         )
+        conversation_metadata = getattr(conversation, "metadata", None) or {}
         ui_messages = _build_timeline_from_parts(
             parts=conv_parts,
             metrics=metrics,
             attachments=attachments,
-            conversation_metadata=conversation.metadata,
+            conversation_metadata=conversation_metadata,
         )
 
         return {
             "conversation": {
-                "id": conversation.id,
+                "id": getattr(conversation, "id", None) or getattr(conversation, "conversation_id", conversation_id),
                 "title": conversation.title,
                 "agent_id": conversation.agent_id,
                 "created_at": conversation.created_at.isoformat(),
                 "updated_at": conversation.updated_at.isoformat(),
                 "is_active": conversation.is_active,
-                "metadata": conversation.metadata,
-                "source": conversation.source,
-                "source_id": conversation.source_id,
-                "source_metadata": conversation.source_metadata,
-                "last_read_at": _to_iso(conversation.last_read_at),
+                "metadata": conversation_metadata,
+                "source": getattr(conversation, "source", None),
+                "source_id": getattr(conversation, "source_id", None),
+                "source_metadata": getattr(conversation, "source_metadata", None),
+                "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
             },
             "messages": ui_messages,
         }
@@ -334,7 +335,7 @@ async def update_conversation_part_feedback(
         part = next((p for p in conv_parts if p.id == part_id), None)
         if part is None:
             raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
-        if part.part_type != "agent":
+        if part.part_type != AGENT_TEXT_PART_TYPE:
             raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
         if part.id not in TimelineBuilder(conv_parts, []).visible_assistant_part_ids():
             raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
@@ -873,12 +874,12 @@ async def get_full_conversation(
             MessageSummary(
                 id=p.id,
                 conversation_id=p.conversation_id,
-                role="assistant" if p.part_type == "agent" else p.part_type,
+                role="assistant" if p.part_type == AGENT_TEXT_PART_TYPE else p.part_type,
                 content=p.content or "",
                 timestamp=p.started_at.isoformat() if p.started_at else "",
             )
             for p in parts
-            if p.part_type in ("user", "agent")
+            if p.part_type in ("user", AGENT_TEXT_PART_TYPE)
         ]
 
         return FullConversationResponse(

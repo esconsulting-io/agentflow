@@ -364,7 +364,7 @@ async def _persist_error_assistant_message(
     """Persist an error assistant message so it survives page refresh."""
     try:
         error_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-        await ExecutionService.record_text_segment(
+        await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=f"err_{uuid.uuid4().hex[:12]}",
             parent_call_id=None,

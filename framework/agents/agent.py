@@ -8,6 +8,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from datetime import datetime
 from functools import cached_property
 import json
 import time
@@ -35,6 +36,7 @@ from framework.agents.tool_executor import ToolExecutor, _record_context_error, 
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_agent_id, get_tenant_id, set_agent_id
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
@@ -64,8 +66,8 @@ from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import (
-    HANDLER_RECORD_REASONING_SEGMENT,
-    HANDLER_RECORD_TEXT_SEGMENT,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.skills import Skill, list_skills
@@ -79,6 +81,10 @@ if TYPE_CHECKING:
     from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
+
+
+def _datetime_payload(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
 
 
 def _stringify_user_input_for_capabilities(user_input: Any) -> str:
@@ -134,14 +140,22 @@ def _reflection_summary_metadata(
     if not reflection_history:
         return {}
 
-    latest = reflection_history[-1]
+    sanitized_history: list[dict[str, Any]] = []
+    for entry in reflection_history:
+        sanitized_entry = dict(entry)
+        critique = sanitized_entry.get("critique")
+        if not (isinstance(critique, str) and critique):
+            sanitized_entry.pop("critique", None)
+        sanitized_history.append(sanitized_entry)
+
+    latest = sanitized_history[-1]
     critique = latest.get("critique")
     metadata: dict[str, Any] = {
         "reflection_adequate": bool(latest.get("adequate", True)) and not forced_final,
-        "reflection_attempts": len(reflection_history),
+        "reflection_attempts": len(sanitized_history),
         "reflection_max_attempts": latest.get("max_attempts"),
         "reflection_forced_final": forced_final,
-        "reflection_history": reflection_history,
+        "reflection_history": sanitized_history,
     }
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
@@ -652,7 +666,7 @@ class Agent(PromptMixin, Executable):
         for part in parts or []:
             if part.part_type == "user" and part.content:
                 history.append({"role": "user", "content": part.content})
-            elif part.part_type == "agent" and part.content:
+            elif part.part_type == AGENT_TEXT_PART_TYPE and part.content:
                 if history and history[-1]["role"] == "assistant":
                     history[-1]["content"] += "\n\n" + part.content
                 else:
@@ -1006,8 +1020,17 @@ class Agent(PromptMixin, Executable):
         content_buffer = ""
         content_segment_start_seq: int = 0
         reasoning_segment_start_seq: int | None = None
+        content_started_at: datetime | None = None
+        content_completed_at: datetime | None = None
+        reasoning_started_at: datetime | None = None
+        reasoning_completed_at: datetime | None = None
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
+        # Buffer for reasoning chunks streamed as ``content_type=="reasoning"``
+        # events. Used as the fallback for ``turn_reasoning`` when the final
+        # dict event omits ``reasoning_summary`` (some providers don't emit
+        # it) — without this, streamed reasoning would be persisted as empty.
+        reasoning_buffer = ""
         turn_thinking_blocks: list[dict[str, Any]] | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
@@ -1034,6 +1057,7 @@ class Agent(PromptMixin, Executable):
                         seq=content_segment_start_seq,
                         part_id=new_part_id,
                         content=content_buffer,
+                        started_at=content_started_at,
                     )
                     durable_text_part_id = new_part_id
                     created = True
@@ -1043,6 +1067,7 @@ class Agent(PromptMixin, Executable):
                         content=content_buffer,
                         stream_state=stream_state,
                         error_info=error_info,
+                        completed_at=content_completed_at,
                     )
                 context.assistant_message_state_part_id = durable_text_part_id
                 context.assistant_message_state = stream_state
@@ -1076,6 +1101,8 @@ class Agent(PromptMixin, Executable):
                                 synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                 content_buffer = final_response
                                 content_segment_start_seq = synthetic_seq
+                                content_started_at = event.timestamp
+                                content_completed_at = event.timestamp
                                 await _checkpoint_durable_text()
                                 yield (
                                     Event.delta(
@@ -1093,6 +1120,7 @@ class Agent(PromptMixin, Executable):
                                 if missing_suffix:
                                     synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                     content_buffer = final_response
+                                    content_completed_at = event.timestamp
                                     await _checkpoint_durable_text()
                                     yield (
                                         Event.delta(
@@ -1112,7 +1140,7 @@ class Agent(PromptMixin, Executable):
                                     f"keeping streamed buffer"
                                 )
                         tool_calls = event.content.get("tool_calls", []) or []
-                        turn_reasoning = event.content.get("reasoning_summary") or ""
+                        turn_reasoning = event.content.get("reasoning_summary") or reasoning_buffer
                         raw_blocks = event.content.get("thinking_blocks")
                         turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
                         break
@@ -1122,11 +1150,16 @@ class Agent(PromptMixin, Executable):
                                 reasoning_segment_start_seq = (
                                     event.seq if isinstance(event.seq, int) else context.next_seq()
                                 )
+                                reasoning_started_at = event.timestamp
+                            reasoning_completed_at = event.timestamp
+                            reasoning_buffer += event.content
                             yield event, None
                             continue
                         if not content_buffer:
                             content_segment_start_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                            content_started_at = event.timestamp
                         content_buffer += event.content
+                        content_completed_at = event.timestamp
                         await _checkpoint_durable_text()
                         yield event, None
                 elif event.type == EventType.ERROR:
@@ -1167,6 +1200,10 @@ class Agent(PromptMixin, Executable):
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,
                 reasoning_start_seq=reasoning_segment_start_seq,
+                content_started_at=content_started_at,
+                content_completed_at=content_completed_at,
+                reasoning_started_at=reasoning_started_at,
+                reasoning_completed_at=reasoning_completed_at,
                 durable_text_part_id=durable_text_part_id,
                 thinking_blocks=turn_thinking_blocks,
             ),
@@ -1533,7 +1570,7 @@ class Agent(PromptMixin, Executable):
             context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": final_answer})
             if context.conversation_history_seq_map is not None:
                 context.conversation_history_seq_map.append(None)
-            await self._record_text_segment_safe(
+            await self._record_agent_text_segment_safe(
                 context=context,
                 parent_call_id=context.call_id if context.parent_call_id else None,
                 content=final_answer,
@@ -1752,7 +1789,7 @@ class Agent(PromptMixin, Executable):
         if context.conversation_id and turn_result.reasoning:
             try:
                 await enqueue_outbox(
-                    HANDLER_RECORD_REASONING_SEGMENT,
+                    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
                     {
                         "conversation_id": context.conversation_id,
                         "call_id": context.call_id,
@@ -1761,6 +1798,8 @@ class Agent(PromptMixin, Executable):
                         "content": turn_result.reasoning,
                         "seq": turn_result.reasoning_start_seq,
                         "fallback_content_seq": turn_result.content_start_seq,
+                        "started_at": _datetime_payload(turn_result.reasoning_started_at),
+                        "completed_at": _datetime_payload(turn_result.reasoning_completed_at),
                         "part_id": f"seg_{uuid.uuid4().hex[:12]}",
                     },
                 )
@@ -1915,13 +1954,15 @@ class Agent(PromptMixin, Executable):
     ) -> None:
         """Persist the final reasoning + text segments and update conversation history."""
         text_parent = context.call_id if context.parent_call_id else None
-        await self._record_reasoning_segment_safe(
+        await self._record_agent_reasoning_segment_safe(
             context=context,
             parent_call_id=text_parent,
             content=turn_result.reasoning,
             seq=turn_result.reasoning_start_seq,
             fallback_content_seq=turn_result.content_start_seq,
             phase=phase_reasoning,
+            started_at=turn_result.reasoning_started_at,
+            completed_at=turn_result.reasoning_completed_at,
         )
         if turn_result.content:
             reflection_metadata = _reflection_summary_metadata(
@@ -2116,7 +2157,7 @@ class Agent(PromptMixin, Executable):
             user_timezone=user_timezone,
         )
 
-    async def _record_text_segment_safe(
+    async def _record_agent_text_segment_safe(
         self,
         *,
         context: ExecutionContext,
@@ -2125,12 +2166,14 @@ class Agent(PromptMixin, Executable):
         seq: int | None,
         phase: str,
         extra_metadata: dict[str, Any] | None = None,
+        started_at: datetime | None = None,
+        completed_at: datetime | None = None,
     ) -> None:
         """Persist assistant text segment and continue on persistence failure."""
         if not context.conversation_id:
             return
         try:
-            await ExecutionService.record_text_segment(
+            await ExecutionService.record_agent_text_segment(
                 conversation_id=context.conversation_id,
                 call_id=context.call_id,
                 parent_call_id=parent_call_id,
@@ -2138,10 +2181,12 @@ class Agent(PromptMixin, Executable):
                 content=content,
                 seq=seq,
                 extra_metadata=extra_metadata,
+                started_at=started_at,
+                completed_at=completed_at,
             )
         except Exception as e:
             logger.error(
-                f"record_text_segment ({phase}) failed: {e} | "
+                f"record_agent_text_segment ({phase}) failed: {e} | "
                 f"conv={context.conversation_id} call={context.call_id} "
                 f"seq={seq} len={len(content)}",
                 exc_info=True,
@@ -2167,7 +2212,7 @@ class Agent(PromptMixin, Executable):
         critique = reflection_entry.get("critique")
         if isinstance(critique, str) and critique:
             extra_metadata["reflection_reason"] = critique
-        await self._record_text_segment_safe(
+        await self._record_agent_text_segment_safe(
             context=context,
             parent_call_id=parent_call_id,
             content="",
@@ -2190,7 +2235,7 @@ class Agent(PromptMixin, Executable):
         if not turn_result.content or not context.conversation_id:
             return
 
-        durable_text_part_id = getattr(turn_result, "durable_text_part_id", None)
+        durable_text_part_id = turn_result.durable_text_part_id
         if durable_text_part_id:
             try:
                 updated = await ExecutionService.checkpoint_assistant_message_state(
@@ -2198,6 +2243,7 @@ class Agent(PromptMixin, Executable):
                     content=turn_result.content,
                     stream_state="completed",
                     extra_metadata=extra_metadata,
+                    completed_at=turn_result.content_completed_at,
                 )
                 context.assistant_message_state_part_id = durable_text_part_id
                 if updated is not None:
@@ -2227,6 +2273,7 @@ class Agent(PromptMixin, Executable):
                         content=turn_result.content,
                         stream_state="failed_partial",
                         error_info={"error_message": str(exc), "error_type": type(exc).__name__},
+                        completed_at=turn_result.content_completed_at,
                     )
                     context.assistant_message_state = "failed_partial"
                 except Exception as inner_exc:  # noqa: BLE001 — the row remains in streaming state; logged for ops
@@ -2240,7 +2287,7 @@ class Agent(PromptMixin, Executable):
         if use_outbox:
             try:
                 await enqueue_outbox(
-                    HANDLER_RECORD_TEXT_SEGMENT,
+                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
                     {
                         "conversation_id": context.conversation_id,
                         "call_id": context.call_id,
@@ -2248,6 +2295,8 @@ class Agent(PromptMixin, Executable):
                         "root_call_id": context.root_call_id,
                         "content": turn_result.content,
                         "seq": turn_result.content_start_seq,
+                        "started_at": _datetime_payload(turn_result.content_started_at),
+                        "completed_at": _datetime_payload(turn_result.content_completed_at),
                         "part_id": f"seg_{uuid.uuid4().hex[:12]}",
                         "extra_metadata": extra_metadata,
                     },
@@ -2256,16 +2305,18 @@ class Agent(PromptMixin, Executable):
                 _record_context_error(context, f"Agent.enqueue {phase} text", exc)
             return
 
-        await self._record_text_segment_safe(
+        await self._record_agent_text_segment_safe(
             context=context,
             parent_call_id=parent_call_id,
             content=turn_result.content,
             seq=turn_result.content_start_seq,
             phase=phase,
             extra_metadata=extra_metadata,
+            started_at=turn_result.content_started_at,
+            completed_at=turn_result.content_completed_at,
         )
 
-    async def _record_reasoning_segment_safe(
+    async def _record_agent_reasoning_segment_safe(
         self,
         *,
         context: ExecutionContext,
@@ -2274,24 +2325,36 @@ class Agent(PromptMixin, Executable):
         seq: int | None,
         fallback_content_seq: int | None,
         phase: str,
+        started_at: datetime | None = None,
+        completed_at: datetime | None = None,
     ) -> None:
-        """Persist reasoning text with the same metadata contract everywhere."""
+        """Persist reasoning text as an agent_reasoning transcript part."""
         if not content:
             return
         reasoning_seq = seq
         if reasoning_seq is None:
-            reasoning_seq = max(fallback_content_seq - 1, 0) if fallback_content_seq else 0
-        await self._record_text_segment_safe(
-            context=context,
-            parent_call_id=parent_call_id,
-            content=content,
-            seq=reasoning_seq,
-            phase=phase,
-            extra_metadata={
-                "content_type": "reasoning",
-                "show_in_timeline": bool(parent_call_id),
-            },
-        )
+            reasoning_seq = max(fallback_content_seq - 1, 0) if isinstance(fallback_content_seq, int) else 0
+        if not context.conversation_id:
+            return
+        try:
+            await ExecutionService.record_agent_reasoning_segment(
+                conversation_id=context.conversation_id,
+                call_id=context.call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                content=content,
+                seq=reasoning_seq,
+                extra_metadata={"show_in_timeline": bool(parent_call_id)},
+                started_at=started_at,
+                completed_at=completed_at,
+            )
+        except Exception as e:
+            logger.error(
+                f"record_agent_reasoning_segment ({phase}) failed: {e} | "
+                f"conv={context.conversation_id} call={context.call_id} "
+                f"seq={reasoning_seq} len={len(content)}",
+                exc_info=True,
+            )
 
     # =========================================================================
     # Capabilities — plan / retrieve / reflect / call_tool / KB registration

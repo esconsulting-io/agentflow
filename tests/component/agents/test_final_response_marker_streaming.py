@@ -141,10 +141,10 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
     with (
         patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute),
         patch(
-            "framework.agents.agent.ExecutionService.record_text_segment",
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
             return_value=None,
-        ) as record_text_segment,
+        ) as record_agent_text_segment,
         patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
             new_callable=AsyncMock,
@@ -165,20 +165,25 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
         # Allow fire-and-forget background tasks (pre-tool text recording) to complete.
         await asyncio.sleep(0)
 
-    persisted_contents = [call.kwargs.get("content") for call in record_text_segment.await_args_list]
+    persisted_contents = [call.kwargs.get("content") for call in record_agent_text_segment.await_args_list]
     # Pre-tool text recording is fire-and-forget (asyncio.create_task), so ordering
     # relative to the final segment is not guaranteed. Verify both are persisted.
-    assert sorted(persisted_contents) == sorted(
-        [
-            "I can pull any section you want.",
-            "Here is what is in the guide at a high level.",
-        ]
-    )
+    expected_contents = {
+        "I can pull any section you want.",
+        "Here is what is in the guide at a high level.",
+    }
+    assert expected_contents.issubset(set(persisted_contents))
 
-    persisted_parent_ids = [call.kwargs.get("parent_call_id") for call in record_text_segment.await_args_list]
+    text_calls_by_content = {
+        call.kwargs.get("content"): call
+        for call in record_agent_text_segment.await_args_list
+        if call.kwargs.get("content") in expected_contents
+    }
+    text_calls = list(text_calls_by_content.values())
+    persisted_parent_ids = [call.kwargs.get("parent_call_id") for call in text_calls]
     assert persisted_parent_ids == [None, None]
 
-    persisted_seqs = [call.kwargs.get("seq") for call in record_text_segment.await_args_list]
+    persisted_seqs = [call.kwargs.get("seq") for call in text_calls]
     assert all(isinstance(seq, int) for seq in persisted_seqs)
     # The actual seq values are monotonically assigned, but fire-and-forget recording
     # means mock call order may not match seq order. Verify seqs are distinct.

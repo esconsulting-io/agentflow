@@ -34,7 +34,7 @@ def test_format_parts_filters_and_windows():
         _part("tool_response", '{"results": []}'),
         _part("sub_agent_request", "delegate"),
         _part("system_context", "summary"),
-        _part("agent", "Here you go"),
+        _part("agent_text", "Here you go"),
         _part("user", None),
     ]
     result = _format_parts(parts)

@@ -87,7 +87,7 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
     mock_db = SimpleNamespace(
         get_parts_by_call_id=AsyncMock(
             return_value=[
-                SimpleNamespace(id="agent_part_1", status="completed", part_type="agent", extra_metadata=None)
+                SimpleNamespace(id="agent_part_1", status="completed", part_type="agent_text", extra_metadata=None)
             ]
         )
     )
@@ -232,7 +232,7 @@ def test_execute_journey_chat_returns_already_processed_result_with_primary_obje
         SimpleNamespace(
             conversation_id="conv_123",
             status="completed",
-            part_type="agent",
+            part_type="agent_text",
             seq=2,
             content="Assistant answer",
             id="part_agent_1",
@@ -241,11 +241,11 @@ def test_execute_journey_chat_returns_already_processed_result_with_primary_obje
         SimpleNamespace(
             conversation_id="conv_123",
             status="completed",
-            part_type="agent",
+            part_type="agent_reasoning",
             seq=3,
             content="Reasoning text",
             id="part_reasoning_1",
-            extra_metadata={"content_type": "reasoning"},
+            extra_metadata={},
         ),
     ]
     mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=existing_parts))
@@ -319,7 +319,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
                 return_value=[
                     SimpleNamespace(
                         seq=11,
-                        part_type="agent",
+                        part_type="agent_text",
                         root_call_id=runtime_call_id,
                         content="All set.",
                         id="agent_part_11",
@@ -327,11 +327,11 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
                     ),
                     SimpleNamespace(
                         seq=12,
-                        part_type="agent",
+                        part_type="agent_reasoning",
                         root_call_id=runtime_call_id,
                         content="Reasoning details",
                         id="agent_reasoning_12",
-                        extra_metadata={"content_type": "reasoning"},
+                        extra_metadata={},
                     ),
                 ]
             ),

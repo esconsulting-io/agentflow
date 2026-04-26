@@ -574,7 +574,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         part_completed = True
 
         response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
-        await ExecutionService.record_text_segment(
+        await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=root_call_id,
             parent_call_id=None,

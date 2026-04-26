@@ -9,12 +9,24 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
+from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.middleware.auth0_middleware import Auth0User
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
+from framework.utils.shared_cache import SharedCache
+
+
+@pytest.fixture(autouse=True)
+def _isolate_history_cache(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+    fresh = SharedCache(cache_name="conversation_views_consistency_test", ttl_sec=60)
+    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
+    yield fresh
 
 
 def _build_test_app(current_user_dependency):
@@ -102,7 +114,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             started_at=base_ts + timedelta(milliseconds=0),
         ),
         _part(
-            part_type="agent",
+            part_type="agent_text",
             seq=2,
             part_id="a1_pre",
             content="I will list files.",
@@ -135,7 +147,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             completed_at=base_ts + timedelta(milliseconds=26),
         ),
         _part(
-            part_type="agent",
+            part_type="agent_text",
             seq=28,
             part_id="a1_post",
             content="Done listing.",
@@ -150,7 +162,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             started_at=base_ts + timedelta(milliseconds=65536),
         ),
         _part(
-            part_type="agent",
+            part_type="agent_text",
             seq=65538,
             part_id="a2",
             content="Found README.md.",
@@ -212,14 +224,12 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     # Invariant 1: user turns are identical across both views.
     timeline_user_texts = [m["content"] for m in timeline_messages if m["role"] == "user"]
     llm_user_texts = [m["content"] for m in llm_messages if m["role"] == "user"]
-    assert (
-        timeline_user_texts
-        == llm_user_texts
-        == [
-            "Please list files",
-            "What did you find?",
-        ]
-    )
+    assert timeline_user_texts == [
+        "Please list files",
+        "What did you find?",
+    ]
+    assert [text.rsplit("</system_reminders>\n\n", maxsplit=1)[-1] for text in llm_user_texts] == timeline_user_texts
+    assert all("<system_reminders>" in text for text in llm_user_texts)
 
     # Invariant 2: llm-format preserves assistant->tool->assistant causality.
     llm_roles = [m["role"] for m in llm_messages]
@@ -272,7 +282,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             started_at=base_ts,
         ),
         _part(
-            part_type="agent",
+            part_type="agent_text",
             seq=1,
             part_id="a1",
             content="Adams Group looks healthy.",
@@ -332,5 +342,6 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     assert timeline_messages[0]["role"] == "user"
     assert timeline_messages[0]["content"] == "What about Adams Group?"
     assert llm_messages[0]["role"] == "user"
-    assert llm_messages[0]["content"] == enriched_user_input
+    assert llm_messages[0]["content"].endswith(enriched_user_input)
+    assert "<system_reminders>" in llm_messages[0]["content"]
     assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(enriched_user_input)

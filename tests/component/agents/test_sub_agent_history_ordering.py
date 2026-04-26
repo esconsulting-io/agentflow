@@ -61,7 +61,7 @@ class TestScopedHistoryOrdering:
         """With the fix, sub-agent text has higher seq than the delegated query."""
         parts = [
             _make_part("user", "What is the status?", seq=101, parent_call_id="inv1"),
-            _make_part("agent", "Here is the status.", seq=105, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Here is the status.", seq=105, parent_call_id="inv1", call_id="inv1"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
         assert len(history) == 2
@@ -72,7 +72,7 @@ class TestScopedHistoryOrdering:
         """Across two invocations, the order is user→assistant→user."""
         parts = [
             _make_part("user", "First question", seq=101, parent_call_id="inv1"),
-            _make_part("agent", "First answer", seq=105, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "First answer", seq=105, parent_call_id="inv1", call_id="inv1"),
             _make_part("user", "Follow-up question", seq=201, parent_call_id="inv2"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
@@ -85,8 +85,8 @@ class TestScopedHistoryOrdering:
         """Pre-tool and post-tool text from one invocation merge into one message."""
         parts = [
             _make_part("user", "Create a task", seq=101, parent_call_id="inv1"),
-            _make_part("agent", "I'll create that.", seq=105, parent_call_id="inv1", call_id="inv1"),
-            _make_part("agent", "Task created successfully.", seq=110, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "I'll create that.", seq=105, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Task created successfully.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
         assert len(history) == 2
@@ -98,11 +98,11 @@ class TestScopedHistoryOrdering:
         """Two invocations, each with multi-turn sub-agent output."""
         parts = [
             _make_part("user", "Create task A", seq=101, parent_call_id="inv1"),
-            _make_part("agent", "Working on it...", seq=105, parent_call_id="inv1", call_id="inv1"),
-            _make_part("agent", "Task A created.", seq=110, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Working on it...", seq=105, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Task A created.", seq=110, parent_call_id="inv1", call_id="inv1"),
             _make_part("user", "Now create task B", seq=201, parent_call_id="inv2"),
-            _make_part("agent", "On it.", seq=205, parent_call_id="inv2", call_id="inv2"),
-            _make_part("agent", "Task B created.", seq=210, parent_call_id="inv2", call_id="inv2"),
+            _make_part("agent_text", "On it.", seq=205, parent_call_id="inv2", call_id="inv2"),
+            _make_part("agent_text", "Task B created.", seq=210, parent_call_id="inv2", call_id="inv2"),
             _make_part("user", "What tasks exist?", seq=301, parent_call_id="inv3"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
@@ -119,9 +119,9 @@ class TestScopedHistoryOrdering:
         """Only user and agent parts are included; tool parts are filtered out."""
         parts = [
             _make_part("user", "Do something", seq=101, parent_call_id="inv1"),
-            _make_part("agent", "Will do.", seq=105, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Will do.", seq=105, parent_call_id="inv1", call_id="inv1"),
             _make_part("tool", None, seq=106, parent_call_id="inv1", call_id="t1"),
-            _make_part("agent", "Done.", seq=110, parent_call_id="inv1", call_id="inv1"),
+            _make_part("agent_text", "Done.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
         assert len(history) == 2

@@ -14,6 +14,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.batch.job_store import get_results, get_status, validate_async_job_access
 from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
@@ -60,7 +61,7 @@ def _build_status_context(parts: list[Any]) -> list[dict[str, str]]:
 
         if pt == "user" and content:
             messages.append({"role": "user", "content": content})
-        elif pt == "agent" and content:
+        elif pt == AGENT_TEXT_PART_TYPE and content:
             if messages and messages[-1]["role"] == "assistant":
                 messages[-1]["content"] += "\n\n" + content
             else:
@@ -253,7 +254,9 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
             summary = completion.choices[0].message.content or ""
     except Exception as exc:  # noqa: BLE001 — status check is best-effort
         logger.warning(f"Status check LLM call failed for task {task_id}: {exc}")
-        agent_parts = [p for p in parts if getattr(p, "part_type", None) == "agent" and getattr(p, "content", None)]
+        agent_parts = [
+            p for p in parts if getattr(p, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(p, "content", None)
+        ]
         if agent_parts:
             summary = f"Running. Latest activity: {agent_parts[-1].content[:200]}"
         else:

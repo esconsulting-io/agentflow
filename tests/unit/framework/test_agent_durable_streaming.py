@@ -4,7 +4,7 @@ import pytest
 
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventMetadata, ExecutionContext
 
 pytestmark = pytest.mark.unit
 
@@ -208,7 +208,7 @@ async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(
     checkpoint = AsyncMock(return_value=None)
     record_text = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -222,6 +222,7 @@ async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(
         content="visible text",
         stream_state="completed",
         extra_metadata=None,
+        completed_at=None,
     )
     record_text.assert_awaited_once()
     assert record_text.await_args.kwargs["content"] == "visible text"
@@ -231,7 +232,7 @@ async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(
 @pytest.mark.asyncio
 async def test_complete_or_record_turn_text_marks_failed_partial_on_checkpoint_error(monkeypatch):
     """When the completion checkpoint raises but the durable row exists,
-    we MUST NOT fall through to ``_record_text_segment_safe`` — that would
+    we MUST NOT fall through to ``_record_agent_text_segment_safe`` — that would
     leave the original row stuck in ``streaming`` state AND create a
     second row with identical content (timeline reconstruction would see
     both). Instead, mark the durable row ``failed_partial`` so timeline
@@ -252,7 +253,7 @@ async def test_complete_or_record_turn_text_marks_failed_partial_on_checkpoint_e
     checkpoint = AsyncMock(side_effect=[completed_error, None])
     record_text = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -279,7 +280,7 @@ async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_
     """If even the failed_partial fallback checkpoint raises, the durable
     row stays in ``streaming`` state (operator-visible inconsistency,
     logged via ``_record_context_error``) — but we still must not write
-    a duplicate segment via ``record_text_segment``.
+    a duplicate segment via ``record_agent_text_segment``.
     """
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
@@ -300,7 +301,7 @@ async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_
     )
     record_text = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_text_segment", record_text)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -361,3 +362,89 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
     assert closed["count"] == 1, (
         "LLMObs span leaked: _prepare_run's try/except should close it exactly once when _RunState construction raises."
     )
+
+
+@pytest.mark.asyncio
+async def test_streamed_reasoning_falls_back_when_dict_event_lacks_summary(monkeypatch):
+    """Bug-bot regression: when ``content_type='reasoning'`` deltas stream but
+    the closing dict event omits ``reasoning_summary``, the streamed text used
+    to be silently lost. The reasoning_buffer fallback now preserves it."""
+    agent = Agent(name="ReasoningAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    reasoning_meta = EventMetadata(content_type="reasoning")
+
+    async def fake_chat(**_kwargs):
+        # Two reasoning chunks — text-typed events with content_type=="reasoning".
+        yield Event.delta(call_id="call_1", content="Think", root_call_id="call_1", seq=1, metadata=reasoning_meta)
+        yield Event.delta(call_id="call_1", content="ing.", root_call_id="call_1", seq=2, metadata=reasoning_meta)
+        # Visible text follows so the turn isn't reasoning-only.
+        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=3)
+        # Closing dict event with NO ``reasoning_summary`` key — the case
+        # bug-bot flagged. Without the buffer fallback, ``turn_reasoning`` would
+        # be reset to "" here, losing "Thinking.".
+        yield Event.delta(
+            call_id="call_1",
+            content={"tool_calls": [], "final_response": "Answer."},
+            root_call_id="call_1",
+            seq=4,
+        )
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+
+    result: ChatTurnResult | None = None
+    async for _event, maybe_result in agent._process_chat_turn(context):
+        if maybe_result is not None:
+            result = maybe_result
+
+    assert result is not None
+    assert result.reasoning == "Thinking."
+    assert result.content == "Answer."
+
+
+@pytest.mark.asyncio
+async def test_streamed_reasoning_overridden_by_dict_event_summary(monkeypatch):
+    """When the dict event DOES carry ``reasoning_summary``, that wins over
+    the streamed buffer — the server-side aggregation is more authoritative."""
+    agent = Agent(name="ReasoningAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    reasoning_meta = EventMetadata(content_type="reasoning")
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="raw chunk", root_call_id="call_1", seq=1, metadata=reasoning_meta)
+        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=2)
+        yield Event.delta(
+            call_id="call_1",
+            content={
+                "tool_calls": [],
+                "final_response": "Answer.",
+                "reasoning_summary": "Polished summary.",
+            },
+            root_call_id="call_1",
+            seq=3,
+        )
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+
+    result: ChatTurnResult | None = None
+    async for _event, maybe_result in agent._process_chat_turn(context):
+        if maybe_result is not None:
+            result = maybe_result
+
+    assert result is not None
+    assert result.reasoning == "Polished summary."

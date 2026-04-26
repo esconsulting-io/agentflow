@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.endpoints.conversations import _build_timeline_from_parts
-from framework.database.base import ConversationPartData
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
 
 pytestmark = [pytest.mark.core]
 
@@ -26,6 +26,7 @@ def _part(
     input_data: dict | None = None,
     output_data: dict | None = None,
     completed_at: datetime | None = None,
+    extra_metadata: dict | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
         id=part_id,
@@ -42,6 +43,7 @@ def _part(
         output_data=output_data,
         started_at=started_at,
         completed_at=completed_at,
+        extra_metadata=extra_metadata,
     )
 
 
@@ -76,7 +78,7 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             started_at=base_ts,
         ),
         _part(
-            part_type="agent",
+            part_type=AGENT_TEXT_PART_TYPE,
             seq=10,
             part_id="a1_pre",
             content="I can pull any section you want.",
@@ -109,7 +111,7 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
         _part(
-            part_type="agent",
+            part_type=AGENT_TEXT_PART_TYPE,
             seq=30,
             part_id="a1_post",
             content="Here is what is in the guide at a high level.",
@@ -147,3 +149,139 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
     )
 
     assert pre_delta["seq"] < tool_start["seq"] < tool_end["seq"] < post_delta["seq"]
+
+
+def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasoning_arrives_last():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_reasoning_last"
+
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="show the gallery",
+            started_at=base_ts,
+        ),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=10,
+            part_id="a_visible",
+            content="Here is the gallery.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+            completed_at=base_ts + timedelta(milliseconds=100),
+        ),
+        _part(
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=20,
+            part_id="a_reasoning",
+            content="I found two usable images.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=200),
+            completed_at=base_ts + timedelta(milliseconds=200),
+            extra_metadata={"show_in_timeline": False},
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assistant_message = next(m for m in messages if m["role"] == "assistant")
+    assert assistant_message["id"] == "a_visible"
+    assert assistant_message["feedback_part_id"] == "a_visible"
+    assert assistant_message["feedback_enabled"] is True
+    assert assistant_message["seq"] == 10
+    assert assistant_message["content"] == "Here is the gallery."
+    assert assistant_message["reasoningSummary"] == "I found two usable images."
+
+
+def test_timeline_marks_reasoning_only_assistant_message_as_not_feedbackable():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_reasoning_only"
+
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="think this through",
+            started_at=base_ts,
+        ),
+        _part(
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=10,
+            part_id="a_reasoning_only",
+            content="I considered the available evidence.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+            completed_at=base_ts + timedelta(milliseconds=10),
+            extra_metadata={"show_in_timeline": False},
+        ),
+        _part(
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=30,
+            part_id="a_reasoning_only_later",
+            content="I did one final pass.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=30),
+            completed_at=base_ts + timedelta(milliseconds=30),
+            extra_metadata={"show_in_timeline": False},
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assistant_message = next(m for m in messages if m["role"] == "assistant")
+    assert assistant_message["id"] == f"assistant_{root_call_id}"
+    assert assistant_message["feedback_part_id"] is None
+    assert assistant_message["feedback_enabled"] is False
+    assert assistant_message["feedback"] is None
+    assert assistant_message["feedback_updated_at"] is None
+    assert assistant_message["seq"] == 10
+    assert assistant_message["reasoningSummary"] == "I considered the available evidence.\n\nI did one final pass."
+
+
+def test_timeline_reasoning_only_message_seq_falls_back_to_zero_when_part_seq_missing():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_reasoning_only_no_seq"
+
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="think this through",
+            started_at=base_ts,
+        ),
+        _part(
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=10,
+            part_id="a_reasoning_only",
+            content="I considered the available evidence.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+            completed_at=base_ts + timedelta(milliseconds=10),
+            extra_metadata={"show_in_timeline": False},
+        ),
+    ]
+    parts[1].seq = None  # type: ignore[assignment]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assistant_message = next(m for m in messages if m["role"] == "assistant")
+    assert assistant_message["seq"] == 0

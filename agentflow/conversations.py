@@ -23,6 +23,7 @@ from agentflow.events import (
     ErrorEvent,
     Event,
     FinalResponse,
+    ReasoningDelta,
     TextDelta,
     ToolCallCompleted,
     ToolCallStarted,
@@ -35,6 +36,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from agentflow._client import AsyncAgentFlow
 
 logger = logging.getLogger("agentflow.conversations")
+_LEGACY_HISTORY_FIELDS = frozenset({"conversation_history", "reset_conversation_history"})
 
 
 def _mint_id() -> str:
@@ -144,14 +146,18 @@ class AsyncConversation:
         run_options = self._resolved_options(options)
         prompt = self._format_prompt(message, run_options.response_model)
         body = run_options.to_chat_payload(prompt)
+        for field in _LEGACY_HISTORY_FIELDS.intersection(body):
+            logger.warning(
+                "Ignoring unsupported SDK request field %r; conversation history is rebuilt server-side", field
+            )
+            body.pop(field, None)
         body["conversation_id"] = self.id
         body["message_id"] = message_id or _mint_id()
-        if "conversation_history" not in body:
-            body["conversation_history"] = self._serialize_history()
 
         self.messages.append(
             Message.model_validate(
                 {
+                    "id": body["message_id"],
                     "message_id": body["message_id"],
                     "role": "user",
                     "content": message,
@@ -187,14 +193,6 @@ class AsyncConversation:
             f"{message}\n\nRespond with valid JSON matching this schema:\n```json\n{json.dumps(schema, indent=2)}\n```"
         )
 
-    def _serialize_history(self) -> list[dict[str, Any]]:
-        """Project local history into the wire shape the chat endpoint expects."""
-        return [
-            {"role": m.role, "content": m.content}
-            for m in self.messages
-            if m.role in {"user", "assistant"} and m.content
-        ]
-
     @staticmethod
     def _hook_for(event: Event) -> HookName | None:
         if isinstance(event, ToolCallStarted):
@@ -224,6 +222,7 @@ class AsyncConversation:
         self.messages.append(
             Message.model_validate(
                 {
+                    "id": event.call_id,
                     "message_id": event.call_id,
                     "role": "assistant",
                     "content": text,
@@ -234,12 +233,22 @@ class AsyncConversation:
     def _collect(self, events: list[Event], options: RunOptions | None) -> RunResult:
         run_options = self._resolved_options(options)
         text_chunks: list[str] = []
+        root_reasoning_chunks: list[str] = []
+        # Sub-agent reasoning is kept separately so the streamed-chunk fallback
+        # below can still surface *some* reasoning when only sub-agents reasoned
+        # and the server did not produce an aggregated ``reasoning_summary``.
+        sub_agent_reasoning_chunks: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         final: FinalResponse | None = None
         error: str | None = None
         for event in events:
             if isinstance(event, TextDelta):
                 text_chunks.append(event.text)
+            elif isinstance(event, ReasoningDelta):
+                if event.parent_call_id is None:
+                    root_reasoning_chunks.append(event.text)
+                else:
+                    sub_agent_reasoning_chunks.append(event.text)
             elif isinstance(event, ToolCallCompleted):
                 tool_calls.append(
                     {
@@ -256,12 +265,26 @@ class AsyncConversation:
         if error and final is None:
             raise errors.AgentFlowError(error)
         text = (final.text if final and final.text else "".join(text_chunks)).strip()
+        final_reasoning = final.reasoning_summary if final else None
+        if final and final_reasoning is None:
+            metrics_reasoning = final.metrics.get("reasoning_summary")
+            final_reasoning = metrics_reasoning if isinstance(metrics_reasoning, str) else None
+        reasoning_summary = final_reasoning.strip() if final_reasoning else None
+        # Fallback priority: prefer the root agent's reasoning when present, else
+        # any sub-agent reasoning that streamed. Without the second tier, a
+        # delegating root would silently produce ``reasoning_summary=None``
+        # despite the sub-agent having reasoned visibly to the user.
+        if reasoning_summary is None:
+            fallback_chunks = root_reasoning_chunks or sub_agent_reasoning_chunks
+            if fallback_chunks:
+                reasoning_summary = "".join(fallback_chunks).strip() or None
         result = RunResult(
             text=text,
             agent_id=self.agent_id,
             conversation_id=self.id,
             message_id=final.call_id if final else None,
             final_response=final.result if final else None,
+            reasoning_summary=reasoning_summary,
             tool_calls=tool_calls,
             events=list(events),
         )

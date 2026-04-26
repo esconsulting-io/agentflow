@@ -232,7 +232,7 @@ def test_get_conversation_timeline_returns_correct_structure():
     feedback_updated_at = datetime.now(timezone.utc)
     agent_part = _make_part(
         part_id="p2",
-        part_type="agent",
+        part_type="agent_text",
         seq=1,
         content="Hello!",
         feedback="thumbs_up",
@@ -283,10 +283,10 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, content="Hello")
+    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, content="Hello")
     updated_part = _make_part(
         part_id="p_agent",
-        part_type="agent",
+        part_type="agent_text",
         seq=1,
         content="Hello",
         feedback="thumbs_down",
@@ -356,8 +356,8 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
     client = TestClient(app)
 
     user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Hi")
-    first_agent_part = _make_part(part_id="p_agent_first", part_type="agent", seq=1, content="Thinking")
-    visible_agent_part = _make_part(part_id="p_agent_visible", part_type="agent", seq=2, content="Final answer")
+    first_agent_part = _make_part(part_id="p_agent_first", part_type="agent_text", seq=1, content="Thinking")
+    visible_agent_part = _make_part(part_id="p_agent_visible", part_type="agent_text", seq=2, content="Final answer")
     mock_db = AsyncMock()
 
     with (
@@ -383,7 +383,7 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, content="Hello")
+    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, content="Hello")
     mock_db = AsyncMock()
 
     with (
@@ -439,8 +439,8 @@ def test_update_conversation_part_feedback_clears_assistant_feedback():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    agent_part = _make_part(part_id="p_agent", part_type="agent", seq=1, feedback="thumbs_up")
-    updated_part = _make_part(part_id="p_agent", part_type="agent", seq=1, feedback=None, feedback_updated_at=None)
+    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, feedback="thumbs_up")
+    updated_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, feedback=None, feedback_updated_at=None)
     mock_db = AsyncMock()
     mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
 
@@ -573,7 +573,7 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
     client = TestClient(app)
 
     user_part = _make_part(part_id="p1", part_type="user", seq=0, content="Hey")
-    agent_part = _make_part(part_id="p2", part_type="agent", seq=1, content="Hi there")
+    agent_part = _make_part(part_id="p2", part_type="agent_text", seq=1, content="Hi there")
 
     llm_history = [
         {"role": "user", "content": "Hey"},
@@ -616,7 +616,7 @@ def test_timeline_includes_tool_execution_events_in_correct_order():
     conv = _make_conversation(conversation_id="conv_tools")
     user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Find accounts")
     agent_part = _make_part(
-        part_id="p_agent", part_type="agent", seq=3, content="Here are the results", call_id="call_agent"
+        part_id="p_agent", part_type="agent_text", seq=3, content="Here are the results", call_id="call_agent"
     )
     tool_req = _make_part(
         part_id="p_tool_req",

@@ -2,8 +2,9 @@
 
 Streaming-path handlers (three) cover the writes that ``fire_and_forget``
 used to dispatch directly from the hot path: ``complete_execution_part``,
-``record_text_segment``, ``record_reasoning_segment``. The fourth handler,
-``record_llm_usage``, writes one row per LiteLLM call into
+``record_text_segment`` (now writes ``agent_text``), and
+``record_reasoning_segment`` (now writes ``agent_reasoning``). The fourth
+handler, ``record_llm_usage``, writes one row per LiteLLM call into
 ``llm_usage_events`` (wired from the LiteLLM writer in a follow-up PR).
 
 Registering every handler here — at import time — keeps the outbox worker
@@ -109,11 +110,12 @@ def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str
 
 # Handler names are stored in the DB as strings; changing them is a
 # rolling-deploy hazard (rows enqueued under the old name would become
-# "unknown handler" on the new code). Treat these constants as a versioned
-# contract.
+# "unknown handler" on the new code). The Python helpers were renamed to
+# reflect agent_text/agent_reasoning, but these persisted handler names
+# intentionally keep their original values so queued rows continue to drain.
 HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
-HANDLER_RECORD_TEXT_SEGMENT = "record_text_segment"
-HANDLER_RECORD_REASONING_SEGMENT = "record_reasoning_segment"
+HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
+HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
 
 
@@ -171,14 +173,14 @@ async def _complete_execution_part(payload: dict[str, Any]) -> None:
     )
 
 
-async def _record_text_segment(payload: dict[str, Any]) -> None:
+async def _record_agent_text_segment(payload: dict[str, Any]) -> None:
     # Defense in depth: empty content would insert a zero-length text row.
     # The agent.py call site already guards on ``turn_result.content`` but
     # the payload could get here via a broken enqueue. Short-circuit.
     if not payload.get("content"):
         return
     try:
-        await ExecutionService.record_text_segment(
+        await ExecutionService.record_agent_text_segment(
             conversation_id=payload["conversation_id"],
             call_id=payload["call_id"],
             parent_call_id=payload.get("parent_call_id"),
@@ -187,18 +189,19 @@ async def _record_text_segment(payload: dict[str, Any]) -> None:
             seq=payload["seq"],
             extra_metadata=payload.get("extra_metadata"),
             part_id=payload.get("part_id"),
+            started_at=payload.get("started_at"),
+            completed_at=payload.get("completed_at"),
         )
     except IntegrityError as exc:
-        if not _absorb_integrity_error(exc, "record_text_segment", payload):
+        if not _absorb_integrity_error(exc, "record_agent_text_segment", payload):
             raise
 
 
-async def _record_reasoning_segment(payload: dict[str, Any]) -> None:
-    # Reasoning segments are text segments with a ``content_type=reasoning``
-    # marker. The original helper lived on ``Agent`` and mirrored
-    # ``record_text_segment`` one-to-one after computing the seq fallback
-    # — replicate that resolution here so the outbox payload is the same
-    # shape the original fire-and-forget call used.
+async def _record_agent_reasoning_segment(payload: dict[str, Any]) -> None:
+    # Reasoning segments are first-class transcript parts. The original helper
+    # lived on ``Agent`` and mirrored ``record_agent_text_segment`` one-to-one after
+    # computing the seq fallback — replicate that resolution here so the outbox
+    # payload remains stable.
     if not payload.get("content"):
         return
     seq = payload.get("seq")
@@ -206,10 +209,9 @@ async def _record_reasoning_segment(payload: dict[str, Any]) -> None:
         fallback = payload.get("fallback_content_seq")
         seq = max(fallback - 1, 0) if isinstance(fallback, int) else 0
     extra_metadata = dict(payload.get("extra_metadata") or {})
-    extra_metadata.setdefault("content_type", "reasoning")
     extra_metadata.setdefault("show_in_timeline", bool(payload.get("parent_call_id")))
     try:
-        await ExecutionService.record_text_segment(
+        await ExecutionService.record_agent_reasoning_segment(
             conversation_id=payload["conversation_id"],
             call_id=payload["call_id"],
             parent_call_id=payload.get("parent_call_id"),
@@ -218,9 +220,11 @@ async def _record_reasoning_segment(payload: dict[str, Any]) -> None:
             seq=seq,
             extra_metadata=extra_metadata,
             part_id=payload.get("part_id"),
+            started_at=payload.get("started_at"),
+            completed_at=payload.get("completed_at"),
         )
     except IntegrityError as exc:
-        if not _absorb_integrity_error(exc, "record_reasoning_segment", payload):
+        if not _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):
             raise
 
 
@@ -323,8 +327,8 @@ def register_default_outbox_handlers() -> None:
     so call this at both import time and in test fixtures without fear.
     """
     register_outbox_handler(HANDLER_COMPLETE_EXECUTION_PART, _complete_execution_part)
-    register_outbox_handler(HANDLER_RECORD_TEXT_SEGMENT, _record_text_segment)
-    register_outbox_handler(HANDLER_RECORD_REASONING_SEGMENT, _record_reasoning_segment)
+    register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
+    register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)
     register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage)
 
 
@@ -338,7 +342,7 @@ register_default_outbox_handlers()
 __all__ = [
     "HANDLER_COMPLETE_EXECUTION_PART",
     "HANDLER_RECORD_LLM_USAGE",
-    "HANDLER_RECORD_REASONING_SEGMENT",
-    "HANDLER_RECORD_TEXT_SEGMENT",
+    "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
+    "HANDLER_RECORD_AGENT_TEXT_SEGMENT",
     "register_default_outbox_handlers",
 ]

@@ -480,7 +480,7 @@ class TestResponseIdChaining:
                 new=AsyncMock(return_value="resp_persisted_latest"),
             ) as mock_get_last_response_id,
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -521,7 +521,7 @@ class TestResponseIdChaining:
 
         with (
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -583,7 +583,7 @@ class TestResponseIdChaining:
                 new=AsyncMock(),
             ) as mock_set_last_response_id,
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -658,7 +658,7 @@ class TestResponseIdChaining:
                 new=AsyncMock(),
             ) as mock_set_last_response_id,
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -701,7 +701,7 @@ class TestResponseIdChaining:
                 new=AsyncMock(),
             ) as mock_clear_last_response_id,
             patch(
-                "framework.services.execution_service.ExecutionService.record_text_segment",
+                "framework.services.execution_service.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -785,7 +785,7 @@ class TestResponseIdChaining:
 
         with (
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.record_agent_text_segment",
                 new=AsyncMock(),
             ),
             patch(
@@ -911,7 +911,7 @@ class TestReasoningContentPassback:
 class TestReasoningPersistence:
     @pytest.mark.asyncio
     async def test_reasoning_summary_persisted_separately_from_final_text(self, isolated_registry):
-        """Reasoning is persisted as its own typed text segment instead of being mixed into the result."""
+        """Reasoning is persisted through the reasoning writer instead of being mixed into the result."""
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_deltas=["**Analyzing**", "\n\nThinking through the plan."],
             reasoning_summary="**Analyzing**\n\nThinking through the plan.",
@@ -934,9 +934,17 @@ class TestReasoningPersistence:
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "framework.agents.agent.ExecutionService.record_text_segment",
+                "framework.agents.agent.ExecutionService.begin_assistant_message_state",
                 new=AsyncMock(),
-            ) as mock_record_text_segment,
+            ) as mock_begin_assistant_message_state,
+            patch(
+                "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+                new=AsyncMock(return_value=SimpleNamespace(id="durable_text")),
+            ) as mock_checkpoint_assistant_message_state,
+            patch(
+                "framework.agents.agent.ExecutionService.record_agent_reasoning_segment",
+                new=AsyncMock(),
+            ) as mock_record_agent_reasoning_segment,
             patch(
                 "framework.agents.agent.ExecutionService.log_execution_metrics",
                 new=AsyncMock(),
@@ -950,14 +958,17 @@ class TestReasoningPersistence:
             ):
                 pass
 
-        calls = mock_record_text_segment.await_args_list
-        reasoning_calls = [
-            call for call in calls if (call.kwargs.get("extra_metadata") or {}).get("content_type") == "reasoning"
+        reasoning_calls = mock_record_agent_reasoning_segment.await_args_list
+        completed_text_calls = [
+            call
+            for call in mock_checkpoint_assistant_message_state.await_args_list
+            if call.kwargs.get("stream_state") == "completed"
         ]
-        text_calls = [call for call in calls if call.kwargs.get("extra_metadata") is None]
 
         assert len(reasoning_calls) == 1
         assert reasoning_calls[0].kwargs["content"] == "**Analyzing**\n\nThinking through the plan."
-        assert len(text_calls) == 1
-        assert text_calls[0].kwargs["content"].strip() == "Final answer."
-        assert reasoning_calls[0].kwargs["seq"] < text_calls[0].kwargs["seq"]
+        mock_begin_assistant_message_state.assert_awaited_once()
+        assert mock_begin_assistant_message_state.await_args.kwargs["content"].strip() == "Final"
+        assert len(completed_text_calls) == 1
+        assert completed_text_calls[0].kwargs["content"].strip() == "Final answer."
+        assert reasoning_calls[0].kwargs["seq"] < mock_begin_assistant_message_state.await_args.kwargs["seq"]

@@ -102,6 +102,11 @@ class PartExtraMetadata(BaseModel):
     approval_event_type: str | None = None
 
 
+AGENT_TEXT_PART_TYPE = "agent_text"
+AGENT_REASONING_PART_TYPE = "agent_reasoning"
+AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
+
+
 class ConversationPartData(BaseModel):
     """Data structure for conversation part records.
 
@@ -111,9 +116,7 @@ class ConversationPartData(BaseModel):
 
     id: str
     conversation_id: str
-    part_type: (
-        str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
-    )
+    part_type: str
     seq: int = 0
 
     content: str | None = None

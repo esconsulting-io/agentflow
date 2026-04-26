@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.orm import sessionmaker
 
 from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
     ArtifactData,
     AttachmentData,
@@ -2260,7 +2261,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             select(ConversationPart.conversation_id).where(
                                 and_(
                                     ConversationPart.conversation_id == Conversation.id,
-                                    ConversationPart.part_type.in_(("user", "agent")),
+                                    ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
                                     ConversationPart.content.ilike(f"%{t}%"),
                                 )
                             )

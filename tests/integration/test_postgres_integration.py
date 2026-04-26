@@ -111,7 +111,7 @@ class TestPostgreSQLIntegration:
         assert user_part.content == "Hello, this is a test message"
 
         # Add agent text segment
-        agent_part = await ExecutionService.record_text_segment(
+        agent_part = await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=f"call-{uuid.uuid4().hex[:8]}",
             parent_call_id=None,
@@ -121,14 +121,14 @@ class TestPostgreSQLIntegration:
         )
 
         assert agent_part is not None
-        assert agent_part.part_type == "agent"
+        assert agent_part.part_type == "agent_text"
 
         # Get conversation parts
         parts = await ConversationService.get_conversation_parts(conversation_id)
 
         assert len(parts) == 2
         assert parts[0].part_type == "user"
-        assert parts[1].part_type == "agent"
+        assert parts[1].part_type == "agent_text"
 
         # Update conversation title
         updated_conv = await ConversationService.update_conversation(conversation_id, title="Updated Test Conversation")

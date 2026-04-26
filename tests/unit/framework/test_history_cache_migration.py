@@ -71,7 +71,7 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
         lambda: "tenant-a",
     )
 
-    parts = [_part(1, "user", "hello"), _part(2, "agent", "hi", call_id="a1")]
+    parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
 
     with patch(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
@@ -97,7 +97,7 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
         lambda: "tenant-a",
     )
 
-    parts = [_part(1, "user", "hello"), _part(2, "agent", "hi", call_id="a1")]
+    parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
 
     get_parts = AsyncMock(return_value=parts)
     with patch(
@@ -124,7 +124,7 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
         lambda: "tenant-a",
     )
 
-    initial = [_part(1, "user", "hello"), _part(2, "agent", "hi", call_id="a1")]
+    initial = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
     with_new = initial + [_part(3, "user", "follow-up")]
 
     get_parts = AsyncMock(return_value=initial)
@@ -259,7 +259,7 @@ def _realistic_parts_sequence() -> list:
     return [
         # turn 1
         _p(id="u1", part_type="user", seq=1, content="what's the weather?"),
-        _p(id="a1", part_type="agent", seq=2, content="let me check", call_id="ac1"),
+        _p(id="a1", part_type="agent_text", seq=2, content="let me check", call_id="ac1"),
         # turn 2
         _p(id="u2", part_type="user", seq=3, content="how about tomorrow?"),
         _p(
@@ -282,10 +282,10 @@ def _realistic_parts_sequence() -> list:
             output_data={"forecast": "sunny"},
             status="completed",
         ),
-        _p(id="a2", part_type="agent", seq=6, content="sunny tomorrow", call_id="ac2"),
+        _p(id="a2", part_type="agent_text", seq=6, content="sunny tomorrow", call_id="ac2"),
         # turn 3
         _p(id="u3", part_type="user", seq=7, content="thanks"),
-        _p(id="a3", part_type="agent", seq=8, content="you're welcome", call_id="ac3"),
+        _p(id="a3", part_type="agent_text", seq=8, content="you're welcome", call_id="ac3"),
     ]
 
 
@@ -364,7 +364,7 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
         ConversationPartData(
             id="a1",
             conversation_id="conv-1",
-            part_type="agent",
+            part_type="agent_text",
             seq=2,
             content="",
             call_id="ac1",
@@ -397,7 +397,7 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
         ConversationPartData(
             id="a1b",
             conversation_id="conv-1",
-            part_type="agent",
+            part_type="agent_text",
             seq=5,
             content="all set",
             call_id="ac1",
@@ -546,16 +546,15 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
         ConversationPartData(
             id="r1",
             conversation_id="conv-1",
-            part_type="agent",
+            part_type="agent_reasoning",
             seq=2,
             content="Simple arithmetic.",
             call_id="a1",
-            extra_metadata={"content_type": "reasoning"},
         ),
         ConversationPartData(
             id="a1",
             conversation_id="conv-1",
-            part_type="agent",
+            part_type="agent_text",
             seq=3,
             content="Four.",
             call_id="a1",

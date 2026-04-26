@@ -12,6 +12,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    AGENT_TRANSCRIPT_PART_TYPES,
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
@@ -19,17 +22,6 @@ from framework.database.base import (
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
-
-_REFLECTION_METADATA_KEYS = (
-    "reflection_adequate",
-    "reflection_reason",
-    "reflection_attempt",
-    "reflection_attempts",
-    "reflection_max_attempts",
-    "reflection_history",
-    "reflection_forced_final",
-)
-
 
 _REFLECTION_METADATA_KEYS = (
     "reflection_adequate",
@@ -172,9 +164,9 @@ class TimelineBuilder:
             _, non_sc_parts = self._extract_system_context(turn_parts)
             if not non_sc_parts:
                 continue
-            all_agent_parts = [p for p in non_sc_parts if p.part_type == "agent"]
-            if all_agent_parts and all_agent_parts[-1].id:
-                visible_ids.add(all_agent_parts[-1].id)
+            visible_agent_parts = [p for p in non_sc_parts if p.part_type == AGENT_TEXT_PART_TYPE]
+            if visible_agent_parts and visible_agent_parts[-1].id:
+                visible_ids.add(visible_agent_parts[-1].id)
         return visible_ids
 
     # ------------------------------------------------------------------
@@ -326,7 +318,11 @@ class TimelineBuilder:
                 if not isinstance(interaction_event_type, str) or not interaction_event_type:
                     interaction_event_type = child_extra.get("approval_event_type")
 
-                if child.part_type == "agent" and isinstance(interaction_event_type, str) and interaction_event_type:
+                if (
+                    child.part_type == AGENT_TEXT_PART_TYPE
+                    and isinstance(interaction_event_type, str)
+                    and interaction_event_type
+                ):
                     interaction_payload = child_extra.get("interaction_payload")
                     if interaction_payload is None:
                         interaction_payload = child_extra.get("approval_payload")
@@ -344,7 +340,26 @@ class TimelineBuilder:
                         }
                     )
                     seq_cursor += 1
-                elif child.part_type == "agent" and child.content:
+                elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
+                    events.append(
+                        {
+                            "type": "delta",
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "content": child.content,
+                            "metadata": {
+                                "content_type": "reasoning",
+                                "show_in_timeline": bool(child_extra.get("show_in_timeline", False)),
+                            },
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                        }
+                    )
+                    seq_cursor += 1
+                elif child.part_type == AGENT_TEXT_PART_TYPE and child.content:
                     child_metadata: dict[str, Any] = {}
                     if child_extra.get("content_type"):
                         child_metadata["content_type"] = child_extra.get("content_type")
@@ -423,17 +438,9 @@ class TimelineBuilder:
             turn_parts = non_sc_parts
 
             user_part = turn_parts[0] if turn_parts and turn_parts[0].part_type == "user" else None
-            all_agent_parts = [p for p in turn_parts if p.part_type == "agent"]
-            reasoning_agent_parts = [
-                p
-                for p in all_agent_parts
-                if ((getattr(p, "extra_metadata", None) or {}).get("content_type") == "reasoning")
-            ]
-            agent_parts = [
-                p
-                for p in all_agent_parts
-                if ((getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning")
-            ]
+            all_agent_parts = [p for p in turn_parts if p.part_type in AGENT_TRANSCRIPT_PART_TYPES]
+            reasoning_agent_parts = [p for p in all_agent_parts if p.part_type == AGENT_REASONING_PART_TYPE]
+            agent_parts = [p for p in all_agent_parts if p.part_type == AGENT_TEXT_PART_TYPE]
 
             # Emit user message
             user_msg = self._build_user_message(user_part)
@@ -538,7 +545,12 @@ class TimelineBuilder:
         metric = self._metrics_by_call_id.get(root_call_id) if root_call_id else None
         full_content = "\n\n".join(p.content for p in agent_parts if p.content)
         reasoning_summary = "\n\n".join(p.content for p in reasoning_agent_parts if p.content)
-        last_agent = all_agent_parts[-1]
+        feedback_part = agent_parts[-1] if agent_parts else None
+        last_agent = feedback_part or all_agent_parts[-1]
+        seq_candidates = [p.seq for p in all_agent_parts if p.seq is not None]
+        message_seq = (
+            feedback_part.seq if feedback_part and feedback_part.seq is not None else min(seq_candidates, default=0)
+        )
         ts_ms = self._to_timestamp_ms(
             last_agent.started_at,
             last_agent.completed_at,
@@ -609,16 +621,20 @@ class TimelineBuilder:
 
         asst_msg: dict[str, Any] = {
             "type": "message",
-            "id": last_agent.id,
+            "id": feedback_part.id if feedback_part else f"assistant_{root_call_id or last_agent.id}",
             "role": "assistant",
             "content": full_content,
             "timestamp": ts_ms,
-            "seq": last_agent.seq,
+            "seq": message_seq,
             "metadata": asst_metadata,
             "unifiedEvents": unified_events,
-            "feedback": last_agent.feedback,
+            "feedback_part_id": feedback_part.id if feedback_part else None,
+            "feedback_enabled": feedback_part is not None,
+            "feedback": feedback_part.feedback if feedback_part else None,
             "feedback_updated_at": (
-                last_agent.feedback_updated_at.isoformat() if last_agent.feedback_updated_at else None
+                feedback_part.feedback_updated_at.isoformat()
+                if feedback_part is not None and feedback_part.feedback_updated_at
+                else None
             ),
         }
         if reasoning_summary:
@@ -685,7 +701,7 @@ class TimelineBuilder:
                 continue
             if not ap.content:
                 continue
-            is_reasoning = ap_extra.get("content_type") == "reasoning"
+            is_reasoning = ap.part_type == AGENT_REASONING_PART_TYPE
             event: dict[str, Any] = {
                 "type": "delta",
                 "call_id": root_call_id,
@@ -714,7 +730,10 @@ class TimelineBuilder:
         if should_emit_terminal:
             max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
             agent_end_seq = max_seq + 1
-            last_agent = all_agent_parts[-1]
+            last_agent = next(
+                (ap for ap in reversed(all_agent_parts) if ap.part_type == AGENT_TEXT_PART_TYPE),
+                all_agent_parts[-1],
+            )
             if is_cancelled_root:
                 terminal_metadata = {"display_name": "Cancelled", "icon": "x_circle", "execution_status": "cancelled"}
                 terminal_content: dict[str, Any] = {"result": full_content, "cancelled": True}
@@ -900,7 +919,7 @@ class TimelineBuilder:
 
     @staticmethod
     def _is_background_agent_part(part: ConversationPartData) -> bool:
-        if part.part_type != "agent":
+        if part.part_type != AGENT_TEXT_PART_TYPE:
             return False
         extra = getattr(part, "extra_metadata", None) or {}
         return bool(extra.get("background"))
@@ -911,4 +930,6 @@ class TimelineBuilder:
             return "sub_agent"
         if part_type in {"tool_request", "tool_response"}:
             return "tool"
+        if part_type in AGENT_TRANSCRIPT_PART_TYPES:
+            return "agent"
         return part_type

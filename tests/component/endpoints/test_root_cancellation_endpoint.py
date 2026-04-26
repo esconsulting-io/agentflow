@@ -40,12 +40,12 @@ class _FakeDb:
                 id="agent_root_part",
                 conversation_id="conv_1",
                 root_call_id="root_call_1",
-                part_type="agent",
+                part_type="agent_text",
                 status="running",
             )
         ]
 
-    async def get_conversation_parts(self, conversation_id: str, _limit=None):
+    async def get_conversation_parts(self, conversation_id: str, limit=None):
         assert conversation_id == "conv_1"
         return [
             SimpleNamespace(
@@ -99,6 +99,6 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
 
     assert response.status_code == 200
     assert response.json()["success"] is True
-    cancel_call_mock.assert_awaited_once_with("root_call_1")
+    cancel_call_mock.assert_awaited_once_with("root_call_1", tenant="tenant-a", user_id="auth0|user_123")
     assert fake_db.updated_parts == ["tool_call_1", "sub_call_1"]
     assert fake_db.updated_conversations == ["conv_1"]

@@ -11,6 +11,7 @@ import types
 
 import pytest
 
+from framework.agents._models import ChatTurnResult
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.services.conversation_service import ConversationService
 
@@ -121,7 +122,7 @@ def _long_history() -> list[dict]:
 async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
     yield (
         None,
-        types.SimpleNamespace(
+        ChatTurnResult(
             content="Final answer.",
             tool_calls=[],
             reasoning="",

@@ -14,6 +14,7 @@ import sys
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from scripts.eval.models import EvalDataset, EvalTurn
 
 DEFAULT_DB_URL = os.environ.get(
@@ -105,7 +106,7 @@ async def _extract_single(engine, conversation_id: str) -> EvalDataset:
             current_user_msg = content or ""
             continue
 
-        if ptype == "agent" and not parent_call_id and content:
+        if ptype == AGENT_TEXT_PART_TYPE and not parent_call_id and content:
             current_response_parts.append(content)
             if call_id and not current_root_call_id:
                 current_root_call_id = call_id

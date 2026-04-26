@@ -27,8 +27,8 @@ gets caught at the contract level the user actually cares about:
 
 1. The ``Event.error`` SSE frame carries the original ``error_type`` /
    ``error_message`` (not coerced to "Something went wrong").
-2. ``conversation_parts`` ends up with exactly one agent row carrying
-   the partial assistant text.
+2. ``conversation_parts`` ends up with exactly one assistant text row
+   carrying the partial assistant text.
 3. That row's ``extra_metadata`` carries ``is_error=True`` plus matching
    ``error_type`` / ``error_message`` (the keys the timeline projector
    uses to render a failure marker).
@@ -65,6 +65,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.agent import Agent
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
@@ -177,7 +178,7 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
 
 
 async def _fetch_agent_parts(tenant: str, conversation_id: str) -> list[dict[str, Any]]:
-    """Return every ``part_type='agent'`` row under the given conversation
+    """Return every assistant text row under the given conversation
     in *tenant*'s database. Each row is a dict so callers can assert on
     content + extra_metadata + status.
     """
@@ -189,10 +190,10 @@ async def _fetch_agent_parts(tenant: str, conversation_id: str) -> list[dict[str
                 sa.text(
                     "SELECT id, content, status, extra_metadata "
                     "FROM conversation_parts "
-                    "WHERE conversation_id = :conversation_id AND part_type = 'agent' "
+                    "WHERE conversation_id = :conversation_id AND part_type = :part_type "
                     "ORDER BY seq ASC"
                 ),
-                {"conversation_id": conversation_id},
+                {"conversation_id": conversation_id, "part_type": AGENT_TEXT_PART_TYPE},
             )
             return [dict(row) for row in result.mappings().all()]
     finally:
