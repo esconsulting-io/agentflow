@@ -25,6 +25,7 @@ jobs:
       SYNCLINATOR_MODEL: ${{ vars.SYNCLINATOR_MODEL }}
       SYNCLINATOR_PROVIDER_API_KEY: ${{ secrets.SYNCLINATOR_PROVIDER_API_KEY }}
       SYNCLINATOR_CF_AIG_TOKEN: ${{ secrets.SYNCLINATOR_CF_AIG_TOKEN }}
+      SYNCLINATOR_CF_AIG_BYOK_ALIAS: ${{ vars.SYNCLINATOR_CF_AIG_BYOK_ALIAS }}
 
     steps:
       - name: Check out trusted base

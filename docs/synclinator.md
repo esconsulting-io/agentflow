@@ -27,20 +27,21 @@ Set these repository or environment values before enabling the workflow as a req
 | Name | Type | Purpose |
 |---|---|---|
 | `SYNCLINATOR_AI_GATEWAY_URL` | variable | Full Cloudflare AI Gateway OpenAI-compatible chat completions URL. |
-| `SYNCLINATOR_MODEL` | variable | Model name. For Cloudflare custom providers, use `custom-<provider-slug>/<model-name>`. |
-| `SYNCLINATOR_PROVIDER_API_KEY` | secret | Provider API key sent as the request bearer token. |
+| `SYNCLINATOR_MODEL` | variable | Model name sent to the configured endpoint. |
+| `SYNCLINATOR_PROVIDER_API_KEY` | secret | Optional provider API key sent as the request bearer token. Not needed when AI Gateway BYOK supplies the key. |
 | `SYNCLINATOR_CF_AIG_TOKEN` | secret | Optional authenticated gateway token sent via `cf-aig-authorization`. |
+| `SYNCLINATOR_CF_AIG_BYOK_ALIAS` | variable | Optional Cloudflare AI Gateway BYOK key alias, for example `default`. |
 
-The AI Gateway URL should point at the OpenAI-compatible chat completions endpoint, for example:
+For Cloudflare AI Gateway with OpenRouter BYOK, use the native OpenRouter endpoint:
 
 ```text
-https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/compat/chat/completions
+https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/openrouter/v1/chat/completions
 ```
 
-For a Cloudflare custom provider with slug `z-ai` and model `glm5`, set `SYNCLINATOR_MODEL` to:
+Then set the model to an OpenRouter model id:
 
 ```text
-custom-z-ai/glm5
+deepseek/deepseek-chat-v3.1
 ```
 
 ## Review Blocks

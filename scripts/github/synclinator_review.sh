@@ -43,13 +43,14 @@ if [ -z "${SYNCLINATOR_AI_GATEWAY_URL:-}" ]; then
   echo "SYNCLINATOR_AI_GATEWAY_URL is required." >&2
   exit 2
 fi
-if [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
-  echo "SYNCLINATOR_PROVIDER_API_KEY is required." >&2
+if [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ] && [ -z "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
+  echo "Either SYNCLINATOR_PROVIDER_API_KEY or SYNCLINATOR_CF_AIG_TOKEN is required." >&2
   exit 2
 fi
 
 API_ROOT="${GITHUB_API_URL:-https://api.github.com}"
 MODEL="${SYNCLINATOR_MODEL:-openai/gpt-5.4}"
+BYOK_ALIAS="${SYNCLINATOR_CF_AIG_BYOK_ALIAS:-}"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
@@ -239,12 +240,15 @@ jq -n \
     ]
   }' > "$tmpdir/gateway-request.json"
 
-headers=(
-  -H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}"
-  -H "Content-Type: application/json"
-)
+headers=(-H "Content-Type: application/json")
+if [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+  headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
+fi
 if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
   headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
+fi
+if [ -n "$BYOK_ALIAS" ]; then
+  headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
 fi
 
 set +e
