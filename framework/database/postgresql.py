@@ -2722,21 +2722,21 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def cas_update_memory_blocks_atomic(
         self,
         owner_user_id: str,
-        subject_type: str,
-        subject_id: str,
-        updates: list[tuple[str, str, datetime | None]],
+        updates: list[tuple[str, str, str, str, datetime | None]],
     ) -> list[MemoryBlockData] | None:
-        """CAS-update multiple memory blocks in one transaction.
+        """CAS-update multiple memory blocks in one transaction, possibly across
+        different ``(subject_type, subject_id)`` pairs.
 
-        ``updates`` is a list of ``(block_type, content, expected_updated_at)``.
+        ``updates`` is a list of
+        ``(subject_type, subject_id, block_type, content, expected_updated_at)``.
         Returns None if any CAS check fails — no writes are committed in that
         case. Prevents silent data loss when the LLM moves entries between
-        blocks and one block's CAS succeeds while another's fails.
+        blocks or scopes and one row's CAS succeeds while another's fails.
         """
         try:
             async with self.async_session_factory() as session:
                 rows: list[MemoryBlock] = []
-                for block_type, content, expected_updated_at in updates:
+                for subject_type, subject_id, block_type, content, expected_updated_at in updates:
                     stmt = (
                         select(MemoryBlock)
                         .where(

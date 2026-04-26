@@ -227,7 +227,11 @@ def schedule_memory_creation(
         try:
             from framework.context.tool_context import set_full_context
             from framework.database.connection import get_database, set_current_tenant
-            from framework.memory.memory_service import cas_update_memory_blocks_atomic, get_memory_block
+            from framework.memory.memory_service import (
+                MemoryUpdate,
+                cas_update_memory_blocks_atomic,
+                get_memory_block,
+            )
             from framework.services.service_registry import ServiceRegistry
 
             set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
@@ -314,11 +318,13 @@ def schedule_memory_creation(
                 )
                 return
 
-            updates: list[tuple[str, str, Any]] = []
+            updates: list[MemoryUpdate] = []
             if new_core != current_core:
-                updates.append(("core", new_core, core_expected_at))
+                updates.append(MemoryUpdate(block_type="core", content=new_core, expected_updated_at=core_expected_at))
             if new_archival != current_archival:
-                updates.append(("archival", new_archival, archival_expected_at))
+                updates.append(
+                    MemoryUpdate(block_type="archival", content=new_archival, expected_updated_at=archival_expected_at)
+                )
             try:
                 result = await cas_update_memory_blocks_atomic(user_id, updates)
                 if result is None:
