@@ -28,7 +28,7 @@ Set these repository or environment values before enabling the workflow as a req
 |---|---|---|
 | `SYNCLINATOR_AI_GATEWAY_URL` | variable | Full Cloudflare AI Gateway OpenAI-compatible chat completions URL. |
 | `SYNCLINATOR_MODEL` | variable | Model name sent to the configured endpoint. |
-| `SYNCLINATOR_PROVIDER_API_KEY` | secret | Optional provider API key sent as the request bearer token. Not needed when AI Gateway BYOK supplies the key. |
+| `SYNCLINATOR_PROVIDER_API_KEY` | secret | Optional provider API key sent as the request bearer token. Ignored when `SYNCLINATOR_CF_AIG_BYOK_ALIAS` is set. |
 | `SYNCLINATOR_CF_AIG_TOKEN` | secret | Optional authenticated gateway token sent via `cf-aig-authorization`. |
 | `SYNCLINATOR_CF_AIG_BYOK_ALIAS` | variable | Optional Cloudflare AI Gateway BYOK key alias, for example `default`. |
 

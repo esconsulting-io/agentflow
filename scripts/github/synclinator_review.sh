@@ -241,14 +241,13 @@ jq -n \
   }' > "$tmpdir/gateway-request.json"
 
 headers=(-H "Content-Type: application/json")
-if [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+if [ -n "$BYOK_ALIAS" ]; then
+  headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
+elif [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
   headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
 fi
 if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
   headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
-fi
-if [ -n "$BYOK_ALIAS" ]; then
-  headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
 fi
 
 set +e
