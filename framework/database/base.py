@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.models.enums import ExecutionType
 
@@ -25,6 +25,40 @@ if TYPE_CHECKING:
 # Pass as connect_args for SQLAlchemy's create_async_engine, or splat into
 # asyncpg.connect() / asyncpg.create_pool() as kwargs.
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
+
+CONVERSATION_RUN_STATUSES = frozenset(
+    {
+        "queued",
+        "running",
+        "waiting_for_user",
+        "completed",
+        "failed",
+        "cancelled",
+    }
+)
+CONVERSATION_RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+CONVERSATION_MARKER_KINDS = frozenset(
+    {
+        "read_cursor",
+        "pinned",
+        "archived",
+        "muted",
+        "snoozed",
+        "dismissed",
+        "notification_level",
+        "needs_reply",
+        "needs_approval",
+        "blocked",
+        "scheduled",
+        "failed",
+        "cancelled",
+        "in_progress",
+        "complete",
+    }
+)
+CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
+CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
 
 
 def with_pgbouncer_dialect_args(url: str) -> str:
@@ -72,6 +106,45 @@ class ConversationData(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_active: bool = True
+
+
+class ConversationRunData(BaseModel):
+    """Data structure for root conversation execution lifecycle rows."""
+
+    id: str
+    conversation_id: str
+    message_id: str | None = None
+    root_call_id: str | None = None
+    user_id: str | None = None
+    status: str = "running"
+    started_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
+    last_heartbeat_at: datetime | None = None
+    error_info: dict[str, Any] | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class ConversationMarkerData(BaseModel):
+    """Data structure for user/system-facing conversation markers.
+
+    Markers are the filterable inbox layer: read cursors, pins, snoozes,
+    action-required flags, active-work flags, and terminal status tags.
+    """
+
+    id: str
+    conversation_id: str
+    user_id: str | None = None
+    kind: str
+    state: str = "active"
+    source_type: str | None = None
+    source_id: str | None = None
+    severity: str | None = None
+    value: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
 class PartExtraMetadata(BaseModel):
@@ -330,6 +403,74 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
         """Atomically reserve a contiguous seq block and return its starting seq."""
+        pass
+
+    # Conversation run operations
+    @abstractmethod
+    async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
+        """Create a durable conversation execution lifecycle row."""
+        pass
+
+    @abstractmethod
+    async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
+        """Get a conversation run by ID."""
+        pass
+
+    @abstractmethod
+    async def update_conversation_run(self, run_id: str, updates: dict[str, Any]) -> ConversationRunData | None:
+        """Update a conversation run."""
+        pass
+
+    @abstractmethod
+    async def list_conversation_runs(
+        self,
+        conversation_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List runs for a conversation, newest first."""
+        pass
+
+    # Conversation marker operations
+    @abstractmethod
+    async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
+        """Create a conversation marker."""
+        pass
+
+    @abstractmethod
+    async def get_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+        """Get a conversation marker by ID."""
+        pass
+
+    @abstractmethod
+    async def update_conversation_marker(
+        self,
+        marker_id: str,
+        updates: dict[str, Any],
+    ) -> ConversationMarkerData | None:
+        """Update a conversation marker."""
+        pass
+
+    @abstractmethod
+    async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+        """Resolve a conversation marker."""
+        pass
+
+    @abstractmethod
+    async def list_conversation_markers(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[ConversationMarkerData]:
+        """List markers for a conversation."""
         pass
 
     # Conversation parts operations

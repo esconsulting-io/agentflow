@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
@@ -126,6 +127,16 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(exec_mod, "recall_archival", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        exec_mod,
+        "_start_conversation_run_best_effort",
+        AsyncMock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        exec_mod,
+        "_finish_conversation_run_best_effort",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
 
@@ -191,7 +202,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_streaming_keeps_dedup_lock_until_ttl(monkeypatch):
+async def test_chat_streaming_hands_dedup_lock_to_detached_consumer(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -201,7 +212,7 @@ async def test_chat_streaming_keeps_dedup_lock_until_ttl(monkeypatch):
 
     sse_response = object()
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
-    monkeypatch.setattr(exec_mod, "create_sse_response", lambda _event_generator: sse_response)
+    monkeypatch.setattr(exec_mod, "create_sse_response", lambda _event_generator, **_kwargs: sse_response)
 
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod, stream=True),
@@ -212,6 +223,61 @@ async def test_chat_streaming_keeps_dedup_lock_until_ttl(monkeypatch):
 
     assert response is sse_response
     release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_detached_relay_detaches_without_blocking_when_queue_fills():
+    from app.endpoints import execution as exec_mod
+
+    relay = exec_mod._DetachedSseRelay(max_queue_size=1)
+
+    await relay.publish({"seq": 1})
+    await asyncio.wait_for(relay.publish({"seq": 2}), timeout=0.1)
+    await relay.finish()
+
+    events = []
+    async for event in relay.stream():
+        events.append(event)
+
+    assert events == [{"seq": 1}]
+
+
+@pytest.mark.asyncio
+async def test_detached_consumer_releases_dedup_lock_after_background_completion(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    async def _event_generator():
+        yield {"type": "start", "seq": 0}
+        yield {"type": "end", "seq": 1}
+
+    finish_run_mock = AsyncMock(return_value=None)
+    release_lock_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod, "_finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
+
+    relay = exec_mod._DetachedSseRelay()
+    await exec_mod._consume_detached_chat_stream(
+        event_generator=_event_generator(),
+        relay=relay,
+        conversation_id="conv-lock",
+        user_id="test-user",
+        tenant_name="syncly",
+        root_call_id="agent-root",
+        request_lock_acquired=True,
+        request_lock_key=("conv-lock", "msg-lock"),
+        conversation_run_id="run-1",
+        in_progress_marker_id="marker-1",
+    )
+
+    finish_run_mock.assert_awaited_once_with(
+        run_id="run-1",
+        in_progress_marker_id="marker-1",
+        conversation_id="conv-lock",
+        user_id="test-user",
+        status="completed",
+        error_info=None,
+    )
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
 
 
 @pytest.mark.asyncio

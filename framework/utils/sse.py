@@ -255,6 +255,7 @@ def create_sse_response(
     event_generator: AsyncIterator[Any],
     retry_timeout: int = 5000,
     connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
+    cancel_on_disconnect: bool = True,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -269,6 +270,9 @@ def create_sse_response(
         event_generator: Async generator yielding Event objects or other data
         retry_timeout: Client retry timeout in milliseconds (default: 5000)
         connection_timeout: Max connection duration in seconds
+        cancel_on_disconnect: When true, cancel the tracked root call if the
+            client disconnects. Set false only for streams backed by detached
+            background execution that should continue after navigation.
 
     Returns:
         StreamingResponse configured for SSE
@@ -315,8 +319,8 @@ def create_sse_response(
                 _slot_released = True
                 release_sse_slot()
 
-        async def _cancel_agent_on_disconnect() -> None:
-            """Best-effort cancellation of the agent execution when the client disconnects.
+        async def _handle_stream_disconnect() -> None:
+            """Best-effort cleanup when the client disconnects.
 
             Admin wildcard (no owner kwargs) is correct here: this handler is
             cancelling the very call_id it opened the stream with, so there's
@@ -324,7 +328,7 @@ def create_sse_response(
             would be fragile — FastAPI may have torn them down by the time
             the async generator observes the cancel.
             """
-            if last_root_call_id:
+            if cancel_on_disconnect and last_root_call_id:
                 try:
                     from framework.cancellation import cancel_call
 
@@ -351,7 +355,7 @@ def create_sse_response(
                         error_event["root_call_id"] = last_root_call_id
                     error_event.setdefault("seq", seq)
                     yield _encode_sse_frame(error_event)
-                    await _cancel_agent_on_disconnect()
+                    await _handle_stream_disconnect()
                     return
                 # Handle Event objects
                 if isinstance(event, Event):
@@ -403,7 +407,8 @@ def create_sse_response(
                     yield _encode_sse_frame(safe_event)
 
         except asyncio.CancelledError:
-            # Client disconnected — cancel the agent so it stops consuming LLM tokens
+            # Client disconnected — either cancel the backing call or only
+            # detach from it, depending on how the stream was constructed.
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
             _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
             # Release BEFORE re-raise: CancelledError propagation during task
@@ -414,7 +419,7 @@ def create_sse_response(
                 _release_slot_once()
             except Exception as release_exc:  # noqa: BLE001
                 logger.warning(f"SSE slot release failed during cancel: {release_exc}")
-            await _cancel_agent_on_disconnect()
+            await _handle_stream_disconnect()
             raise
         except GeneratorExit:
             logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
@@ -425,9 +430,8 @@ def create_sse_response(
                 _release_slot_once()
             except Exception as release_exc:  # noqa: BLE001
                 logger.warning(f"SSE slot release failed during generator exit: {release_exc}")
-            if last_root_call_id:
-                with contextlib.suppress(RuntimeError):
-                    asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(_handle_stream_disconnect())
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)

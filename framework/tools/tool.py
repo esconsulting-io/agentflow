@@ -919,6 +919,28 @@ class Tool(Executable):
                 },
             )
         elif response.status == ApprovalStatus.TIMEOUT:
+            with contextlib.suppress(Exception):
+                yield Event(
+                    type=EventType.APPROVAL_TIMEOUT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content={
+                        "id": approval_request.id,
+                        "tool_name": self.name,
+                        "timeout": timeout,
+                    },
+                    metadata=EventMetadata(
+                        icon=self.icon or getattr(self, "_default_icon", None),
+                        display_name=f"{self.name}",
+                        label=self.label or self.name,
+                        description="Approval timed out",
+                        content_type="approval",
+                        show_prompt_to_user=self.show_prompt_to_user,
+                        show_in_timeline=self.show_in_timeline,
+                    ),
+                    seq=context.next_seq(),
+                )
             raise ToolExecutionError(
                 message=f"Approval request timed out for tool '{self.name}'",
                 tool_name=self.name,

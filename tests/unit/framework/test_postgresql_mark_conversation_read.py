@@ -44,8 +44,12 @@ class _FakeSession:
         return False
 
     async def execute(self, stmt, params=None):
-        self._captured["stmt"] = stmt
-        self._captured["params"] = params
+        self._captured.setdefault("execute_calls", []).append({"stmt": stmt, "params": params})
+        if params is not None:
+            self._captured["stmt"] = stmt
+            self._captured["params"] = params
+        else:
+            self._captured["marker_upsert_stmt"] = stmt
         return _FakeExecuteResult(row=self._row)
 
     async def commit(self):
@@ -85,6 +89,10 @@ async def test_mark_conversation_read_returns_stamped_timestamp():
     assert params["conversation_id"] == "conv_1"
     assert params["user_id"] == "auth0|user_a"
     assert isinstance(params["now"], datetime)
+    marker_sql = str(captured["marker_upsert_stmt"])
+    assert "INSERT INTO conversation_markers" in marker_sql
+    assert "ON CONFLICT" in marker_sql
+    assert "read_cursor" in captured["marker_upsert_stmt"].compile().params.values()
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
 
 from framework.agents.agent import Agent
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    ConversationMarkerData,
+    ConversationPartData,
+    ConversationRunData,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -92,12 +97,100 @@ class ConversationMarkReadResponse(BaseModel):
     last_read_at: str
 
 
+class ConversationRunResponse(BaseModel):
+    """Response body for a conversation run row."""
+
+    id: str
+    conversation_id: str
+    message_id: str | None = None
+    root_call_id: str | None = None
+    user_id: str | None = None
+    status: str
+    started_at: str
+    updated_at: str
+    completed_at: str | None = None
+    last_heartbeat_at: str | None = None
+    error_info: dict[str, Any] | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class ConversationRunListResponse(BaseModel):
+    """Response body for listing conversation runs."""
+
+    runs: list[ConversationRunResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class ConversationMarkerResponse(BaseModel):
+    """Response body for a conversation marker row."""
+
+    id: str
+    conversation_id: str
+    user_id: str | None = None
+    kind: str
+    state: str
+    source_type: str | None = None
+    source_id: str | None = None
+    severity: str | None = None
+    value: dict[str, Any]
+    created_at: str
+    updated_at: str
+    resolved_at: str | None = None
+    expires_at: str | None = None
+
+
+class ConversationMarkerListResponse(BaseModel):
+    """Response body for listing conversation markers."""
+
+    markers: list[ConversationMarkerResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value)
+
+
+def _conversation_run_to_response(run: ConversationRunData) -> ConversationRunResponse:
+    return ConversationRunResponse(
+        id=run.id,
+        conversation_id=run.conversation_id,
+        message_id=run.message_id,
+        root_call_id=run.root_call_id,
+        user_id=run.user_id,
+        status=run.status,
+        started_at=_to_iso(run.started_at) or "",
+        updated_at=_to_iso(run.updated_at) or "",
+        completed_at=_to_iso(run.completed_at),
+        last_heartbeat_at=_to_iso(run.last_heartbeat_at),
+        error_info=run.error_info,
+        metadata=run.metadata,
+    )
+
+
+def _conversation_marker_to_response(marker: ConversationMarkerData) -> ConversationMarkerResponse:
+    return ConversationMarkerResponse(
+        id=marker.id,
+        conversation_id=marker.conversation_id,
+        user_id=marker.user_id,
+        kind=marker.kind,
+        state=marker.state,
+        source_type=marker.source_type,
+        source_id=marker.source_id,
+        severity=marker.severity,
+        value=marker.value,
+        created_at=_to_iso(marker.created_at) or "",
+        updated_at=_to_iso(marker.updated_at) or "",
+        resolved_at=_to_iso(marker.resolved_at),
+        expires_at=_to_iso(marker.expires_at),
+    )
 
 
 def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
@@ -391,6 +484,99 @@ async def mark_conversation_read(
         id=conversation_id,
         last_read_at=stamped.isoformat(),
     )
+
+
+@router.get(
+    "/{conversation_id}/runs",
+    response_model=ConversationRunListResponse,
+)
+async def list_conversation_runs(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    status: str | None = Query(None, description="Optional run status filter"),
+    limit: int = Query(50, ge=1, le=100, description="Number of runs to return"),
+    offset: int = Query(0, ge=0, description="Number of runs to skip"),
+) -> ConversationRunListResponse:
+    """List durable execution lifecycle rows for a conversation."""
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+        runs, total = await asyncio.gather(
+            ConversationService.list_runs(
+                conversation_id,
+                status=status,
+                limit=limit,
+                offset=offset,
+            ),
+            ConversationService.count_runs(conversation_id, status=status),
+        )
+        return ConversationRunListResponse(
+            runs=[_conversation_run_to_response(run) for run in runs],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error listing runs for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list conversation runs") from e
+
+
+@router.get(
+    "/{conversation_id}/markers",
+    response_model=ConversationMarkerListResponse,
+)
+async def list_conversation_markers(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    kind: str | None = Query(None, description="Optional marker kind filter"),
+    state: str | None = Query("active", description="Optional marker state filter"),
+    include_expired: bool = Query(False, description="Include expired markers"),
+    limit: int = Query(100, ge=1, le=200, description="Number of markers to return"),
+    offset: int = Query(0, ge=0, description="Number of markers to skip"),
+) -> ConversationMarkerListResponse:
+    """List filterable inbox/read/action/status markers for a conversation."""
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+        markers, total = await asyncio.gather(
+            ConversationService.list_markers(
+                conversation_id,
+                user_id=current_user.auth0_user_id,
+                kind=kind,
+                state=state,
+                include_expired=include_expired,
+                limit=limit,
+                offset=offset,
+            ),
+            ConversationService.count_markers(
+                conversation_id,
+                user_id=current_user.auth0_user_id,
+                kind=kind,
+                state=state,
+                include_expired=include_expired,
+            ),
+        )
+        return ConversationMarkerListResponse(
+            markers=[_conversation_marker_to_response(marker) for marker in markers],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error listing markers for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list conversation markers") from e
 
 
 @router.get("/{conversation_id}/llm-format")
@@ -789,7 +975,7 @@ async def get_conversation_title(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("Error getting conversation title for %s", conversation_id)
+        logger.exception(f"Error getting conversation title for {conversation_id}")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
@@ -889,7 +1075,7 @@ async def get_full_conversation(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("Error getting conversation %s", conversation_id)
+        logger.exception(f"Error getting conversation {conversation_id}")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
@@ -968,5 +1154,5 @@ async def generate_conversation_title(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("Error generating conversation title for %s", conversation_id)
+        logger.exception(f"Error generating conversation title for {conversation_id}")
         raise HTTPException(status_code=500, detail="Internal error") from e

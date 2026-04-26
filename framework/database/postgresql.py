@@ -18,6 +18,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -25,10 +26,13 @@ from sqlalchemy.orm import sessionmaker
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+    CONVERSATION_RUN_TERMINAL_STATUSES,
     ArtifactData,
     AttachmentData,
     ConversationData,
+    ConversationMarkerData,
     ConversationPartData,
+    ConversationRunData,
     DatabaseConfig,
     DatabaseInterface,
     ExecutionMetricData,
@@ -42,7 +46,9 @@ from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
     Conversation,
+    ConversationMarker,
     ConversationPart,
+    ConversationRun,
     ExecutionMetric,
     MemoryBlock,
     PromptConfig,
@@ -381,6 +387,273 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return int(row.start_seq)
         except SQLAlchemyError as e:
             logger.error(f"Failed to reserve seq block for conversation {conversation_id}: {e}")
+            raise
+
+    # Conversation run operations
+    async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
+        """Create a durable root execution lifecycle row."""
+        try:
+            async with self.async_session_factory() as session:
+                db_run = ConversationRun(
+                    id=run.id,
+                    conversation_id=run.conversation_id,
+                    message_id=run.message_id,
+                    root_call_id=run.root_call_id,
+                    user_id=run.user_id,
+                    status=run.status,
+                    started_at=run.started_at,
+                    updated_at=run.updated_at,
+                    completed_at=run.completed_at,
+                    last_heartbeat_at=run.last_heartbeat_at,
+                    error_info=run.error_info,
+                    extra_metadata=run.metadata or {},
+                )
+                session.add(db_run)
+                await session.commit()
+                return self._conversation_run_to_data(db_run)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create conversation run {run.id}: {e}")
+            raise
+
+    async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
+        """Get a conversation run by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_run = await session.get(ConversationRun, run_id)
+                return self._conversation_run_to_data(db_run) if db_run else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation run {run_id}: {e}")
+            raise
+
+    async def update_conversation_run(self, run_id: str, updates: dict[str, Any]) -> ConversationRunData | None:
+        """Update a conversation run."""
+        try:
+            async with self.async_session_factory() as session:
+                db_run = await session.get(ConversationRun, run_id)
+                if not db_run:
+                    return None
+
+                self._apply_updates(db_run, updates)
+                now = utc_now_naive()
+                db_run.updated_at = now
+                if db_run.status in CONVERSATION_RUN_TERMINAL_STATUSES and db_run.completed_at is None:
+                    db_run.completed_at = now
+
+                await session.commit()
+                return self._conversation_run_to_data(db_run)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update conversation run {run_id}: {e}")
+            raise
+
+    async def list_conversation_runs(
+        self,
+        conversation_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List runs for a conversation, newest first."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
+                if status:
+                    stmt = stmt.where(ConversationRun.status == status)
+                stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+                result = await session.execute(stmt)
+                return [self._conversation_run_to_data(run) for run in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation runs for {conversation_id}: {e}")
+            raise
+
+    async def count_conversation_runs(
+        self,
+        conversation_id: str,
+        *,
+        status: str | None = None,
+    ) -> int:
+        """Count runs matching the same filters as ``list_conversation_runs``.
+
+        Used by the API layer to populate ``total`` in paginated responses
+        without paying for a full row read.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(func.count())
+                    .select_from(ConversationRun)
+                    .where(ConversationRun.conversation_id == conversation_id)
+                )
+                if status:
+                    stmt = stmt.where(ConversationRun.status == status)
+                return int((await session.execute(stmt)).scalar_one())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count conversation runs for {conversation_id}: {e}")
+            raise
+
+    # Conversation marker operations
+    async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
+        """Create a conversation marker."""
+        try:
+            async with self.async_session_factory() as session:
+                db_marker = ConversationMarker(
+                    id=marker.id,
+                    conversation_id=marker.conversation_id,
+                    user_id=marker.user_id,
+                    kind=marker.kind,
+                    state=marker.state,
+                    source_type=marker.source_type,
+                    source_id=marker.source_id,
+                    severity=marker.severity,
+                    value=marker.value or {},
+                    created_at=marker.created_at,
+                    updated_at=marker.updated_at,
+                    resolved_at=marker.resolved_at,
+                    expires_at=marker.expires_at,
+                )
+                session.add(db_marker)
+                await session.commit()
+                return self._conversation_marker_to_data(db_marker)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create conversation marker {marker.id}: {e}")
+            raise
+
+    async def get_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+        """Get a conversation marker by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_marker = await session.get(ConversationMarker, marker_id)
+                return self._conversation_marker_to_data(db_marker) if db_marker else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation marker {marker_id}: {e}")
+            raise
+
+    async def update_conversation_marker(
+        self,
+        marker_id: str,
+        updates: dict[str, Any],
+    ) -> ConversationMarkerData | None:
+        """Update a conversation marker."""
+        try:
+            async with self.async_session_factory() as session:
+                db_marker = await session.get(ConversationMarker, marker_id)
+                if not db_marker:
+                    return None
+
+                self._apply_updates(db_marker, updates)
+                db_marker.updated_at = utc_now_naive()
+                if db_marker.state == "resolved" and db_marker.resolved_at is None:
+                    db_marker.resolved_at = db_marker.updated_at
+
+                await session.commit()
+                return self._conversation_marker_to_data(db_marker)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update conversation marker {marker_id}: {e}")
+            raise
+
+    async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+        """Resolve a conversation marker."""
+        now = utc_now_naive()
+        return await self.update_conversation_marker(
+            marker_id,
+            {
+                "state": "resolved",
+                "resolved_at": now,
+                "updated_at": now,
+            },
+        )
+
+    @staticmethod
+    def _marker_filter_clauses(
+        *,
+        conversation_id: str,
+        user_id: str | None,
+        kind: str | None,
+        state: str | None,
+        include_expired: bool,
+    ) -> list[Any]:
+        """Build the WHERE clauses shared by ``list_conversation_markers`` and
+        ``count_conversation_markers``. Keeping the filter shape in one place
+        means a count query never disagrees with the list query it's paired
+        with."""
+        clauses: list[Any] = [ConversationMarker.conversation_id == conversation_id]
+        if user_id is not None:
+            clauses.append(
+                or_(
+                    ConversationMarker.user_id == user_id,
+                    ConversationMarker.user_id.is_(None),
+                )
+            )
+        if kind:
+            clauses.append(ConversationMarker.kind == kind)
+        if state:
+            clauses.append(ConversationMarker.state == state)
+        if not include_expired:
+            clauses.append(
+                or_(
+                    ConversationMarker.expires_at.is_(None),
+                    ConversationMarker.expires_at > utc_now_naive(),
+                )
+            )
+        return clauses
+
+    async def list_conversation_markers(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[ConversationMarkerData]:
+        """List markers for a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                clauses = self._marker_filter_clauses(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    kind=kind,
+                    state=state,
+                    include_expired=include_expired,
+                )
+                stmt = (
+                    select(ConversationMarker)
+                    .where(*clauses)
+                    .order_by(desc(ConversationMarker.updated_at))
+                    .limit(limit)
+                    .offset(offset)
+                )
+                result = await session.execute(stmt)
+                return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation markers for {conversation_id}: {e}")
+            raise
+
+    async def count_conversation_markers(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        include_expired: bool = False,
+    ) -> int:
+        """Count markers matching the same filters as ``list_conversation_markers``."""
+        try:
+            async with self.async_session_factory() as session:
+                clauses = self._marker_filter_clauses(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    kind=kind,
+                    state=state,
+                    include_expired=include_expired,
+                )
+                stmt = select(func.count()).select_from(ConversationMarker).where(*clauses)
+                return int((await session.execute(stmt)).scalar_one())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count conversation markers for {conversation_id}: {e}")
             raise
 
     # Conversation Parts operations
@@ -2474,10 +2747,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(
-                "Failed to verify conversation access conversation_id=%s user_id=%s error=%s",
-                conversation_id,
-                user_id,
-                e,
+                f"Failed to verify conversation access conversation_id={conversation_id} user_id={user_id} error={e}"
             )
             raise
 
@@ -2514,17 +2784,45 @@ class PostgreSQLDatabase(DatabaseInterface):
                     },
                 )
                 row = result.first()
-                await session.commit()
                 if row is None:
+                    await session.commit()
                     return None
+
+                marker_id = f"cm_read_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
+                marker_value = {"last_read_at": now.isoformat()}
+
+                await session.execute(
+                    pg_insert(ConversationMarker)
+                    .values(
+                        id=marker_id,
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        kind="read_cursor",
+                        state="active",
+                        source_type="conversation",
+                        source_id=conversation_id,
+                        severity=None,
+                        value=marker_value,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[ConversationMarker.id],
+                        set_={
+                            "state": "active",
+                            "value": marker_value,
+                            "updated_at": now,
+                            "resolved_at": None,
+                        },
+                    )
+                )
+
+                await session.commit()
                 stamped = row.last_read_at
                 return stamped if isinstance(stamped, datetime) else now
         except SQLAlchemyError as e:
             logger.error(
-                "Failed to mark conversation read conversation_id=%s user_id=%s error=%s",
-                conversation_id,
-                user_id,
-                e,
+                f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id} error={e}"
             )
             raise
 
@@ -2544,6 +2842,39 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
+        )
+
+    def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData:
+        return ConversationRunData(
+            id=db_run.id,
+            conversation_id=db_run.conversation_id,
+            message_id=db_run.message_id,
+            root_call_id=db_run.root_call_id,
+            user_id=db_run.user_id,
+            status=db_run.status,
+            started_at=db_run.started_at,
+            updated_at=db_run.updated_at,
+            completed_at=db_run.completed_at,
+            last_heartbeat_at=db_run.last_heartbeat_at,
+            error_info=db_run.error_info,
+            metadata=db_run.extra_metadata,
+        )
+
+    def _conversation_marker_to_data(self, db_marker: ConversationMarker) -> ConversationMarkerData:
+        return ConversationMarkerData(
+            id=db_marker.id,
+            conversation_id=db_marker.conversation_id,
+            user_id=db_marker.user_id,
+            kind=db_marker.kind,
+            state=db_marker.state,
+            source_type=db_marker.source_type,
+            source_id=db_marker.source_id,
+            severity=db_marker.severity,
+            value=db_marker.value or {},
+            created_at=db_marker.created_at,
+            updated_at=db_marker.updated_at,
+            resolved_at=db_marker.resolved_at,
+            expires_at=db_marker.expires_at,
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:

@@ -7,7 +7,18 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationData, ConversationPartData
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    CONVERSATION_MARKER_KINDS,
+    CONVERSATION_MARKER_SEVERITIES,
+    CONVERSATION_MARKER_STATES,
+    CONVERSATION_RUN_STATUSES,
+    CONVERSATION_RUN_TERMINAL_STATUSES,
+    ConversationData,
+    ConversationMarkerData,
+    ConversationPartData,
+    ConversationRunData,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
@@ -212,6 +223,255 @@ class ConversationService:
         db = await get_database()
         size = block_size or ConversationService.DEFAULT_SEQ_BLOCK_SIZE
         return await db.reserve_conversation_seq_block(conversation_id, size)
+
+    # ── conversation_runs lifecycle methods ──
+
+    @staticmethod
+    async def create_run(
+        *,
+        conversation_id: str,
+        message_id: str | None = None,
+        root_call_id: str | None = None,
+        user_id: str | None = None,
+        status: str = "running",
+        metadata: dict[str, Any] | None = None,
+        run_id: str | None = None,
+    ) -> ConversationRunData:
+        """Create a root execution lifecycle row for a conversation turn."""
+        ConversationService._validate_run_status(status)
+        now = utc_now_naive()
+        db = await get_database()
+        return await db.create_conversation_run(
+            ConversationRunData(
+                id=run_id or f"run_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=root_call_id,
+                user_id=user_id,
+                status=status,
+                started_at=now,
+                updated_at=now,
+                metadata=metadata or {},
+            )
+        )
+
+    @staticmethod
+    async def get_run(run_id: str) -> ConversationRunData | None:
+        """Get a conversation run by ID."""
+        db = await get_database()
+        return await db.get_conversation_run(run_id)
+
+    @staticmethod
+    async def update_run(
+        run_id: str,
+        *,
+        status: str | None = None,
+        error_info: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        last_heartbeat_at: datetime | None = None,
+    ) -> ConversationRunData | None:
+        """Update a conversation run lifecycle row."""
+        updates: dict[str, Any] = {}
+        if status is not None:
+            ConversationService._validate_run_status(status)
+            updates["status"] = status
+            if status in CONVERSATION_RUN_TERMINAL_STATUSES:
+                updates["completed_at"] = utc_now_naive()
+        if error_info is not None:
+            updates["error_info"] = error_info
+        if metadata is not None:
+            updates["metadata"] = metadata
+        if last_heartbeat_at is not None:
+            updates["last_heartbeat_at"] = last_heartbeat_at
+        if not updates:
+            return await ConversationService.get_run(run_id)
+        db = await get_database()
+        return await db.update_conversation_run(run_id, updates)
+
+    @staticmethod
+    async def list_runs(
+        conversation_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List conversation runs, newest first."""
+        if status is not None:
+            ConversationService._validate_run_status(status)
+        db = await get_database()
+        return await db.list_conversation_runs(conversation_id, status=status, limit=limit, offset=offset)
+
+    @staticmethod
+    async def count_runs(
+        conversation_id: str,
+        *,
+        status: str | None = None,
+    ) -> int:
+        """Count conversation runs matching the same filters as ``list_runs``."""
+        if status is not None:
+            ConversationService._validate_run_status(status)
+        db = await get_database()
+        return await db.count_conversation_runs(conversation_id, status=status)
+
+    @staticmethod
+    def _validate_run_status(status: str) -> None:
+        if status not in CONVERSATION_RUN_STATUSES:
+            raise ValueError(f"Unsupported conversation run status: {status}")
+
+    # ── conversation_markers methods ──
+
+    @staticmethod
+    async def create_marker(
+        *,
+        conversation_id: str,
+        kind: str,
+        user_id: str | None = None,
+        state: str = "active",
+        source_type: str | None = None,
+        source_id: str | None = None,
+        severity: str | None = None,
+        value: dict[str, Any] | None = None,
+        expires_at: datetime | None = None,
+        marker_id: str | None = None,
+    ) -> ConversationMarkerData:
+        """Create a filterable conversation marker."""
+        ConversationService._validate_marker(kind=kind, state=state, severity=severity)
+        now = utc_now_naive()
+        db = await get_database()
+        return await db.create_conversation_marker(
+            ConversationMarkerData(
+                id=marker_id or f"cm_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                user_id=user_id,
+                kind=kind,
+                state=state,
+                source_type=source_type,
+                source_id=source_id,
+                severity=severity,
+                value=value or {},
+                created_at=now,
+                updated_at=now,
+                expires_at=expires_at,
+            )
+        )
+
+    @staticmethod
+    async def get_marker(marker_id: str) -> ConversationMarkerData | None:
+        """Get a conversation marker by ID."""
+        db = await get_database()
+        return await db.get_conversation_marker(marker_id)
+
+    @staticmethod
+    async def update_marker(
+        marker_id: str,
+        *,
+        kind: str | None = None,
+        state: str | None = None,
+        severity: str | None = None,
+        value: dict[str, Any] | None = None,
+        expires_at: datetime | None = None,
+        resolved_at: datetime | None = None,
+    ) -> ConversationMarkerData | None:
+        """Update a conversation marker."""
+        updates: dict[str, Any] = {}
+        existing_kind = kind
+        existing_state = state
+        if kind is not None:
+            updates["kind"] = kind
+        if state is not None:
+            updates["state"] = state
+        if severity is not None:
+            updates["severity"] = severity
+        if value is not None:
+            updates["value"] = value
+        if expires_at is not None:
+            updates["expires_at"] = expires_at
+        if resolved_at is not None:
+            updates["resolved_at"] = resolved_at
+
+        if existing_kind is not None or existing_state is not None or severity is not None:
+            current = await ConversationService.get_marker(marker_id)
+            if current is None:
+                return None
+            existing_kind = existing_kind or current.kind
+            existing_state = existing_state or current.state
+            existing_severity = severity if severity is not None else current.severity
+            ConversationService._validate_marker(
+                kind=existing_kind,
+                state=existing_state,
+                severity=existing_severity,
+            )
+
+        if not updates:
+            return await ConversationService.get_marker(marker_id)
+        db = await get_database()
+        return await db.update_conversation_marker(marker_id, updates)
+
+    @staticmethod
+    async def resolve_marker(marker_id: str) -> ConversationMarkerData | None:
+        """Resolve a conversation marker."""
+        db = await get_database()
+        return await db.resolve_conversation_marker(marker_id)
+
+    @staticmethod
+    async def list_markers(
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[ConversationMarkerData]:
+        """List conversation markers."""
+        if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
+            raise ValueError(f"Unsupported conversation marker kind: {kind}")
+        if state is not None and state not in CONVERSATION_MARKER_STATES:
+            raise ValueError(f"Unsupported conversation marker state: {state}")
+        db = await get_database()
+        return await db.list_conversation_markers(
+            conversation_id,
+            user_id=user_id,
+            kind=kind,
+            state=state,
+            include_expired=include_expired,
+            limit=limit,
+            offset=offset,
+        )
+
+    @staticmethod
+    async def count_markers(
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        include_expired: bool = False,
+    ) -> int:
+        """Count conversation markers matching the same filters as ``list_markers``."""
+        if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
+            raise ValueError(f"Unsupported conversation marker kind: {kind}")
+        if state is not None and state not in CONVERSATION_MARKER_STATES:
+            raise ValueError(f"Unsupported conversation marker state: {state}")
+        db = await get_database()
+        return await db.count_conversation_markers(
+            conversation_id,
+            user_id=user_id,
+            kind=kind,
+            state=state,
+            include_expired=include_expired,
+        )
+
+    @staticmethod
+    def _validate_marker(*, kind: str, state: str, severity: str | None) -> None:
+        if kind not in CONVERSATION_MARKER_KINDS:
+            raise ValueError(f"Unsupported conversation marker kind: {kind}")
+        if state not in CONVERSATION_MARKER_STATES:
+            raise ValueError(f"Unsupported conversation marker state: {state}")
+        if severity is not None and severity not in CONVERSATION_MARKER_SEVERITIES:
+            raise ValueError(f"Unsupported conversation marker severity: {severity}")
 
     # ── conversation_parts read/write methods ──
 

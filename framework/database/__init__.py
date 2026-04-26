@@ -18,7 +18,9 @@ instance based on Auth0 request context (or TENANT env var for workers/scripts).
 from framework.database.base import (
     AttachmentData,
     ConversationData,
+    ConversationMarkerData,
     ConversationPartData,
+    ConversationRunData,
     DatabaseConfig,
     DatabaseInterface,
     ExecutionMetricData,
@@ -40,6 +42,8 @@ __all__ = [
     "DatabaseConfig",
     # Data models
     "ConversationData",
+    "ConversationRunData",
+    "ConversationMarkerData",
     "ConversationPartData",
     "ExecutionMetricData",
     "AttachmentData",

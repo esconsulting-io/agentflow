@@ -121,6 +121,12 @@ class Conversation(Base):
     # Relationships
     agent = relationship("Agent", back_populates="conversations")
     conversation_parts = relationship("ConversationPart", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_runs = relationship("ConversationRun", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_markers = relationship(
+        "ConversationMarker",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
     execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
     attachments = relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
@@ -143,6 +149,114 @@ class Conversation(Base):
             "user_id",
             "last_read_at",
             postgresql_where=sa.text("is_active = true"),
+        ),
+    )
+
+
+class ConversationRun(Base):
+    """Root execution lifecycle for a conversation turn. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversation_runs"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    message_id = Column(String(255), nullable=True)
+    root_call_id = Column(String(255), nullable=True)
+    user_id = Column(String(255), nullable=True)
+    status = Column(String(50), default="running", nullable=False)
+    started_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    last_heartbeat_at = Column(DateTime, nullable=True)
+    error_info = Column(JSONB, nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, default=dict)
+
+    conversation = relationship("Conversation", back_populates="conversation_runs")
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'waiting_for_user', 'completed', 'failed', 'cancelled')",
+            name="check_conversation_run_status",
+        ),
+        Index("idx_conversation_runs_conversation_status", "conversation_id", "status"),
+        Index("idx_conversation_runs_user_status", "user_id", "status"),
+        Index("idx_conversation_runs_updated_at", "updated_at"),
+        Index(
+            "uq_conversation_runs_root_call_id",
+            "root_call_id",
+            unique=True,
+            postgresql_where=sa.text("root_call_id IS NOT NULL"),
+        ),
+    )
+
+
+class ConversationMarker(Base):
+    """Filterable inbox/action/read/status marker for a conversation. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversation_markers"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=True)
+    kind = Column(String(64), nullable=False)
+    state = Column(String(32), default="active", nullable=False)
+    source_type = Column(String(64), nullable=True)
+    source_id = Column(String(255), nullable=True)
+    severity = Column(String(32), nullable=True)
+    value = Column(JSONB, nullable=False, default=dict)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    resolved_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+
+    conversation = relationship("Conversation", back_populates="conversation_markers")
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ("
+            "'read_cursor', "
+            "'pinned', "
+            "'archived', "
+            "'muted', "
+            "'snoozed', "
+            "'dismissed', "
+            "'notification_level', "
+            "'needs_reply', "
+            "'needs_approval', "
+            "'blocked', "
+            "'scheduled', "
+            "'failed', "
+            "'cancelled', "
+            "'in_progress', "
+            "'complete'"
+            ")",
+            name="check_conversation_marker_kind",
+        ),
+        CheckConstraint("state IN ('active', 'resolved')", name="check_conversation_marker_state"),
+        CheckConstraint(
+            "severity IS NULL OR severity IN ('info', 'warning', 'error')",
+            name="check_conversation_marker_severity",
+        ),
+        Index("idx_conversation_markers_conversation_kind_state", "conversation_id", "kind", "state"),
+        Index("idx_conversation_markers_user_kind_state", "user_id", "kind", "state"),
+        Index(
+            "idx_conversation_markers_source",
+            "source_type",
+            "source_id",
+            postgresql_where=sa.text("source_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_conversation_markers_active_conversation",
+            "conversation_id",
+            "updated_at",
+            postgresql_where=sa.text("state = 'active'"),
+        ),
+        Index(
+            "idx_conversation_markers_expires_at",
+            "expires_at",
+            postgresql_where=sa.text("expires_at IS NOT NULL AND state = 'active'"),
         ),
     )
 

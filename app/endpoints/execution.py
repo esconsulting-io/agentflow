@@ -6,6 +6,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
+import contextlib
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -69,7 +70,7 @@ from framework.memory.memory_service import recall_archival
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import FileType
-from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
@@ -114,6 +115,7 @@ _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
+_USER_INTERACTION_EVENT_TYPE_VALUES = {event_type.value for event_type in USER_INTERACTION_EVENT_TYPES}
 
 
 async def _with_timeout(coro, timeout_sec: float, default, label: str):
@@ -381,6 +383,364 @@ async def _persist_error_assistant_message(
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
 
 
+def _conversation_run_marker_id(run_id: str, suffix: str) -> str:
+    return f"cm_{suffix}_{run_id}"
+
+
+def _conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
+    key = f"{conversation_id}:{kind}:{request_id}"
+    return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
+def _event_type_value(event: Any) -> str | None:
+    if isinstance(event, Event):
+        raw_type = event.type.value if isinstance(event.type, EventType) else event.type
+        return raw_type if isinstance(raw_type, str) else None
+    if isinstance(event, dict):
+        raw_type = event.get("type")
+        return raw_type if isinstance(raw_type, str) else None
+    return None
+
+
+def _event_content(event: Any) -> Any:
+    if isinstance(event, Event):
+        return event.content
+    if isinstance(event, dict):
+        return event.get("content")
+    return None
+
+
+def _event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
+    if isinstance(event, Event):
+        return event.call_id, event.parent_call_id, event.root_call_id
+    if isinstance(event, dict):
+        return event.get("call_id"), event.get("parent_call_id"), event.get("root_call_id")
+    return None, None, None
+
+
+def _extract_event_request_id(event: Any) -> str | None:
+    content = _event_content(event)
+    if not isinstance(content, dict):
+        return None
+    raw_id = content.get("id") or content.get("request_id")
+    return raw_id if isinstance(raw_id, str) and raw_id else None
+
+
+def _error_info_from_event(event: Any) -> dict[str, Any]:
+    content = _event_content(event)
+    if isinstance(content, dict):
+        error_type = content.get("error_type") or "ExecutionError"
+        error_message = content.get("error_message") or content.get("message") or str(content)
+    else:
+        error_type = "ExecutionError"
+        error_message = str(content) if content is not None else "Execution failed"
+    call_id, parent_call_id, root_call_id = _event_call_ids(event)
+    return {
+        "error_type": str(error_type),
+        "error_message": str(error_message),
+        "call_id": call_id,
+        "parent_call_id": parent_call_id,
+        "root_call_id": root_call_id,
+    }
+
+
+def _derive_run_status_from_events(events: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    for event in reversed(events):
+        if _event_type_value(event) == EventType.ERROR.value:
+            return "failed", _error_info_from_event(event)
+    return "completed", None
+
+
+async def _start_conversation_run_best_effort(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    user_id: str | None,
+    agent_id: str,
+    stream: bool,
+    source: str,
+) -> tuple[str | None, str | None]:
+    """Persist root run + active marker without blocking chat on marker failures."""
+    try:
+        run = await ConversationService.create_run(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            user_id=user_id,
+            status="running",
+            metadata={
+                "agent_id": agent_id,
+                "stream": stream,
+                "source": source,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — status persistence is observational
+        logger.warning(
+            f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
+        )
+        return None, None
+
+    marker_id = _conversation_run_marker_id(run.id, "run")
+    try:
+        await ConversationService.create_marker(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind="in_progress",
+            source_type="conversation_run",
+            source_id=run.id,
+            severity="info",
+            value={
+                "run_id": run.id,
+                "root_call_id": root_call_id,
+                "message_id": message_id,
+                "agent_id": agent_id,
+            },
+            marker_id=marker_id,
+        )
+    except Exception as e:  # noqa: BLE001 — run row is the source of truth
+        logger.warning(f"Failed to create in_progress marker for conversation run {run.id}: {e}")
+        marker_id = None
+    return run.id, marker_id
+
+
+async def _finish_conversation_run_best_effort(
+    *,
+    run_id: str | None,
+    in_progress_marker_id: str | None,
+    conversation_id: str,
+    user_id: str | None,
+    status: str,
+    error_info: dict[str, Any] | None = None,
+) -> None:
+    """Finalize the root run and resolve/projection markers."""
+    if run_id is None:
+        return
+    try:
+        await ConversationService.update_run(run_id, status=status, error_info=error_info)
+    except Exception as e:  # noqa: BLE001 — must not mask the agent response
+        logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
+
+    if in_progress_marker_id is not None:
+        try:
+            await ConversationService.resolve_marker(in_progress_marker_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Failed to resolve in_progress marker {in_progress_marker_id}: {e}")
+
+    if status not in {"failed", "cancelled"}:
+        return
+
+    try:
+        await ConversationService.create_marker(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind=status,
+            source_type="conversation_run",
+            source_id=run_id,
+            severity="error" if status == "failed" else "warning",
+            value={
+                "run_id": run_id,
+                "error_info": error_info or {},
+            },
+            marker_id=_conversation_run_marker_id(run_id, status),
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to create {status} marker for conversation run {run_id}: {e}")
+
+
+async def _record_conversation_run_event_markers(
+    *,
+    event: Any,
+    conversation_id: str,
+    user_id: str | None,
+    run_id: str | None,
+) -> None:
+    """Project interaction events into markers for future inbox filters."""
+    event_type = _event_type_value(event)
+    if event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
+        return
+
+    request_id = _extract_event_request_id(event)
+    if not request_id:
+        return
+
+    if event_type in {EventType.APPROVAL_REQUIRED.value, EventType.QUESTION_REQUIRED.value}:
+        kind = "needs_approval" if event_type == EventType.APPROVAL_REQUIRED.value else "needs_reply"
+        source_type = "approval_request" if kind == "needs_approval" else "question_request"
+        call_id, parent_call_id, root_call_id = _event_call_ids(event)
+        try:
+            await ConversationService.create_marker(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                kind=kind,
+                source_type=source_type,
+                source_id=request_id,
+                severity="warning" if kind == "needs_approval" else "info",
+                value={
+                    "request_id": request_id,
+                    "run_id": run_id,
+                    "call_id": call_id,
+                    "parent_call_id": parent_call_id,
+                    "root_call_id": root_call_id,
+                },
+                marker_id=_conversation_interaction_marker_id(conversation_id, kind, request_id),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Failed to create {kind} marker for request {request_id}: {e}")
+        if run_id is not None:
+            with contextlib.suppress(Exception):
+                await ConversationService.update_run(run_id, status="waiting_for_user")
+        return
+
+    kind = "needs_approval" if event_type.startswith("approval_") else "needs_reply"
+    marker_id = _conversation_interaction_marker_id(conversation_id, kind, request_id)
+    try:
+        await ConversationService.resolve_marker(marker_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to resolve {kind} marker {marker_id}: {e}")
+    if run_id is not None:
+        with contextlib.suppress(Exception):
+            await ConversationService.update_run(run_id, status="running")
+
+
+class _DetachedSseRelay:
+    """Best-effort single-subscriber relay for events from a background run.
+
+    The background run must never wait on browser delivery. If the subscriber
+    disconnects or falls behind the bounded queue, the relay detaches and the
+    run continues without live event delivery.
+    """
+
+    _DONE = object()
+
+    def __init__(self, *, max_queue_size: int = 512) -> None:
+        self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=max_queue_size)
+        self._subscriber_attached = True
+        self._closed = False
+
+    async def publish(self, event: Any) -> None:
+        """Publish an event while the SSE subscriber is still attached."""
+        if not self._subscriber_attached or self._closed:
+            return
+        try:
+            self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self._close()
+
+    async def finish(self) -> None:
+        """Signal stream completion if the subscriber is still attached."""
+        self._close()
+
+    async def stream(self):
+        """Yield events to SSE without owning the background execution."""
+        try:
+            while True:
+                if self._closed and self._queue.empty():
+                    return
+                item = await self._queue.get()
+                if item is self._DONE:
+                    return
+                yield item
+        finally:
+            self._close()
+
+    def _close(self) -> None:
+        self._subscriber_attached = False
+        if self._closed:
+            return
+        self._closed = True
+        if self._queue.empty():
+            with contextlib.suppress(asyncio.QueueFull):
+                self._queue.put_nowait(self._DONE)
+
+
+def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "error",
+        "call_id": root_call_id,
+        "root_call_id": root_call_id,
+        "content": {
+            "error_type": error_info.get("error_type", "ExecutionError"),
+            "error_message": error_info.get("error_message", "Execution failed"),
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def _consume_detached_chat_stream(
+    *,
+    event_generator: Any,
+    relay: _DetachedSseRelay,
+    conversation_id: str,
+    user_id: str | None,
+    tenant_name: str,
+    root_call_id: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    conversation_run_id: str | None,
+    in_progress_marker_id: str | None,
+) -> None:
+    """Consume an agent run independently from the browser's SSE connection."""
+    final_status = "completed"
+    error_info: dict[str, Any] | None = None
+    try:
+        async for event in event_generator:
+            await _record_conversation_run_event_markers(
+                event=event,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                run_id=conversation_run_id,
+            )
+            if _event_type_value(event) == EventType.ERROR.value:
+                final_status = "failed"
+                error_info = _error_info_from_event(event)
+            await relay.publish(event)
+    except asyncio.CancelledError:
+        final_status = "cancelled"
+        error_info = {
+            "error_type": "CancelledError",
+            "error_message": "Detached chat execution was cancelled.",
+            "root_call_id": root_call_id,
+        }
+        raise
+    except Exception as e:  # noqa: BLE001 — publish a terminal error event instead of killing the relay
+        logger.exception("Detached chat execution failed")
+        final_status = "failed"
+        error_info = {
+            "error_type": type(e).__name__,
+            "error_message": str(e),
+            "root_call_id": root_call_id,
+        }
+        await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
+    finally:
+        try:
+            try:
+                await _finish_conversation_run_best_effort(
+                    run_id=conversation_run_id,
+                    in_progress_marker_id=in_progress_marker_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    status=final_status,
+                    error_info=error_info,
+                )
+            finally:
+                # Release the dedup lock unconditionally: ``_finish_conversation_run_best_effort``
+                # can be interrupted by ``CancelledError`` (a ``BaseException`` not caught
+                # by its inner ``except Exception`` guards), and we must not leave the lock
+                # held until TTL — that would block legitimate client retries.
+                if request_lock_acquired and request_lock_key is not None:
+                    try:
+                        await release_request_lock(
+                            tenant_name,
+                            request_lock_key[0],
+                            request_lock_key[1],
+                        )
+                    except Exception as e:  # noqa: BLE001 — background cleanup should not mask finalization
+                        logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
+        finally:
+            await relay.finish()
+
+
 # --- Context pre-warm ---
 
 
@@ -441,6 +801,9 @@ async def chat_with_agent(
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
+    _conversation_run_id: str | None = None
+    _in_progress_marker_id: str | None = None
+    _conversation_run_finalized = False
     try:
         # Dedup lock first — reject duplicates before any expensive DB work.
         conversation_id, message_id = extract_client_ids(request)
@@ -734,6 +1097,15 @@ async def chat_with_agent(
         _persisted_conversation_id = conversation_id
 
         runtime_call_id = build_call_id("agent")
+        _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=runtime_call_id,
+            user_id=current_user.auth0_user_id,
+            agent_id=id,
+            stream=request.stream,
+            source="agent_chat",
+        )
         event_generator = agent.run(
             input=agent_input,
             stream=request.stream,
@@ -773,21 +1145,33 @@ async def chat_with_agent(
                     agent_id=agent._db_agent_id,
                 )
 
-                # Hold the dedup lock until the stream closes (any way) so
-                # a long stream outliving its TTL can't accept a duplicate.
-                async def _stream_with_request_lock_release():
-                    try:
-                        async for event in event_generator:
-                            yield event
-                    finally:
-                        if _request_lock_acquired and _request_lock_key is not None:
-                            await release_request_lock(
-                                current_user.tenant_name,
-                                _request_lock_key[0],
-                                _request_lock_key[1],
-                            )
+                # Consume the agent run in a detached task. The browser's SSE
+                # connection is now only a live subscriber; navigating away
+                # closes the stream without cancelling the underlying run.
+                relay = _DetachedSseRelay()
 
-                response = create_sse_response(_stream_with_request_lock_release())
+                async def _consume_detached_stream():
+                    nonlocal _conversation_run_finalized
+
+                    await _consume_detached_chat_stream(
+                        event_generator=event_generator,
+                        relay=relay,
+                        conversation_id=conversation_id,
+                        user_id=current_user.auth0_user_id,
+                        tenant_name=current_user.tenant_name,
+                        root_call_id=runtime_call_id,
+                        request_lock_acquired=_request_lock_acquired,
+                        request_lock_key=_request_lock_key,
+                        conversation_run_id=_conversation_run_id,
+                        in_progress_marker_id=_in_progress_marker_id,
+                    )
+                    _conversation_run_finalized = True
+
+                fire_and_forget(
+                    _consume_detached_stream(),
+                    description=f"detached chat execution {conversation_id}",
+                )
+                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
                 _execution_handed_off = True
                 return response
             except Exception:
@@ -795,6 +1179,23 @@ async def chat_with_agent(
                 raise
         else:
             events = await collect_events_to_json(event_generator)
+            for event in events:
+                await _record_conversation_run_event_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    run_id=_conversation_run_id,
+                )
+            final_status, error_info = _derive_run_status_from_events(events)
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
+                status=final_status,
+                error_info=error_info,
+            )
+            _conversation_run_finalized = True
             _execution_handed_off = True
             if is_new_conversation:
                 fire_and_forget(
@@ -818,6 +1219,19 @@ async def chat_with_agent(
             return {"events": events}
 
     except HTTPException as http_exc:
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={
+                    "error_type": type(http_exc).__name__,
+                    "error_message": str(http_exc.detail or http_exc),
+                },
+            )
+            _conversation_run_finalized = True
         # Release the dedup lock on post-acquisition failure so the client
         # can retry immediately.
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
@@ -835,6 +1249,19 @@ async def chat_with_agent(
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={
+                    "error_type": type(e).__name__,
+                    "error_message": str(e),
+                },
+            )
+            _conversation_run_finalized = True
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
             await release_request_lock(
                 current_user.tenant_name,
@@ -881,7 +1308,7 @@ async def _load_sub_agent_child_ids() -> set[str]:
             rows = await session.execute(text("SELECT DISTINCT child_id::text FROM agent_subagents"))
             return {str(row[0]) for row in rows if row and row[0]}
     except (RuntimeError, ValueError, OSError) as exc:
-        logger.warning("Failed to load sub-agent IDs for eval listing: %s", exc)
+        logger.warning(f"Failed to load sub-agent IDs for eval listing: {exc}")
         return set()
 
 
