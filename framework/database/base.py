@@ -62,6 +62,13 @@ class ConversationData(BaseModel):
     agent_id: str | None = None
     agent_config: dict[str, Any] | None = None
     metadata: dict[str, Any] | None = None
+    # Origin signals — promoted out of ``metadata`` JSON for filterable
+    # access. Free-form for now; the source vocabulary is still settling
+    # and the SPA author needs flexibility to pass any value.
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+    last_read_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     is_active: bool = True

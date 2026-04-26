@@ -110,6 +110,10 @@ class Conversation(Base):
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
     agent_config = Column(JSON)
     extra_metadata = Column(JSON)
+    source = Column(String(255), nullable=True)
+    source_id = Column(String(255), nullable=True)
+    source_metadata = Column(JSONB, nullable=True)
+    last_read_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
@@ -127,6 +131,19 @@ class Conversation(Base):
         Index("idx_conversations_is_active", "is_active"),
         Index("idx_conversations_user_id", "user_id"),
         Index("idx_conversations_user_updated", "user_id", "updated_at"),
+        Index("idx_conversations_source", "source"),
+        Index(
+            "idx_conversations_source_lookup",
+            "source",
+            "source_id",
+            postgresql_where=sa.text("source_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_conversations_user_unread",
+            "user_id",
+            "last_read_at",
+            postgresql_where=sa.text("is_active = true"),
+        ),
     )
 
 
