@@ -620,7 +620,14 @@ async def chat_with_agent(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def _recall_archival_memory():
-            return await recall_archival(current_user.auth0_user_id, request.message or "") or None
+            return (
+                await recall_archival(
+                    current_user.auth0_user_id,
+                    request.message or "",
+                    agent_id=agent._db_agent_id,
+                )
+                or None
+            )
 
         (
             conv_history_result,

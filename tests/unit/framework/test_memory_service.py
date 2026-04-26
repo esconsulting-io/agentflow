@@ -360,14 +360,14 @@ def test_memory_update_user_scope_rejects_agent_id():
 # --- recall_archival ------------------------------------------------------
 
 
-async def test_recall_archival_returns_none_when_block_missing():
+async def test_recall_archival_returns_none_when_no_blocks_exist():
     with patch.object(memory_service, "get_memory_block", new=AsyncMock(return_value=None)):
         result = await memory_service.recall_archival("u1", "query")
 
     assert result is None
 
 
-async def test_recall_archival_returns_none_when_block_is_empty():
+async def test_recall_archival_returns_none_when_user_block_is_empty_and_no_agent():
     with patch.object(
         memory_service,
         "get_memory_block",
@@ -378,32 +378,64 @@ async def test_recall_archival_returns_none_when_block_is_empty():
     assert result is None
 
 
-async def test_recall_archival_delegates_to_search():
-    block = _make_block(content="line one\nline two", block_type="archival")
-    with (
-        patch.object(memory_service, "get_memory_block", new=AsyncMock(return_value=block)),
-        patch.object(memory_service, "search_archival_memory", return_value=["line one"]) as mock_search,
-    ):
-        result = await memory_service.recall_archival("u1", "line")
-
-    assert result == ["line one"]
-    mock_search.assert_called_once_with("line one\nline two", "line")
-
-
-async def test_recall_archival_agent_scope_passes_through():
-    block = _make_block(content="agent line", block_type="archival")
-    captured: dict = {}
+async def test_recall_archival_user_only_searches_user_block():
+    user_block = _make_block(content="user line", block_type="archival")
+    captured_calls: list[dict] = []
 
     async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        captured["scope"] = scope
-        captured["agent_id"] = agent_id
-        return block
+        captured_calls.append({"scope": scope, "agent_id": agent_id})
+        return user_block
 
     with (
         patch.object(memory_service, "get_memory_block", new=fake_get),
-        patch.object(memory_service, "search_archival_memory", return_value=["agent line"]),
+        patch.object(memory_service, "search_archival_memory", return_value=["user line"]) as mock_search,
     ):
-        result = await memory_service.recall_archival("u1", "line", scope="agent", agent_id="agent-x")
+        result = await memory_service.recall_archival("u1", "line")
 
-    assert result == ["agent line"]
-    assert captured == {"scope": "agent", "agent_id": "agent-x"}
+    assert result == ["user line"]
+    # Only one call (user-scope); agent-scope skipped when agent_id is None.
+    assert captured_calls == [{"scope": "user", "agent_id": None}]
+    mock_search.assert_called_once_with("user line", "line")
+
+
+async def test_recall_archival_concatenates_user_and_agent_when_agent_id_given():
+    """When agent is active, both blocks are merged with a newline before scoring
+    so the LLM sees a single ranked list across scopes."""
+    blocks_by_scope = {
+        "user": _make_block(content="user fact one\nuser fact two", block_type="archival"),
+        "agent": _make_block(
+            content="agent fact one", block_type="archival", subject_type="agent", subject_id="u1:agent-x"
+        ),
+    }
+
+    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
+        return blocks_by_scope[scope]
+
+    with (
+        patch.object(memory_service, "get_memory_block", new=fake_get),
+        patch.object(memory_service, "search_archival_memory", return_value=["agent fact one"]) as mock_search,
+    ):
+        result = await memory_service.recall_archival("u1", "fact", agent_id="agent-x")
+
+    assert result == ["agent fact one"]
+    mock_search.assert_called_once_with("user fact one\nuser fact two\nagent fact one", "fact")
+
+
+async def test_recall_archival_returns_results_when_only_agent_block_exists():
+    """User block missing/empty but agent has content — recall still works."""
+    blocks_by_scope: dict = {
+        "user": None,
+        "agent": _make_block(content="agent only", block_type="archival"),
+    }
+
+    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
+        return blocks_by_scope[scope]
+
+    with (
+        patch.object(memory_service, "get_memory_block", new=fake_get),
+        patch.object(memory_service, "search_archival_memory", return_value=["agent only"]) as mock_search,
+    ):
+        result = await memory_service.recall_archival("u1", "any", agent_id="agent-x")
+
+    assert result == ["agent only"]
+    mock_search.assert_called_once_with("agent only", "any")

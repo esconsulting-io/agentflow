@@ -1,4 +1,4 @@
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.memory.memory_service import (
     BLOCK_SIZE_LIMITS,
@@ -19,23 +19,32 @@ from framework.memory.sleep_time import suppress_memory_creation
         "and context about the user. Pass the COMPLETE updated memory content (not just "
         "the changes). Use block_type 'core' for durable preferences/identity (always "
         "visible to you) or 'archival' for specific facts like projects and accounts "
-        "(searchable on demand)."
+        "(searchable on demand). Use scope='user' for facts that are true regardless of "
+        "which agent is active (the default — most facts go here). Use scope='agent' for "
+        "facts only relevant to the agent you are currently running as (e.g. agent-specific "
+        "behavior preferences). Agent scope is per-(user, agent); only this agent will see it."
     ),
     tags=["memory", "internal"],
     group="Memory",
     icon="sparkles",
 )
-async def update_memory(content: str, block_type: str = "core", **kwargs) -> str:
+async def update_memory(content: str, block_type: str = "core", scope: str = "user", **kwargs) -> str:
     """
     Args:
         content: The complete, updated memory block content.
         block_type: Either 'core' (durable, always visible) or 'archival' (specific, searchable).
+        scope: Either 'user' (cross-agent, default) or 'agent' (per-(user, agent), only this agent).
     """
     if block_type not in BLOCK_SIZE_LIMITS:
         return f"Invalid block_type '{block_type}'. Use 'core' or 'archival'."
+    if scope not in {"user", "agent"}:
+        return f"Invalid scope '{scope}'. Use 'user' or 'agent'."
     user_id = get_user_id()
+    agent_id = get_agent_id() if scope == "agent" else None
+    if scope == "agent" and not agent_id:
+        return "Cannot save agent-scope memory: no active agent in context."
     try:
-        await update_memory_block_with_cas(user_id, content, block_type)
+        await update_memory_block_with_cas(user_id, content, block_type, scope=scope, agent_id=agent_id)
     except ValueError as e:
         return f"Memory rejected: {e}. Be more concise."
     except MemoryBlockConflict:
@@ -70,8 +79,7 @@ async def recall_memory(query: str = "") -> str:
     Args:
         query: Search text. Empty string returns all archival memory.
     """
-    user_id = get_user_id()
-    results = await recall_archival(user_id, query)
+    results = await recall_archival(get_user_id(), query, agent_id=get_agent_id())
     if results is None:
         return "No memories stored."
     if not results:

@@ -310,7 +310,14 @@ async def preview_system_prompt(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def _recall_archival_memory():
-            return await recall_archival(current_user.auth0_user_id, request.message or "") or None
+            return (
+                await recall_archival(
+                    current_user.auth0_user_id,
+                    request.message or "",
+                    agent_id=getattr(agent, "_db_agent_id", None),
+                )
+                or None
+            )
 
         (
             file_contents,

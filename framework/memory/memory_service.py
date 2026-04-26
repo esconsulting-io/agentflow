@@ -236,11 +236,23 @@ async def recall_archival(
     user_id: str,
     query: str,
     *,
-    scope: Scope = "user",
     agent_id: str | None = None,
 ) -> list[str] | None:
-    """Return matching archival lines, [] if no matches, or None if no block exists."""
-    block = await get_memory_block(user_id, "archival", scope=scope, agent_id=agent_id)
-    if not block or not block.content:
+    """Return matching archival lines from user-scope, plus agent-scope when active.
+
+    When ``agent_id`` is provided, both blocks are concatenated with a newline
+    before scoring, so the LLM sees a single ranked list across scopes — matches
+    the ``recall_memory`` tool semantics. ``[]`` for no matches, ``None`` when
+    neither block exists.
+    """
+    user_block = await get_memory_block(user_id, "archival")
+    user_content = user_block.content if user_block and user_block.content else ""
+    agent_content = ""
+    if agent_id:
+        agent_block = await get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id)
+        if agent_block and agent_block.content:
+            agent_content = agent_block.content
+    if not user_content and not agent_content:
         return None
-    return search_archival_memory(block.content, query)
+    combined = "\n".join(part for part in (user_content, agent_content) if part)
+    return search_archival_memory(combined, query)
