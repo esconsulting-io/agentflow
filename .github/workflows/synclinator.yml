@@ -1,0 +1,85 @@
+name: Synclinator Review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [dev, main]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: synclinator-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Review Pull Request
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SYNCLINATOR_AI_GATEWAY_URL: ${{ vars.SYNCLINATOR_AI_GATEWAY_URL }}
+      SYNCLINATOR_MODEL: ${{ vars.SYNCLINATOR_MODEL }}
+      SYNCLINATOR_PROVIDER_API_KEY: ${{ secrets.SYNCLINATOR_PROVIDER_API_KEY }}
+      SYNCLINATOR_CF_AIG_TOKEN: ${{ secrets.SYNCLINATOR_CF_AIG_TOKEN }}
+
+    steps:
+      - name: Check out trusted base
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch pull request objects
+        id: refs
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+        run: |
+          set -euo pipefail
+
+          git fetch --no-tags --depth=200 origin "${BASE_SHA}" || true
+          git fetch --no-tags --depth=200 origin "pull/${PR_NUMBER}/head:synclinator-pr-head"
+          if [ -n "${BEFORE_SHA}" ]; then
+            git fetch --no-tags --depth=200 origin "${BEFORE_SHA}" || true
+          fi
+
+          RESOLVED_HEAD="$(git rev-parse synclinator-pr-head)"
+          REVIEW_BASE="${BEFORE_SHA:-${BASE_SHA}}"
+          if ! git cat-file -e "${REVIEW_BASE}^{commit}" 2>/dev/null; then
+            REVIEW_BASE="${BASE_SHA}"
+          fi
+
+          if [ "${RESOLVED_HEAD}" != "${HEAD_SHA}" ]; then
+            echo "::error::Fetched PR head ${RESOLVED_HEAD} did not match event head ${HEAD_SHA}."
+            exit 1
+          fi
+
+          echo "review_base=${REVIEW_BASE}" >> "$GITHUB_OUTPUT"
+          echo "head=${RESOLVED_HEAD}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Synclinator
+        id: synclinator
+        run: |
+          bash scripts/github/synclinator_review.sh \
+            --repo '${{ github.repository }}' \
+            --pr-number '${{ github.event.pull_request.number }}' \
+            --base-sha '${{ steps.refs.outputs.review_base }}' \
+            --fallback-base-sha '${{ github.event.pull_request.base.sha }}' \
+            --head-sha '${{ steps.refs.outputs.head }}' \
+            --prompt-file .github/prompts/synclinator.md
+
+      - name: Clear stale Synclinator comments after auto-approval
+        if: steps.synclinator.outputs.auto_approved == 'true'
+        run: |
+          bash scripts/github/cleanup_synclinator_comments.sh \
+            '${{ github.repository }}' \
+            '${{ github.event.pull_request.number }}' \
+            '${{ steps.synclinator.outputs.comment_id }}'
