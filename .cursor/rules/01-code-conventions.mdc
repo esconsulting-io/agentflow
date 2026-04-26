@@ -72,7 +72,7 @@ ruff check . --fix && ruff format .  # Both
 - Hierarchy: settings -> environment variables -> defaults
 
 ## Security Notes
-- **litellm pinned to 1.82.6** — versions 1.82.7 and 1.82.8 were compromised in a supply chain attack (2026-03-24). Do not upgrade without verifying the package is safe.
+- **litellm exact-pinned in `pyproject.toml`** — versions 1.82.7 and 1.82.8 were compromised in a supply chain attack (2026-03-24); skip those when bumping. Verify the target release on PyPI / GitHub advisories before upgrading.
 - `.secrets.baseline` exists for `detect-secrets` scanning (run manually, not in pre-commit)
 - `bandit` runs in pre-commit for security linting
 - `detect-private-key` hook in pre-commit catches committed private keys

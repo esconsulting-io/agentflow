@@ -65,7 +65,7 @@ server = [
     "langchain-community>=0.2.0",
     "langchain-experimental>=0.0.57",
     "langchain_text_splitters",
-    "litellm==1.82.6",
+    "litellm==1.83.7",
     "markdown>=3.5",
     "numpy<2.0",
     "openai>=2.24.0",

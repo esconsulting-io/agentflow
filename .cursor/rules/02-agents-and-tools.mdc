@@ -236,7 +236,7 @@ Multi-provider abstraction via LiteLLM in `framework/llm/`:
 - `task_executor.py` — LLM task execution
 - `response_formats.py` — structured response formatting
 
-**Critical**: litellm is pinned to 1.82.6 due to supply chain compromise in 1.82.7/1.82.8.
+**Critical**: litellm is exact-pinned in `pyproject.toml`. Skip 1.82.7 and 1.82.8 — both were compromised in a supply chain attack (2026-03-24). Verify any bump target on PyPI / GitHub advisories before upgrading.
 
 ## Skills System
 Prompt-based playbooks in `skills/` directory:
