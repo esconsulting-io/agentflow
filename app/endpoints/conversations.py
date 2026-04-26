@@ -6,6 +6,8 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
+import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -14,6 +16,8 @@ from pydantic import BaseModel
 from framework.agents.agent import Agent
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    CONVERSATION_RUN_OPEN_STATUSES,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRunData,
@@ -34,8 +38,13 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
 logger = get_logger()
+
+CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
+CONVERSATION_STREAM_RUN_LIMIT = 100
+CONVERSATION_STREAM_MARKER_LIMIT = 200
 
 # Singleton title service (module-level): shared by the conversation-title
 # endpoints below and by the agent-execution handlers that fire-and-forget
@@ -231,6 +240,198 @@ def _build_timeline_from_parts(
     return TimelineBuilder(parts, metrics, attachments, conversation_metadata).build()
 
 
+def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
+    """Return the shared conversation metadata shape used by timeline and stream snapshots."""
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "agent_id": conversation.agent_id,
+        "user_id": getattr(conversation, "user_id", None),
+        "created_at": conversation.created_at.isoformat(),
+        "updated_at": conversation.updated_at.isoformat(),
+        "is_active": conversation.is_active,
+        "metadata": conversation.metadata or {},
+        "source": getattr(conversation, "source", None),
+        "source_id": getattr(conversation, "source_id", None),
+        "source_metadata": getattr(conversation, "source_metadata", None),
+        "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
+        "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
+    }
+
+
+def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
+    # Persisted assistant text parts use the ``agent_text`` discriminator
+    # (split from the legacy ``agent`` value when reasoning/text were
+    # separated). Comparing against the literal ``"agent"`` here would
+    # always return False and the conversation stream would close as
+    # soon as the run row terminated, even with content still streaming.
+    if part.part_type != AGENT_TEXT_PART_TYPE:
+        return False
+    extra = part.extra_metadata or {}
+    return part.status == "streaming" or extra.get("stream_state") == "streaming"
+
+
+_RUN_FINGERPRINT_VOLATILE_FIELDS = frozenset({"updated_at", "last_heartbeat_at"})
+
+
+def _conversation_snapshot_fingerprint(snapshot: dict[str, Any]) -> str:
+    """Stable fingerprint for change detection between persisted snapshots.
+
+    Excludes ``updated_at`` and ``last_heartbeat_at`` from each run payload —
+    the worker bumps those on every heartbeat tick, so including them would
+    flip the fingerprint on every poll even when no user-visible state has
+    changed and defeat the dedup this fingerprint exists for. The full
+    snapshot (with timestamps) still flows to clients via the SSE payload.
+    """
+    runs_signature = [
+        {k: v for k, v in run.items() if k not in _RUN_FINGERPRINT_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
+    ]
+    fingerprint_view = {**snapshot, "runs": runs_signature}
+    return json.dumps(fingerprint_view, default=str, separators=(",", ":"), sort_keys=True)
+
+
+async def _list_conversation_stream_runs(
+    conversation_id: str,
+) -> tuple[list[ConversationRunData], list[ConversationRunData]]:
+    """Return recent runs for display plus every currently active run."""
+    results = await asyncio.gather(
+        ConversationService.list_runs(conversation_id, limit=CONVERSATION_STREAM_RUN_LIMIT),
+        *(
+            ConversationService.list_runs(
+                conversation_id,
+                status=status,
+                limit=CONVERSATION_STREAM_RUN_LIMIT,
+            )
+            for status in CONVERSATION_RUN_OPEN_STATUSES
+        ),
+    )
+    recent_runs = list(results[0])
+    active_runs: list[ConversationRunData] = []
+    active_ids: set[str] = set()
+    for run_batch in results[1:]:
+        for run in run_batch:
+            if run.id not in active_ids:
+                active_ids.add(run.id)
+                active_runs.append(run)
+
+    displayed_ids = {run.id for run in recent_runs}
+    return recent_runs + [run for run in active_runs if run.id not in displayed_ids], active_runs
+
+
+async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str) -> dict[str, Any]:
+    """Build a durable, UI-ready snapshot for stream resume/reconnect clients."""
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+    db = await get_database()
+    metrics, attachments, parts, run_result, markers = await asyncio.gather(
+        db.get_conversation_metrics(conversation_id),
+        db.get_conversation_attachments(conversation_id),
+        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        _list_conversation_stream_runs(conversation_id),
+        ConversationService.list_markers(
+            conversation_id,
+            user_id=user_id,
+            state="active",
+            include_expired=False,
+            limit=CONVERSATION_STREAM_MARKER_LIMIT,
+        ),
+    )
+    runs, active_runs = run_result
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=metrics,
+        attachments=attachments,
+        conversation_metadata=conversation.metadata,
+    )
+    streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
+    # Historical conversations may have a durable streaming assistant row but no
+    # conversation_runs row. Prefer runs when they exist so a stale streaming part
+    # from a terminal run does not hold the reconnect stream open forever.
+    is_active = bool(active_runs) or (not runs and bool(streaming_parts))
+    max_seq = max((part.seq for part in parts), default=0)
+
+    run_payloads = [_conversation_run_to_response(run).model_dump() for run in runs]
+    marker_payloads = [_conversation_marker_to_response(marker).model_dump() for marker in markers]
+    active_run_ids = [run.id for run in active_runs]
+    streaming_part_ids = [part.id for part in streaming_parts]
+    conversation_payload = _conversation_metadata_payload(conversation)
+    conversation_payload["has_active_generation"] = any(
+        run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES for run in runs
+    )
+
+    return {
+        "conversation": conversation_payload,
+        "messages": messages,
+        "runs": run_payloads,
+        "markers": marker_payloads,
+        "is_active": is_active,
+        "active_run_ids": active_run_ids,
+        "cursor": {
+            "max_seq": max_seq,
+            "part_count": len(parts),
+            "run_count": len(runs),
+            "marker_count": len(markers),
+            "conversation_updated_at": _to_iso(conversation.updated_at),
+            "run_statuses": {run.id: run.status for run in runs},
+            "active_run_ids": active_run_ids,
+            "streaming_part_ids": streaming_part_ids,
+        },
+    }
+
+
+def _conversation_stream_event(event_type: str, conversation_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": event_type,
+        "conversation_id": conversation_id,
+        "content": snapshot,
+        "timestamp": utc_now_naive().isoformat(),
+        "seq": snapshot["cursor"]["max_seq"],
+    }
+
+
+async def _conversation_stream_events(
+    conversation_id: str,
+    user_id: str,
+    *,
+    poll_interval: float,
+    initial_snapshot: dict[str, Any] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Yield initial and changed durable conversation snapshots until idle."""
+    last_fingerprint: str | None = None
+    snapshot = initial_snapshot
+
+    while True:
+        if snapshot is None:
+            snapshot = await _build_conversation_stream_snapshot(conversation_id, user_id)
+        fingerprint = _conversation_snapshot_fingerprint(snapshot)
+        if fingerprint != last_fingerprint:
+            yield _conversation_stream_event(
+                "conversation_snapshot" if last_fingerprint is None else "conversation_update",
+                conversation_id,
+                snapshot,
+            )
+            last_fingerprint = fingerprint
+
+        if not snapshot["is_active"]:
+            yield {
+                "type": "conversation_stream_complete",
+                "conversation_id": conversation_id,
+                "content": {
+                    "conversation_id": conversation_id,
+                    "cursor": snapshot["cursor"],
+                },
+                "timestamp": utc_now_naive().isoformat(),
+                "seq": snapshot["cursor"]["max_seq"],
+            }
+            return
+
+        await asyncio.sleep(poll_interval)
+        snapshot = None
+
+
 # Router with authentication required for all routes
 router = APIRouter(
     prefix="/conversations",
@@ -293,6 +494,7 @@ async def list_all_conversations(
                     "source_id": conv.source_id,
                     "source_metadata": conv.source_metadata,
                     "last_read_at": _to_iso(conv.last_read_at),
+                    "has_active_generation": bool(getattr(conv, "has_active_generation", False)),
                 }
                 for conv in conversations
             ],
@@ -340,6 +542,7 @@ async def get_conversation(
             "source_id": conversation.source_id,
             "source_metadata": conversation.source_metadata,
             "last_read_at": _to_iso(conversation.last_read_at),
+            "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         }
     except HTTPException:
         raise
@@ -385,19 +588,11 @@ async def get_conversation_timeline(
         )
 
         return {
-            "conversation": {
-                "id": getattr(conversation, "id", None) or getattr(conversation, "conversation_id", conversation_id),
-                "title": conversation.title,
-                "agent_id": conversation.agent_id,
-                "created_at": conversation.created_at.isoformat(),
-                "updated_at": conversation.updated_at.isoformat(),
-                "is_active": conversation.is_active,
-                "metadata": conversation_metadata,
-                "source": getattr(conversation, "source", None),
-                "source_id": getattr(conversation, "source_id", None),
-                "source_metadata": getattr(conversation, "source_metadata", None),
-                "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
-            },
+            # ``_conversation_metadata_payload`` already normalizes
+            # ``metadata`` to ``{}`` when the row's value is None;
+            # don't override with the raw nullable field — that would
+            # regress the response shape clients see.
+            "conversation": _conversation_metadata_payload(conversation),
             "messages": ui_messages,
         }
     except HTTPException:
@@ -405,6 +600,55 @@ async def get_conversation_timeline(
     except Exception as e:
         logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline") from e
+
+
+@router.get("/{conversation_id}/stream")
+async def stream_conversation_updates(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    poll_interval: float = Query(
+        CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS,
+        ge=0.2,
+        le=5.0,
+        description="Seconds between durable timeline refresh checks while a run is active",
+    ),
+):
+    """Stream durable conversation snapshots for refresh/reconnect recovery.
+
+    The initial event always contains the current timeline, runs, and markers.
+    If a run is still active, subsequent events are emitted whenever the
+    persisted conversation state changes. Client disconnect only detaches this
+    observer; it must not cancel the backing agent run.
+    """
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+        initial_snapshot = await _build_conversation_stream_snapshot(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
+        if not await try_acquire_sse_slot():
+            raise HTTPException(status_code=503, detail="SSE connection limit reached")
+
+        event_generator = _conversation_stream_events(
+            conversation_id,
+            current_user.auth0_user_id,
+            poll_interval=poll_interval,
+            initial_snapshot=initial_snapshot,
+        )
+        try:
+            return create_sse_response(event_generator, cancel_on_disconnect=False)
+        except Exception:
+            release_sse_slot()
+            raise
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error streaming conversation updates for {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to stream conversation updates") from e
 
 
 @router.patch(
@@ -894,6 +1138,7 @@ class ConversationSummary(BaseModel):
     source_id: str | None = None
     source_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
+    has_active_generation: bool = False
 
 
 class ConversationListResponse(BaseModel):
@@ -934,6 +1179,7 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
         source_id=getattr(conv, "source_id", None),
         source_metadata=getattr(conv, "source_metadata", None),
         last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
+        has_active_generation=bool(getattr(conv, "has_active_generation", False)),
     )
 
 

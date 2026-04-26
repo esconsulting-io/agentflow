@@ -26,17 +26,15 @@ if TYPE_CHECKING:
 # asyncpg.connect() / asyncpg.create_pool() as kwargs.
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 
-CONVERSATION_RUN_STATUSES = frozenset(
-    {
-        "queued",
-        "running",
-        "waiting_for_user",
-        "completed",
-        "failed",
-        "cancelled",
-    }
-)
+CONVERSATION_RUN_OPEN_STATUSES = ("queued", "running", "waiting_for_user")
 CONVERSATION_RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+CONVERSATION_RUN_STATUSES = frozenset((*CONVERSATION_RUN_OPEN_STATUSES, *CONVERSATION_RUN_TERMINAL_STATUSES))
+# Drives ``ConversationData.has_active_generation`` (list/timeline/metadata API): true when
+# a root ``conversation_runs`` row is still in this agent-work phase. Excludes
+# ``waiting_for_user`` (run blocked on the human — not “generating”; use markers such as
+# ``needs_reply`` / ``needs_approval`` for inbox affordances). Do not derive this from
+# ``conversation_markers`` (e.g. ``in_progress``) or from ``conversation_parts``.
+CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
 
 CONVERSATION_MARKER_KINDS = frozenset(
     {
@@ -106,6 +104,7 @@ class ConversationData(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_active: bool = True
+    has_active_generation: bool = False
 
 
 class ConversationRunData(BaseModel):

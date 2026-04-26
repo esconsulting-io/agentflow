@@ -26,6 +26,7 @@ from sqlalchemy.orm import sessionmaker
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ArtifactData,
     AttachmentData,
@@ -176,7 +177,16 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_conversation = await session.get(Conversation, conversation_id)
-                return self._conversation_to_data(db_conversation) if db_conversation else None
+                if not db_conversation:
+                    return None
+                has_busy = await self._conversation_has_active_agent_run(
+                    session,
+                    conversation_id,
+                )
+                return self._conversation_to_data(
+                    db_conversation,
+                    has_active_generation=has_busy,
+                )
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation {conversation_id}: {e}")
@@ -194,7 +204,14 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_conversation.updated_at = utc_now_naive()
 
                 await session.commit()
-                return self._conversation_to_data(db_conversation)
+                has_busy = await self._conversation_has_active_agent_run(
+                    session,
+                    conversation_id,
+                )
+                return self._conversation_to_data(
+                    db_conversation,
+                    has_active_generation=has_busy,
+                )
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
@@ -339,7 +356,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 conversations = result.scalars().all()
 
-                return [self._conversation_to_data(conv) for conv in conversations]
+                return await self._list_conversation_data_with_run_flags(
+                    session,
+                    conversations,
+                )
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to list conversations: {e}")
@@ -2562,7 +2582,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(search_stmt)
                 conversations = result.scalars().all()
 
-                return [self._conversation_to_data(conv) for conv in conversations]
+                return await self._list_conversation_data_with_run_flags(
+                    session,
+                    conversations,
+                )
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to search conversations: {e}")
@@ -2826,8 +2849,61 @@ class PostgreSQLDatabase(DatabaseInterface):
             )
             raise
 
+    async def _conversation_has_active_agent_run(
+        self,
+        session: AsyncSession,
+        conversation_id: str,
+    ) -> bool:
+        stmt = select(
+            exists().where(
+                ConversationRun.conversation_id == conversation_id,
+                ConversationRun.status.in_(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+            )
+        )
+        result = await session.execute(stmt)
+        return bool(result.scalar_one())
+
+    async def _conversation_ids_with_active_agent_run(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+    ) -> set[str]:
+        """Distinct conversation IDs with a root run in ``CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES``."""
+        if not conversation_ids:
+            return set()
+        stmt = (
+            select(ConversationRun.conversation_id)
+            .where(
+                ConversationRun.conversation_id.in_(conversation_ids),
+                ConversationRun.status.in_(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+            )
+            .distinct()
+        )
+        result = await session.execute(stmt)
+        return {row[0] for row in result.all()}
+
+    async def _list_conversation_data_with_run_flags(
+        self,
+        session: AsyncSession,
+        conversations: list[Conversation],
+    ) -> list[ConversationData]:
+        conv_ids = [c.id for c in conversations]
+        busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
+        return [
+            self._conversation_to_data(
+                conv,
+                has_active_generation=(conv.id in busy_ids),
+            )
+            for conv in conversations
+        ]
+
     # Helper methods to convert SQLAlchemy models to data classes
-    def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
+    def _conversation_to_data(
+        self,
+        db_conversation: Conversation,
+        *,
+        has_active_generation: bool = False,
+    ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
             user_id=db_conversation.user_id,  # Auth0 user ID string
@@ -2842,6 +2918,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
+            has_active_generation=has_active_generation,
         )
 
     def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData:
