@@ -52,10 +52,10 @@ def discover_prompts(root: Path) -> PromptDiscoveryResult:
     """Scan ``root`` for ``<name>/PROMPT.md`` and ``<name>/PROMPT.py`` folders."""
     result = PromptDiscoveryResult()
     if not root.exists():
-        logger.debug("Prompt directory does not exist: %s", root)
+        logger.debug(f"Prompt directory does not exist: {root}")
         return result
     if not root.is_dir():
-        logger.warning("Prompt path is not a directory: %s", root)
+        logger.warning(f"Prompt path is not a directory: {root}")
         return result
 
     for folder in sorted(root.iterdir(), key=lambda p: p.name):
@@ -65,7 +65,7 @@ def discover_prompts(root: Path) -> PromptDiscoveryResult:
             kind, name = _register_folder(folder)
         except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
             result.errors[str(folder)] = str(exc)
-            logger.warning("Failed to load prompt at %s: %s", folder, exc)
+            logger.warning(f"Failed to load prompt at {folder}: {exc}")
             continue
         if kind == "static":
             result.static.append(name)

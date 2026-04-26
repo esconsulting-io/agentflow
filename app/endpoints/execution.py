@@ -931,9 +931,8 @@ async def chat_with_agent(
                     return is_new, history, seq_map, preloaded_last_response
                 except ValueError as e:
                     logger.warning(
-                        "Skipping canonical history for conversation '%s' due to integrity validation: %s",
-                        conversation_id,
-                        e,
+                        f"Skipping canonical history for conversation {conversation_id!r} "
+                        f"due to integrity validation: {e}",
                     )
             return is_new, [], None, preloaded_last_response
 

@@ -259,6 +259,13 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
     }
 
 
+def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
+    """Return the list-summary variant of the shared conversation metadata shape."""
+    payload = _conversation_metadata_payload(conversation)
+    payload["title"] = payload["title"] or "New Conversation"
+    return payload
+
+
 def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
     # Persisted assistant text parts use the ``agent_text`` discriminator
     # (split from the legacy ``agent`` value when reasoning/text were
@@ -480,24 +487,7 @@ async def list_all_conversations(
         )
 
         return {
-            "conversations": [
-                {
-                    "id": conv.id,
-                    "title": conv.title or "New Conversation",
-                    "agent_id": conv.agent_id,
-                    "user_id": conv.user_id,
-                    "created_at": conv.created_at.isoformat(),
-                    "updated_at": conv.updated_at.isoformat(),
-                    "is_active": conv.is_active,
-                    "metadata": conv.metadata or {},
-                    "source": conv.source,
-                    "source_id": conv.source_id,
-                    "source_metadata": conv.source_metadata,
-                    "last_read_at": _to_iso(conv.last_read_at),
-                    "has_active_generation": bool(getattr(conv, "has_active_generation", False)),
-                }
-                for conv in conversations
-            ],
+            "conversations": [_conversation_summary_payload(conv) for conv in conversations],
             "total": len(conversations),
             "limit": limit,
             "offset": offset,
@@ -529,21 +519,7 @@ async def get_conversation(
         if not conversation:
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        return {
-            "id": conversation.id,
-            "title": conversation.title,
-            "agent_id": conversation.agent_id,
-            "user_id": conversation.user_id,
-            "created_at": conversation.created_at.isoformat(),
-            "updated_at": conversation.updated_at.isoformat(),
-            "is_active": conversation.is_active,
-            "metadata": conversation.metadata or {},
-            "source": conversation.source,
-            "source_id": conversation.source_id,
-            "source_metadata": conversation.source_metadata,
-            "last_read_at": _to_iso(conversation.last_read_at),
-            "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
-        }
+        return _conversation_metadata_payload(conversation)
     except HTTPException:
         raise
     except Exception as e:
