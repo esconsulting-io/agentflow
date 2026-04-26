@@ -1,0 +1,177 @@
+"""Unit tests pinning the parent-conversation ``updated_at`` bump on part inserts.
+
+Both ``create_conversation_part`` and ``complete_execution_part_atomic`` must
+issue an UPDATE on the parent ``conversations`` row in the same session as the
+part write, so the sidebar's most-recently-active sort and the unread-dot
+``last_read_at`` comparison see new-message activity (a pure INSERT on
+``conversation_parts`` would leave the parent's ``onupdate=now()`` untouched).
+
+These tests stub the session and capture every ``execute`` call to assert
+the bump fires with the correct conversation_id.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from framework.database.base import ConversationPartData, DatabaseConfig
+from framework.database.postgresql import PostgreSQLDatabase
+
+
+class _FakePartRow:
+    """Stand-in for the ConversationPart ORM object."""
+
+    def __init__(self, *, part_id: str, conversation_id: str) -> None:
+        self.id = part_id
+        self.conversation_id = conversation_id
+        self.part_type = "agent"
+        self.seq = 1
+        self.content = "hi"
+        self.enrichment_data = None
+        self.call_id = part_id
+        self.parent_call_id = None
+        self.root_call_id = part_id
+        self.tool_name = None
+        self.input_data = None
+        self.output_data = None
+        self.error_info = None
+        self.status = "completed"
+        self.started_at = datetime(2026, 4, 26, 12, 0)
+        self.completed_at = datetime(2026, 4, 26, 12, 0)
+        self.duration_ms = 0
+        self.display_metadata = None
+        self.extra_metadata = None
+        self.feedback = None
+        self.feedback_updated_at = None
+
+
+class _CapturingSession:
+    """Record every execute() call so tests can verify the parent bump fires."""
+
+    def __init__(self, captured: list[dict[str, Any]], part_row: _FakePartRow | None) -> None:
+        self._captured = captured
+        self._part_row = part_row
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def add(self, obj):
+        # Parts are created via ORM; stash for inspection if needed.
+        self._captured.append({"op": "add", "obj": obj})
+
+    async def execute(self, stmt, params=None):
+        self._captured.append({"op": "execute", "stmt": stmt, "params": params})
+
+        class _Result:
+            def first(_self):
+                return None
+
+            def scalar_one_or_none(_self):
+                return None
+
+            def scalars(_self):
+                class _Scalars:
+                    def all(__self):
+                        return []
+
+                return _Scalars()
+
+        return _Result()
+
+    async def get(self, model, key):
+        return self._part_row
+
+    async def commit(self):
+        self._captured.append({"op": "commit"})
+
+
+class _SessionFactory:
+    def __init__(self, captured: list[dict[str, Any]], part_row: _FakePartRow | None) -> None:
+        self._captured = captured
+        self._part_row = part_row
+
+    def __call__(self):
+        return _CapturingSession(self._captured, self._part_row)
+
+
+def _make_db() -> PostgreSQLDatabase:
+    return PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://example/db",
+        )
+    )
+
+
+def _bump_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Find UPDATE-on-conversations executes captured during the test."""
+    bumps: list[dict[str, Any]] = []
+    for entry in captured:
+        if entry.get("op") != "execute":
+            continue
+        sql = str(entry["stmt"])
+        if "UPDATE conversations" in sql and "updated_at" in sql:
+            bumps.append(entry)
+    return bumps
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_part_bumps_parent_updated_at():
+    captured: list[dict[str, Any]] = []
+    db = _make_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="part_1",
+        conversation_id="conv_target",
+        part_type="agent",
+        seq=1,
+        content="hello",
+        status="completed",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1, f"Expected exactly one parent bump, captured: {captured}"
+    bump = bumps[0]
+    assert bump["params"]["conversation_id"] == "conv_target"
+    assert isinstance(bump["params"]["now"], datetime)
+    # Bump must commit alongside the part insert.
+    assert any(e.get("op") == "commit" for e in captured)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_atomic_bumps_parent_updated_at():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_1", conversation_id="conv_atomic")
+    db = _make_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=request_row)
+
+    response_template = ConversationPartData(
+        id="call_1__response",
+        conversation_id="conv_atomic",
+        part_type="agent_response",
+        seq=2,
+        content="",
+        status="completed",
+    )
+
+    await db.complete_execution_part_atomic(
+        request_part_id="call_1",
+        response_part_id="call_1__response",
+        request_updates={"status": "completed"},
+        response_part_template=response_template,
+        response_updates={"status": "completed"},
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1, f"Expected exactly one parent bump, captured: {captured}"
+    bump = bumps[0]
+    assert bump["params"]["conversation_id"] == "conv_atomic"
+    assert isinstance(bump["params"]["now"], datetime)

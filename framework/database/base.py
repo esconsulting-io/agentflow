@@ -551,6 +551,17 @@ class DatabaseInterface(ABC):
         """Verify user has access to conversation within this tenant's database."""
         pass
 
+    @abstractmethod
+    async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
+        """Stamp ``last_read_at`` on a conversation owned by ``user_id``.
+
+        Returns the new ``last_read_at`` timestamp on success, or ``None`` if the
+        conversation does not exist or is not owned by the caller. The check is
+        scoped the same way ``verify_conversation_access`` is — owner OR the
+        workflow trigger actor stamped in ``extra_metadata.triggered_by_user_id``.
+        """
+        pass
+
     # Artifact operations
     @abstractmethod
     async def create_artifact(self, artifact: "ArtifactData") -> "ArtifactData":

@@ -53,6 +53,10 @@ def _make_conversation(
     user_id: str = "auth0|user_test",
     is_active: bool = True,
     metadata: dict | None = None,
+    source: str | None = None,
+    source_id: str | None = None,
+    source_metadata: dict | None = None,
+    last_read_at: datetime | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -64,6 +68,10 @@ def _make_conversation(
         metadata=metadata or {},
         created_at=now,
         updated_at=now,
+        source=source,
+        source_id=source_id,
+        source_metadata=source_metadata,
+        last_read_at=last_read_at,
     )
 
 
@@ -707,3 +715,108 @@ def test_update_conversation_rejects_empty_updates():
     # The endpoint checks "if not updates" and returns 400
     assert response.status_code == 400
     assert "No updates provided" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# mark-read
+# ---------------------------------------------------------------------------
+
+
+def test_mark_conversation_read_returns_stamped_timestamp():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    stamped = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    with patch.object(
+        conversations.ConversationService,
+        "mark_read",
+        new=AsyncMock(return_value=stamped),
+    ) as mark_read_mock:
+        response = client.post("/conversations/conv_read/mark-read")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {"id": "conv_read", "last_read_at": stamped.isoformat()}
+    mark_read_mock.assert_awaited_once_with("conv_read", "auth0|user_test")
+
+
+def test_mark_conversation_read_returns_404_when_not_owned_or_missing():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations.ConversationService,
+        "mark_read",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.post("/conversations/conv_other_user/mark-read")
+
+    assert response.status_code == 404
+    assert "conv_other_user" in response.json()["detail"]
+
+
+def test_mark_conversation_read_is_idempotent():
+    """Two consecutive mark-read calls both succeed and stamp the latest time."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    first = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    second = datetime(2026, 4, 26, 12, 5, tzinfo=timezone.utc)
+
+    with patch.object(
+        conversations.ConversationService,
+        "mark_read",
+        new=AsyncMock(side_effect=[first, second]),
+    ):
+        first_response = client.post("/conversations/conv_idem/mark-read")
+        second_response = client.post("/conversations/conv_idem/mark-read")
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    assert first_response.json()["last_read_at"] == first.isoformat()
+    assert second_response.json()["last_read_at"] == second.isoformat()
+
+
+def test_get_conversation_exposes_last_read_at_and_origin_fields():
+    """Regression: the GET response must surface the new origin/read columns
+    so the SPA's blue-dot affordance and origin-aware filters can read them.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    last_read_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    conv = SimpleNamespace(
+        id="conv_origin",
+        title="Origin",
+        agent_id="agent_1",
+        user_id="auth0|user_test",
+        is_active=True,
+        metadata={"source": "playground"},
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        source="playground",
+        source_id="play_123",
+        source_metadata={"recording_url": "https://example.com/r"},
+        last_read_at=last_read_at,
+    )
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conv),
+        ),
+    ):
+        response = client.get("/conversations/conv_origin")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "playground"
+    assert body["source_id"] == "play_123"
+    assert body["source_metadata"] == {"recording_url": "https://example.com/r"}
+    assert body["last_read_at"] == last_read_at.isoformat()

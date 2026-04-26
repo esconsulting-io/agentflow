@@ -3,6 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
+from datetime import datetime
 from typing import Any
 import uuid
 
@@ -173,6 +174,18 @@ class ConversationService:
         await get_result_cache().clear_conversation(conversation_id)
         db = await get_database()
         return await db.delete_conversation(conversation_id)
+
+    @staticmethod
+    async def mark_read(conversation_id: str, user_id: str) -> datetime | None:
+        """Mark a conversation as read by ``user_id`` (now()).
+
+        Returns the new ``last_read_at`` timestamp, or ``None`` if the
+        conversation is missing or not accessible to the caller. The endpoint
+        layer maps ``None`` to a 404. Scoping (owner vs. trigger actor) lives
+        in the database adapter — same rules as ``verify_conversation_access``.
+        """
+        db = await get_database()
+        return await db.mark_conversation_read(conversation_id, user_id)
 
     @staticmethod
     async def search_conversations(

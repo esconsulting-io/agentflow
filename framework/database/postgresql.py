@@ -384,7 +384,14 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Conversation Parts operations
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
-        """Create a new conversation part record."""
+        """Create a new conversation part record.
+
+        Also bumps the parent conversation's ``updated_at`` so the sidebar's
+        most-recently-active sort and the unread-dot ``last_read_at`` comparison
+        both see new-message activity. Without this, a pure INSERT on
+        ``conversation_parts`` would leave the parent row's ``onupdate=now()``
+        untouched.
+        """
         try:
             async with self.async_session_factory() as session:
                 db_part = ConversationPart(
@@ -411,6 +418,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     feedback_updated_at=part.feedback_updated_at,
                 )
                 session.add(db_part)
+                await session.execute(
+                    text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                    {"now": utc_now_naive(), "conversation_id": part.conversation_id},
+                )
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
         except IntegrityError as e:
@@ -518,6 +529,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                         feedback_updated_at=response_part_template.feedback_updated_at,
                     )
                     session.add(response_row)
+
+                # Bump parent conversation's ``updated_at`` so the request
+                # UPDATE + response UPSERT counts as new-message activity for
+                # the sidebar sort + unread-dot comparison. Same rationale as
+                # ``create_conversation_part``.
+                await session.execute(
+                    text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                    {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
+                )
 
                 await session.commit()
                 return self._conversation_part_to_data(response_row)
@@ -2454,6 +2474,53 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(
                 "Failed to verify conversation access conversation_id=%s user_id=%s error=%s",
+                conversation_id,
+                user_id,
+                e,
+            )
+            raise
+
+    async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
+        """Stamp ``last_read_at = now()`` for a conversation accessible to ``user_id``.
+
+        Issues a single ``UPDATE ... RETURNING last_read_at`` scoped the same
+        way ``verify_conversation_access`` is — owner or workflow trigger actor.
+        Returns ``None`` when no row matches (missing or not owned), so callers
+        can map that to a 404 without a separate existence query. Idempotent:
+        repeat calls just stamp a newer timestamp.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                now = utc_now_naive()
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET last_read_at = :now
+                    WHERE id = :conversation_id
+                      AND (
+                        user_id = :user_id
+                        OR extra_metadata->>'triggered_by_user_id' = :user_id
+                      )
+                    RETURNING last_read_at
+                    """
+                )
+                result = await session.execute(
+                    stmt,
+                    {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                        "user_id": user_id,
+                    },
+                )
+                row = result.first()
+                await session.commit()
+                if row is None:
+                    return None
+                stamped = row.last_read_at
+                return stamped if isinstance(stamped, datetime) else now
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to mark conversation read conversation_id=%s user_id=%s error=%s",
                 conversation_id,
                 user_id,
                 e,

@@ -85,6 +85,13 @@ class ConversationPartFeedbackResponse(BaseModel):
     feedback_updated_at: str | None = None
 
 
+class ConversationMarkReadResponse(BaseModel):
+    """Response body for the mark-read endpoint."""
+
+    id: str
+    last_read_at: str
+
+
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -189,6 +196,10 @@ async def list_all_conversations(
                     "updated_at": conv.updated_at.isoformat(),
                     "is_active": conv.is_active,
                     "metadata": conv.metadata or {},
+                    "source": conv.source,
+                    "source_id": conv.source_id,
+                    "source_metadata": conv.source_metadata,
+                    "last_read_at": _to_iso(conv.last_read_at),
                 }
                 for conv in conversations
             ],
@@ -232,6 +243,10 @@ async def get_conversation(
             "updated_at": conversation.updated_at.isoformat(),
             "is_active": conversation.is_active,
             "metadata": conversation.metadata or {},
+            "source": conversation.source,
+            "source_id": conversation.source_id,
+            "source_metadata": conversation.source_metadata,
+            "last_read_at": _to_iso(conversation.last_read_at),
         }
     except HTTPException:
         raise
@@ -284,6 +299,10 @@ async def get_conversation_timeline(
                 "updated_at": conversation.updated_at.isoformat(),
                 "is_active": conversation.is_active,
                 "metadata": conversation.metadata,
+                "source": conversation.source,
+                "source_id": conversation.source_id,
+                "source_metadata": conversation.source_metadata,
+                "last_read_at": _to_iso(conversation.last_read_at),
             },
             "messages": ui_messages,
         }
@@ -344,6 +363,33 @@ async def update_conversation_part_feedback(
     except Exception as e:
         logger.error(f"Error updating feedback for conversation part {part_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update conversation part feedback") from e
+
+
+@router.post(
+    "/{conversation_id}/mark-read",
+    response_model=ConversationMarkReadResponse,
+)
+async def mark_conversation_read(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ConversationMarkReadResponse:
+    """Stamp ``last_read_at = now()`` on a conversation owned by the caller.
+
+    The blue-dot unread affordance compares ``last_read_at`` against the
+    conversation's ``updated_at`` (which now bumps on part inserts as well as
+    direct UPDATEs). Idempotent — calling twice just writes a newer timestamp.
+    Returns 404 when the conversation does not exist or is not accessible.
+    """
+    stamped = await ConversationService.mark_read(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    if stamped is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    return ConversationMarkReadResponse(
+        id=conversation_id,
+        last_read_at=stamped.isoformat(),
+    )
 
 
 @router.get("/{conversation_id}/llm-format")
@@ -657,6 +703,10 @@ class ConversationSummary(BaseModel):
     created_at: str
     updated_at: str
     is_active: bool
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+    last_read_at: str | None = None
 
 
 class ConversationListResponse(BaseModel):
@@ -693,6 +743,10 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
         created_at=conv.created_at.isoformat(),
         updated_at=conv.updated_at.isoformat(),
         is_active=conv.is_active,
+        source=getattr(conv, "source", None),
+        source_id=getattr(conv, "source_id", None),
+        source_metadata=getattr(conv, "source_metadata", None),
+        last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
     )
 
 

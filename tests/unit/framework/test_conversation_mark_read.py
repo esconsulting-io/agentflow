@@ -1,0 +1,63 @@
+"""Unit tests for ConversationService.mark_read.
+
+Mocks the database adapter's ``mark_conversation_read`` method to verify the
+service-layer contract: pass-through of conversation_id + user_id, datetime
+return, ``None`` on missing/non-owned. The adapter's actual SQL behavior
+(owner-vs-trigger scoping, RETURNING semantics) is exercised by the endpoint
+test in ``tests/component/endpoints/test_conversations_endpoint.py``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.services.conversation_service import ConversationService
+
+
+@pytest.mark.asyncio
+async def test_mark_read_returns_timestamp_on_success():
+    stamped = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    mock_db = AsyncMock()
+    mock_db.mark_conversation_read = AsyncMock(return_value=stamped)
+
+    with patch(
+        "framework.services.conversation_service.get_database",
+        new=AsyncMock(return_value=mock_db),
+    ):
+        result = await ConversationService.mark_read("conv_1", "auth0|user_a")
+
+    assert result == stamped
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_a")
+
+
+@pytest.mark.asyncio
+async def test_mark_read_returns_none_when_not_owned():
+    mock_db = AsyncMock()
+    mock_db.mark_conversation_read = AsyncMock(return_value=None)
+
+    with patch(
+        "framework.services.conversation_service.get_database",
+        new=AsyncMock(return_value=mock_db),
+    ):
+        result = await ConversationService.mark_read("conv_1", "auth0|user_b")
+
+    assert result is None
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_b")
+
+
+@pytest.mark.asyncio
+async def test_mark_read_returns_none_when_missing():
+    mock_db = AsyncMock()
+    mock_db.mark_conversation_read = AsyncMock(return_value=None)
+
+    with patch(
+        "framework.services.conversation_service.get_database",
+        new=AsyncMock(return_value=mock_db),
+    ):
+        result = await ConversationService.mark_read("conv_missing", "auth0|user_a")
+
+    assert result is None
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_missing", "auth0|user_a")
