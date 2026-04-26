@@ -36,7 +36,8 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
 
 def test_register_agent_implementations_uses_decorator_names():
     from agents import register_agent_implementations
-    from agents.secret_agent import SecretAgent
+    from agents.jedi_agent import JediAgent
+    from agents.main_agent import MainAgent
 
     original_implementations = AgentFactory.list_implementations()
     try:
@@ -44,8 +45,8 @@ def test_register_agent_implementations_uses_decorator_names():
         register_agent_implementations()
 
         implementations = AgentFactory.list_implementations()
-        assert implementations["WordOfTheDayAgent"] is SecretAgent
-        assert "SecretAgent" not in implementations
+        assert implementations["MainAgent"] is MainAgent
+        assert implementations["JediAgent"] is JediAgent
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():

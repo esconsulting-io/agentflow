@@ -110,23 +110,11 @@ def _emit_llm_histograms_async(
     histograms: dict[str, float],
     counters: dict[str, int] | None = None,
 ) -> None:
-    """Schedule DogStatsD metric emission as a fire-and-forget background task.
-
-    DogStatsD UDP sends are cheap on their own (~20-100μs each) but call
-    sites emit 8-9 metrics per LLM request, and that adds up to a full
-    millisecond on the hot path — particularly the non-streaming return
-    path, where this block sits between ``await litellm.acompletion(...)``
-    and ``return result``. Deferring to a background task frees the
-    caller to return immediately; metrics still land on the same event
-    loop, just without gating the caller on UDP flushes.
-
-    Fire-and-forget, and the *scheduling* itself is also defensive:
-    ``fire_and_forget`` calls ``asyncio.create_task`` which can raise
-    ``RuntimeError`` when invoked outside a running event loop (e.g.,
-    from a sync finally block on an exception path). We swallow the
-    scheduling error so the caller — most notably the stream-wrap
-    ``finally`` block — always continues on to span cleanup and
-    observability teardown.
+    """Defer DogStatsD emission off the LLM hot path (8-9 metrics per
+    request × ~20-100μs each adds up to ~1ms gating the caller). Both
+    the metric send and the scheduling itself are guarded — scheduling
+    can raise RuntimeError from a sync finally block outside a running
+    loop, and span cleanup must always proceed.
     """
     tags = [f"model:{model}"]
 
@@ -140,22 +128,14 @@ def _emit_llm_histograms_async(
             if counters:
                 for name, value in counters.items():
                     client.increment(name, value, tags=tags)
-        except Exception:  # noqa: BLE001 — fire-and-forget: metrics failure must never bubble
+        except Exception:  # noqa: BLE001 — metrics failure must not bubble
             pass
 
-    # Materialize the coroutine before the try block so we have a
-    # handle to close it if scheduling fails.
     coro = _emit()
     try:
-        # ``asyncio.create_task`` can raise RuntimeError when invoked
-        # outside a running event loop. Swallow so the caller — most
-        # notably the stream-wrap finally block — always proceeds to
-        # span cleanup and doesn't mask the original exception.
         fire_and_forget(coro, description="llm metrics emission")
     except Exception:  # noqa: BLE001 — scheduling failure must not bubble
-        # Close the coroutine explicitly so Python doesn't emit a
-        # "coroutine never awaited" RuntimeWarning on GC.
-        coro.close()
+        coro.close()  # avoid "coroutine never awaited" RuntimeWarning
 
 
 def _anthropic_model_family(model: str) -> str:
@@ -185,36 +165,13 @@ def _emit_anthropic_cache_metric(
 ) -> None:
     """Emit Anthropic prompt-cache hit/miss/partial metrics for one response.
 
-    Mirrors ``kb_registry._emit_cache_metric`` so the Anthropic prompt
-    cache has the same observability shape as the in-process KB and
-    prompt-block caches. Emits two counter signals:
-
-    - ``anthropic_prompt_cache`` with ``event:hit|miss|partial`` — one
-      increment per response, classified from the token counters. Pure
-      hit = read > 0 and creation == 0; pure miss = creation > 0 and
-      read == 0; partial = both > 0 (a request that partially matched an
-      existing breakpoint and wrote a new one). Responses where both
-      counters are zero (too short to qualify for caching, or provider
-      returned no cache fields) are bucketed as ``miss``.
-    - ``anthropic_prompt_cache.tokens`` with ``kind:read_tokens`` /
-      ``kind:creation_tokens`` — value-bearing counters so
-      hit-rate-by-tokens can be derived on the dashboard side. Emitted
-      only when the respective counter is non-zero — a per-response
-      increment of zero is an information-free series that wastes
-      DogStatsD budget.
-
-    Tag cardinality is bounded by:
-    - ``event`` ∈ {hit, miss, partial} = 3
-    - ``model`` ∈ {haiku, sonnet, opus, other} = 4
-    - ``kind`` (token counters only) ∈ {read_tokens, creation_tokens} = 2
-
-    Tenant id is intentionally NOT tagged — the same reasoning as #323:
-    a multi-tenant deployment would explode the tag space. Per-tenant
-    hit-rate is accessible via LLM span attributes on the trace side.
-
-    Routes every emission through ``safe_increment`` / a suppressed
-    ``MetricsClient.increment`` so a DataDog or UDP outage can never
-    propagate into the LLM request path.
+    Two counters: ``anthropic_prompt_cache{event}`` (one per response)
+    and ``anthropic_prompt_cache.tokens{kind}`` (value-bearing token
+    totals, emitted only when non-zero). Tag cardinality is bounded —
+    no tenant tag, deliberately, to keep DataDog billing in check;
+    per-tenant hit-rate lives on LLM span attributes instead. Both
+    paths go through never-raise wrappers so a metrics outage can't
+    propagate into the LLM request.
     """
     from framework.observability.metrics import MetricsClient, safe_increment
 
@@ -231,9 +188,8 @@ def _emit_anthropic_cache_metric(
         tags=[f"event:{event}", f"model:{family}"],
     )
 
-    # Value-bearing token counters — ``safe_increment`` is value=1, so
-    # call ``MetricsClient.increment`` directly for the token totals and
-    # wrap in ``suppress(Exception)`` to preserve the never-raise contract.
+    # safe_increment is value=1; for value-bearing tokens use
+    # MetricsClient.increment directly with a suppress() wrapper.
     if cache_read_tokens > 0:
         with contextlib.suppress(Exception):
             MetricsClient.get().increment(
@@ -250,11 +206,9 @@ def _emit_anthropic_cache_metric(
             )
 
 
-# ============================================================================
-# PER-TENANT BUDGET ENFORCEMENT
-# ============================================================================
-# Uses Redis when REDIS_URL is set (shared across replicas); falls back to
-# in-memory per-process counter otherwise.
+# --- Per-tenant budget enforcement ---
+# Redis-backed when REDIS_URL is set (shared across replicas); falls
+# back to in-memory per-process counter otherwise.
 
 _tenant_spend: dict[str, float] = {}
 _budget_redis: Any = None
@@ -285,14 +239,8 @@ def _budget_key(tenant_id: str) -> str:
 
 
 def next_month_reset_utc(now: datetime | None = None) -> datetime:
-    """First instant of the next calendar month in UTC — when the monthly
-    budget window rolls over and ``_budget_key`` starts using a new key.
-
-    Handles the Dec → Jan year boundary explicitly rather than relying on
-    ``timedelta`` arithmetic (which would need a month-length lookup).
-    Month boundaries are calendar-aligned, not 30-day rolling, so there
-    are no leap-year edge cases — February simply ends on the 28th or
-    29th and the next reset is always ``YYYY-03-01 00:00:00 UTC``.
+    """First instant of the next calendar month in UTC — the rollover
+    point for ``_budget_key``. Calendar-aligned, not 30-day rolling.
     """
     reference = now or datetime.now(timezone.utc)
     year = reference.year + (1 if reference.month == 12 else 0)
@@ -654,26 +602,11 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
-# OpenAI / xAI Responses-API ``service_tier`` controls.
-#
-# OpenAI exposes a ``service_tier`` parameter with the following values:
-# - ``auto`` (provider default): implicit routing based on account settings
-# - ``default``: baseline priority and cost
-# - ``flex``: cheaper, slower, best-effort capacity — well suited to
-#   background jobs (title generation, summarization, planning, etc.)
-# - ``priority``: higher capacity at higher cost — well suited to
-#   interactive chat where TTFT matters more than marginal cost
-#
-# We expose two env vars so deployments can tune the tier per call
-# pattern without touching code:
-#
-#   AGENTFLOW_CHAT_SERVICE_TIER       — used for interactive chat turns
-#   AGENTFLOW_BACKGROUND_SERVICE_TIER — used for non-interactive LLM calls
-#
-# Both default to unset (None) so existing behaviour is preserved. xAI
-# Grok accepts the same parameter and behaves similarly via its
-# Responses API implementation. Non-OpenAI/xAI providers drop the field
-# via LiteLLM's ``drop_params=True``.
+# OpenAI/xAI service_tier controls (auto|default|flex|priority).
+# Tunable per call pattern via env: AGENTFLOW_CHAT_SERVICE_TIER for
+# interactive turns (favour TTFT), AGENTFLOW_BACKGROUND_SERVICE_TIER for
+# non-interactive (favour cost). Unset defaults to provider default.
+# Non-OpenAI/xAI providers drop the field via LiteLLM drop_params.
 _VALID_SERVICE_TIERS: frozenset[str] = frozenset({"auto", "default", "flex", "priority"})
 
 
@@ -714,36 +647,18 @@ def get_background_service_tier() -> str | None:
     return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
 
 
-# Anthropic extended prompt-cache TTL controls.
-#
-# Anthropic's prompt cache defaults to a 5-minute ephemeral TTL when
-# ``cache_control`` specifies ``{"type": "ephemeral"}`` with no explicit TTL.
-# The 2025-10 API added an opt-in 1-hour TTL via
-# ``{"type": "ephemeral", "ttl": "1h"}``. The 1h option is billed at a higher
-# write rate but keeps the cache hot across longer idle gaps — interactive
-# sessions where a user steps away for 10-30 minutes and comes back.
-#
-# Deployments opt into 1h via ``ANTHROPIC_CACHE_TTL=1h``. "5m" and unset are
-# both treated as the 5-minute default.
+# Anthropic prompt-cache TTL: 5m default, 1h via opt-in. 1h costs ~25%
+# more on writes but offsets after ~4 hits — interactive sessions with
+# multi-minute pauses benefit. Toggle via ANTHROPIC_CACHE_TTL.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
 
 
 def _cache_control_marker() -> dict[str, Any]:
-    """Return the current ``cache_control`` marker dict for Anthropic prompt
-    caching, honouring the ``ANTHROPIC_CACHE_TTL`` environment override.
-
-    Reads the env var on every call rather than caching at import time so
-    deployments can rotate the setting without a process restart, and so
-    tests can monkeypatch the environment between cases. The cost is a
-    single ``os.environ.get`` — negligible on the LLM hot path.
-
-    Default is ``1h`` — the extended TTL — because interactive chat
-    sessions frequently pause 10-30 minutes (user context-switches, gets
-    interrupted), and the 5m TTL misses cache on return. The 25% write-
-    premium for 1h is offset after ~4 cache hits per entry, which is
-    trivial for any multi-turn session. Set ``ANTHROPIC_CACHE_TTL=5m`` to
-    revert to the short-TTL default. Unknown values fall back to 1h and
-    log a one-shot warning.
+    """Build the Anthropic ``cache_control`` marker, honouring
+    ANTHROPIC_CACHE_TTL (default 1h, override to 5m). Env is read each
+    call so deployments can rotate without restart and tests can
+    monkeypatch; cost is one os.environ.get. Unknown values fall back to
+    1h and warn-once.
     """
     raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
     if raw == "5m":
@@ -1181,25 +1096,12 @@ class LiteLLMService:
         self.enable_cost_tracking = enable_cost_tracking
         self.enable_overhead_monitoring = enable_overhead_monitoring
 
-        # LiteLLM request cache — exact-match (hash-based), NOT semantic.
-        #
-        # This is LiteLLM's built-in ``type="redis"`` cache, which keys by
-        # a hash of the full request parameters. It is distinct from
-        # ``type="redis-semantic"`` (true embedding-based similarity
-        # matching, which we don't wire up here).
-        #
-        # We intentionally DO NOT cache ``completion``/``acompletion`` calls:
-        # chat turns include conversation history and per-request overrides
-        # that change on every call, so the hash never collides and every
-        # request would pay a wasted Redis round-trip on the miss path.
-        # Provider-level prompt caching (Anthropic cache_control, OpenAI
-        # automatic cache) is the right mechanism for chat turns and runs
-        # independently of this layer.
-        #
-        # Embeddings and rerank calls, on the other hand, are deterministic
-        # on their inputs — the same text always produces the same
-        # embedding, so exact-match caching is genuinely useful and
-        # directly cuts latency and provider spend.
+        # LiteLLM exact-match (hash-based) request cache. Embeddings and
+        # rerank calls are deterministic on their inputs and benefit;
+        # completion calls are deliberately NOT cached — chat history +
+        # per-request overrides make every hash miss, and provider-level
+        # prompt caching (Anthropic cache_control, OpenAI auto cache) is
+        # the right layer for chat turns.
         enable_llm_request_cache = (
             os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         )
@@ -2398,26 +2300,15 @@ class LiteLLMService:
         if not target_model:
             raise ValueError("Model must be specified")
 
-        # Providers that don't benefit from the Responses API server-side
-        # state (Anthropic, Gemini, DeepSeek, Bedrock, etc.) go straight to
-        # chat completions. LiteLLM's Responses→chat-completions bridge
-        # drops provider-native reasoning payloads on the input side — most
-        # notably Anthropic ``thinking_blocks`` with their signatures, which
-        # silently downgrades extended thinking to non-thinking after turn
-        # 1. The native chat-completions adapter round-trips them correctly.
-        #
-        # Dispatched before tenant resolution / budget check so we don't
-        # double-charge the budget gate (``create_chat_completion`` runs
-        # its own).
-        #
-        # ``response_metadata`` is NOT forwarded: it's a Responses-API
-        # carrier for ``response_id`` (server-side chaining) and the
-        # ``reasoning_summary`` emitted by ``response.completed``. Neither
-        # concept exists on the chat-completions path. The agent loop
-        # falls back to accumulating ``reasoning_content`` from delta
-        # events (see agent.py), and ``ResponseChainManager.record`` is a
-        # no-op for providers outside ``_CHAINABLE_PROVIDERS``, so the
-        # un-populated metadata dict is handled end-to-end.
+        # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock)
+        # use chat completions: LiteLLM's Responses→chat bridge drops
+        # provider-native reasoning payloads on input — Anthropic
+        # thinking_blocks lose their signatures, silently downgrading
+        # extended thinking after turn 1. response_metadata is NOT
+        # forwarded; it carries Responses-API-only fields (response_id,
+        # response.completed reasoning_summary) and ResponseChainManager
+        # is a no-op outside _CHAINABLE_PROVIDERS. Dispatch here, before
+        # tenant/budget so create_chat_completion's own gate runs once.
         if not self._supports_previous_response_id(target_model):
             return await self.create_chat_completion(
                 messages=messages,
@@ -2443,10 +2334,7 @@ class LiteLLMService:
             tenant_id = get_tenant_id()
         await check_tenant_budget(tenant_id)
 
-        # Heal a stale shared httpx — same reason as ``create_chat_completion``.
-        # OpenAI is the canonical Responses-API provider, so this branch is the
-        # one most likely to reuse a cached ``AsyncOpenAI`` whose http_client
-        # got closed under it.
+        # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         install_shared_http_client(_litellm_any)
 
         if response_metadata is None:

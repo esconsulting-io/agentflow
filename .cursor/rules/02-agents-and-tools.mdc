@@ -24,8 +24,7 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/records_agent.py` | RecordsAgent | Record management |
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
-| `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
-| `agents/jedi_agent.py` | JediAgent | Hidden sub-agent for internal Jedi Council turns |
+| `agents/jedi_agent.py` | JediAgent | Jedi Council debater (tool-only invocation) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)

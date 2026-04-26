@@ -55,18 +55,27 @@ def get_dynamodb():
 
     Uses DynamoDBDocument (document client) for automatic serialization/deserialization,
     matching the core API pattern (user/index.ts).
+
+    Init failures fall back to ``None`` and `read_user_cache` /
+    `write_user_cache` short-circuit to "no cache". This is correct for
+    a cache, but means an IAM/region misconfiguration silently routes
+    every authenticated request to Auth0 ``/userinfo`` for the lifetime
+    of the process. The init failure logs a single WARNING with the
+    full operational context (region, table, credential source,
+    exception class) so an alert keyed on this log line is
+    self-contained for ops triage.
     """
     global _dynamodb
     if _dynamodb is None:
         with _dynamodb_lock:
             if _dynamodb is None:
-                try:
-                    # Use same AWS credentials as S3 service
-                    aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
-                    aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
-                    aws_region = os.getenv("AWS_REGION", "us-east-1")
+                aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
+                aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+                aws_region = os.getenv("AWS_REGION", "us-east-1")
+                credential_source = "env_vars" if (aws_access_key_id and aws_secret_access_key) else "default_chain"
 
-                    if aws_access_key_id and aws_secret_access_key:
+                try:
+                    if credential_source == "env_vars":
                         dynamodb_resource = boto3.resource(
                             "dynamodb",
                             region_name=aws_region,
@@ -74,15 +83,24 @@ def get_dynamodb():
                             aws_secret_access_key=aws_secret_access_key,
                         )
                     else:
-                        # Fallback to default credentials (IAM role, etc.)
                         dynamodb_resource = boto3.resource("dynamodb", region_name=aws_region)
 
-                    # Get table reference (document client interface)
                     _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
 
-                    logger.info(f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}")
+                    logger.info(
+                        f"DynamoDB user-cache client initialized "
+                        f"table={USER_TENANTS_TABLE} region={aws_region} credentials={credential_source}"
+                    )
                 except (ConnectionError, TimeoutError, ValueError, BotoCoreError) as e:
-                    logger.warning(f"Failed to initialize DynamoDB client: {e}")
+                    # Disabling the user cache routes every authenticated
+                    # request to Auth0 /userinfo. Surface enough context for
+                    # an ops alert keyed on this line to be actionable
+                    # without a separate config lookup.
+                    logger.warning(
+                        f"DynamoDB user-cache init failed — Auth0 /userinfo will be hit on every request "
+                        f"table={USER_TENANTS_TABLE} region={aws_region} credentials={credential_source} "
+                        f"error_type={type(e).__name__} error={e}"
+                    )
                     _dynamodb = None
 
     return _dynamodb

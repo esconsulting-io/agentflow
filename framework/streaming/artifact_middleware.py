@@ -123,11 +123,8 @@ MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 ID_ATTR_PATTERN = re.compile(r'id=["\']([^"\']+)["\']')
 
-# Pattern to detect self-closing tags with a cache ref attribute.
-# Matches only self-closing syntax (the prompt instructs the LLM to emit these):
-#   <meetings ref="cr_abc123def456" />
-#   <table ref="cr_abc123def456" />
-#   <calendar view="week" ref="cr_abc123def456" />
+# Self-closing tags with a cache ref attribute, e.g.
+# ``<meetings ref="cr_abc123def456" />`` (the prompt requires self-closing).
 CACHE_REF_TAG_PATTERN = re.compile(
     r"<(\w+)"  # group 1: tag name
     r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
@@ -148,21 +145,18 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
 
 
 class ArtifactMiddleware:
-    """
-    Processes LLM stream, buffers XML tags until complete, and emits them atomically.
+    """Buffer XML tags in an LLM stream until complete; emit them atomically.
 
-    Handles two categories:
-    1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits structured artifact markers
-    2. Buffered UI Components (timeline, task_list, etc.): Emits complete XML for frontend parsing
-
-    Buffered tags are hidden until complete; unbuffered tags stream through.
+    Handles artifacts (draft_email, draft_meeting_invite — DB records +
+    structured markers) and buffered UI components (timeline, task_list
+    — complete XML for the frontend). Buffered tags hide until complete;
+    unbuffered tags stream through.
 
     Usage:
         middleware = ArtifactMiddleware(conversation_id, message_id)
         for chunk in llm_stream:
             processed = await middleware.process_chunk(chunk)
             yield processed
-        # Handle any remaining buffered content
         final = await middleware.flush()
         if final:
             yield final
@@ -198,18 +192,15 @@ class ArtifactMiddleware:
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
         self.current_artifact_stream_status: str | None = None
-        # Track markdown code context so literal tag references (e.g. `<company_news>`)
-        # are not interpreted as executable XML tags.
+        # Track markdown code context so literal tag references like
+        # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
         self.in_inline_code_span = False
-        # Memoize resolved cache_ref lookups for the lifetime of this stream.
-        # The same ``cr_...`` id can appear multiple times — across chunks (when
-        # an earlier match was skipped because it was inside a markdown fence)
-        # or within a single chunk (when the agent emits the same artifact
-        # twice). Without this cache each occurrence kicks off a fresh
-        # ``cache.get`` round-trip; with it, subsequent occurrences reuse the
-        # first lookup. ``None`` is a valid value (expired ref) so we use a
-        # sentinel to distinguish "not yet looked up" from "looked up, missing".
+        # Memoise cache_ref lookups for the stream's lifetime — the same
+        # cr_... id can appear repeatedly (across chunks when an earlier
+        # match landed in a fence, or within one chunk when the agent
+        # emits the same artifact twice). None is a legit value (expired
+        # ref); the dict's absence vs presence is the "looked up?" signal.
         self._resolved_cache_refs: dict[tuple[str, str], Any] = {}
 
     async def process_chunk(self, chunk: str) -> str:

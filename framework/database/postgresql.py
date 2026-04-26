@@ -113,13 +113,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Database health check failed: {e}")
             return False
 
-    # ---------------------------------------------------------------------------
-    # Field-name mapping helpers
-    # ---------------------------------------------------------------------------
-    # SQLAlchemy's declarative Base reserves the ``metadata`` attribute for the
-    # MetaData registry, so all ORM models use ``extra_metadata`` as the column
-    # name.  The Pydantic / service layer uses the friendlier ``metadata`` name.
-    # This mapping ensures generic update helpers translate correctly.
+    # SQLAlchemy reserves ``metadata`` for the MetaData registry, so ORM
+    # models use ``extra_metadata`` as the column. Service layer uses
+    # the friendlier ``metadata`` — this map translates for generic helpers.
     _FIELD_TO_COLUMN: dict[str, str] = {"metadata": "extra_metadata"}
 
     def _apply_updates(
@@ -418,12 +414,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
         except IntegrityError as e:
-            # PK collision (outbox idempotent retry) and FK violation
-            # (conversation row missing) are both handled by upstream
-            # callers — the outbox ``_record_text_segment`` handler absorbs
-            # them and lets the outbox row DELETE. Logging at ERROR here
-            # produced a stack-trace per drained row every time a test or
-            # crashed stream left behind dead outbox rows.
+            # PK collisions (outbox idempotent retry) and FK violations
+            # (missing conversation) are both absorbed by the upstream
+            # outbox handler so the row DELETEs cleanly. DEBUG, not ERROR
+            # — a per-row stack trace flooded logs whenever a crashed
+            # stream left behind dead outbox rows.
             logger.debug(f"Integrity error creating conversation part {part.id}: {e}")
             raise
         except SQLAlchemyError as e:
@@ -559,13 +554,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
                 if min_seq is not None:
-                    # Strict greater: callers pass ``min_seq = max_covered_seq``
-                    # and expect parts *newer* than that boundary. Using
-                    # ``>=`` silently returns the boundary part too, which
-                    # (a) makes the history rebuilder's incremental cache
-                    # check never see an empty result and always fall
-                    # through to a full rebuild, and (b) duplicates the
-                    # last summarized part in the memory-checkpoint window.
+                    # Strict greater: ``min_seq = max_covered_seq``, so
+                    # ``>=`` would re-return the boundary part — duplicating
+                    # the last summarised part in the checkpoint window and
+                    # always falling the rebuilder through to a full rebuild.
                     stmt = stmt.where(ConversationPart.seq > min_seq)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
@@ -1724,13 +1716,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update config for tool '{tool_name}' on agent {agent_id}: {e}")
             raise
 
-    # ==========================================================================
-    # Agent-resource junction operations.
-    # All three resources (knowledge_bases, skills, artifacts) follow the same
-    # shape: assign_X(agent_id, resource_id), unassign_X(agent_id, resource_id),
-    # get_X(agent_id) → list[uuid_str]. Membership is the entire contract —
-    # no per-assignment config is stored.
-    # ==========================================================================
+    # --- Agent-resource junctions (knowledge_bases, skills, artifacts) ---
+    # Same shape for all three: assign/unassign/get. Membership is the
+    # whole contract — no per-assignment config is stored.
 
     async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
         return await self._assign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)

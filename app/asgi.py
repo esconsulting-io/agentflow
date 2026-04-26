@@ -58,8 +58,9 @@ from framework.middleware.tracing_middleware import TracingMiddleware
 logger = get_logger()
 
 
-# Filter noisy Uvicorn access logs (health checks, docs)
 class _UvicornAccessFilter(logging.Filter):
+    """Drop access logs for health/docs paths to reduce noise."""
+
     _NOISY_PATHS = ("/health", "/ready", "/docs", "/redoc", "/openapi.json")
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -70,7 +71,6 @@ class _UvicornAccessFilter(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(_UvicornAccessFilter())
 
 
-# Set Log Level
 log_level = os.getenv("LOG_LEVEL", "INFO")
 try:
     logger.set_verbosity(log_level)
@@ -94,8 +94,7 @@ app = FastAPI(
 _cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 
-# Pattern-based matching for known deployment domains.
-# Mirrors api/src/utils/requestGuards.ts TENANT_ORIGIN_RULES exactly.
+# Mirrors api/src/utils/requestGuards.ts TENANT_ORIGIN_RULES — keep in sync.
 _CORS_ORIGIN_REGEX = (
     r"^https://[a-z0-9-]+(\.next)?\.syncly\.us$"
     r"|^https?://[a-z0-9-]+(\.next)?\.(syncly-dev\.net|syncly-dev\.us)$"
@@ -112,10 +111,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Gzip-compress JSON and text responses over 1KB for clients that advertise
-# ``Accept-Encoding: gzip``. SSE (``text/event-stream``) is explicitly
-# skipped so per-event flushes stay uncompressed — compressing SSE adds
-# buffering latency and burns CPU on tiny events for near-zero savings.
+# Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
+# events to compress adds latency for ~zero savings on tiny payloads.
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 
 app.add_middleware(TracingMiddleware)
@@ -126,61 +123,35 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
-# Compiled copy of the CORS origin regex used by CORSMiddleware above. Kept
-# in sync with ``_CORS_ORIGIN_REGEX`` so exception handlers can mirror the
-# caller's ``Origin`` header directly on error responses — defending against
-# cases where an exception path somehow bypasses the middleware layer
-# (the SPA will silently drop the response body without ``Access-Control-Allow-Origin``).
 _CORS_ORIGIN_REGEX_COMPILED = re.compile(_CORS_ORIGIN_REGEX)
 
-# Mirror the CORSMiddleware ``allow_credentials`` decision so the defensive
-# header set below stays consistent with what the middleware would emit.
-# When a wildcard origin is configured the spec forbids
-# ``Access-Control-Allow-Credentials: true`` paired with
-# ``Access-Control-Allow-Origin: *`` — and the middleware itself disables
-# credentials in that case.
+# CORS spec forbids `Allow-Origin: *` with `Allow-Credentials: true`.
+# CORSMiddleware disables credentials in wildcard mode; mirror that here.
 _CORS_ALLOW_WILDCARD = "*" in _cors_origins
 _CORS_ALLOW_CREDENTIALS = not _CORS_ALLOW_WILDCARD
 
 
 def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONResponse:
-    """Mirror the caller's ``Origin`` header on an error response when allowed.
+    """Set CORS headers on error responses where CORSMiddleware may not run.
 
-    The CORSMiddleware normally does this on the way out, but explicit
-    exception handlers can occasionally emit a response that doesn't
-    cleanly round-trip through the middleware chain (observed with
-    server crashes prior to PR #378 on ``/artifacts/types``). Setting
-    the header here is defensive: benign when the middleware would have
-    set it anyway (idempotent — same value), critical when it wouldn't.
+    Some exception paths (notably handler-emitted responses on early
+    server crashes) bypass the middleware chain. The SPA drops bodies
+    without ``Access-Control-Allow-Origin``, so we set them defensively
+    — idempotent when the middleware would have set them anyway.
     """
     origin = request.headers.get("origin")
     if not origin:
         return response
-    # Wildcard config short-circuits the allowlist check. Without this,
-    # ``origin in _cors_origins`` would compare the request origin
-    # against the literal "*" string and never match — silently
-    # disabling the entire defensive layer in the very deployment mode
-    # it's most likely to be needed.
     if _CORS_ALLOW_WILDCARD:
-        # Spec forbids pairing the wildcard with credentials, and the
-        # middleware disables credentials accordingly — emit the literal
-        # "*" rather than the request origin to match.
         response.headers["Access-Control-Allow-Origin"] = "*"
         return response
     allowed = origin in _cors_origins or bool(_CORS_ORIGIN_REGEX_COMPILED.fullmatch(origin))
     if not allowed:
         return response
     response.headers["Access-Control-Allow-Origin"] = origin
-    # Browsers cache the ``Access-Control-Allow-Origin`` response keyed by
-    # ``Vary: Origin`` — without this, a same-proxy request from a
-    # different tenant origin would get a wrongly-cached header.
+    # Vary: Origin keeps proxies from caching the per-tenant header across origins.
     existing_vary = response.headers.get("vary")
     response.headers["Vary"] = f"{existing_vary}, Origin" if existing_vary else "Origin"
-    # Browser blocks the body of a credentialed cross-origin response unless
-    # this header is present. The CORSMiddleware sets it when configured with
-    # allow_credentials=True; mirror the same decision here so the defensive
-    # path doesn't silently drop credentialed responses (e.g. fetch with
-    # ``credentials: 'include'``) when the middleware is bypassed.
     if _CORS_ALLOW_CREDENTIALS:
         response.headers["Access-Control-Allow-Credentials"] = "true"
     return response
@@ -188,13 +159,9 @@ def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONRespon
 
 @app.exception_handler(TenantBudgetExceeded)
 async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
-    """Map per-tenant LLM budget exhaustion to an HTTP 429 with a structured body.
-
-    The SPA relies on the shape documented in ``framework.llm.litellm_service.TenantBudgetExceeded``
-    — fields must stay stable so the client-side error toast can render
-    the remaining spend and reset date. ``Retry-After`` is the standard
-    hint browsers and proxies use to back off; we set it to the seconds
-    until the monthly window rolls over.
+    """Map per-tenant LLM budget exhaustion to HTTP 429 with the structured
+    body the SPA's error toast renders. Field shape is part of the
+    contract; ``Retry-After`` is set to seconds until window reset.
     """
     now = datetime.now(timezone.utc)
     retry_after_seconds = max(int(math.ceil((exc.period_resets_at - now).total_seconds())), 1)
@@ -237,28 +204,9 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": detail})
 
 
-# ---------------------------------------------------------------------------
-# Router mounts.
-#
-# Every customer-facing router is mounted exactly once, under ``/api/v1``.
-# ``/api/v1`` is the one true customer-facing URL shape for REST and SDK
-# traffic. Legacy paths (``/agent/*``, ``/artifacts/*``, ``/api/<name>/*``,
-# etc.) that existed before the v1 standardisation are gone — AgentFlow
-# isn't in production yet, so no back-compat window is needed.
-#
-# Exceptions:
-#   * Machine-to-machine routers keep their fixed ``/internal/*`` prefix
-#     (``/internal/evals``, ``/internal/llm``, ``/internal/journey``) —
-#     not customer-facing.
-#   * The Vapi webhook router keeps its fixed third-party paths
-#     (``/api/vapi/*``, ``/api/calls/*``) — Vapi calls the URLs we
-#     registered upstream, so versioning would desync the contract.
-#   * System probes (``/``, ``/health``, ``/ready``) stay at the root —
-#     ALB/k8s health checks hit fixed paths, unversioned by design.
-# ---------------------------------------------------------------------------
-
-# Every customer-facing router. Mounted under ``/api/v1``; any per-router
-# prefix declared on ``APIRouter(prefix=...)`` is appended after that.
+# Customer-facing routers mount under /api/v1. The internal/webhook
+# routers below keep fixed paths — internal/* is M2M; Vapi webhooks
+# are pinned upstream; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
     activity_router,
     agent_conversations_router,
@@ -297,7 +245,6 @@ _V1_ROUTERS = (
     usage_router,
 )
 
-# Machine-only and fixed-path routers that aren't under ``/api/v1``.
 _INTERNAL_ROUTERS = (
     internal_execution_router,
     llm_internal_router,
@@ -351,9 +298,8 @@ async def health_check():
 
 @app.get("/ready", tags=["system"], summary="Readiness Probe for ALB Target Health")
 async def readiness_check():
-    """Returns 200 when the replica can serve traffic (DB connected).
-
-    Use as the ALB target-group health check. /health stays as a liveness probe.
+    """200 when the replica can serve traffic (DB reachable). ALB target
+    health uses this; /health stays as the liveness probe.
     """
     from framework.database.connection import health_check_database
 

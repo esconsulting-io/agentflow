@@ -87,10 +87,10 @@ check `context.cancellation_token`.
   (batch, scheduled, outbox, stale-call cleanup), `middleware/`,
   `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
   must not import from `app/` or `agents/`.
-- `agents/` — concrete classes (`MainAgent`, `SecretAgent`,
-  `EmailsAgent`, `MeetingsAgent`, `TasksAgent`, `RecordsAgent`,
-  `ResearchAgent`, `JediAgent`). `agents/__init__.py` registers them
-  with `AgentFactory.register_implementation(...)`.
+- `agents/` — concrete classes (`MainAgent`, `EmailsAgent`,
+  `MeetingsAgent`, `TasksAgent`, `RecordsAgent`, `ResearchAgent`,
+  `JediAgent`). `agents/__init__.py` registers them with
+  `AgentFactory.register_implementation(...)`.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `framework.tools.discovery` at Phase 1 startup.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**

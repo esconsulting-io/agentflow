@@ -10,10 +10,11 @@
 
 ## 1. Directive
 
-AgentFlow is a production AI agent framework for customer success. Seven agents
-coordinate through a hub-and-spoke architecture: a **MainAgent** routes requests
-to specialized sub-agents (Emails, Meetings, Records, Research, Tasks,
-SecretAgent), each with its own tools, prompts, and LLM configuration.
+AgentFlow is a production AI agent framework for customer success. A small
+roster of agents coordinates through a hub-and-spoke architecture: a
+**MainAgent** routes requests to specialized sub-agents (Emails, Meetings,
+Records, Research, Tasks, Jedi), each with its own tools, prompts, and LLM
+configuration.
 
 The meta-agent's objective is to **autonomously iterate on agent configuration
 to maximize quality scores** as measured by the eval harness, subject to:
@@ -46,7 +47,7 @@ touching something outside this list, stop and request human approval.
 | `agents/records_agent.py` | RecordsAgent | Sub-agent |
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
 | `agents/tasks_agent.py` | TasksAgent | Sub-agent |
-| `agents/secret_agent.py` | SecretAgent | Sub-agent |
+| `agents/jedi_agent.py` | JediAgent | Sub-agent |
 
 Each agent file contains a `@agent` or `@sub_agent` decorator call with
 `system_prompt=`, `description=`, and optional `custom_instructions=`. The
@@ -523,7 +524,7 @@ agents/                          # Agent implementations (EDITABLE)
   records_agent.py               #   CRM records
   research_agent.py              #   Web and account research
   tasks_agent.py                 #   Task management
-  secret_agent.py                #   Internal/admin
+  jedi_agent.py                  #   Jedi Council debater (tool-only)
 
 prompts/                         # Prompt blocks — one folder per block (EDITABLE)
   10-soul/PROMPT.md              #   order-prefixed static blocks render first

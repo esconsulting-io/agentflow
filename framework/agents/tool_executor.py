@@ -1,9 +1,5 @@
 # pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
-"""
-ToolExecutor - Handles concurrent tool execution with event streaming.
-
-Extracted from Agent to reduce complexity and improve maintainability.
-"""
+"""ToolExecutor — concurrent tool execution + event streaming for Agent."""
 
 import asyncio
 import contextlib
@@ -71,22 +67,14 @@ def _read_max_concurrent_tools_from_env() -> int:
     return parsed_value
 
 
-# Cap on tools that actually run concurrently within a single LLM turn.
-# A well-behaved agent emits 1-5 parallel tool_calls; capping prevents a
-# hallucinated response with hundreds of tool_use blocks (or a pathological
-# prompt) from exhausting DB pools, external API rate limits, and the
-# asyncio scheduler. Excess tools queue on the semaphore and run in waves.
-# Floored at 1: a zero or negative value would deadlock the executor
-# (every task blocked on ``async with semaphore``), so that misconfig
-# gets silently corrected to serial execution.
+# Concurrency cap for parallel tool_calls in a single turn. A hallucinated
+# 100-tool response or a pathological prompt would otherwise exhaust DB
+# pools / API limits / asyncio. Excess calls queue on the semaphore.
 MAX_CONCURRENT_TOOLS = _read_max_concurrent_tools_from_env()
 
-# Tools whose output carries UI-only routing fields (``artifact_id``,
-# ``artifact_type``) that the frontend needs for inline cards + sidebar
-# re-open, but the LLM doesn't — trimming them from the tool-result message
-# saves tokens without hiding any useful signal from the model. Applied only
-# at the LLM-history serialization boundary so the event stream + DB
-# ``output_data`` keep the full dict (required for timeline rehydration).
+# UI-only fields the frontend needs for inline cards + sidebar re-open but
+# the LLM doesn't. Stripped at the LLM-history boundary only — the event
+# stream and DB output_data keep the full dict (timeline rehydration).
 _UI_ONLY_ARTIFACT_TOOLS: frozenset[str] = frozenset({"planning", "update_plan", "jedi_council"})
 _UI_ONLY_RESULT_FIELDS: frozenset[str] = frozenset({"artifact_id", "artifact_type"})
 
@@ -100,11 +88,10 @@ def _llm_facing_result(result: Any, tool_name: str | None) -> Any:
 
 @dataclasses.dataclass
 class _ToolCallBatch:
-    """Shared mutable state for a batch of concurrent tool call tasks.
+    """Shared mutable state for one concurrent tool-call batch.
 
-    Created once per ``ToolExecutor.execute()`` invocation and passed to each
-    ``_run_single_tool`` task so dependencies are explicit rather than captured
-    via closure.
+    One per ``ToolExecutor.execute()``; passed explicitly into each
+    ``_run_single_tool`` task instead of closure-captured.
     """
 
     context: ExecutionContext
@@ -117,9 +104,7 @@ class _ToolCallBatch:
     sibling_failure_event: asyncio.Event | None
 
 
-# ---------------------------------------------------------------------------
-# Pure helpers extracted from ToolExecutor.execute() for testability.
-# ---------------------------------------------------------------------------
+# --- Pure helpers extracted from ToolExecutor.execute() for testability ---
 
 
 def _normalize_background_status(raw_status: Any) -> str:
@@ -214,20 +199,13 @@ def remap_history_seq_map(
     prior_seq_map: list[int | None] | None,
     pruned_history: list[dict[str, Any]],
 ) -> list[int | None] | None:
-    """Re-align a seq_map after history pruning.
+    """Re-align a seq_map after history pruning by message identity.
 
-    Maps each message in ``pruned_history`` back to its seq from
-    ``prior_seq_map`` by object identity, returning ``None`` for entries
-    that have no prior seq (e.g. newly appended user messages or a
-    freshly synthesized conversation summary).
-
-    Invariant: the caller (memory manager) must preserve dict identity
-    for retained messages — same references in, same references out.
-    ``ConversationMemoryManager`` honours this today. If a future code
-    path deep-clones history between snapshot and prune, identity
-    matching silently loses every seq and checkpoint coverage stops
-    advancing, so this helper emits a warning when that pattern fires
-    to surface the contract break early.
+    Returns None for entries with no prior seq (newly appended user
+    messages, freshly synthesised summaries). Callers MUST preserve dict
+    identity for retained messages — deep-cloning between snapshot and
+    prune silently loses every seq and stops checkpoint coverage from
+    advancing; the warning below catches that contract break early.
     """
     if prior_seq_map is None:
         return None
@@ -244,14 +222,9 @@ def remap_history_seq_map(
 
 
 class ToolExecutor:
-    """
-    Handles concurrent execution of tool calls with event streaming.
-
-    This class is responsible for:
-    - Executing multiple tool calls concurrently
-    - Streaming events back to the caller
-    - Managing conversation history updates
-    - Persisting execution records to the database
+    """Concurrent tool-call execution with event streaming, history updates,
+    and DB persistence. Sub-agents are looked up via ``tool_manager`` by
+    ``entry.role == ExecutionType.SUB_AGENT`` — no parallel registry.
     """
 
     def __init__(
@@ -261,18 +234,6 @@ class ToolExecutor:
         agent_name: str,
         agent_id: str | None = None,
     ):
-        """
-        Initialize the ToolExecutor.
-
-        Args:
-            tool_manager: The agent's tool manager for looking up tools and
-                sub-agents. Sub-agents are identified by
-                ``entry.role == ExecutionType.SUB_AGENT``; there is no
-                separate ``sub_agents`` registry.
-            memory_manager: Conversation memory manager for history management.
-            agent_name: Name of the parent agent (for logging).
-            agent_id: Database ID of the parent agent for durable async job dispatch.
-        """
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
         self.agent_name = agent_name
@@ -312,10 +273,6 @@ class ToolExecutor:
         self._reasoning_effort = reasoning_effort
         self._request_context = request_context
 
-        # Ensure conversation history exists
-        if context.conversation_history is None:
-            context.conversation_history = []
-
         if isinstance(context.conversation_history_seq_map, list) and len(context.conversation_history_seq_map) != len(
             context.conversation_history
         ):
@@ -331,19 +288,10 @@ class ToolExecutor:
             )
             context.conversation_history_seq_map = None
 
-        # Preserve provider-native reasoning payloads on the assistant turn
-        # so the next request can round-trip them correctly.
-        #
         # ``thinking_blocks`` are Anthropic extended-thinking blocks with
-        # cryptographic signatures — they MUST be sent back verbatim on the
-        # continuation turn that carries the matching ``tool_result`` or
-        # Anthropic rejects the request. LiteLLM's native Anthropic adapter
-        # forwards them into the Messages API content array automatically.
-        #
-        # ``reasoning_content`` is the concatenated text from those blocks
-        # (or the equivalent field emitted by non-Anthropic reasoning
-        # providers). It's kept for UI/transcript rendering; it is NOT what
-        # Anthropic relies on for signature validation.
+        # cryptographic signatures — Anthropic REJECTS the next request
+        # unless they're replayed verbatim. ``reasoning_content`` is the
+        # text concatenation kept for UI/transcript rendering only.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
             "content": content,
@@ -367,7 +315,6 @@ class ToolExecutor:
             sibling_failure_event=asyncio.Event() if cancel_on_first_failure else None,
         )
 
-        # Execute all tools concurrently
         from framework.observability.tracing import start_span as _te_start_span
 
         spawned_tasks: list[asyncio.Task[Any]] = []
@@ -378,12 +325,8 @@ class ToolExecutor:
         )
         _te_dispatch_span = _te_dispatch_cm.__enter__()
         try:
-            # Cap concurrent execution to ``MAX_CONCURRENT_TOOLS``. All tasks
-            # are created immediately so event ordering in ``batch`` matches
-            # the LLM's ``tool_call`` order; the semaphore throttles how many
-            # actually execute in parallel. Excess tool_calls queue on the
-            # semaphore and run in waves without blowing up DB pools or
-            # downstream rate limits.
+            # All tasks created up-front to keep event ordering aligned with
+            # tool_call order; semaphore throttles parallelism, excess waits.
             tool_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
 
             async def _run_throttled(call: dict[str, Any]) -> None:
@@ -420,13 +363,10 @@ class ToolExecutor:
                     abort = True
                     break
 
-            # On abort (timeout or external cancel), explicitly cancel any
-            # tool tasks still running, give them a bounded window to unwind,
-            # then flush whatever events they emitted during cancellation.
-            # Without this, late events (error events from the tool's own
-            # ``except`` / ``finally`` blocks) silently land in a queue no
-            # one reads, and the LLM sees an assistant ``tool_calls`` message
-            # with no matching tool-result message on the next turn.
+            # On abort (timeout/cancel) cancel running tool tasks, drain
+            # their late events (error events from tool except/finally),
+            # then flush. Without this, the LLM sees an assistant tool_calls
+            # message on the next turn with no matching tool-result message.
             if abort:
                 for task in spawned_tasks:
                     if not task.done():
@@ -776,14 +716,12 @@ class ToolExecutor:
                         status="queued" if not tool_blocking else "running",
                     )
                     if is_sub_agent:
-                        # For sub-agents, defer the await — run in parallel below.
+                        # Defer the await — sub-agent path runs the persistence call in parallel below.
                         pass
                     else:
-                        # Try to persist the request row before running
-                        # foreground tool code. Direct executor tests and
-                        # some internal callers may pass synthetic
-                        # conversation ids, so projection failures are
-                        # recorded but do not suppress execution.
+                        # Persistence-before-execution: synthetic conversation
+                        # ids (direct executor tests, internal callers) are
+                        # recorded as errors but do not suppress execution.
                         await _start_part_coro
                         execution_part_started = True
                         _start_part_coro = None
@@ -799,10 +737,8 @@ class ToolExecutor:
             if batch.sibling_failure_event and batch.sibling_failure_event.is_set():
                 raise RuntimeError("Cancelled: a sibling tool failed")
 
-            # Execute tool or sub-agent.
-            # Sub-agents are first-class entries in the tool manager; we
-            # dispatch them through the native sub-agent path (their own
-            # ``run``) so lifecycle emission stays single-sourced.
+            # Sub-agents are first-class tool_manager entries; dispatch
+            # through their own .run() so lifecycle emission is single-sourced.
             if is_sub_agent:
                 if context.depth >= MAX_SUB_AGENT_DEPTH:
                     raise ValueError(
@@ -1157,12 +1093,10 @@ class ToolExecutor:
 
         finally:
             # CancelledError (BaseException) bypasses `except Exception`,
-            # so batch.tool_results may be empty for this call. Store a
-            # synthetic error BEFORE completed_count is incremented and
-            # the sentinel is sent — otherwise execute() will append the
-            # assistant message's tool_call with no matching tool-result
-            # message, and the next LLM request will be rejected with
-            # "No tool output found for function call ...".
+            # batch.tool_results may be empty here. Store a synthetic error
+            # BEFORE completed_count + sentinel — otherwise execute() emits
+            # the assistant tool_calls message without a matching tool-result
+            # and the next LLM request fails with "No tool output found".
             if tool_call_id and tool_call_id not in batch.tool_results:
                 batch.tool_results[tool_call_id] = {
                     "tool_name": tool_name,
@@ -1238,10 +1172,8 @@ class ToolExecutor:
                         cached_meta = None
                         if cached_summary is not None:
                             cached_meta = {"cached_tool_result": cached_summary}
-                        # Route through the persistence outbox so the write
-                        # survives a process kill between tool completion and
-                        # the actual DB write. Previously fire-and-forget —
-                        # see framework/services/outbox_service.py.
+                        # Outbox the write so it survives a process kill between
+                        # tool completion and DB commit.
                         await enqueue_outbox(
                             HANDLER_COMPLETE_EXECUTION_PART,
                             {
@@ -1253,20 +1185,12 @@ class ToolExecutor:
                                 "extra_metadata": cached_meta,
                             },
                         )
-                except Exception as e:  # noqa: BLE001 — enqueue must not stall the tool event-queue drain
-                    # Pre-outbox this was a fire-and-forget call that could
-                    # only fail with (ValueError, TypeError, RuntimeError)
-                    # at the wrapper layer — actual DB errors surfaced in
-                    # the background. Now ``enqueue_outbox`` does a synchronous
-                    # INSERT which can raise SQLAlchemy / asyncpg errors
-                    # (OperationalError, connection drops, etc.). Letting
-                    # those escape skips ``batch.completed_count += 1`` and
-                    # the sentinel ``put(None)`` below, which stalls
-                    # ``execute()``'s event-queue consumer until its outer
-                    # timeout fires. Record and continue — the outbox row
-                    # wasn't written, so the completion persistence is
-                    # lost for this tool, but that's strictly better than
-                    # wedging the whole turn.
+                except Exception as e:  # noqa: BLE001 — must not stall the event-queue drain
+                    # enqueue_outbox does a synchronous INSERT; letting a
+                    # SQLAlchemy/asyncpg error escape would skip the
+                    # completed_count + sentinel below and wedge execute()
+                    # until its outer timeout. Record and continue — losing
+                    # this completion's persistence is better than stalling.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
 
             batch.completed_count += 1

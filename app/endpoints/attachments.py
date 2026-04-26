@@ -118,14 +118,8 @@ async def upload_attachment(
 
     conversation_id = _require_conversation_id(conversation_id)
 
-    # Validate agent exists
-    try:
-        agent = await get_agent_by_id(id)
-        logger.debug(f"Upload for agent: {agent.name}")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    agent = await get_agent_by_id(id)
+    logger.debug(f"Upload for agent: {agent.name}")
 
     # Validate file type
     if not file.filename:
@@ -221,13 +215,7 @@ async def list_attachments(
     List attachments for an agent, optionally filtered by conversation, type, or name.
     """
 
-    # Validate agent exists
-    try:
-        await get_agent_by_id(id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    await get_agent_by_id(id)
 
     try:
         # Search attachments
@@ -271,13 +259,7 @@ async def get_attachment_details(
 ):
     """Get detailed information about a specific attachment."""
 
-    # Validate agent exists
-    try:
-        await get_agent_by_id(id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    await get_agent_by_id(id)
 
     try:
         # Get attachment content
@@ -326,13 +308,7 @@ async def delete_attachment_endpoint(
 ):
     """Delete an attachment."""
 
-    # Validate agent exists
-    try:
-        await get_agent_by_id(id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    await get_agent_by_id(id)
 
     try:
         # Get attachment metadata to verify ownership
@@ -372,13 +348,7 @@ async def get_attachment_content_endpoint(
 ):
     """Get full text content of an attachment for preview."""
 
-    # Validate agent exists
-    try:
-        await get_agent_by_id(id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    await get_agent_by_id(id)
 
     try:
         # Get attachment content
@@ -421,13 +391,7 @@ async def download_attachment(
 ):
     """Download the original attachment file."""
 
-    # Validate agent exists
-    try:
-        await get_agent_by_id(id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {id}") from e
+    await get_agent_by_id(id)
 
     try:
         # Get attachment metadata WITHOUT re-parsing content

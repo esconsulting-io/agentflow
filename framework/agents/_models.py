@@ -1,7 +1,13 @@
 """Shared data models for the agent module."""
 
 import dataclasses
-from typing import Any
+import enum
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from framework.agents.response_chain import ResponseChainManager
+    from framework.agents.tool_executor import ToolExecutor
+    from framework.observability.llmobs import LLMObsSpanHandle
 
 
 @dataclasses.dataclass
@@ -30,3 +36,41 @@ class TurnState:
     reflection_attempts: int = 0
     empty_response_retries: int = 0
     force_final_turn: bool = False
+
+
+class TurnOutcome(enum.Enum):
+    """Result of one ``_run_turn`` invocation, read by ``_run_turn_loop`` to
+    decide whether to iterate again, exit successfully, or exit with error.
+
+    The "why" of a ``FAIL`` lives on the ``Event.error`` the turn emitted
+    alongside the outcome — keeping the outcome generic lets new fatal
+    paths slot in without renaming.
+    """
+
+    CONTINUE = "continue"  # loop again (tool dispatch, reflection refine, empty-retry, etc.)
+    COMPLETED = "completed"  # final assistant text persisted; exit loop successfully
+    FAIL = "fail"  # graceful error exit; turn already emitted Event.error
+
+
+@dataclasses.dataclass
+class _RunState:
+    """Aggregate state assembled by ``Agent._prepare_run`` and consumed by
+    ``_run_turn_loop`` / ``_run_forced_final_turn``.
+
+    Bundling these into one record keeps the turn-loop signature small —
+    a reader sees one value flowing through the per-turn lifecycle
+    instead of ten parameters.
+    """
+
+    request_context: dict[str, Any]
+    response_chain: "ResponseChainManager"
+    executor: "ToolExecutor"
+    chat_kwargs: dict[str, Any]
+    max_turns: int
+    max_reflection_attempts: int
+    effective_capabilities: dict[str, bool]
+    normalized_user_input: str
+    reflection_history: list[dict[str, Any]]
+    turn_state: TurnState
+    llmobs_handle: "LLMObsSpanHandle | None"
+    execution_start: float

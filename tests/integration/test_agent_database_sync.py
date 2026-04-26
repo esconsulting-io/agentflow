@@ -1,8 +1,7 @@
-"""
-Integration tests for agent database synchronization.
+"""Integration tests for agent database synchronization.
 
-Verifies that agents are correctly synchronized between the application
-and the database, with stable IDs from migration 002_seed_default_agents.
+Verifies the system agents declared in `agents/` are mirrored into the
+database with their stable decorator-supplied IDs.
 """
 
 import os
@@ -11,12 +10,14 @@ import pytest
 
 from framework.database.connection import get_database
 
-# Default agent IDs from migration 002_seed_default_agents
 EXPECTED_DEFAULT_AGENTS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
-    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
+    "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
+    "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
+    "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
+    "JediAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
 }
 
 
@@ -31,12 +32,7 @@ class TestAgentDatabaseSync:
 
     @pytest.mark.asyncio
     async def test_default_agents_exist_in_database(self):
-        """
-        Verify all default agents from migration 002 exist in database with correct IDs.
-
-        This test ensures that migration 002_seed_default_agents.py successfully
-        created the default agents with their stable, known IDs.
-        """
+        """Verify all expected system agents exist in database with their decorator-supplied IDs."""
         db = await get_database()
         assert db is not None, "Database should be configured"
 
@@ -53,7 +49,7 @@ class TestAgentDatabaseSync:
 
     @pytest.mark.asyncio
     async def test_all_default_agents_present(self):
-        """Verify all 4 default agents are present in database."""
+        """Verify every declared system agent is present in the database."""
         db = await get_database()
         agents = await db.list_agents()
 
@@ -109,28 +105,20 @@ class TestAgentDatabaseSync:
                 assert agent.id == agent_id
 
     @pytest.mark.asyncio
-    async def test_migration_002_ran_successfully(self):
-        """
-        Verify migration 002 ran by checking agents exist.
-
-        This test will fail if migration 002_seed_default_agents hasn't been run.
-        """
+    async def test_seeded_agents_present_after_bootstrap(self):
+        """Verify the seed-system-agents step populated every declared system agent."""
         db = await get_database()
         agents = await db.list_agents()
 
-        # Should have at least the 4 default agents
-        assert len(agents) >= 4, (
-            f"Should have at least 4 agents from migration 002, found {len(agents)}. "
-            "Did you run migrations? (make db-migrate)"
+        expected = set(EXPECTED_DEFAULT_AGENTS.keys())
+        assert len(agents) >= len(expected), (
+            f"Should have at least {len(expected)} system agents, found {len(agents)}. "
+            "Did you run scripts/seed_system_agents.py?"
         )
 
-        # Check all default agents exist
         agent_names = {agent.name for agent in agents}
-        missing = set(EXPECTED_DEFAULT_AGENTS.keys()) - agent_names
-
-        assert not missing, (
-            f"Missing default agents: {missing}. Migration 002_seed_default_agents may not have run successfully."
-        )
+        missing = expected - agent_names
+        assert not missing, f"Missing system agents: {missing}. Run scripts/seed_system_agents.py."
 
     @pytest.mark.asyncio
     async def test_database_is_source_of_truth(self):
@@ -158,4 +146,4 @@ class TestAgentDatabaseSync:
         # Database should have the agents
         db = await get_database()
         agents = await db.list_agents()
-        assert len(agents) >= 4, "Database should have default agents"
+        assert len(agents) >= len(EXPECTED_DEFAULT_AGENTS), "Database should have all declared system agents"

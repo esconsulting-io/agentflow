@@ -381,9 +381,7 @@ async def _persist_error_assistant_message(
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
 
 
-# =============================================================================
-# CONTEXT PRE-WARM
-# =============================================================================
+# --- Context pre-warm ---
 
 
 @router.post("/context/warm")
@@ -393,8 +391,8 @@ async def warm_context(
 ):
     """Pre-warm context blocks for the current user.
 
-    Called by the frontend when the user opens the chat page so context data
-    (CRM profile, tasks, knowledge bases) is cached before the first message.
+    Frontend calls this when the chat page opens so CRM profile, tasks,
+    and knowledge-base context data are cached before the first message.
     """
     _set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.auth0_user_id)
@@ -403,8 +401,8 @@ async def warm_context(
     if personalization_data is not None:
         set_personalization(personalization_data)
 
-    # Bind agent_id so the available_<r>s blocks can resolve their junction
-    # grants — without it they short-circuit to "" and the warm cache is empty.
+    # Required for available_<r>s blocks' junction-grant query — without
+    # it they short-circuit to "" and the warm cache is empty.
     registry = get_agent_registry()
     agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
     if not agent:
@@ -433,19 +431,18 @@ async def chat_with_agent(
     current_user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """
-    Execute an agent with the given message (tenant-scoped with user or machine auth).
+    """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
-    User tokens are propagated to downstream tools. Machine principals run with
-    tenant/user context only, allowing internal proxy auth where supported.
+    User tokens propagate to downstream tools; machine principals run
+    with tenant/user context only and use internal proxy auth where
+    supported.
     """
-    # Streaming and non-streaming paths share most prep logic
     _persisted_conversation_id: str | None = None
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
     try:
-        # Dedup lock first: reject duplicates before expensive DB work.
+        # Dedup lock first — reject duplicates before any expensive DB work.
         conversation_id, message_id = extract_client_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
         _request_lock_acquired = await try_acquire_request_lock(
@@ -472,25 +469,23 @@ async def chat_with_agent(
             agent_id=id,
         )
 
-        # Apply user defaults from DB settings (only when request doesn't override).
-        # Validate model defaults against the registry so stale persisted values
-        # don't produce opaque downstream LLM errors.
+        # Apply DB-stored user defaults; validate model against the registry
+        # so a stale persisted value doesn't produce opaque LLM errors.
         _apply_user_setting_defaults(request, user_settings, include_model=True)
 
-        # Set personalization contextvar early so context blocks can read it
-        # during the parallel gather below.
+        # Personalization needs to be set before the parallel gather below
+        # — context blocks read it during prompt assembly.
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
 
-        # Bind the agent-id contextvar so every available_<r>s prompt block
-        # can resolve its junction-grant query during the pre-LLM gather below.
-        # Without this the blocks short-circuit to "" and the LLM never sees
-        # the agent's skill/artifact/KB catalog.
+        # Required for the available_<r>s prompt blocks to resolve their
+        # junction-grant query during the pre-LLM gather; without it the
+        # LLM never sees the agent's skill/artifact/KB catalog.
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
 
-        # Per-call resource scope (allowlist) — narrows what the catalogs render.
+        # Per-call allowlist — narrows the catalog rendering.
         if request.skills:
             set_skills(request.skills)
         if request.artifacts:
@@ -498,31 +493,27 @@ async def chat_with_agent(
         if request.knowledge_bases:
             set_knowledge_bases(request.knowledge_bases)
 
-        # Prime the streaming middleware's per-tenant artifact-type cache so
-        # tenant-created artifact XML tags get buffered and parsed. Defaults
-        # stay available even if this fails.
+        # Prime per-tenant artifact-type cache so streaming middleware
+        # buffers tenant-created XML tags. Defaults stay available on failure.
         try:
             await refresh_tenant_artifact_types(current_user.tenant_name)
         except (RuntimeError, OSError) as e:
             logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {e}")
 
-        # --- Parallel pre-LLM setup ---
-        # Conversation ensure, history rebuild, attachment processing, CRM
-        # entities, KB search, and context block building are all
-        # independent and run concurrently.
+        # Parallel pre-LLM setup — conversation, history, attachments,
+        # entities, KB search, and context blocks are all independent.
 
         agent_config = getattr(agent, "config_as_json", None)
 
         async def _ensure_and_rebuild_history():
-            """Ensure conversation exists, then rebuild history if not new.
+            """Ensure the conversation exists; rebuild history when not new.
 
-            Uses the memory checkpoint to window the parts query when possible:
-            if a compatible checkpoint exists, only parts newer than its
-            covered_until_seq are loaded and the checkpoint summary is prepended.
-
-            Also extracts the persisted Responses API ``last_response_id`` from
-            the loaded conversation's metadata so ``Agent._do()`` can seed it
-            into ``ResponseChainManager`` without a second DB round-trip.
+            Uses the memory checkpoint to window the parts query: only
+            parts newer than ``covered_until_seq`` load, with the
+            checkpoint summary prepended. Extracts Responses-API
+            ``last_response_id`` from conversation metadata so
+            Agent._do() can seed ResponseChainManager without a second
+            DB round-trip.
             """
             session_ctx = request.session_context or {}
             page_data = session_ctx.get("page") or {}
@@ -596,18 +587,13 @@ async def chat_with_agent(
             if not request.knowledge_bases:
                 return None
             try:
-                # Only load history + enable rewrite when the caller opted in.
-                # Auto-enabling whenever history existed would add an LLM call
-                # to every multi-turn KB search without explicit consent.
+                # Rewrite is opt-in: auto-enabling on any existing history
+                # would add an LLM call to every multi-turn KB search.
                 history_for_rewrite = (
                     await ConversationService.recent_history_for_rewrite(conversation_id)
                     if request.enable_query_rewrite
                     else None
                 )
-                # Respect the caller's flag verbatim — the rewriter already
-                # no-ops on empty history. Gating the flag on bool(history)
-                # silently overrode the caller's intent when a conversation
-                # existed but had no qualifying parts yet.
                 search_params = SearchParams(
                     query=request.message,
                     top_k=DEFAULT_RETRIEVAL_TOP_K,
@@ -725,11 +711,10 @@ async def chat_with_agent(
             prompt_configs=prompt_configs,
             session_context=request.session_context,
         )
-        # Store the snapshot so _prepare_request_context gets a cache hit.
+        # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
         request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 
-        # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -754,16 +739,12 @@ async def chat_with_agent(
             conversation_history=conversation_history,
             conversation_history_seq_map=conversation_history_seq_map,
             request_context=request_context,
-            initial_seq=initial_seq,  # Agent starts after user message seq
-            history_preloaded=True,  # Skip redundant rebuild in _do()
-            # Skip ResponseChainManager's DB lookup: we just loaded the
-            # conversation row above for checkpoint windowing, so thread the
-            # extracted last_response tuple through instead.
+            initial_seq=initial_seq,
+            history_preloaded=True,
+            # Skip ResponseChainManager's DB lookup — already loaded the
+            # conversation row above for checkpoint windowing.
             preloaded_last_response=preloaded_last_response,
             last_response_prechecked=True,
-            # Interactive chat stays correctness-first. If we want to revisit
-            # deferred cold-start summarization, do it as an intentional
-            # product change rather than a runtime toggle.
             allow_background_cold_start_summary=False,
             **kwargs,
         )
@@ -780,10 +761,8 @@ async def chat_with_agent(
                     )
                 schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
 
-                # Hold the request-dedup lock for the entire stream and
-                # release as soon as the stream closes (success, failure, or
-                # disconnect). This avoids duplicate execution when a stream
-                # outlives the lock TTL.
+                # Hold the dedup lock until the stream closes (any way) so
+                # a long stream outliving its TTL can't accept a duplicate.
                 async def _stream_with_request_lock_release():
                     try:
                         async for event in event_generator:
@@ -811,10 +790,8 @@ async def chat_with_agent(
                     description="generate conversation title",
                 )
             schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
-            # Non-stream path: the LLM work is fully done by the time we
-            # return, so release the dedup lock immediately so fast-follow
-            # retries or idempotent client reruns aren't blocked by a TTL
-            # that has nothing left to protect.
+            # Non-stream path: LLM work is done; release the dedup lock now
+            # so fast-follow retries aren't blocked by a TTL with nothing to protect.
             if _request_lock_acquired and _request_lock_key is not None:
                 await release_request_lock(
                     current_user.tenant_name,
@@ -824,8 +801,8 @@ async def chat_with_agent(
             return {"events": events}
 
     except HTTPException as http_exc:
-        # Release the dedup lock on any post-acquisition failure so the
-        # client can retry without waiting out the TTL.
+        # Release the dedup lock on post-acquisition failure so the client
+        # can retry immediately.
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
             await release_request_lock(
                 current_user.tenant_name,
@@ -932,9 +909,7 @@ async def list_eval_agents_internal(
     return {"agents": agents}
 
 
-# =============================================================================
-# TOOL EXECUTION
-# =============================================================================
+# --- Tool execution ---
 
 
 @router.post("/{id}/tools/{tool_id}/run", name="run_tool")
@@ -1055,9 +1030,8 @@ async def run_sub_agent_directly(
 
         kwargs = _build_runtime_kwargs(
             request,
-            # Mirror the chat endpoint so an explicit ``enable_planning`` /
-            # ``enable_reflection`` flag in the sub-agent request body
-            # actually reaches the runtime.
+            # Pass through enable_planning / enable_reflection so the
+            # sub-agent body's overrides reach the runtime (mirrors chat).
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
@@ -1100,14 +1074,12 @@ async def run_sub_agent_directly(
             verbose=request.verbose,
             conversation_id=conversation_id,
             message_id=message_id,
-            # Canonical history is rebuilt server-side from persisted parts.
-            conversation_history=[],
+            conversation_history=[],  # rebuilt server-side from persisted parts
             initial_seq=initial_seq,
             request_context=request_context,
             **kwargs,
         )
 
-        # Return streaming or collected response based on user preference
         if request.stream:
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
@@ -1146,17 +1118,12 @@ async def compress_conversation_history(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    """
-    Compress (summarize) conversation history on-demand.
+    """Compress (summarize) conversation history on-demand and stream the result.
 
-    This endpoint:
-    1. Loads full conversation from database
-    2. Applies memory management (system + persisted summary + recent N messages)
-    3. Streams the compression process as SSE events
-    4. Shows user what the agent will see going forward
-
-    Full timeline history remains unchanged in conversation_parts.
-    The compact model-context checkpoint is persisted in conversation metadata.
+    Loads full conversation from DB, applies memory management (system +
+    persisted summary + recent N), persists the compact checkpoint to
+    conversation metadata, and streams progress as SSE. The full
+    conversation_parts timeline is left untouched.
     """
     await require_conversation_access(
         conversation_id,
@@ -1167,10 +1134,8 @@ async def compress_conversation_history(
         call_id = f"compress_{conversation_id}"
         ctx = ExecutionContext(call_id=call_id)
         try:
-            # Get agent
             agent = await get_agent_by_id(id)
 
-            # Emit start event
             yield Event.start(
                 call_id=call_id,
                 name="Compress Conversation",
@@ -1184,7 +1149,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            # Load conversation history from conversation_parts
             from framework.agents.agent import Agent
 
             result = await Agent._rebuild_llm_history_from_parts(
@@ -1228,7 +1192,6 @@ async def compress_conversation_history(
                 None,
             )
 
-            # Emit success with details
             result = {
                 "conversation_id": conversation_id,
                 "original_message_count": len(message_dicts),
@@ -1249,7 +1212,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            # Emit end event
             yield Event.end(
                 call_id=call_id,
                 result=result,

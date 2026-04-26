@@ -105,7 +105,7 @@ class _FakeRegistry:
         if agent_id == "agent-1":
             return _FakeAgent("MainAgent", "Main")
         if agent_id == "agent-2":
-            return _FakeAgent("WordOfTheDayAgent", "Word of the Day")
+            return _FakeAgent("ResearchAgent", "Research")
         return None
 
 
@@ -123,7 +123,7 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     assert response.json() == {
         "agents": [
             {"id": "agent-1", "name": "MainAgent", "label": "Main"},
-            {"id": "agent-2", "name": "WordOfTheDayAgent", "label": "Word of the Day"},
+            {"id": "agent-2", "name": "ResearchAgent", "label": "Research"},
         ]
     }
 
@@ -157,7 +157,7 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     assert response.json() == {
         "agents": [
             {"id": "agent-1", "name": "MainAgent", "label": "Main"},
-            {"id": "agent-2", "name": "WordOfTheDayAgent", "label": "Word of the Day"},
+            {"id": "agent-2", "name": "ResearchAgent", "label": "Research"},
         ]
     }
     load_children_mock.assert_not_awaited()

@@ -54,12 +54,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         additional_vector_fields: list[str] | None = None,
     ):
         super().__init__()
-        # Resolve the DSN. Either the caller provides one explicitly (tests,
-        # admin scripts) or we build a tenant-scoped DSN from the current
-        # tenant context. There is no fallback to DATABASE_URL — that path
-        # could silently downgrade tenant isolation to a shared store and
-        # any subsequent query would read/write data the caller is not
-        # entitled to. Fix the missing tenant context, don't paper over it.
+        # No DATABASE_URL fallback — that would silently downgrade tenant
+        # isolation. Caller passes an explicit dsn (tests/admin) or we
+        # build one from the current tenant context.
         if dsn:
             self._dsn = dsn
         else:
@@ -70,14 +67,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     "or an explicit dsn. Silent fallback to DATABASE_URL has been "
                     "removed because it can leak data across tenants."
                 )
-            # asyncpg requires postgresql:// (not postgresql+asyncpg://)
             tenant_dsn = _build_tenant_database_url(tenant)
+            # asyncpg requires postgresql:// (not postgresql+asyncpg://)
             self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
 
-        # ``table_name`` and ``additional_vector_fields`` are interpolated
-        # directly into SQL (asyncpg can't parameterize identifiers), so
-        # restrict both to unquoted SQL identifiers to remove the injection
-        # surface.
+        # table_name + additional_vector_fields are interpolated directly
+        # into SQL (asyncpg can't parameterise identifiers); restrict to
+        # plain identifiers to remove the injection surface.
         if not isinstance(table_name, str) or not table_name.isidentifier():
             raise ValueError(
                 f"Invalid table_name {table_name!r}: must be a valid SQL identifier "
@@ -95,19 +91,15 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
         self.additional_vector_fields = resolved_fields
-        # Cached dim observed in this KB's rows. Populated lazily on first
-        # search so we can validate a query's embedding against the stored
-        # dim and fail loudly with actionable guidance instead of letting
-        # pgvector surface a cryptic "expected N dimensions, not M" error.
+        # Cached on first search so query dim mismatches surface as
+        # actionable errors rather than pgvector's cryptic "expected N
+        # dimensions, not M".
         self._cached_kb_dim: int | None = None
-        # Sticky flag set when the ``embedding_dim`` column is missing on a
-        # pre-migration DB. ``_check_query_dim`` consults this to short-
-        # circuit without re-running the same failing SELECT on every search.
-        # Cleared implicitly via ``add_document_chunks`` writing a fresh
-        # ``_cached_kb_dim`` after ``_bootstrap`` lands the column.
+        # Sticky flag — set when embedding_dim column is missing on a
+        # pre-migration DB so _check_query_dim short-circuits. Cleared
+        # implicitly when add_document_chunks writes a fresh _cached_kb_dim.
         self._dim_check_disabled: bool = False
 
-        # Register with resource manager
         from framework.knowledge.internals.resource_utils import resource_manager
 
         resource_manager.register_resource("pgvector_db", self)
@@ -215,20 +207,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """
             )
 
-            # ``CREATE TABLE IF NOT EXISTS`` is a no-op on pre-existing tables,
-            # so the ``embedding_dim`` column added to the schema above never
-            # lands on tables created before this change. Migration 0026 covers
-            # prod via Alembic, but tenants provisioned before the migration
-            # ran (or test DBs that bypass Alembic) still need the column —
-            # ``add_document_chunks``, ``add_documents``, and ``_check_query_dim``
-            # all reference it and would crash with an "undefined column"
-            # error without this catch-up ALTER.
-            #
-            # Safe to delete once every live tenant has migration 0026 applied
-            # AND no test harness provisions ``kb_documents`` without running
-            # Alembic. The no-op path still costs one ACCESS EXCLUSIVE lock
-            # check per bootstrap — free on a mature tenant, but dead code
-            # by then.
+            # CREATE TABLE IF NOT EXISTS skips the embedding_dim column on
+            # tables provisioned before the column was added. Migration
+            # 0026 covers prod via Alembic; this catch-up ALTER keeps
+            # tenants provisioned without Alembic (test harnesses, older
+            # tenants) compatible.
             await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;")
 
             await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
@@ -481,12 +464,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 )
             )
 
-        # Upsert + per-field UPDATEs share one transaction. ON CONFLICT
-        # refreshes the primary embedding but not the title/field columns,
-        # so a mid-ingest failure between INSERT commit and those UPDATEs
-        # would leave the row's main embedding aligned with new content
-        # but title/field embeddings pointing at the old content. Wrapping
-        # makes the write all-or-nothing, matching ``add_document_chunks``.
+        # Upsert + per-field UPDATEs share one transaction so the row's
+        # main embedding and title/field embeddings stay aligned. Without
+        # this, a mid-ingest failure could leave new content paired with
+        # stale field vectors.
         async with self._pool.acquire() as conn, conn.transaction():
             await conn.executemany(
                 f"""
@@ -537,13 +518,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         updates_vec,
                     )
 
-        # Refresh the cache so ``_check_query_dim`` sees the dim we just wrote.
-        # Matches the parity update at the end of ``add_document_chunks`` — a KB
-        # that swaps its embedding model between ingests would otherwise keep
-        # consulting the stale cache and reject legitimate queries.
-        # Re-enable dim validation: ``_bootstrap()`` above just landed the
-        # ``embedding_dim`` column, so the sticky skip from a prior pre-
-        # migration search no longer applies.
+        # Refresh the cache + re-enable dim validation. Mirrors the
+        # parity update at the end of add_document_chunks; without this,
+        # a KB that swaps embedding models would keep rejecting legitimate
+        # queries against the stale cached dim.
         self._cached_kb_dim = embedding_dim
         self._dim_check_disabled = False
 

@@ -137,7 +137,7 @@ class ExecutionContext:
     metadata: EventMetadata | None = None
     conversation_id: str | None = None
     message_id: str | None = None
-    conversation_history: list[dict[str, Any]] | None = None
+    conversation_history: list[dict[str, Any]] = field(default_factory=list)
     cancellation_token: asyncio.Event | None = None
     bearer_token: str | None = None
     tenant_id: str | None = None
@@ -178,8 +178,6 @@ class ExecutionContext:
             self.seq_counter = self.initial_seq
         if self.root_call_id is None:
             self.root_call_id = self.call_id
-        if self.conversation_history is None:
-            self.conversation_history = []
 
     def next_seq(self) -> int:
         """Get the next sequence number and increment the counter.
@@ -520,7 +518,7 @@ class Executable(ABC):
             ),
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history,
+            conversation_history=conversation_history if conversation_history is not None else [],
             cancellation_token=cancellation_token,
             tenant_id=kwargs.get("tenant_id") or get_tenant_id(),
             user_id=kwargs.get("user_id") or get_user_id(),
