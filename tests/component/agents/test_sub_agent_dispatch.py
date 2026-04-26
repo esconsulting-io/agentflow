@@ -17,8 +17,8 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.enums import ExecutionType, MessageRole
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
@@ -30,6 +30,28 @@ class _EchoSubAgent(SubAgent):
         super().__init__(name=name, description="Echoes back the message for tests")
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ack",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
+class _ReasoningEchoSubAgent(SubAgent):
+    def __init__(self, name: str = "ReasoningEcho"):
+        super().__init__(name=name, description="Emits reasoning and a visible answer")
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        base_metadata = context.metadata or EventMetadata()
+        yield Event.delta(
+            call_id=context.call_id,
+            content="private reasoning",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=base_metadata.with_content_type("reasoning"),
+        )
         yield Event.delta(
             call_id=context.call_id,
             content="ack",
@@ -200,3 +222,56 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     # The sub-agent's END event must appear on the tool_call id.
     ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
     assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
+    """The actual parent tool-call path must not feed sub-agent reasoning back as tool output."""
+    master = Agent(name="ReasoningDispatchMaster", description="t")
+    master.register_sub_agent(_ReasoningEchoSubAgent(name="ReasoningDispatchSub"))
+
+    tool_calls = [
+        {
+            "id": "tc_reasoning_1",
+            "type": "function",
+            "function": {
+                "name": "ReasoningDispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = []
+    async for ev in executor.execute(tool_calls=tool_calls, context=context, content=""):
+        events.append(ev)
+
+    reasoning_deltas = [
+        e
+        for e in events
+        if e.type == EventType.DELTA
+        and e.call_id == "tc_reasoning_1"
+        and getattr(e.metadata, "content_type", None) == "reasoning"
+    ]
+    assert [e.content for e in reasoning_deltas] == ["private reasoning"]
+
+    end = next(e for e in events if e.type == EventType.END and e.call_id == "tc_reasoning_1")
+    assert end.content["result"] == "ack"
+    assert "reasoning_summary" not in end.content
+
+    tool_messages = [m for m in context.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "tc_reasoning_1"
+    assert json.loads(tool_messages[0]["content"]) == "ack"

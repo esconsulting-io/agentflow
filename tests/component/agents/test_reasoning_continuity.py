@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
@@ -317,6 +318,106 @@ class TestReasoningEventEmission:
         ]
         assert len(final_deltas) == 1
         assert final_deltas[0].content["reasoning_summary"] == "Simple math problem."
+
+    @pytest.mark.asyncio
+    async def test_root_agent_run_final_result_exposes_reasoning_summary_separately(self, isolated_registry):
+        """Root agent END payloads keep the answer and reasoning channels separate."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_summary="Simple math problem.",
+            responses=["Four."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        events = []
+        async for event in agent.run(
+            input="What is 2+2?",
+            call_id="test_reasoning_result",
+            stream=True,
+            conversation_history=[],
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e
+            for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert [e.content for e in reasoning_events] == ["Simple math problem."]
+
+        final_end = next(e for e in reversed(events) if e.type == EventType.END)
+        assert final_end.content["result"] == "Four."
+        assert final_end.content["reasoning_summary"] == "Simple math problem."
+
+    @pytest.mark.asyncio
+    async def test_direct_sub_agent_run_final_result_exposes_reasoning_summary_separately(self, isolated_registry):
+        """Direct sub-agent calls behave like root calls: answer in result, reasoning in its own field."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_summary="Simple math problem.",
+            responses=["Four."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        sub_agent = SubAgent(name="TestSubAgent")
+        events = []
+        async for event in sub_agent.run(
+            input="What is 2+2?",
+            call_id="test_direct_sub_agent_reasoning_result",
+            stream=True,
+            conversation_history=[],
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e
+            for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert [e.content for e in reasoning_events] == ["Simple math problem."]
+
+        final_end = next(e for e in reversed(events) if e.type == EventType.END)
+        assert final_end.parent_call_id is None
+        assert final_end.content["result"] == "Four."
+        assert final_end.content["reasoning_summary"] == "Simple math problem."
+
+    @pytest.mark.asyncio
+    async def test_tool_called_sub_agent_excludes_reasoning_from_run_final_result(self, isolated_registry):
+        """Sub-agents called as tools keep reasoning stream-visible but out of the returned tool result."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_summary="Simple math problem.",
+            responses=["Four."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        sub_agent = SubAgent(name="TestSubAgent")
+        events = []
+        async for event in sub_agent.run(
+            input="What is 2+2?",
+            call_id="test_sub_agent_reasoning_result",
+            parent_call_id="parent_tool_call",
+            root_call_id="root_call",
+            stream=True,
+            conversation_history=[],
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e
+            for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert [e.content for e in reasoning_events] == ["Simple math problem."]
+
+        final_end = next(e for e in reversed(events) if e.type == EventType.END)
+        assert final_end.parent_call_id == "parent_tool_call"
+        assert final_end.content["result"] == "Four."
+        assert "reasoning_summary" not in final_end.content
 
 
 class TestResponseIdChaining:

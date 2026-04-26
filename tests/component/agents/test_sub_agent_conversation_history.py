@@ -19,7 +19,6 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
-from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.shared_cache import SharedCache
 
 pytestmark = [
@@ -57,13 +56,13 @@ def _make_part(
     part_id: str | None = None,
     **kwargs,
 ) -> ConversationPartData:
+    kwargs.setdefault("started_at", None)
     return ConversationPartData(
         id=part_id or f"p_{conversation_id}_{seq}",
         conversation_id=conversation_id,
         part_type=part_type,
         seq=seq,
         content=content,
-        started_at=utc_now_naive(),
         **kwargs,
     )
 
@@ -94,6 +93,85 @@ async def test_rebuild_llm_history_user_and_agent():
     assert history[2]["content"] == "How are you?"
     assert history[3]["role"].value == "assistant"
     assert history[3]["content"] == "I'm doing well."
+
+
+@pytest.mark.asyncio
+async def test_rebuild_llm_history_skips_reasoning_segments():
+    """UI reasoning summaries are not replayed as assistant content."""
+    parts = [
+        _make_part("user", "What is 2+2?", 0),
+        _make_part(
+            "agent",
+            "Simple arithmetic.",
+            1,
+            call_id="a1",
+            extra_metadata={"content_type": "reasoning"},
+        ),
+        _make_part("agent", "Four.", 2, call_id="a1"),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 2
+    assert history[0]["role"].value == "user"
+    assert history[1]["role"].value == "assistant"
+    assert history[1]["content"] == "Four."
+
+
+@pytest.mark.asyncio
+async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
+    """Reasoning before a tool call must not become the assistant tool preamble."""
+    parts = [
+        _make_part("user", "Look up the weather", 0),
+        _make_part(
+            "agent",
+            "I should call the weather tool.",
+            1,
+            call_id="a1",
+            extra_metadata={"content_type": "reasoning"},
+        ),
+        _make_part(
+            "tool_request",
+            None,
+            2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="weather_tool",
+            status="completed",
+            input_data={"query": "weather"},
+        ),
+        _make_part(
+            "tool_response",
+            None,
+            3,
+            part_id="resp_weather",
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="weather_tool",
+            status="completed",
+            output_data={"temperature": 72},
+        ),
+        _make_part("agent", "It's 72 degrees.", 4, call_id="a1"),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 4
+    assert history[1]["role"].value == "assistant"
+    assert "I should call" not in history[1].get("content", "")
+    assert history[1]["tool_calls"][0]["id"] == "t1"
+    assert history[2]["role"].value == "tool"
+    assert history[3]["content"] == "It's 72 degrees."
 
 
 @pytest.mark.asyncio

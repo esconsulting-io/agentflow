@@ -54,6 +54,7 @@ logger = get_logger()
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
+_HISTORY_CACHE_SCHEMA_VERSION = 2
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -135,6 +136,9 @@ async def rebuild(
     if use_cache:
         cache_key = _cache_key(conversation_id)
         snapshot = await _history_cache.get(cache_key)
+        if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
+            await _history_cache.delete(cache_key)
+            snapshot = None
         if isinstance(snapshot, dict):
             cached_max_seq = snapshot.get("max_seq")
             cached_history = snapshot.get("history")
@@ -235,6 +239,7 @@ async def _write_cache_snapshot(
     if max_seq_val is None:
         return
     snapshot: dict[str, Any] = {
+        "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
         "history": list(history),
         "seq_map": list(seq_map),
         "max_seq": max_seq_val,
@@ -257,6 +262,12 @@ def _max_seq(values: list[int | None]) -> int | None:
 def _min_seq(values: list[int | None]) -> int | None:
     ints = [v for v in values if isinstance(v, int)]
     return min(ints) if ints else None
+
+
+def _is_reasoning_segment(part: Any) -> bool:
+    raw_metadata = getattr(part, "extra_metadata", None)
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    return metadata.get("content_type") == "reasoning"
 
 
 class _HistoryRebuilder:
@@ -408,6 +419,9 @@ class _HistoryRebuilder:
                 agent_texts: list[str] = []
                 agent_seqs: list[int | None] = []
                 while i < n and parts[i].part_type == "agent":
+                    if _is_reasoning_segment(parts[i]):
+                        i += 1
+                        continue
                     if parts[i].content:
                         agent_texts.append(parts[i].content)
                     agent_seqs.append(parts[i].seq if isinstance(parts[i].seq, int) else None)

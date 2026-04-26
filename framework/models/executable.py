@@ -553,6 +553,13 @@ class Executable(ABC):
         start_time = time.perf_counter()
         success = True
         final_result = None
+        # Initialize alongside ``final_result`` so the ``finally`` block's
+        # ``if success:`` end-event branch can read it on every path. The
+        # ``except asyncio.CancelledError`` handler re-raises without
+        # touching ``success``, which would otherwise leave this variable
+        # unbound when the try body is cancelled before the assignment at
+        # the bottom of the success branch.
+        final_reasoning_result: Any | None = None
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
 
@@ -603,6 +610,7 @@ class Executable(ABC):
 
         try:
             full_result = []
+            full_reasoning_result = []
 
             async for event in self._do(input, context, **kwargs):
                 if context.cancellation_token and context.cancellation_token.is_set():
@@ -633,12 +641,22 @@ class Executable(ABC):
                 if should_yield:
                     yield event
 
-                # Always aggregate this execution's deltas for the final result
+                # Always aggregate this execution's result deltas for the final
+                # result. Reasoning is a separate output channel: keep it available
+                # for root/direct callers, but never concatenate it into the answer
+                # string or expose it through a sub-agent's tool response.
+                is_tool_called_sub_agent = self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
+                is_reasoning_delta = getattr(event.metadata, "content_type", None) == "reasoning"
                 if is_this_call and event.type == EventType.DELTA and event.content is not None:
-                    full_result.append(event.content)
+                    if is_reasoning_delta:
+                        if not is_tool_called_sub_agent:
+                            full_reasoning_result.append(event.content)
+                    else:
+                        full_result.append(event.content)
 
             if full_result:
                 final_result = self._aggregate_deltas(full_result)
+            final_reasoning_result = self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
 
             self.success_count += 1
 
@@ -928,7 +946,7 @@ class Executable(ABC):
                 else:
                     metrics = None
 
-                yield Event.end(
+                end_event = Event.end(
                     call_id=call_id,
                     result=final_result,
                     metrics=metrics,
@@ -937,6 +955,9 @@ class Executable(ABC):
                     metadata=context.metadata,
                     seq=context.next_seq(),
                 )
+                if final_reasoning_result is not None and isinstance(end_event.content, dict):
+                    end_event.content["reasoning_summary"] = final_reasoning_result
+                yield end_event
 
     def get_performance_stats(self) -> dict[str, Any]:
         """Get performance statistics."""

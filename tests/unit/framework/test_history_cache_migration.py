@@ -84,6 +84,7 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     # Cache should now contain a snapshot for this tenant+conversation.
     cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
     assert isinstance(cached, dict)
+    assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
     assert cached["max_seq"] == 2
     assert len(cached["history"]) == 2
 
@@ -476,10 +477,9 @@ async def test_merge_path_updates_cache_for_subsequent_calls(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_old_cache_format_without_parts_falls_back_to_full_requery(monkeypatch):
-    """Backward-compat: an existing cache entry from before the "parts"
-    key was added should still work — the read path must recognize the
-    missing ``parts`` field and fall back to the full-requery path.
+async def test_current_cache_format_without_parts_falls_back_to_full_requery(monkeypatch):
+    """If a current-schema entry lacks raw parts, use it only for the delta
+    check, then fall back to the full-requery path.
     """
     from framework.database.base import ConversationPartData
 
@@ -489,6 +489,7 @@ async def test_old_cache_format_without_parts_falls_back_to_full_requery(monkeyp
     await history_rebuilder._history_cache.set(
         "tenant-a:conv-1",
         {
+            "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
             "history": [{"role": "user", "content": "stale"}],
             "seq_map": [1],
             "max_seq": 1,
@@ -522,6 +523,65 @@ async def test_old_cache_format_without_parts_falls_back_to_full_requery(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkeypatch):
+    """Legacy snapshots are ignored so old reasoning-bearing histories do not replay."""
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    await history_rebuilder._history_cache.set(
+        "tenant-a:conv-1",
+        {
+            "history": [
+                {"role": "user", "content": "What is 2+2?"},
+                {"role": "assistant", "content": "Simple arithmetic.\n\nFour."},
+            ],
+            "seq_map": [1, 2],
+            "max_seq": 2,
+        },
+    )
+
+    full_parts = [
+        ConversationPartData(id="u1", conversation_id="conv-1", part_type="user", seq=1, content="What is 2+2?"),
+        ConversationPartData(
+            id="r1",
+            conversation_id="conv-1",
+            part_type="agent",
+            seq=2,
+            content="Simple arithmetic.",
+            call_id="a1",
+            extra_metadata={"content_type": "reasoning"},
+        ),
+        ConversationPartData(
+            id="a1",
+            conversation_id="conv-1",
+            part_type="agent",
+            seq=3,
+            content="Four.",
+            call_id="a1",
+        ),
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append(min_seq)
+        return full_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        result = await history_rebuilder.rebuild("conv-1")
+
+    assert calls == [None]
+    assert len(result) == 2
+    assert result[1]["role"] == MessageRole.ASSISTANT
+    assert result[1]["content"] == "Four."
+    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
+    assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
+
+
+@pytest.mark.asyncio
 async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
     """Defense: if a cached ``parts`` entry is corrupt (wrong shape, missing
     required field), the read path must not crash — it should skip the
@@ -535,6 +595,7 @@ async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
     await history_rebuilder._history_cache.set(
         "tenant-a:conv-1",
         {
+            "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
             "history": [{"role": "user", "content": "old"}],
             "seq_map": [1],
             "max_seq": 1,
@@ -664,6 +725,7 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
     string-enum inheritance and silently regress our cache's round-trip.
     """
     snapshot = {
+        "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
         "history": [
             {"role": MessageRole.USER, "content": "hello"},
             {"role": MessageRole.ASSISTANT, "content": "hi"},
