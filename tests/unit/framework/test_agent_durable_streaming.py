@@ -314,3 +314,50 @@ async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_
     assert context.assistant_message_state_part_id == "seg_existing"
     # State remains None because both checkpoints failed; row is stuck streaming.
     assert context.assistant_message_state != "completed"
+
+
+@pytest.mark.asyncio
+async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkeypatch):
+    """``_prepare_run`` opens an LLMObs span and then constructs
+    ``_RunState``. The success path threads the span through
+    ``run_state.llmobs_handle`` so ``_do``'s ``try/finally`` closes it
+    once. If ``_RunState`` raises between span-open and return, ``_do``'s
+    try-block never starts and the span would leak — ``_prepare_run``'s
+    ``except Exception: handle.close()`` guard must close it exactly once.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    closed = {"count": 0}
+
+    class _RecordingHandle:
+        span = object()
+
+        def close(self, exc_info=None):  # noqa: ARG002 — match real signature
+            closed["count"] += 1
+
+    monkeypatch.setattr(
+        "framework.agents.agent.start_llmobs_span",
+        lambda *args, **kwargs: _RecordingHandle(),  # noqa: ARG005 — patched signature
+    )
+
+    # Force ``_RunState(...)`` to raise — simulates any failure between
+    # the span open and the return (TurnState init, dataclass field
+    # default raising, etc.).
+    def _raising_run_state(*args, **kwargs):  # noqa: ARG001
+        raise RuntimeError("simulated _RunState build failure")
+
+    monkeypatch.setattr("framework.agents.agent._RunState", _raising_run_state)
+
+    with pytest.raises(RuntimeError, match="simulated _RunState build failure"):
+        async for _event in agent._do(input="hi", context=context):
+            pass
+
+    assert closed["count"] == 1, (
+        "LLMObs span leaked: _prepare_run's try/except should close it exactly once when _RunState construction raises."
+    )

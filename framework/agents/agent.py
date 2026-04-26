@@ -18,7 +18,6 @@ import uuid
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
-    DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_TOOL_BACKOFF_FACTOR,
     DEFAULT_TOOL_MAX_RETRIES,
     DEFAULT_TOOL_RETRY_DELAY,
@@ -1402,8 +1401,11 @@ class Agent(PromptMixin, Executable):
         if history_seq_map is not None:
             context.conversation_history_seq_map = history_seq_map
 
-        resolved_max_turns = max_turns or self.config.max_turns
-        max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
+        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
+        # unchanged — ``or self.config.max_turns`` would silently swap it for
+        # the config default.
+        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
+        max_reflection_attempts = self.config.max_reflection_attempts
         effective_capabilities = {
             "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
             "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
@@ -1857,7 +1859,10 @@ class Agent(PromptMixin, Executable):
             return
 
         # Notify client before discarding the preamble so the UI can render a "Refining…" hint.
-        critique = str(reflection_entry.get("critique") or "")
+        # ``_reflection_attempt_metadata`` returns ``critique`` as a stripped
+        # string (empty when the LLM emitted nothing, never ``None``), so no
+        # coalesce is needed at the read site.
+        critique = reflection_entry.get("critique", "")
         refinement_content: dict[str, Any] = {
             "reflection_attempt": reflection_entry["attempt"],
             "reflection_max_attempts": reflection_entry["max_attempts"],
