@@ -236,39 +236,7 @@ jq -n \
     messages: [
       {role: "system", content: $prompt},
       {role: "user", content: $review_context}
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "synclinator_review",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            score: {type: "number", minimum: 1, maximum: 5},
-            summary: {type: "string"},
-            critical: {type: "array", items: {"$ref": "#/$defs/finding"}},
-            warning: {type: "array", items: {"$ref": "#/$defs/finding"}},
-            suggestion: {type: "array", items: {"$ref": "#/$defs/finding"}}
-          },
-          required: ["score", "summary", "critical", "warning", "suggestion"],
-          additionalProperties: false,
-          "$defs": {
-            finding: {
-              type: "object",
-              properties: {
-                title: {type: "string"},
-                location: {type: "string"},
-                impact: {type: "string"},
-                recommendation: {type: "string"}
-              },
-              required: ["title", "location", "impact", "recommendation"],
-              additionalProperties: false
-            }
-          }
-        }
-      }
-    }
+    ]
   }' > "$tmpdir/gateway-request.json"
 
 headers=(
@@ -279,12 +247,56 @@ if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
   headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
 fi
 
-curl --fail --silent --show-error \
-  "${headers[@]}" \
-  --data-binary "@$tmpdir/gateway-request.json" \
-  "$SYNCLINATOR_AI_GATEWAY_URL" > "$tmpdir/gateway-response.json"
+set +e
+http_status="$(
+  curl --silent --show-error \
+    --write-out "%{http_code}" \
+    --output "$tmpdir/gateway-response.json" \
+    "${headers[@]}" \
+    --data-binary "@$tmpdir/gateway-request.json" \
+    "$SYNCLINATOR_AI_GATEWAY_URL"
+)"
+curl_status=$?
+set -e
 
-jq -r '.choices[0].message.content' "$tmpdir/gateway-response.json" | jq . > "$tmpdir/review-result.json"
+if [ "$curl_status" -ne 0 ]; then
+  echo "Synclinator AI Gateway request failed before receiving a response." >&2
+  exit "$curl_status"
+fi
+
+case "$http_status" in
+  2*) ;;
+  *)
+    echo "Synclinator AI Gateway request failed with HTTP ${http_status}." >&2
+    if [ -s "$tmpdir/gateway-response.json" ]; then
+      jq -r '.error.message? // .message? // .error? // .' "$tmpdir/gateway-response.json" >&2 \
+        || cat "$tmpdir/gateway-response.json" >&2
+    fi
+    exit 1
+    ;;
+esac
+
+jq -r '.choices[0].message.content // empty' "$tmpdir/gateway-response.json" > "$tmpdir/review-content.raw"
+if jq . "$tmpdir/review-content.raw" > "$tmpdir/review-result.json" 2>/dev/null; then
+  :
+else
+  awk '
+    /^```/ {
+      if (in_fence) {
+        exit
+      }
+      in_fence = 1
+      next
+    }
+    in_fence {
+      print
+    }
+  ' "$tmpdir/review-content.raw" > "$tmpdir/review-content-fenced.json"
+  if ! jq . "$tmpdir/review-content-fenced.json" > "$tmpdir/review-result.json" 2>/dev/null; then
+    echo "Synclinator response did not contain valid review JSON." >&2
+    exit 1
+  fi
+fi
 
 score="$(jq -r '.score' "$tmpdir/review-result.json")"
 critical_count="$(jq '.critical | length' "$tmpdir/review-result.json")"

@@ -27,7 +27,7 @@ Set these repository or environment values before enabling the workflow as a req
 | Name | Type | Purpose |
 |---|---|---|
 | `SYNCLINATOR_AI_GATEWAY_URL` | variable | Full Cloudflare AI Gateway OpenAI-compatible chat completions URL. |
-| `SYNCLINATOR_MODEL` | variable | Optional model name, for example `openai/gpt-5.4`. |
+| `SYNCLINATOR_MODEL` | variable | Model name. For Cloudflare custom providers, use `custom-<provider-slug>/<model-name>`. |
 | `SYNCLINATOR_PROVIDER_API_KEY` | secret | Provider API key sent as the request bearer token. |
 | `SYNCLINATOR_CF_AIG_TOKEN` | secret | Optional authenticated gateway token sent via `cf-aig-authorization`. |
 
@@ -35,6 +35,12 @@ The AI Gateway URL should point at the OpenAI-compatible chat completions endpoi
 
 ```text
 https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/compat/chat/completions
+```
+
+For a Cloudflare custom provider with slug `z-ai` and model `glm5`, set `SYNCLINATOR_MODEL` to:
+
+```text
+custom-z-ai/glm5
 ```
 
 ## Review Blocks
