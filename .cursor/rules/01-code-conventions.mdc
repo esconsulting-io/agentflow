@@ -96,3 +96,7 @@ async def run(
 - Always handle `asyncio.CancelledError` in long operations
 - Proper `call_id` / `parent_call_id` / `root_call_id` propagation for request lifecycle tracking
 - `cancellation_token` for cooperative cancellation via `asyncio.Event`
+- Reasoning deltas use `EventMetadata(content_type="reasoning")` and stay separate from answer text.
+  `Executable.run()` aggregates final `result` from non-reasoning deltas only; root/direct agent and sub-agent
+  calls may expose a separate `reasoning_summary`, while tool-called sub-agents omit reasoning from their returned
+  tool result.

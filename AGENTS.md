@@ -98,7 +98,7 @@ make db-shell     # psql shell
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
-| `framework/agents/agent.py` | Base Agent class (~2125 lines) |
+| `framework/agents/agent.py` | Base Agent class (~2523 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
@@ -119,7 +119,7 @@ make db-shell     # psql shell
 | `framework/database/postgresql.py` | ~2767 |
 | `framework/llm/litellm_service.py` | ~2654 |
 | `tools/records/records_tools.py` | ~2441 |
-| `framework/agents/agent.py` | ~2125 |
+| `framework/agents/agent.py` | ~2523 |
 | `framework/knowledge/knowledge_base.py` | ~1626 |
 | `framework/knowledge/vectordb/pgvector_db.py` | ~1607 |
 | `app/endpoints/execution.py` | ~1262 |
