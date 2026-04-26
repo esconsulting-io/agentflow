@@ -3,8 +3,34 @@ import contextlib
 import pytest
 
 from framework.knowledge import kb_registry
-from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
+from framework.knowledge.kb_lifecycle import delete_kb_resources
+from framework.knowledge.knowledge_base import (
+    KnowledgeBase,
+    KnowledgeBase as _RealKB,  # noqa: F401
+)
 from framework.middleware.auth0_middleware import Auth0User
+
+
+@contextlib.asynccontextmanager
+async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
+    """Register a KB for a single test and tear it down regardless of pass/fail.
+
+    Delegates teardown to ``delete_kb_resources`` — the same helper the API
+    endpoint and the cleanup script use, so the test fixture cleanup can
+    never drift from production behaviour. ``register`` runs inside the
+    try block so a partial failure inside ``initialize()`` (e.g. a timeout
+    after some chunks have already been written) still triggers full
+    teardown — leaking those partial rows was the symptom this helper
+    exists to prevent.
+    """
+    kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
+    try:
+        await kb_registry.register(kb, auto_initialize=True)
+        yield kb
+    finally:
+        with contextlib.suppress(Exception):
+            await delete_kb_resources(kb)
+
 
 # Mark all tests in this module
 pytestmark = [
@@ -304,7 +330,6 @@ async def test_kb_only_context_injected(monkeypatch):
     import tempfile
 
     from app.endpoints import execution as exec_mod
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -345,33 +370,29 @@ and more widgets.
     import uuid as _uuid
 
     kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
-    kb = KnowledgeBase(
-        name=kb_name,
-        description="Acme KB for tests",
-        source_paths=[kb_file],
-        tags=["test"],
-        chunk_size=100,
-    )
     try:
-        await kb_registry.register(kb, auto_initialize=True)
+        async with _managed_kb(
+            name=kb_name,
+            description="Acme KB for tests",
+            source_paths=[kb_file],
+            tags=["test"],
+            chunk_size=100,
+        ) as kb:
+            req = exec_mod.BaseAgentRequest(
+                message=f"Use the @{kb_name} context to discuss widgets",
+                conversation_id="conv2",
+                message_id="m2",
+                stream=False,
+                knowledge_bases=[kb.id],
+            )
+            resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
-        req = exec_mod.BaseAgentRequest(
-            message=f"Use the @{kb_name} context to discuss widgets",
-            conversation_id="conv2",
-            message_id="m2",
-            stream=False,
-            knowledge_bases=[kb.id],
-        )
-        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
-
-        assert isinstance(resp, dict) and "events" in resp
-        assert fake_agent.last_input is not None
-        # Should contain the KB context block (XML-style <KB> tags)
-        assert "<KB " in fake_agent.last_input
-        assert "KB fact about widgets" in fake_agent.last_input
+            assert isinstance(resp, dict) and "events" in resp
+            assert fake_agent.last_input is not None
+            # Should contain the KB context block (XML-style <KB> tags)
+            assert "<KB " in fake_agent.last_input
+            assert "KB fact about widgets" in fake_agent.last_input
     finally:
-        with contextlib.suppress(Exception):
-            kb_registry.clear()
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -382,7 +403,6 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     import tempfile
 
     from app.endpoints import execution as exec_mod
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -441,35 +461,31 @@ This ensures combined context formatting includes a knowledge_base_context block
     import uuid as _uuid
 
     kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
-    kb = KnowledgeBase(
-        name=kb_name,
-        description="KB for combined test",
-        source_paths=[kb_file],
-        tags=["test"],
-        chunk_size=100,
-    )
     try:
-        await kb_registry.register(kb, auto_initialize=True)
+        async with _managed_kb(
+            name=kb_name,
+            description="KB for combined test",
+            source_paths=[kb_file],
+            tags=["test"],
+            chunk_size=100,
+        ) as kb:
+            req = exec_mod.BaseAgentRequest(
+                message="Cross-reference the file and KB: KB content here",
+                conversation_id="conv3",
+                message_id="m3",
+                stream=False,
+                attachment_ids=["fileA"],
+                knowledge_bases=[kb.id],
+            )
+            resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
-        req = exec_mod.BaseAgentRequest(
-            message="Cross-reference the file and KB: KB content here",
-            conversation_id="conv3",
-            message_id="m3",
-            stream=False,
-            attachment_ids=["fileA"],
-            knowledge_bases=[kb.id],
-        )
-        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
-
-        assert isinstance(resp, dict) and "events" in resp
-        assert fake_agent.last_input is not None
-        assert "<KB " in fake_agent.last_input
-        assert "<DOCUMENT " in fake_agent.last_input
-        assert "data.csv" in fake_agent.last_input
-        assert "KB content here" in fake_agent.last_input
+            assert isinstance(resp, dict) and "events" in resp
+            assert fake_agent.last_input is not None
+            assert "<KB " in fake_agent.last_input
+            assert "<DOCUMENT " in fake_agent.last_input
+            assert "data.csv" in fake_agent.last_input
+            assert "KB content here" in fake_agent.last_input
     finally:
-        with contextlib.suppress(Exception):
-            kb_registry.clear()
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -608,8 +624,6 @@ async def test_llm_receives_combined_context(monkeypatch):
     import shutil
     import tempfile
 
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
     temp_dir = tempfile.mkdtemp()
     kb_file = os.path.join(temp_dir, "kb.txt")
     with open(kb_file, "w") as f:
@@ -629,41 +643,37 @@ results.
     import uuid as _uuid
 
     kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
-    kb = KnowledgeBase(
-        name=kb_name,
-        description="KB for LLM combined test",
-        source_paths=[kb_file],
-        tags=["test"],
-        chunk_size=100,
-    )
-    await kb_registry.register(kb, auto_initialize=True)
+    try:
+        async with _managed_kb(
+            name=kb_name,
+            description="KB for LLM combined test",
+            source_paths=[kb_file],
+            tags=["test"],
+            chunk_size=100,
+        ) as kb:
+            req = exec_mod.BaseAgentRequest(
+                message=f"Use @{kb_name} and the attached doc about Tech info",
+                conversation_id="conv-ctx",
+                message_id="m-ctx",
+                stream=False,
+                attachment_ids=["file-ctx"],
+                knowledge_bases=[kb.id],
+            )
 
-    # Build request that includes both file and KB
-    req = exec_mod.BaseAgentRequest(
-        message=f"Use @{kb_name} and the attached doc about Tech info",
-        conversation_id="conv-ctx",
-        message_id="m-ctx",
-        stream=False,
-        attachment_ids=["file-ctx"],
-        knowledge_bases=[kb.id],
-    )
+            await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
 
-    await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
-
-    # Assert the mock LLM saw the combined context message
-    assert mock_llm.calls_made, "Mock LLM should have been called"
-    last_call = mock_llm.calls_made[-1]
-    messages = last_call["messages"]
-    # First should be system
-    assert messages and messages[0].get("role") == "system"
-    # Next user message should contain combined_context tags
-    user_msgs = [m for m in messages if m.get("role") == "user"]
-    assert user_msgs, "Expected a user message"
-    user_text = user_msgs[-1].get("content")
-    assert isinstance(user_text, str) and "<KB " in user_text
-    assert "doc.txt" in user_text
-    assert "<DOCUMENT " in user_text or "<file_document " in user_text
-    # Cleanup KB
-    with contextlib.suppress(Exception):
-        kb_registry.clear()
-    shutil.rmtree(temp_dir, ignore_errors=True)
+            # Assert the mock LLM saw the combined context message
+            assert mock_llm.calls_made, "Mock LLM should have been called"
+            last_call = mock_llm.calls_made[-1]
+            messages = last_call["messages"]
+            # First should be system
+            assert messages and messages[0].get("role") == "system"
+            # Next user message should contain combined_context tags
+            user_msgs = [m for m in messages if m.get("role") == "user"]
+            assert user_msgs, "Expected a user message"
+            user_text = user_msgs[-1].get("content")
+            assert isinstance(user_text, str) and "<KB " in user_text
+            assert "doc.txt" in user_text
+            assert "<DOCUMENT " in user_text or "<file_document " in user_text
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
