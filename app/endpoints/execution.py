@@ -766,7 +766,12 @@ async def chat_with_agent(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
                     )
-                schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+                schedule_memory_creation(
+                    conversation_id,
+                    current_user.auth0_user_id,
+                    current_user.tenant_name,
+                    agent_id=agent._db_agent_id,
+                )
 
                 # Hold the dedup lock until the stream closes (any way) so
                 # a long stream outliving its TTL can't accept a duplicate.
@@ -796,7 +801,12 @@ async def chat_with_agent(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
                 )
-            schedule_memory_creation(conversation_id, current_user.auth0_user_id, current_user.tenant_name)
+            schedule_memory_creation(
+                conversation_id,
+                current_user.auth0_user_id,
+                current_user.tenant_name,
+                agent_id=agent._db_agent_id,
+            )
             # Non-stream path: LLM work is done; release the dedup lock now
             # so fast-follow retries aren't blocked by a TTL with nothing to protect.
             if _request_lock_acquired and _request_lock_key is not None:

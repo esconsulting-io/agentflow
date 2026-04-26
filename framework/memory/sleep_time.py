@@ -3,6 +3,8 @@
 import asyncio
 from collections import OrderedDict
 import contextlib
+from dataclasses import dataclass
+from datetime import datetime
 import json
 import logging
 from typing import Any
@@ -11,7 +13,7 @@ from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.memory_service import BLOCK_SIZE_LIMITS
+from framework.memory.memory_service import BLOCK_SIZE_LIMITS, Scope
 from framework.observability.metrics import safe_increment
 from framework.utils.async_tasks import fire_and_forget
 
@@ -124,6 +126,108 @@ _MEMORY_UPDATE_SCHEMA = strict_json_schema(
 )
 
 
+_CREATION_PROMPT_WITH_AGENT = """\
+You are maintaining a persistent memory profile for a user of an AI assistant.
+The user is currently interacting with the {agent_label} agent. Memory is split
+into TWO scopes and FOUR sections:
+
+USER scope (shared across every agent serving this user):
+- USER CORE: durable facts every agent should always see.
+- USER ARCHIVAL: specific facts every agent should be able to recall on demand.
+
+AGENT scope (only loaded when {agent_label} is active):
+- AGENT CORE: durable facts that only matter when {agent_label} is running.
+- AGENT ARCHIVAL: specific facts that only matter when {agent_label} is running.
+
+Review the conversation below and return the complete updated memory for ALL
+FOUR sections.
+
+Current USER core (shared, always visible):
+<user_core>
+{current_user_core}
+</user_core>
+
+Current USER archival (shared, searched per-request):
+<user_archival>
+{current_user_archival}
+</user_archival>
+
+Current {agent_label} core (only visible when {agent_label} runs):
+<agent_core>
+{current_agent_core}
+</agent_core>
+
+Current {agent_label} archival (only searchable when {agent_label} runs):
+<agent_archival>
+{current_agent_archival}
+</agent_archival>
+
+Recent conversation:
+<conversation>
+{conversation}
+</conversation>
+
+Return the complete updated memory as JSON with five fields: `unchanged` \
+(boolean), `user_core`, `user_archival`, `agent_core`, `agent_archival` (each \
+a string; any field may be empty when that section should be left as-is, or \
+when `unchanged=true`).
+
+ROUTING — USER vs AGENT scope:
+- A fact belongs in USER scope if it would matter to a different agent. \
+Examples: communication preferences, identity, role, company, timezone, \
+cross-cutting projects, durable corrections.
+- A fact belongs in AGENT scope if it is specific to {agent_label}'s domain \
+and would be noise (or wrong) for a different agent. Examples: a recurring \
+template the user wants {agent_label} to use, an inbox/calendar/CRM \
+convention that only applies inside {agent_label}.
+- When unsure, prefer USER scope. AGENT scope is a tighter filter; \
+over-using it loses the fact in cross-agent contexts.
+
+CORE vs ARCHIVAL (applies to both scopes):
+- CORE contains durable facts the assistant should ALWAYS have in context: \
+preferences (format, tone, style), identity (role, team, company, manager, \
+timezone), corrections, behavioral patterns. Keep each core section under \
+20 entries — every entry should matter on most turns.
+- ARCHIVAL contains specific facts useful when relevant: active projects, \
+deals, accounts, deadlines, decisions and rationale, people mentioned and \
+their relationships, time-bound context. One fact per line, each starting \
+with "- ". Typically 20-50 entries per archival section.
+
+Update rules for ALL FOUR sections:
+- ADD new facts from the conversation worth remembering long-term.
+- MERGE overlapping or redundant entries into a single line.
+- REMOVE facts contradicted by this conversation.
+- REMOVE stale or time-bound facts that are clearly no longer relevant.
+- REMOVE trivial details that won't matter in future conversations.
+- MOVE entries between sections (core/archival) AND between scopes \
+(user/agent) when appropriate. A finished project leaves archival; a new \
+preference goes to core; a fact that turns out to be {agent_label}-specific \
+moves from user to agent scope (and vice versa).
+- Aim for the smallest set that captures everything durable and useful.
+- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
+user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
+entry so future turns can still reason about "when" after this compaction.
+- DEDUP across scopes: never store the same fact in both USER and AGENT \
+scope. Pick the right scope and remove it from the other.
+
+If nothing should change in any section, set `unchanged` to true. If only \
+some sections change, return the unchanged sections empty (`""`) and only \
+fill in the sections you are rewriting."""
+
+
+_MEMORY_UPDATE_SCHEMA_WITH_AGENT = strict_json_schema(
+    "memory_update_with_agent",
+    properties={
+        "unchanged": {"type": "boolean"},
+        "user_core": {"type": "string"},
+        "user_archival": {"type": "string"},
+        "agent_core": {"type": "string"},
+        "agent_archival": {"type": "string"},
+    },
+    required=["unchanged", "user_core", "user_archival", "agent_core", "agent_archival"],
+)
+
+
 def suppress_memory_creation(conversation_id: str) -> None:
     """Skip the next sleep-time memory creation for this conversation."""
     _lru_touch(_suppressed_conversations, conversation_id, True)
@@ -188,17 +292,48 @@ async def _set_last_creation_count(conversation_id: str, count: int) -> None:
             )
 
 
+async def _resolve_agent_label(db: Any, agent_id: str) -> str:
+    """Look up an agent's human-readable name. Falls back to the id on failure.
+
+    The label is only used to format the prompt — a missing or stale name
+    must never block sleep-time. Any DB layer error (network blip,
+    SQLAlchemy error, missing row) degrades to ``agent_id`` so the LLM
+    still gets *some* anchor for the routing rules.
+    """
+    try:
+        agent_data = await db.get_agent(agent_id)
+    except Exception as e:  # noqa: BLE001 — label is best-effort; any failure degrades to agent_id
+        logger.debug(f"sleep_time agent label lookup failed for {agent_id}: {e}")
+        return agent_id
+    if agent_data is None:
+        return agent_id
+    name = getattr(agent_data, "name", None)
+    return name if isinstance(name, str) and name else agent_id
+
+
+def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
+    """Return the metric tag suffix for which scopes carried writes."""
+    if updated_user and updated_agent:
+        return "scope:both"
+    if updated_user:
+        return "scope:user"
+    if updated_agent:
+        return "scope:agent"
+    return None
+
+
 def schedule_memory_creation(
     conversation_id: str,
     user_id: str,
     tenant_id: str,
+    agent_id: str | None = None,
 ) -> None:
     # Increment the local counter synchronously so rapid back-to-back calls
     # always see an updated value before the background task starts.
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
     _lru_touch(_schedule_counter, conversation_id, local_gen)
 
-    def _outcome(name: str, level: int = logging.INFO, **fields: Any) -> None:
+    def _outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
         extra = " ".join(f"{k}={v}" for k, v in fields.items())
         msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
         logger.log(level, msg)
@@ -209,6 +344,8 @@ def schedule_memory_creation(
         tags = [f"outcome:{name}"]
         if tenant_id:
             tags.append(f"tenant:{tenant_id}")
+        if scope_tag:
+            tags.append(scope_tag)
         safe_increment("sleep_time_memory", tags=tags)
 
     async def _create():
@@ -227,12 +364,6 @@ def schedule_memory_creation(
         try:
             from framework.context.tool_context import set_full_context
             from framework.database.connection import get_database, set_current_tenant
-            from framework.memory.memory_service import (
-                MemoryUpdate,
-                cas_update_memory_blocks_atomic,
-                get_memory_block,
-            )
-            from framework.services.service_registry import ServiceRegistry
 
             set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
             set_current_tenant(tenant_id)
@@ -250,99 +381,269 @@ def schedule_memory_creation(
                 return
 
             conversation_text = _format_parts(parts)
-            core_block = await get_memory_block(user_id, "core")
-            archival_block = await get_memory_block(user_id, "archival")
-            current_core = core_block.content if core_block else ""
-            current_archival = archival_block.content if archival_block else ""
-            # Capture pre-LLM updated_at for CAS so a concurrent user/agent
-            # edit during the LLM call rejects this write.
-            core_expected_at = core_block.updated_at if core_block else None
-            archival_expected_at = archival_block.updated_at if archival_block else None
 
-            llm_service = ServiceRegistry.get("llm_service")
-            prompt = _CREATION_PROMPT.format(
-                current_core=current_core or "(empty)",
-                current_archival=current_archival or "(empty)",
-                conversation=conversation_text,
-            )
-            response = await llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_TOOL_LLM_MODEL,
-                temperature=0.0,
-                stream=False,
-                max_tokens=3000,
-                response_format=_MEMORY_UPDATE_SCHEMA,
-                tenant_id=get_tenant_id(),
-            )
-
-            raw_content = response.choices[0].message.content
-            if not raw_content:
-                _outcome("skipped_empty_response")
-                return
-            # The LLM produced a non-empty response. Persist the creation
-            # count now so malformed/oversized outputs don't trigger
-            # repeated retries (the LLM will produce the same bad output).
-            # Only truly empty responses (above) allow a retry.
-            await _set_last_creation_count(conversation_id, substantive_count)
-            try:
-                payload = json.loads(raw_content)
-            except json.JSONDecodeError as exc:
-                _outcome("skipped_malformed", level=logging.WARNING, error=repr(str(exc)))
-                return
-            if payload.get("unchanged"):
-                _outcome("unchanged")
-                return
-
-            new_core = str(payload.get("core") or "").strip()
-            new_archival = str(payload.get("archival") or "").strip()
-
-            # Guard per-block: the LLM may signal "no change to this
-            # block" by returning it empty while legitimately updating the
-            # other. Preserve the existing block instead of wiping it.
-            if not new_core:
-                new_core = current_core
-            if not new_archival:
-                new_archival = current_archival
-            if new_core == current_core and new_archival == current_archival:
-                _outcome("unchanged")
-                return
-
-            core_limit = BLOCK_SIZE_LIMITS["core"]
-            archival_limit = BLOCK_SIZE_LIMITS["archival"]
-            if len(new_core) > core_limit or len(new_archival) > archival_limit:
-                _outcome(
-                    "skipped_oversize",
-                    level=logging.WARNING,
-                    core_chars=len(new_core),
-                    archival_chars=len(new_archival),
+            if agent_id:
+                await _create_with_agent_scope(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    agent_id=agent_id,
+                    db=db,
+                    conversation_text=conversation_text,
+                    substantive_count=substantive_count,
+                    outcome=_outcome,
                 )
-                return
-
-            updates: list[MemoryUpdate] = []
-            if new_core != current_core:
-                updates.append(MemoryUpdate(block_type="core", content=new_core, expected_updated_at=core_expected_at))
-            if new_archival != current_archival:
-                updates.append(
-                    MemoryUpdate(block_type="archival", content=new_archival, expected_updated_at=archival_expected_at)
+            else:
+                await _create_user_only(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    conversation_text=conversation_text,
+                    substantive_count=substantive_count,
+                    outcome=_outcome,
                 )
-            try:
-                result = await cas_update_memory_blocks_atomic(user_id, updates)
-                if result is None:
-                    _outcome("skipped_cas_conflict")
-                    return
-            except ValueError as e:
-                _outcome("skipped_invariant", level=logging.WARNING, error=repr(str(e)))
-                return
-
-            _outcome(
-                "updated",
-                core_delta=f"{len(current_core)}->{len(new_core)}",
-                archival_delta=f"{len(current_archival)}->{len(new_archival)}",
-            )
         except (ValueError, TypeError, RuntimeError) as e:
             _outcome("error", level=logging.WARNING, error=repr(str(e)))
 
     fire_and_forget(_create(), description="sleep-time memory creation")
+
+
+@dataclass(frozen=True)
+class _SleepSection:
+    """One memory section the sleep-time LLM rewrites.
+
+    The user-scope path emits 2 sections (``core``, ``archival``); the
+    agent-scope path emits 4 (each scope × each block_type). Both paths
+    feed the same post-LLM pipeline in :func:`_run_sleep_time_creation`.
+    """
+
+    payload_key: str
+    block_type: str
+    scope: Scope
+    agent_id: str | None
+    current_content: str
+    expected_updated_at: datetime | None
+
+
+async def _run_sleep_time_creation(
+    *,
+    conversation_id: str,
+    user_id: str,
+    substantive_count: int,
+    outcome: Any,
+    prompt: str,
+    schema: dict,
+    sections: list[_SleepSection],
+) -> None:
+    """Shared post-LLM pipeline for both 2-block and 4-block sleep-time paths.
+
+    Calls the LLM, parses the JSON response, applies the empty-string
+    sentinel per section (LLM signals "no change to this section" by
+    returning it empty), enforces ``BLOCK_SIZE_LIMITS`` per ``block_type``,
+    and writes the changed sections in one atomic CAS batch. Logs ``outcome``
+    with a ``scope:user|agent|both`` tag so DD can split routing quality.
+    """
+    from framework.memory.memory_service import (
+        MemoryUpdate,
+        cas_update_memory_blocks_atomic,
+    )
+    from framework.services.service_registry import ServiceRegistry
+
+    llm_service = ServiceRegistry.get("llm_service")
+    response = await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=DEFAULT_TOOL_LLM_MODEL,
+        temperature=0.0,
+        stream=False,
+        max_tokens=3000,
+        response_format=schema,
+        tenant_id=get_tenant_id(),
+    )
+
+    raw_content = response.choices[0].message.content
+    if not raw_content:
+        outcome("skipped_empty_response")
+        return
+    # The LLM produced a non-empty response. Persist the creation count
+    # now so malformed/oversized outputs don't trigger repeated retries
+    # (the LLM will produce the same bad output). Only truly empty
+    # responses (above) allow a retry.
+    await _set_last_creation_count(conversation_id, substantive_count)
+    try:
+        payload = json.loads(raw_content)
+    except json.JSONDecodeError as exc:
+        outcome("skipped_malformed", level=logging.WARNING, error=repr(str(exc)))
+        return
+    if payload.get("unchanged"):
+        outcome("unchanged")
+        return
+
+    resolved = [(sec, str(payload.get(sec.payload_key) or "").strip() or sec.current_content) for sec in sections]
+    if all(new == sec.current_content for sec, new in resolved):
+        outcome("unchanged")
+        return
+
+    if any(len(new) > BLOCK_SIZE_LIMITS[sec.block_type] for sec, new in resolved):
+        outcome(
+            "skipped_oversize",
+            level=logging.WARNING,
+            **{f"{sec.payload_key}_chars": len(new) for sec, new in resolved},
+        )
+        return
+
+    updates: list[MemoryUpdate] = []
+    scope_changed: dict[Scope, bool] = {"user": False, "agent": False}
+    for sec, new in resolved:
+        if new == sec.current_content:
+            continue
+        updates.append(
+            MemoryUpdate(
+                block_type=sec.block_type,
+                content=new,
+                expected_updated_at=sec.expected_updated_at,
+                scope=sec.scope,
+                agent_id=sec.agent_id,
+            )
+        )
+        scope_changed[sec.scope] = True
+
+    scope_tag = _scope_tag(scope_changed["user"], scope_changed["agent"])
+    try:
+        result = await cas_update_memory_blocks_atomic(user_id, updates)
+        if result is None:
+            outcome("skipped_cas_conflict", scope_tag=scope_tag)
+            return
+    except ValueError as e:
+        outcome("skipped_invariant", level=logging.WARNING, error=repr(str(e)))
+        return
+
+    outcome(
+        "updated",
+        scope_tag=scope_tag,
+        **{f"{sec.payload_key}_delta": f"{len(sec.current_content)}->{len(new)}" for sec, new in resolved},
+    )
+
+
+def _section_from_block(
+    *,
+    payload_key: str,
+    block_type: str,
+    scope: Scope,
+    agent_id: str | None,
+    block: Any,
+) -> _SleepSection:
+    """Build a section spec from a (possibly missing) memory block."""
+    return _SleepSection(
+        payload_key=payload_key,
+        block_type=block_type,
+        scope=scope,
+        agent_id=agent_id,
+        current_content=block.content if block else "",
+        expected_updated_at=block.updated_at if block else None,
+    )
+
+
+async def _create_user_only(
+    *,
+    conversation_id: str,
+    user_id: str,
+    conversation_text: str,
+    substantive_count: int,
+    outcome: Any,
+) -> None:
+    """User-scope-only sleep-time path (no agent_id captured)."""
+    from framework.memory.memory_service import get_memory_block
+
+    core_block, archival_block = await asyncio.gather(
+        get_memory_block(user_id, "core"),
+        get_memory_block(user_id, "archival"),
+    )
+    sections = [
+        _section_from_block(payload_key="core", block_type="core", scope="user", agent_id=None, block=core_block),
+        _section_from_block(
+            payload_key="archival", block_type="archival", scope="user", agent_id=None, block=archival_block
+        ),
+    ]
+    prompt = _CREATION_PROMPT.format(
+        current_core=sections[0].current_content or "(empty)",
+        current_archival=sections[1].current_content or "(empty)",
+        conversation=conversation_text,
+    )
+    await _run_sleep_time_creation(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        substantive_count=substantive_count,
+        outcome=outcome,
+        prompt=prompt,
+        schema=_MEMORY_UPDATE_SCHEMA,
+        sections=sections,
+    )
+
+
+async def _create_with_agent_scope(
+    *,
+    conversation_id: str,
+    user_id: str,
+    agent_id: str,
+    db: Any,
+    conversation_text: str,
+    substantive_count: int,
+    outcome: Any,
+) -> None:
+    """4-block sleep-time path: routes facts across user + agent scopes."""
+    from framework.memory.memory_service import get_memory_block
+
+    # Block fetches are independent — gather in parallel to halve the
+    # pre-LLM latency vs. four sequential round-trips.
+    agent_label, user_core_block, user_archival_block, agent_core_block, agent_archival_block = await asyncio.gather(
+        _resolve_agent_label(db, agent_id),
+        get_memory_block(user_id, "core"),
+        get_memory_block(user_id, "archival"),
+        get_memory_block(user_id, "core", scope="agent", agent_id=agent_id),
+        get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id),
+    )
+
+    sections = [
+        _section_from_block(
+            payload_key="user_core", block_type="core", scope="user", agent_id=None, block=user_core_block
+        ),
+        _section_from_block(
+            payload_key="user_archival",
+            block_type="archival",
+            scope="user",
+            agent_id=None,
+            block=user_archival_block,
+        ),
+        _section_from_block(
+            payload_key="agent_core",
+            block_type="core",
+            scope="agent",
+            agent_id=agent_id,
+            block=agent_core_block,
+        ),
+        _section_from_block(
+            payload_key="agent_archival",
+            block_type="archival",
+            scope="agent",
+            agent_id=agent_id,
+            block=agent_archival_block,
+        ),
+    ]
+    prompt = _CREATION_PROMPT_WITH_AGENT.format(
+        agent_label=agent_label,
+        current_user_core=sections[0].current_content or "(empty)",
+        current_user_archival=sections[1].current_content or "(empty)",
+        current_agent_core=sections[2].current_content or "(empty)",
+        current_agent_archival=sections[3].current_content or "(empty)",
+        conversation=conversation_text,
+    )
+    await _run_sleep_time_creation(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        substantive_count=substantive_count,
+        outcome=outcome,
+        prompt=prompt,
+        schema=_MEMORY_UPDATE_SCHEMA_WITH_AGENT,
+        sections=sections,
+    )
 
 
 def _format_parts(parts: list[Any]) -> str:

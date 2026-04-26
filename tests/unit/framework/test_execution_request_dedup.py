@@ -47,7 +47,13 @@ def _empty_request_context(**kwargs):  # noqa: ARG001
     return {}
 
 
-def _noop_schedule_memory_creation(conversation_id: str, user_id: str, tenant_name: str) -> None:  # noqa: ARG001
+def _noop_schedule_memory_creation(
+    conversation_id: str,
+    user_id: str,
+    tenant_name: str,
+    agent_id: str | None = None,
+) -> None:
+    _ = (conversation_id, user_id, tenant_name, agent_id)
     return None
 
 

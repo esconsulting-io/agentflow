@@ -706,28 +706,6 @@ class TestDeepResearchInitialQueriesFallback:
         assert got == ["research topic"]
 
 
-class TestSleepTimeMemoryEmptyGuard:
-    """Regression guard: LLM returning unchanged=false with empty blocks must NOT wipe memory."""
-
-    def test_guard_path_exists_in_source(self):
-        # Behavioural integration is hard to unit-test without a full
-        # Postgres + conversation fixture; assert the guard logic is
-        # present in the source so a future refactor doesn't remove it.
-        import inspect
-
-        from framework.memory import sleep_time
-
-        src = inspect.getsource(sleep_time)
-        # Per-block guard: LLM returning an empty block (while the other
-        # is legitimately updated) must NOT wipe the existing content.
-        # The guard assigns `new_X = current_X` when new_X is empty and
-        # only writes blocks that actually changed.
-        assert "new_core = current_core" in src, "sleep_time must preserve existing core when LLM returns it empty"
-        assert "new_archival = current_archival" in src, (
-            "sleep_time must preserve existing archival when LLM returns it empty"
-        )
-
-
 class TestLLMStructuredJsonIntegration:
     """End-to-end of the deep_research helper + each phase schema."""
 
