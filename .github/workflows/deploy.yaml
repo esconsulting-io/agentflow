@@ -1,9 +1,10 @@
-name: Deploy to Dev (Testing)
+name: Deploy
 
 on:
   push:
     branches:
       - dev
+      - main
   workflow_dispatch:
     inputs:
       skip_tests:
@@ -16,10 +17,10 @@ permissions:
   id-token: write
   contents: read
 
-# Debounce rapid merges to dev: only one deploy per ref runs at a time, and a
-# newer push cancels any in-flight older run (including the debounce wait
-# below). Combined with the `debounce` job, rapid PR merges coalesce into a
-# single deploy of the latest SHA instead of one deploy per merge.
+# Debounce rapid merges: only one deploy per ref runs at a time, and a newer
+# push cancels any in-flight older run (including the debounce wait below).
+# Combined with the `debounce` job, rapid PR merges coalesce into a single
+# deploy of the latest SHA instead of one deploy per merge.
 concurrency:
   group: deploy-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,7 +54,9 @@ jobs:
         if: github.event_name != 'push'
         run: echo "Manual trigger (${{ github.event_name }}) — skipping debounce."
 
-  # Determine deployment context based on trigger type
+  # Determine deployment context based on the branch that triggered the run.
+  # `dev` -> dev-next, `main` -> prod-next. Manual workflow_dispatch follows the
+  # branch it is dispatched against.
   determine-context:
     name: Determine Deployment Context
     needs: [debounce]
@@ -63,29 +66,91 @@ jobs:
       skip_tests: ${{ steps.context.outputs.skip_tests }}
       image_suffix: ${{ steps.context.outputs.image_suffix }}
       cluster_suffix: ${{ steps.context.outputs.cluster_suffix }}
+      api_task_def: ${{ steps.context.outputs.api_task_def }}
+      api_service: ${{ steps.context.outputs.api_service }}
+      api_container: ${{ steps.context.outputs.api_container }}
+      wake_task_def: ${{ steps.context.outputs.wake_task_def }}
+      wake_service: ${{ steps.context.outputs.wake_service }}
+      wake_container: ${{ steps.context.outputs.wake_container }}
+      migration_task_def: ${{ steps.context.outputs.migration_task_def }}
+      migration_container: ${{ steps.context.outputs.migration_container }}
+      migration_security_group: ${{ steps.context.outputs.migration_security_group }}
+      migration_log_group: ${{ steps.context.outputs.migration_log_group }}
+      deploy_url: ${{ steps.context.outputs.deploy_url }}
 
     steps:
       - name: Set deployment context
         id: context
         run: |
-          # Always deploy to dev-next for testing
-          echo "environment=dev-next" >> $GITHUB_OUTPUT
-          
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "skip_tests=${{ inputs.skip_tests }}" >> $GITHUB_OUTPUT
+          BRANCH="${GITHUB_REF#refs/heads/}"
+
+          # Migration task def + container + security group names happen to
+          # match across infrastructure/dev-next and infrastructure/prod-next
+          # today, but we surface them as outputs so a future infra rename in
+          # one environment can't silently break the other.
+          MIGRATION_TASK_DEF="agentflow-migration-next"
+          MIGRATION_CONTAINER="agentflow-migration-container-next"
+          MIGRATION_SECURITY_GROUP="ecs-instances-sg-next"
+          MIGRATION_LOG_GROUP="/ecs/agentflow-next/migration"
+
+          if [ "$BRANCH" = "main" ]; then
+            ENVIRONMENT="prod-next"
+            SUFFIX="prod-next"
+            API_TASK_DEF="agentflow-prod-next"
+            API_SERVICE="agentflow-service-prod-next"
+            # NOTE: prod-next intentionally drops the suffix on the API
+            # container — see infrastructure/prod-next/agentflow.tf where
+            # `name = "agentflow-container"`. Do not "normalize" without
+            # updating the Terraform first.
+            API_CONTAINER="agentflow-container"
+            WAKE_TASK_DEF="agentflow-scheduled-wake-prod-next"
+            WAKE_SERVICE="agentflow-scheduled-wake-service-prod-next"
+            WAKE_CONTAINER="agentflow-scheduled-wake-container-prod-next"
+            DEPLOY_URL="${PROD_NEXT_URL}"
           else
-            echo "skip_tests=false" >> $GITHUB_OUTPUT
+            ENVIRONMENT="dev-next"
+            SUFFIX="dev-next"
+            API_TASK_DEF="agentflow-next"
+            API_SERVICE="agentflow-service-next"
+            API_CONTAINER="agentflow-container-next"
+            WAKE_TASK_DEF="agentflow-scheduled-wake-next"
+            WAKE_SERVICE="agentflow-scheduled-wake-service-next"
+            WAKE_CONTAINER="agentflow-scheduled-wake-container-next"
+            DEPLOY_URL="${DEV_URL}"
           fi
 
-          # Set image and cluster suffixes for dev-next
-          echo "image_suffix=dev-next" >> $GITHUB_OUTPUT
-          echo "cluster_suffix=dev-next" >> $GITHUB_OUTPUT
+          {
+            echo "environment=$ENVIRONMENT"
+            echo "image_suffix=$SUFFIX"
+            echo "cluster_suffix=$SUFFIX"
+            echo "api_task_def=$API_TASK_DEF"
+            echo "api_service=$API_SERVICE"
+            echo "api_container=$API_CONTAINER"
+            echo "wake_task_def=$WAKE_TASK_DEF"
+            echo "wake_service=$WAKE_SERVICE"
+            echo "wake_container=$WAKE_CONTAINER"
+            echo "migration_task_def=$MIGRATION_TASK_DEF"
+            echo "migration_container=$MIGRATION_CONTAINER"
+            echo "migration_security_group=$MIGRATION_SECURITY_GROUP"
+            echo "migration_log_group=$MIGRATION_LOG_GROUP"
+            echo "deploy_url=$DEPLOY_URL"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "skip_tests=${{ inputs.skip_tests }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_tests=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Display deployment context
         run: |
+          echo "Branch: ${GITHUB_REF#refs/heads/}"
           echo "Environment: ${{ steps.context.outputs.environment }}"
           echo "Skip Tests: ${{ steps.context.outputs.skip_tests }}"
           echo "Image Suffix: ${{ steps.context.outputs.image_suffix }}"
+          echo "API Task Def: ${{ steps.context.outputs.api_task_def }}"
+          echo "API Service: ${{ steps.context.outputs.api_service }}"
+          echo "Deploy URL: ${{ steps.context.outputs.deploy_url }}"
 
   # Run tests (temporarily disabled)
   # test:
@@ -125,7 +190,7 @@ jobs:
     timeout-minutes: 30
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
-      url: ${{ env.DEV_URL }}
+      url: ${{ needs.determine-context.outputs.deploy_url }}
 
     outputs:
       image: ${{ steps.image-meta.outputs.full-image }}
@@ -189,20 +254,20 @@ jobs:
     timeout-minutes: 20
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
-      url: ${{ env.DEV_URL }}
+      url: ${{ needs.determine-context.outputs.deploy_url }}
     strategy:
       fail-fast: false
       matrix:
         service:
           - name: API
-            task_definition: agentflow-next
-            ecs_service: agentflow-service-next
-            container: agentflow-container-next
+            task_definition: ${{ needs.determine-context.outputs.api_task_def }}
+            ecs_service: ${{ needs.determine-context.outputs.api_service }}
+            container: ${{ needs.determine-context.outputs.api_container }}
             optional: false
           - name: Scheduled Wake Worker
-            task_definition: agentflow-scheduled-wake-next
-            ecs_service: agentflow-scheduled-wake-service-next
-            container: agentflow-scheduled-wake-container-next
+            task_definition: ${{ needs.determine-context.outputs.wake_task_def }}
+            ecs_service: ${{ needs.determine-context.outputs.wake_service }}
+            container: ${{ needs.determine-context.outputs.wake_container }}
             optional: true
 
     steps:
@@ -361,7 +426,7 @@ jobs:
       - name: Post-deploy smoke test
         if: steps.target-check.outputs.exists == 'true' && matrix.service.name == 'API'
         run: |
-          DEPLOY_URL="${{ needs.determine-context.outputs.environment == 'dev-next' && env.DEV_URL || env.PROD_NEXT_URL }}"
+          DEPLOY_URL="${{ needs.determine-context.outputs.deploy_url }}"
           echo "Running smoke tests against $DEPLOY_URL"
 
           # Health check — verify the service is responding
@@ -476,18 +541,31 @@ jobs:
 
       - name: Run migration Fargate task
         id: run-task
+        env:
+          # Comma-separated subnet IDs for the Fargate migration task. Set per
+          # GitHub Environment via `vars.MIGRATION_SUBNETS`. Falls back to the
+          # historical dev-next subnets if unset so existing dev deploys keep
+          # working without extra config.
+          MIGRATION_SUBNETS: ${{ vars.MIGRATION_SUBNETS || 'subnet-0ff5b72aaae5bab64,subnet-0a1b9904' }}
         run: |
           CLUSTER="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
+          MIGRATION_TASK_DEF="${{ needs.determine-context.outputs.migration_task_def }}"
+          MIGRATION_CONTAINER="${{ needs.determine-context.outputs.migration_container }}"
+          MIGRATION_SG_NAME="${{ needs.determine-context.outputs.migration_security_group }}"
+
           SECURITY_GROUP=$(aws ec2 describe-security-groups \
-            --filters Name=group-name,Values=ecs-instances-sg-next \
+            --filters Name=group-name,Values="$MIGRATION_SG_NAME" \
             --query 'SecurityGroups[0].GroupId' \
             --output text)
 
+          SUBNETS_JSON=$(echo "$MIGRATION_SUBNETS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; ""))')
+
           NETWORK_CONFIG=$(jq -cn \
             --arg sg "$SECURITY_GROUP" \
+            --argjson subnets "$SUBNETS_JSON" \
             '{
               awsvpcConfiguration: {
-                subnets: ["subnet-0ff5b72aaae5bab64", "subnet-0a1b9904"],
+                subnets: $subnets,
                 securityGroups: [$sg],
                 assignPublicIp: "ENABLED"
               }
@@ -495,11 +573,12 @@ jobs:
 
           ENV_JSON='${{ steps.migration-env.outputs.ENV_JSON }}'
           OVERRIDES=$(jq -cn \
+            --arg container "$MIGRATION_CONTAINER" \
             --argjson env "$ENV_JSON" \
             '{
               containerOverrides: [
                 {
-                  name: "agentflow-migration-container-next",
+                  name: $container,
                   environment: $env,
                   command: ["python", "scripts/migrate_tenants.py"]
                 }
@@ -508,7 +587,7 @@ jobs:
 
           TASK_ARN=$(aws ecs run-task \
             --cluster "$CLUSTER" \
-            --task-definition agentflow-migration-next \
+            --task-definition "$MIGRATION_TASK_DEF" \
             --launch-type FARGATE \
             --network-configuration "$NETWORK_CONFIG" \
             --overrides "$OVERRIDES" \
@@ -525,6 +604,9 @@ jobs:
           echo "cluster=$CLUSTER" >> "$GITHUB_OUTPUT"
 
       - name: Wait for migration task to complete
+        env:
+          MIGRATION_CONTAINER: ${{ needs.determine-context.outputs.migration_container }}
+          MIGRATION_LOG_GROUP: ${{ needs.determine-context.outputs.migration_log_group }}
         run: |
           echo "Waiting for migration task to stop..."
           aws ecs wait tasks-stopped \
@@ -534,7 +616,7 @@ jobs:
           EXIT_CODE=$(aws ecs describe-tasks \
             --cluster "${{ steps.run-task.outputs.cluster }}" \
             --tasks "${{ steps.run-task.outputs.task_arn }}" \
-            --query "tasks[0].containers[?name=='agentflow-migration-container-next']|[0].exitCode" \
+            --query "tasks[0].containers[?name=='$MIGRATION_CONTAINER']|[0].exitCode" \
             --output text)
 
           STOPPED_REASON=$(aws ecs describe-tasks \
@@ -548,13 +630,13 @@ jobs:
 
           if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "None" ]; then
             echo "::error::Migration task exit code unavailable"
-            echo "Check CloudWatch logs: /ecs/agentflow-next/migration"
+            echo "Check CloudWatch logs: $MIGRATION_LOG_GROUP"
             exit 1
           fi
 
           if [ "$EXIT_CODE" != "0" ]; then
             echo "::error::Migration task failed with exit code $EXIT_CODE"
-            echo "Check CloudWatch logs: /ecs/agentflow-next/migration"
+            echo "Check CloudWatch logs: $MIGRATION_LOG_GROUP"
             exit 1
           fi
 
