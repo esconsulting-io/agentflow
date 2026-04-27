@@ -20,6 +20,16 @@ from framework.utils.event_collection import collect_events_to_json  # noqa: F40
 
 logger = get_logger()
 
+
+def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Drop null and blank-string metadata values while preserving other values."""
+    return {
+        key: value
+        for key, value in metadata.items()
+        if value is not None and (not isinstance(value, str) or bool(value.strip()))
+    }
+
+
 # =============================================================================
 # PYDANTIC MODELS
 # =============================================================================
@@ -84,6 +94,12 @@ class BaseAgentRequest(BaseModel):
     message_id: str
     call_id: str | None = None
 
+    # Conversation origin columns. These are promoted out of the legacy
+    # conversation metadata JSON so the UI can filter and back-link chats.
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 
@@ -145,6 +161,19 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_required_non_empty_strings(cls, v: str, info):
         """Reject empty/whitespace-only required string fields."""
+        if not isinstance(v, str):
+            raise ValueError(f"'{info.field_name}' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError(f"'{info.field_name}' cannot be empty")
+        return normalized
+
+    @field_validator("source", "source_id")
+    @classmethod
+    def validate_optional_origin_strings(cls, v: str | None, info):
+        """Normalize optional origin identifiers while rejecting blanks."""
+        if v is None:
+            return None
         if not isinstance(v, str):
             raise ValueError(f"'{info.field_name}' must be a string")
         normalized = v.strip()

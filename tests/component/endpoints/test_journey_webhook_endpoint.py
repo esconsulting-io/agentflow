@@ -301,7 +301,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
             journey_webhook.ConversationService,
             "ensure_conversation",
             new=AsyncMock(return_value=(SimpleNamespace(user_id="auth0|user_123"), True)),
-        ),
+        ) as ensure_conversation_mock,
         patch.object(
             journey_webhook.ConversationService,
             "reserve_seq_block",
@@ -349,6 +349,15 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     assert body["success"] is True
     assert body["result"]["assistant_message"] == "All set."
     assert body["result"]["primary_object"]["kind"] == "contact"
+
+    ensure_conversation_mock.assert_awaited_once()
+    ensure_kwargs = ensure_conversation_mock.await_args.kwargs
+    assert ensure_kwargs["source"] == "journey"
+    assert ensure_kwargs["source_id"] == "instance_123"
+    assert ensure_kwargs["source_metadata"]["record_type"] == "contact"
+    assert ensure_kwargs["source_metadata"]["record_id"] == "003123"
+    assert ensure_kwargs["metadata"]["record_type"] == "contact"
+    assert ensure_kwargs["metadata"]["record_id"] == "003123"
 
     fake_main_agent.run.assert_called_once()
     run_kwargs = fake_main_agent.run.call_args.kwargs

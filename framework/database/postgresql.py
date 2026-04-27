@@ -336,21 +336,25 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if agent_id:
                     stmt = stmt.where(Conversation.agent_id == agent_id)
 
+                source_expr = func.coalesce(
+                    Conversation.source,
+                    Conversation.extra_metadata["source"].as_string(),
+                )
+
                 if source_ref_id:
                     stmt = stmt.where(
-                        Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id
+                        or_(
+                            Conversation.source_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
+                            Conversation.source_metadata["playbook_uuid"].as_string() == source_ref_id,
+                            Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
+                        )
                     )
 
                 if source:
-                    stmt = stmt.where(Conversation.extra_metadata["source"].as_string() == source)
+                    stmt = stmt.where(source_expr == source)
 
                 if exclude_source:
-                    stmt = stmt.where(
-                        or_(
-                            Conversation.extra_metadata["source"].is_(None),
-                            Conversation.extra_metadata["source"].as_string() != exclude_source,
-                        )
-                    )
+                    stmt = stmt.where(or_(source_expr.is_(None), source_expr != exclude_source))
 
                 stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)

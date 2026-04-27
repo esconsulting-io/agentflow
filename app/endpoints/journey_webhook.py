@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_machine_principal
-from app.endpoints.shared import collect_events_to_json, get_agent_registry
+from app.endpoints.shared import collect_events_to_json, compact_metadata_values, get_agent_registry
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import (
     clear_context,
@@ -373,11 +373,8 @@ async def execute_journey_agentflow_chat(
         raw_title = _render_template(title_template, payload.context)[0] if title_template else ""
         title = re.sub(r"[\s—\-:]+$", "", raw_title).strip() or "New Conversation"
 
-        metadata: dict[str, Any] = {
-            "auto_created": True,
-            "first_message_at": datetime.now(timezone.utc).isoformat(),
-            "system_generated": True,
-            "source": "system",
+        source_ref = config.get("source_ref") if isinstance(config.get("source_ref"), dict) else None
+        source_metadata: dict[str, Any] = {
             "journey_uuid": payload.journeyUuid,
             "journey_name": payload.journeyName,
             "journey_version": payload.journeyVersion,
@@ -387,15 +384,54 @@ async def execute_journey_agentflow_chat(
             "correlation_id": payload.correlationId,
             "primary_object_kind": primary_kind,
             "primary_object_id": primary_id,
+            "primary_object_name": primary_name,
+            "primary_object_account_id": primary_account_id,
+            "primary_object_account_name": primary_account_name,
             "trigger_type": payload.triggerType,
             "entry_trigger_id": payload.entryTriggerId,
         }
+        if primary_kind:
+            source_metadata["record_type"] = str(primary_kind)
+        if primary_id:
+            source_metadata["record_id"] = primary_id
+        if source_ref:
+            source_metadata["source_ref"] = source_ref
+            if source_ref.get("playbookUuid"):
+                source_metadata["playbook_uuid"] = source_ref["playbookUuid"]
+            if source_ref.get("playbookName"):
+                source_metadata["playbook_name"] = source_ref["playbookName"]
+            if source_ref.get("workflowType"):
+                source_metadata["workflow_type"] = source_ref["workflowType"]
+        source_metadata = compact_metadata_values(source_metadata)
+
+        metadata: dict[str, Any] = {
+            "auto_created": True,
+            "first_message_at": datetime.now(timezone.utc).isoformat(),
+            "system_generated": True,
+            "source": "journey",
+            "source_id": payload.instanceUuid,
+            "source_metadata": source_metadata,
+            "journey_uuid": payload.journeyUuid,
+            "journey_name": payload.journeyName,
+            "journey_version": payload.journeyVersion,
+            "instance_uuid": payload.instanceUuid,
+            "node_key": payload.nodeKey,
+            "node_label": payload.nodeLabel,
+            "correlation_id": payload.correlationId,
+            "primary_object_kind": primary_kind,
+            "primary_object_id": primary_id,
+            "record_type": str(primary_kind) if primary_kind else None,
+            "record_id": primary_id or None,
+            "trigger_type": payload.triggerType,
+            "entry_trigger_id": payload.entryTriggerId,
+        }
+        metadata = compact_metadata_values(metadata)
         if payload.triggeredByUserId:
             metadata["triggered_by_user_id"] = payload.triggeredByUserId
         if isinstance(config.get("type"), str) and config.get("type"):
             metadata["type"] = config["type"]
-        if isinstance(config.get("source_ref"), dict):
-            metadata["source_ref"] = config["source_ref"]
+        if source_ref:
+            metadata["source_ref"] = source_ref
 
         conversation, _ = await ConversationService.ensure_conversation(
             user_id=user_id,
@@ -403,6 +439,9 @@ async def execute_journey_agentflow_chat(
             title=title or "New Conversation",
             agent_id=agent_id,
             metadata=metadata,
+            source="journey",
+            source_id=payload.instanceUuid,
+            source_metadata=source_metadata,
         )
         if not conversation:
             return NodeExecutionResponse(

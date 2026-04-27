@@ -67,8 +67,21 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         title="New Conversation",
         agent_config=None,
         metadata=None,
+        source=None,
+        source_id=None,
+        source_metadata=None,
     ):
-        _ = (conversation_id, current_user, agent_id, title, agent_config, metadata)
+        _ = (
+            conversation_id,
+            current_user,
+            agent_id,
+            title,
+            agent_config,
+            metadata,
+            source,
+            source_id,
+            source_metadata,
+        )
         return True, None
 
     async def _fake_fetch_user_profile():

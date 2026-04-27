@@ -64,6 +64,9 @@ class ConversationService:
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        source: str | None = None,
+        source_id: str | None = None,
+        source_metadata: dict[str, Any] | None = None,
     ) -> ConversationData | None:
         """Create a new conversation."""
         now = utc_now_naive()
@@ -74,6 +77,9 @@ class ConversationService:
             agent_id=agent_id,
             agent_config=agent_config,
             metadata=metadata or {},
+            source=source,
+            source_id=source_id,
+            source_metadata=source_metadata,
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -89,6 +95,9 @@ class ConversationService:
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        source: str | None = None,
+        source_id: str | None = None,
+        source_metadata: dict[str, Any] | None = None,
     ) -> tuple[ConversationData | None, bool]:
         """Create a conversation if it doesn't exist, or return the existing one.
 
@@ -105,6 +114,9 @@ class ConversationService:
                 agent_id=agent_id,
                 agent_config=agent_config,
                 metadata=metadata,
+                source=source,
+                source_id=source_id,
+                source_metadata=source_metadata,
             )
             return conv, True
         except _IntegrityError:

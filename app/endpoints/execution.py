@@ -26,6 +26,7 @@ from app.endpoints.shared import (
     SubAgentCallRequest,
     ToolCallRequest,
     collect_events_to_json,
+    compact_metadata_values,
     get_agent_by_id,
     get_agent_registry,
     logger,
@@ -292,6 +293,130 @@ def _build_runtime_kwargs(
     return kwargs
 
 
+def _clean_origin_string(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _has_origin_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return value is not None
+
+
+def _copy_origin_value(target: dict[str, Any], key: str, value: Any) -> None:
+    if isinstance(value, str):
+        normalized = value.strip()
+        if normalized and not _has_origin_value(target.get(key)):
+            target[key] = normalized
+        return
+    if value is not None and not _has_origin_value(target.get(key)):
+        target[key] = value
+
+
+def _conversation_origin_from_request(
+    request: Any,
+    *,
+    default_source: str,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    """Normalize conversation origin fields from explicit request + session context."""
+    session_ctx = request.session_context if isinstance(getattr(request, "session_context", None), dict) else {}
+    page_data = session_ctx.get("page") if isinstance(session_ctx.get("page"), dict) else {}
+    dynamic_data = page_data.get("data") if isinstance(page_data.get("data"), dict) else {}
+    route_data = page_data.get("route") if isinstance(page_data.get("route"), dict) else {}
+    route_params = route_data.get("params") if isinstance(route_data.get("params"), dict) else {}
+
+    source = (
+        _clean_origin_string(getattr(request, "source", None))
+        or _clean_origin_string(session_ctx.get("source"))
+        or default_source
+    )
+    source_id = (
+        _clean_origin_string(getattr(request, "source_id", None))
+        or _clean_origin_string(session_ctx.get("source_id"))
+        or _clean_origin_string(session_ctx.get("sourceId"))
+    )
+
+    source_metadata: dict[str, Any] = {}
+    if isinstance(session_ctx.get("source_metadata"), dict):
+        source_metadata.update(session_ctx["source_metadata"])
+    if isinstance(session_ctx.get("sourceMetadata"), dict):
+        source_metadata.update(session_ctx["sourceMetadata"])
+    if isinstance(getattr(request, "source_metadata", None), dict):
+        source_metadata.update(request.source_metadata)
+
+    _copy_origin_value(source_metadata, "page_id", page_data.get("page_id"))
+    _copy_origin_value(source_metadata, "page_label", page_data.get("page_label"))
+    _copy_origin_value(source_metadata, "page_path", route_data.get("path"))
+
+    for key in (
+        "record_type",
+        "record_id",
+        "record_name",
+        "object_type",
+        "object_id",
+        "meeting_id",
+        "meeting_name",
+        "task_id",
+        "task_name",
+    ):
+        _copy_origin_value(source_metadata, key, dynamic_data.get(key))
+
+    page_id = _clean_origin_string(page_data.get("page_id"))
+    route_uuid = _clean_origin_string(route_params.get("uuid"))
+    if page_id == "account-detail" and route_uuid:
+        _copy_origin_value(source_metadata, "record_type", "account")
+        _copy_origin_value(source_metadata, "record_id", route_uuid)
+    elif page_id == "meetings":
+        selected_meeting_id = (
+            _clean_origin_string(dynamic_data.get("record_id"))
+            or _clean_origin_string(dynamic_data.get("meeting_id"))
+            or _clean_origin_string(dynamic_data.get("selected_meeting_uuid"))
+        )
+        if selected_meeting_id:
+            _copy_origin_value(source_metadata, "record_type", "meeting")
+            _copy_origin_value(source_metadata, "record_id", selected_meeting_id)
+            _copy_origin_value(source_metadata, "meeting_id", selected_meeting_id)
+            _copy_origin_value(source_metadata, "meeting_name", dynamic_data.get("selected_meeting_name"))
+
+    source_metadata = compact_metadata_values(source_metadata)
+    if source_id is None:
+        for key in ("record_id", "object_id", "meeting_id", "task_id"):
+            source_id = _clean_origin_string(source_metadata.get(key))
+            if source_id:
+                break
+
+    return source, source_id, source_metadata or None
+
+
+def _conversation_creation_payload_from_request(
+    request: Any,
+    *,
+    default_source: str,
+    extra_metadata: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str, str | None, dict[str, Any] | None]:
+    source, source_id, source_metadata = _conversation_origin_from_request(request, default_source=default_source)
+    metadata: dict[str, Any] = {
+        "auto_created": True,
+        "first_message_at": datetime.now(timezone.utc).isoformat(),
+        "source": source,
+    }
+    if source_id:
+        metadata["source_id"] = source_id
+    if source_metadata:
+        metadata["source_metadata"] = source_metadata
+        for key in ("record_type", "record_id", "record_name", "meeting_id", "task_id"):
+            if source_metadata.get(key) is not None:
+                metadata.setdefault(key, source_metadata[key])
+        if source_metadata.get("page_id") is not None:
+            metadata["page_id"] = source_metadata["page_id"]
+    if extra_metadata:
+        metadata.update(extra_metadata)
+    return metadata, source, source_id, source_metadata
+
+
 async def _ensure_conversation_exists(
     *,
     conversation_id: str,
@@ -300,6 +425,9 @@ async def _ensure_conversation_exists(
     title: str = "New Conversation",
     agent_config: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    source: str | None = None,
+    source_id: str | None = None,
+    source_metadata: dict[str, Any] | None = None,
 ) -> tuple[bool, Any]:
     """Ensure a conversation exists and is accessible.
 
@@ -318,6 +446,9 @@ async def _ensure_conversation_exists(
         agent_id=agent_id,
         agent_config=agent_config,
         metadata=metadata,
+        source=source,
+        source_id=source_id,
+        source_metadata=source_metadata,
     )
     if not was_created:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
@@ -878,15 +1009,10 @@ async def chat_with_agent(
             Agent._do() can seed ResponseChainManager without a second
             DB round-trip.
             """
-            session_ctx = request.session_context or {}
-            page_data = session_ctx.get("page") or {}
-            conv_metadata: dict[str, Any] = {
-                "auto_created": True,
-                "first_message_at": datetime.now(timezone.utc).isoformat(),
-                "source": session_ctx.get("source", "playground"),
-            }
-            if page_data.get("page_id"):
-                conv_metadata["page_id"] = page_data["page_id"]
+            conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+                request,
+                default_source="playground",
+            )
 
             is_new, conversation = await _ensure_conversation_exists(
                 conversation_id=conversation_id,
@@ -894,6 +1020,9 @@ async def chat_with_agent(
                 agent_id=id,
                 agent_config=agent_config,
                 metadata=conv_metadata,
+                source=source,
+                source_id=source_id,
+                source_metadata=source_metadata,
             )
 
             preloaded_last_response: tuple[str, str] | None = None
@@ -932,7 +1061,7 @@ async def chat_with_agent(
                 except ValueError as e:
                     logger.warning(
                         f"Skipping canonical history for conversation {conversation_id!r} "
-                        f"due to integrity validation: {e}",
+                        f"due to integrity validation: {e}"
                     )
             return is_new, [], None, preloaded_last_response
 
@@ -1455,18 +1584,22 @@ async def run_sub_agent_directly(
         conversation_id, message_id = extract_client_ids(request)
 
         # Ensure conversation exists (race-safe under concurrent first writes).
-        session_ctx = request.session_context or {}
+        conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+            request,
+            default_source="playground",
+            extra_metadata={
+                "direct_sub_agent": True,
+                "sub_agent_id": subagent_id,
+            },
+        )
         await _ensure_conversation_exists(
             conversation_id=conversation_id,
             current_user=current_user,
             agent_id=id,
-            metadata={
-                "auto_created": True,
-                "first_message_at": datetime.now(timezone.utc).isoformat(),
-                "source": session_ctx.get("source", "playground"),
-                "direct_sub_agent": True,
-                "sub_agent_id": subagent_id,
-            },
+            metadata=conv_metadata,
+            source=source,
+            source_id=source_id,
+            source_metadata=source_metadata,
         )
 
         _apply_user_setting_defaults(request, user_settings, include_model=False)

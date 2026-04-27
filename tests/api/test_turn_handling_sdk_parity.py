@@ -57,7 +57,17 @@ class _TurnStore:
     def _now(self) -> datetime:
         return datetime.now(timezone.utc)
 
-    def _conversation(self, conversation_id: str, *, user_id: str, agent_id: str, metadata: dict[str, Any] | None):
+    def _conversation(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str,
+        agent_id: str,
+        metadata: dict[str, Any] | None,
+        source: str | None = None,
+        source_id: str | None = None,
+        source_metadata: dict[str, Any] | None = None,
+    ):
         now = self._now()
         conv = SimpleNamespace(
             id=conversation_id,
@@ -66,6 +76,9 @@ class _TurnStore:
             agent_id=agent_id,
             agent_config=None,
             metadata=dict(metadata or {}),
+            source=source,
+            source_id=source_id,
+            source_metadata=source_metadata,
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -85,10 +98,21 @@ class _TurnStore:
         agent_id: str,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        source: str | None = None,
+        source_id: str | None = None,
+        source_metadata: dict[str, Any] | None = None,
     ):
         if conversation_id in self.conversations:
             return self.conversations[conversation_id], False
-        conv = self._conversation(conversation_id, user_id=user_id, agent_id=agent_id, metadata=metadata)
+        conv = self._conversation(
+            conversation_id,
+            user_id=user_id,
+            agent_id=agent_id,
+            metadata=metadata,
+            source=source,
+            source_id=source_id,
+            source_metadata=source_metadata,
+        )
         conv.title = title
         conv.agent_config = agent_config
         return conv, True
