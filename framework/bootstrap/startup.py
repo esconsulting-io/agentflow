@@ -128,7 +128,7 @@ class Application:
                     logger.error("Database health check failed during pre-warming — continuing with lazy loading")
                     return
 
-                from core.tenant_bootstrap import bootstrap_tenant
+                from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
                 await bootstrap_tenant(self.db)
 

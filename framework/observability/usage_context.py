@@ -21,7 +21,7 @@ paths still get a row in ``llm_usage_events``; they're just stamped as
 Population
 ----------
 
-Populated inside the Auth0 auth flow (``framework.middleware.auth0_middleware``)
+Populated inside the Auth0 auth flow (``app.middleware.auth0_middleware``)
 at the same point the tenant contextvar is set. Starlette isolates
 ContextVars per request-task automatically, so the values set during
 dependency resolution are visible for the entire request (including any

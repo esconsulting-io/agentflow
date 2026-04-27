@@ -14,7 +14,7 @@ The runtime scanner in `framework/tools/discovery.py` only imports the top-level
 side-effect imports: `tools/research/__init__.py:9` imports `activity_timeline`, and
 `tools/research/account_research/__init__.py:13` imports five sibling tool modules plus a source module. Meanwhile
 `scripts/seed_system_tools.py:59` implements a separate recursive scanner and importer instead of using the runtime
-scanner, and startup uses the runtime scanner at `core/startup.py:195`.
+scanner, and startup uses the runtime scanner at `framework/bootstrap/startup.py:195`.
 
 Holistic read: this is not a useful abstraction boundary. It is a partial scanner, a recursive scanner, and manual
 package-level patching all trying to guarantee the same decorator side effects. The manual imports are especially

@@ -3,8 +3,8 @@ from fastapi import Depends, Path  # type: ignore
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.shared import MessageResponse
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.kb_lifecycle import delete_kb_resources
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @router.delete("/{id}", response_model=MessageResponse)

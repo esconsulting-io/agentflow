@@ -10,9 +10,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
-from app.execution.request_preparation import _extract_personalization, _load_user_settings
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.context.tool_context import set_personalization
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.execution.request_preparation import _extract_personalization, _load_user_settings
 from framework.prompts.block_registry import prompt_block_registry
 
 router = APIRouter(

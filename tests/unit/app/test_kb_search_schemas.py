@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.endpoints.knowledge_bases.models import AgentKBSearchRequest, KBSearchRequest
+from app.schemas.knowledge_bases import AgentKBSearchRequest, KBSearchRequest
 
 
 def test_kb_search_request_alpha_vector_weight_mismatch_raises():

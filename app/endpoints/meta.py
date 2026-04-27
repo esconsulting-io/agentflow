@@ -14,10 +14,10 @@ import asyncio
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
+from app.middleware.auth0_middleware import get_current_user
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import get_current_user
 
 logger = get_logger()
 

@@ -3,8 +3,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases.models import KBSearchRequest
 from app.endpoints.knowledge_bases_catalog import KBSearchRequest as AgentKBSearchRequest
+from app.schemas.knowledge_bases import KBSearchRequest
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 

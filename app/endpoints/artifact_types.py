@@ -15,9 +15,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, list_artifacts
 from framework.database.connection import get_database
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 

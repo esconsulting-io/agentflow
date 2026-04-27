@@ -40,7 +40,7 @@ async def test_artifact_types_endpoint_requires_auth(client, monkeypatch):
     # tenant ContextVar set by the Auth0 dependency. Pin DEV_AUTH_BYPASS
     # off so the smoke test enforces the auth contract regardless of the
     # caller's local env.
-    from framework.middleware import auth0_middleware
+    from app.middleware import auth0_middleware
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     resp = await client.get("/api/v1/artifacts/types")

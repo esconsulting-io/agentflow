@@ -7,8 +7,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_user_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_principal, security
 from tools.meetings.transcript_summary import (
     NoTranscriptError,
     TranscriptNotFoundError,

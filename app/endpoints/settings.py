@@ -12,8 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.settings_service import get_settings_service
 
 logger = get_logger()

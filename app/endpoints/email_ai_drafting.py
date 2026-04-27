@@ -24,8 +24,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints.emails import _extract_graphql_result
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.prompts import build_prompt
 from framework.services.graphql_client import get_graphql_client
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, Query
 
 from app.endpoints.knowledge_bases import doc_router, logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @doc_router.get("/document")

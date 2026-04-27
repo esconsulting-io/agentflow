@@ -8,11 +8,11 @@ from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 from app.asgi import app
 from app.endpoints import execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
-from app.execution import request_preparation as request_preparation_module
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from framework.execution import request_preparation as request_preparation_module
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 
 # Mark all tests in this module as API tests

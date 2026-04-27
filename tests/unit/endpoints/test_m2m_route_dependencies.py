@@ -5,7 +5,7 @@ from fastapi.routing import APIRoute
 from app.endpoints.execution import router as execution_router
 from app.endpoints.management import router as management_router
 from app.endpoints.meta import router as meta_router
-from framework.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 
 
 def _get_route(router, path: str) -> APIRoute:

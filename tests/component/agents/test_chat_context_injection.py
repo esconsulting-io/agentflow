@@ -2,13 +2,13 @@ import contextlib
 
 import pytest
 
+from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge import kb_registry
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
-from framework.middleware.auth0_middleware import Auth0User
 
 
 @contextlib.asynccontextmanager
@@ -198,7 +198,7 @@ async def test_text_only_attachments_injected(monkeypatch):
             },
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -261,7 +261,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
             },
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -319,7 +319,7 @@ async def test_processing_placeholder_injection(monkeypatch):
             "content": {"text": "", "structured": {}, "summary": "Processing..."},
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -450,7 +450,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
             "content": {"text": "col1,col2\n1,2", "structured": {}, "summary": "CSV"},
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -544,7 +544,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
             },
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -628,7 +628,7 @@ async def test_llm_receives_combined_context(monkeypatch):
             },
         }
 
-    from app.execution import attachments as attach_mod
+    from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 

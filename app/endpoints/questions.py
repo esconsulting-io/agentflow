@@ -9,8 +9,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.question_models import QuestionPermissionError
 from framework.services.question_manager import get_question_manager
 

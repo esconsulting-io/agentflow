@@ -23,7 +23,7 @@ Proposed action: structural sign-off. Either keep this as an explicit "process-l
 
 ### P1 — `SharedCache` says writes propagate through Redis, but local-first reads can serve stale mutable data until TTL
 
-`SharedCache.get()` checks the in-process LRU before Redis (`framework/utils/shared_cache.py:154`). The consistency note accepts cross-worker TTL staleness (`framework/utils/shared_cache.py:166`). That is fine for snapshots, but callers describe write-through as making updates visible on the next read. For example, settings writes update Redis and local cache (`framework/services/settings_service.py:144`), while reads use key `{tenant}:{user_id}` (`framework/services/settings_service.py:95`). Worker B can still return its local stale settings for 300s (`framework/services/settings_service.py:24`). The same stale overlay applies to user profile data cached for 120s (`app/execution/request_preparation.py:12`, `app/execution/request_preparation.py:61`).
+`SharedCache.get()` checks the in-process LRU before Redis (`framework/utils/shared_cache.py:154`). The consistency note accepts cross-worker TTL staleness (`framework/utils/shared_cache.py:166`). That is fine for snapshots, but callers describe write-through as making updates visible on the next read. For example, settings writes update Redis and local cache (`framework/services/settings_service.py:144`), while reads use key `{tenant}:{user_id}` (`framework/services/settings_service.py:95`). Worker B can still return its local stale settings for 300s (`framework/services/settings_service.py:24`). The same stale overlay applies to user profile data cached for 120s (`framework/execution/request_preparation.py:12`, `framework/execution/request_preparation.py:61`).
 
 Stale-risk: settings and prompt personalization can lag after an explicit user update even though the write path appears synchronous.
 
@@ -78,7 +78,7 @@ Proposed action: localized cleanup. Add a tiny bounded TTL helper for module-loc
 |---|---|---|---|---|---|---|---|
 | `SharedCache` primitive | `framework/utils/shared_cache.py:82` | Redis plus local TTL/LRU | `agentflow_cache:{namespace?}:{cache_name}:{key}` | caller-defined | caller-defined | per-key delete only | `shared_cache` |
 | User settings | `framework/services/settings_service.py:27` | `SharedCache` | `{tenant}:{user_id}` | 300s | explicit | write-through on update/reset | shared cache metrics + debug logs |
-| User profile | `app/execution/request_preparation.py:24` | `SharedCache` | `{tenant}:{user_id}` or `user_id` fallback | 120s | explicit when tenant exists | TTL only | shared cache metrics |
+| User profile | `framework/execution/request_preparation.py:24` | `SharedCache` | `{tenant}:{user_id}` or `user_id` fallback | 120s | explicit when tenant exists | TTL only | shared cache metrics |
 | Conversation history | `framework/agents/history_rebuilder.py:58` | `SharedCache` | `{tenant}:{conversation_id}` | 1800s | explicit | append/delta refresh; TTL | shared cache metrics |
 | Prompt blocks | `framework/prompts/block_registry.py:97` | process dict | `{tenant}:{user}:{agent}:{block}:{scope?}` | 300s default, max 3600s | explicit | process-local user/tenant invalidation | `prompt_block_cache` |
 | Agent registry | `framework/agents/database_registry.py:49` | process `OrderedDict` | tenant -> agent_id/name | 300s | explicit tenant partition | endpoint invalidation/global clear | stats endpoint only |
@@ -91,7 +91,7 @@ Proposed action: localized cleanup. Add a tiny bounded TTL helper for module-loc
 | BYOK status/key | `framework/services/tenant_llm_service.py:53` | process LRU | tenant, `(tenant, provider)` | 60s status, 30s key | explicit | save/delete invalidation | `tenant_llm.cache` |
 | Tenant config budget | `framework/services/tenant_config_service.py:42` | process dict | tenant | 60s | explicit | write invalidation | none |
 | AWS platform secrets | `framework/services/secrets_manager.py:39` | process dict | provider | 1h positive, 60s negative | platform-global | manual invalidate | none |
-| Auth0 user cache | `framework/middleware/auth0_middleware.py:511` | DynamoDB | Auth0 user id | 30m | user record contains tenant | TTL by `lastUpdated` | logs only |
+| Auth0 user cache | `app/middleware/auth0_middleware.py:511` | DynamoDB | Auth0 user id | 30m | user record contains tenant | TTL by `lastUpdated` | logs only |
 | Embedder query cache | `framework/knowledge/embedders/litellm_embedder.py:72` | per-instance LRU | query string | LRU only, 2048 | implicit object ownership only | eviction only | `embedder.query_cache` |
 | LiteLLM exact request cache | `framework/llm/litellm_service.py:1203` | LiteLLM Redis/local | full request hash | LiteLLM-managed | request includes params | LiteLLM-managed | LiteLLM/logs |
 | Anthropic provider prompt cache | `framework/llm/litellm_service.py:731` | provider-side | provider content hash | 1h default, 5m opt-out | provider/account scoped | provider TTL | `anthropic_prompt_cache` |

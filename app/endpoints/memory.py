@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.memory.memory_service import (
     BLOCK_SIZE_LIMITS,
@@ -10,7 +11,6 @@ from framework.memory.memory_service import (
     get_memory_block,
     update_memory_block,
 )
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 router = APIRouter(prefix="/memory", tags=["Memory"])
 

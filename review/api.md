@@ -78,7 +78,7 @@ Proposed action: structural sign-off with staged extraction. Keep the router fil
 
 ### P2 - DTO drift exists for the same concepts
 
-KB search is the clearest example. `app/endpoints/knowledge_bases/models.py:18-70` defines a strict `KBSearchRequest` with ranges, literals, default factories, and `extra="forbid"`. `app/endpoints/knowledge_bases_catalog.py:33-62` defines a looser `KBSearchRequest` for agent-scoped search with different defaults (`enable_mmr=False`, `neighboring_chunks_count=1`, unbounded `limit`, raw `dict`, no `extra="forbid"`). `app/endpoints/shared.py` also has a `KnowledgeBaseSearchRequest`.
+KB search is the clearest example. `app/schemas/knowledge_bases.py:18-70` defines a strict `KBSearchRequest` with ranges, literals, default factories, and `extra="forbid"`. `app/endpoints/knowledge_bases_catalog.py:33-62` defines a looser `KBSearchRequest` for agent-scoped search with different defaults (`enable_mmr=False`, `neighboring_chunks_count=1`, unbounded `limit`, raw `dict`, no `extra="forbid"`). `app/endpoints/shared.py` also has a `KnowledgeBaseSearchRequest`.
 
 LLM/completions also duplicate chat/recommend/autocomplete DTOs and delegate directly between endpoint modules (`app/endpoints/completions.py` imports LLM endpoint request/handler types). This works, but it couples two public routers through endpoint-layer imports rather than a service/model layer.
 

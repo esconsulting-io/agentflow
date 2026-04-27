@@ -30,10 +30,10 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.llm.litellm_service import get_tenant_spend
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.tenant_config_service import get_effective_monthly_budget
 
 logger = get_logger()

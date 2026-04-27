@@ -25,6 +25,7 @@ from app.endpoints.llm import (
     llm_chat,
     llm_recommend,
 )
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -37,7 +38,6 @@ from framework.knowledge.enrichment import EnrichmentSchema
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 router = APIRouter(
     prefix="/completions",

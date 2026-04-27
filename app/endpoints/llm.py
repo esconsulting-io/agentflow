@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_machine_principal, require_user_principal
 from app.endpoints.shared import SuccessResponse
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -26,7 +27,6 @@ from config.settings import (
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry

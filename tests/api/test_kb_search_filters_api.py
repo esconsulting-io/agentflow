@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient  # type: ignore
 import pytest
 
 from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import set_current_tenant
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]

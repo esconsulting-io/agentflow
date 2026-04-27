@@ -187,7 +187,7 @@ class TenantProvisioner:
         set_current_tenant(tenant)
 
         try:
-            from core.tenant_bootstrap import bootstrap_tenant
+            from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
             from framework.database.connection import get_database
 
             db = await get_database()

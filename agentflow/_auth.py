@@ -1,7 +1,7 @@
 """Auth strategies for the AgentFlow SDK.
 
 Three modes match the server's auth model in
-[framework/middleware/auth0_middleware.py](../framework/middleware/auth0_middleware.py):
+[app/middleware/auth0_middleware.py](../app/middleware/auth0_middleware.py):
 
 - `UserBearer` — Auth0 user JWT, optionally with a refresh token.
 - `M2MClientCredentials` — Auth0 client-credentials grant + `snc-tenant` and

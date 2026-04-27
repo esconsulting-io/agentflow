@@ -14,7 +14,7 @@ The repo shape itself is plausible: `app/` for HTTP, `framework/` for engine int
 
 `README.md` says the fastest start is "in-memory, no database" and that leaving `DATABASE_URL` unset lets agents and conversations run in memory (`README.md:7`, `README.md:10`, `README.md:26`). `.env.sample` repeats that `DATABASE_URL` can be left commented "to use in-memory storage" (`.env.sample:25`, `.env.sample:28`).
 
-Current runtime code says the opposite for request paths that need tenant data. `framework/database/connection.py` says "Database is required for all operations" (`framework/database/connection.py:5`), raises when `DATABASE_URL` is missing while building a tenant DB (`framework/database/connection.py:115`), and raises when no tenant can be resolved (`framework/database/connection.py:189`). Auth dev mode defaults to a `seed` tenant only when no DB URL exists (`framework/middleware/auth0_middleware.py:716`), which still cannot build a DB URL later.
+Current runtime code says the opposite for request paths that need tenant data. `framework/database/connection.py` says "Database is required for all operations" (`framework/database/connection.py:5`), raises when `DATABASE_URL` is missing while building a tenant DB (`framework/database/connection.py:115`), and raises when no tenant can be resolved (`framework/database/connection.py:189`). Auth dev mode defaults to a `seed` tenant only when no DB URL exists (`app/middleware/auth0_middleware.py:716`), which still cannot build a DB URL later.
 
 Impact: a new engineer can boot `/health`, then hit SDK/API calls and get authentication or database errors after trusting the quick start. This is the highest-friction onboarding bug because it invalidates the first 20 minutes.
 
@@ -34,7 +34,7 @@ Proposed action: **localized cleanup**. Make `/api/v1/agent/{id}/chat` the only 
 
 `examples/README.md` tells users to run `uv run agentflow login --endpoint http://localhost:8000 --method dev` (`examples/README.md:8`), and `agentflow/README.md` says dev auth only works against `DEV_AUTH_BYPASS=true` (`agentflow/README.md:30`). But the top-level quick start does not set `DEV_AUTH_BYPASS=true`, `DEV_TENANT_NAME`, or a database URL, and `.env.sample` does not include a local-dev auth block near the required first-run keys.
 
-Runtime auth requires credentials unless `DEV_AUTH_BYPASS` is true (`framework/middleware/auth0_middleware.py:801`, `framework/middleware/auth0_middleware.py:808`). The dev user derives tenant from `DATABASE_URL` or falls back to `seed` (`framework/middleware/auth0_middleware.py:716`).
+Runtime auth requires credentials unless `DEV_AUTH_BYPASS` is true (`app/middleware/auth0_middleware.py:801`, `app/middleware/auth0_middleware.py:808`). The dev user derives tenant from `DATABASE_URL` or falls back to `seed` (`app/middleware/auth0_middleware.py:716`).
 
 Impact: the examples look runnable, but a fresh local server will reject them or fall through to missing tenant/database setup.
 
@@ -53,7 +53,7 @@ Adjust exact database name for Docker vs local Postgres, but make the dependency
 
 ### P1 - Configuration docs are long but not decision-oriented
 
-`.env.sample` includes useful production details, but first-run requirements are buried among Anthropic cache settings, Auth0, AWS, Datadog, evals, Vapi, NewsAPI, and provider keys. `OPENAI_API_KEY=xxx` and `PERPLEXITY_API_KEY=xxx` are uncommented (`.env.sample:185`), making placeholder credentials look active. Auth0 docs claim endpoints return `501 Not Implemented` when Auth0 is not configured (`.env.sample:94`), but auth dependencies currently raise `401 Authentication required` when no bearer credential is supplied (`framework/middleware/auth0_middleware.py:808`).
+`.env.sample` includes useful production details, but first-run requirements are buried among Anthropic cache settings, Auth0, AWS, Datadog, evals, Vapi, NewsAPI, and provider keys. `OPENAI_API_KEY=xxx` and `PERPLEXITY_API_KEY=xxx` are uncommented (`.env.sample:185`), making placeholder credentials look active. Auth0 docs claim endpoints return `501 Not Implemented` when Auth0 is not configured (`.env.sample:94`), but auth dependencies currently raise `401 Authentication required` when no bearer credential is supplied (`app/middleware/auth0_middleware.py:808`).
 
 Impact: engineers cannot quickly answer "what do I need for local chat, local RAG, production Auth0, worker mode, or LLM observability?"
 
@@ -70,7 +70,7 @@ Proposed action: **structural sign-off**. Split `.env.sample` into a compact run
 
 Impact: engineers lose trust in the architecture doc and fall back to source spelunking.
 
-Proposed action: **localized cleanup**. Refresh only the stale boundary facts, then add a "Verified against" footer naming `app/asgi.py`, `app/endpoints/execution.py`, `core/startup.py`, and `framework/database/connection.py`. Avoid expanding the doc.
+Proposed action: **localized cleanup**. Refresh only the stale boundary facts, then add a "Verified against" footer naming `app/asgi.py`, `app/endpoints/execution.py`, `framework/bootstrap/startup.py`, and `framework/database/connection.py`. Avoid expanding the doc.
 
 ### P1 - Runtime boundaries are split cleanly, but the repo does not advertise the split clearly enough
 
@@ -79,12 +79,12 @@ The actual source layout is legible after inspection:
 - `main.py` imports `app.asgi:app`.
 - `app/asgi.py` owns FastAPI app construction, middleware, and route mounting.
 - `app/lifespan.py` owns startup, worker mode, LLM prewarm, outbox/batch/scheduled workers.
-- `core/startup.py` owns two-phase initialization and content/tool discovery.
+- `framework/bootstrap/startup.py` owns two-phase initialization and content/tool discovery.
 - `framework/` owns engine internals.
 - Top-level `agents/`, `tools/`, `prompts/`, `skills/`, `artifacts/` are extension surfaces.
 - `agentflow/` is the Python SDK, not the server.
 
-README gives a partial version (`README.md:54`), but does not name `app/lifespan.py`, `core/startup.py`, or the SDK/server distinction. The package metadata also centers `agentflow/README.md` as the project readme for packaging (`pyproject.toml:7`), which is right for the SDK but confusing in a monorepo-style backend repo unless the top-level README explicitly says "this repo also packages the SDK."
+README gives a partial version (`README.md:54`), but does not name `app/lifespan.py`, `framework/bootstrap/startup.py`, or the SDK/server distinction. The package metadata also centers `agentflow/README.md` as the project readme for packaging (`pyproject.toml:7`), which is right for the SDK but confusing in a monorepo-style backend repo unless the top-level README explicitly says "this repo also packages the SDK."
 
 Impact: a newcomer may search `agentflow/` for the backend entry point because it is the installable package name.
 
@@ -137,7 +137,7 @@ Keep this to recipes, not another sprawling architecture essay.
 1. **Fix first-run truth.** Update README and `.env.sample` so no-DB is only a health/docs boot, not a working agent mode. Add explicit local dev auth and tenant setup.
 2. **Normalize URL vocabulary.** Replace unversioned customer paths with `/api/v1/...` in architecture, SDK docs, examples, and docstrings.
 3. **Consolidate test docs.** Make one current test guide. Delete or archive stale duplicate guidance.
-4. **Clarify repo map.** Add the runtime ownership map to README, especially `app/lifespan.py`, `core/startup.py`, and `agentflow/` as SDK.
+4. **Clarify repo map.** Add the runtime ownership map to README, especially `app/lifespan.py`, `framework/bootstrap/startup.py`, and `agentflow/` as SDK.
 5. **Add recipe-level debugging docs.** Prefer one short operational recipe page over more broad reference docs.
 6. **Clean discovery noise.** Remove or ignore generated caches/results from source discovery.
 
@@ -150,7 +150,7 @@ FastAPI backend plus Python SDK for Syncly's agent runtime.
 
 ## What Runs Where
 - Server entry: main.py -> app/asgi.py
-- Startup/workers: app/lifespan.py and core/startup.py
+- Startup/workers: app/lifespan.py and framework/bootstrap/startup.py
 - Runtime engine: framework/
 - Extension primitives: agents/, tools/, prompts/, skills/, artifacts/
 - Python client SDK: agentflow/

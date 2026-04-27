@@ -4,7 +4,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import conversations as conversations_endpoints, execution as execution_endpoints
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 

@@ -2,8 +2,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.middleware.auth0_middleware import Auth0User
 from framework.agents.agent import Agent
-from framework.middleware.auth0_middleware import Auth0User
 
 pytestmark = pytest.mark.unit
 

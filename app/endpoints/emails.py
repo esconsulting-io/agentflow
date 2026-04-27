@@ -20,9 +20,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.graphql_client import get_graphql_client
 from framework.services.s3_service import get_s3_service
 

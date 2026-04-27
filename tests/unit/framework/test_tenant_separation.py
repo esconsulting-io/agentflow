@@ -97,7 +97,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
             patch("framework.agents.database_registry.AgentFactory") as mock_factory,
-            patch("core.tenant_bootstrap.bootstrap_tenant", new_callable=AsyncMock),
+            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", new_callable=AsyncMock),
         ):
             mock_factory.create_from_db = AsyncMock(side_effect=fake_create_from_db)
 
@@ -365,13 +365,13 @@ class TestTenantAgnosticStartup:
     @pytest.mark.asyncio
     async def test_startup_without_tenant_succeeds(self):
         """App should start without TENANT env var — no DB, no pre-warming."""
-        from core.startup import Application
+        from framework.bootstrap.startup import Application
 
         app = Application()
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("core.startup.AgentFactory") as mock_factory,
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),

@@ -29,9 +29,9 @@ from app.endpoints.knowledge_bases.processors import (
     register_kb_in_registry,
     validate_kb_config,
 )
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_utils import (
     SUPPORTED_FILE_TYPES,
     determine_source_type,

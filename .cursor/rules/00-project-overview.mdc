@@ -13,6 +13,8 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 main.py                    # Entry point (thin shim, imports app from app/asgi.py)
 app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
 app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
+app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public-route middleware
+app/schemas/               # Shared API request/response schemas not owned by a single router
 agents/                    # Agent implementations
   main_agent.py            # MainAgent — central orchestrator
   meetings_agent.py        # MeetingsAgent — scheduling
@@ -23,6 +25,7 @@ agents/                    # Agent implementations
   jedi_agent.py            # JediAgent — Jedi Council debater (tool-only invocation)
 
 framework/                 # Core framework
+  bootstrap/               # Application startup and tenant bootstrap convergence
   agents/                  # Base Agent, SubAgent, AgentFactory, conversation memory
   models/                  # Pydantic models: agent, approval, core, enums, executable
   tools/                   # Tool registration, manager, lifecycle, discovery, caching, secure execution
@@ -32,9 +35,9 @@ framework/                 # Core framework
   llm/                     # Multi-provider LLM via LiteLLM (model registry, retry, batch, protocols)
   prompts/                 # Prompt engineering: blocks, builders, templates, registry
   database/                # PostgreSQL layer (base, connection, postgresql, tenant_database, tenant_provisioning, migration_models)
+  execution/               # Request preparation and attachment assembly used by execution routes/services
   services/                # Service registry, approval manager, conversation/agent persistence
   streaming/               # Artifact middleware, parsers, context builder, plan payloads
-  middleware/              # Auth0 authentication, tracing
   observability/           # DataDog APM metrics and tracing
   workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
   batch/                   # Batch processing: job store, processor
@@ -71,11 +74,10 @@ tools/                     # Tool implementations by domain
 
 app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (20 files)
-app/execution/             # Execution attachments
 skills/                    # Prompt-based agent playbooks (12 playbook dirs)
 agentflow/                 # Python SDK client library
 examples/                  # SDK usage examples
-clients/                   # Client-specific integrations
+clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
 migrations/versions/       # Alembic migrations (currently through 0029_llm_usage_events)
@@ -104,7 +106,7 @@ knowledge_bases/           # Top-level KB data files
 - **Aurora PostgreSQL** with PGVector extension
 - **Redis** — caching and pub/sub
 - **DataDog** — APM tracing and metrics (`framework/observability/`)
-- **Auth0** — authentication middleware (`framework/middleware/`)
+- **Auth0** — authentication middleware (`app/middleware/`)
 - **Nginx** — reverse proxy (Docker profiles)
 - **CI**: GitHub Actions, Python 3.11
 

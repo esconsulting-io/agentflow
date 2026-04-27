@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadF
 from pydantic import BaseModel
 
 from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -19,7 +20,6 @@ from framework.attachments import (
     search_attachment_files,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
 

@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 import pytest
 
-from framework.middleware import auth0_middleware
+from app.middleware import auth0_middleware
 from main import app
 
 # Mark all tests in this module

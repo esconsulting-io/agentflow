@@ -14,9 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, Field
 
 from app.endpoints.shared import config_to_dict, get_agent_by_id
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.agent_models import AgentConfig
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService

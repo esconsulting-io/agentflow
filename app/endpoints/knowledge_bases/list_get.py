@@ -7,11 +7,11 @@ from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, serialize_kb_summary
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:

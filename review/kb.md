@@ -82,7 +82,7 @@ Proposed action: **localized cleanup**. Replace the coarse top-level timeout wit
 
 References:
 
-- `app/endpoints/knowledge_bases/models.py:99`
+- `app/schemas/knowledge_bases.py:99`
 - `app/endpoints/knowledge_bases/search.py:110`
 - `framework/knowledge/search_models.py:96`
 - `framework/knowledge/search_orchestrator.py:491`
@@ -103,8 +103,8 @@ Then gate `self.kb.reranker` on that resolved boolean and test both true/false c
 
 References:
 
-- `app/endpoints/knowledge_bases/models.py:73`
-- `app/endpoints/knowledge_bases/models.py:117`
+- `app/schemas/knowledge_bases.py:73`
+- `app/schemas/knowledge_bases.py:117`
 - `framework/knowledge/vectordb/pgvector_db.py:116`
 - `framework/knowledge/vectordb/pgvector_db.py:1440`
 - `framework/knowledge/vectordb/pgvector_db.py:1480`

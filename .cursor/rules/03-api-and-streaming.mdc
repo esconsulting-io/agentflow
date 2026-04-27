@@ -93,7 +93,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - Internal self-cancel paths (for example SSE disconnect cleanup) can use admin wildcard ownership (`tenant=None`, `user_id=None`) when cancelling their own root call
 
 ## Auth
-- Auth0 middleware in `framework/middleware/`
+- Auth0 middleware in `app/middleware/`
 - Public routes excluded from auth
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)
 

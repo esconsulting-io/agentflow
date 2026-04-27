@@ -5,14 +5,14 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database, resolve_history_for_rewrite
-from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
 from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @router.post(

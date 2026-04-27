@@ -3,7 +3,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 
 def _auth_user(tenant_name: str) -> Auth0User:

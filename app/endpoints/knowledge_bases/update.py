@@ -8,8 +8,8 @@ from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
 

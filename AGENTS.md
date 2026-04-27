@@ -50,7 +50,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@prompt_block(name, agent=...)` | Register a lazy prompt-block builder (sync/async) | `global_prompt_block_registry` | Import of `framework/context/blocks/*.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
-| `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `core/seed_kbs.py` |
+| `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |
 | `load_artifact_defaults()` / `register_default(...)` | Scan `artifacts/<type>/ARTIFACT.py` and upsert into the tenant `artifacts` table during bootstrap | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` |
 
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → context modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `framework/context/blocks/` is auto-discovered — no manual import needed.
@@ -98,6 +98,8 @@ make db-shell     # psql shell
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
+| `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
+| `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
 | `framework/agents/agent.py` | Base Agent class (~2523 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |

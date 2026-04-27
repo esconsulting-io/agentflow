@@ -40,9 +40,10 @@ from dotenv import load_dotenv
 import httpx
 import pytest
 
-# Core imports
-from core.startup import get_application
 from framework.agents.agent import Agent
+
+# Core imports
+from framework.bootstrap.startup import get_application
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType

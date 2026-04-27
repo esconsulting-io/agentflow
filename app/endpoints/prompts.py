@@ -23,14 +23,7 @@ from app.endpoints.shared import (
     logger,
     require_sub_agent,
 )
-from app.execution.attachments import build_user_content, gather_attachment_contents
-from app.execution.request_preparation import (
-    _build_request_context,
-    _extract_personalization,
-    _fetch_user_profile,
-    _load_prompt_configs,
-    _load_user_settings,
-)
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
@@ -39,10 +32,17 @@ from config.settings import (
 )
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_personalization
+from framework.execution.attachments import build_user_content, gather_attachment_contents
+from framework.execution.request_preparation import (
+    _build_request_context,
+    _extract_personalization,
+    _fetch_user_profile,
+    _load_prompt_configs,
+    _load_user_settings,
+)
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.memory.memory_service import recall_archival
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (

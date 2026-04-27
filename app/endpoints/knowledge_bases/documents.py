@@ -7,7 +7,7 @@ from fastapi import Depends, File, HTTPException, Path, UploadFile
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 
 

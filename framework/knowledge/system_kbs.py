@@ -126,8 +126,8 @@ def system_kb(
 # System KB definitions
 #
 # Tenant-specific code-managed KBs live as KB.yaml templates and are loaded by
-# core/seed_kbs.py. Call ``register_seed_kbs(tenant_name)`` during tenant
-# bootstrap to register any KBs appropriate for that tenant.
+# framework/bootstrap/seed_kbs.py. Call ``register_seed_kbs(tenant_name)``
+# during tenant bootstrap to register any KBs appropriate for that tenant.
 # ---------------------------------------------------------------------------
 
 

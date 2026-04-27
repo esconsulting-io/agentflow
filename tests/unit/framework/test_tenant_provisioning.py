@@ -25,7 +25,7 @@ from urllib.parse import quote_plus
 import pytest
 from sqlalchemy.engine.url import make_url
 
-from core.tenant_bootstrap import BootstrapResult
+from framework.bootstrap.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
 
@@ -53,7 +53,7 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("core.tenant_bootstrap.bootstrap_tenant", bootstrap_mock),
+        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_mock),
     ):
         result = await provisioner.provision_tenant("acme")
 
@@ -82,7 +82,7 @@ async def test_provision_tenant_propagates_bootstrap_failure():
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("core.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=boom)),
+        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=boom)),
         pytest.raises(RuntimeError, match="bootstrap blew up"),
     ):
         await provisioner.provision_tenant("acme")
@@ -167,7 +167,7 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("core.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=RuntimeError("boom"))),
+        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=RuntimeError("boom"))),
         pytest.raises(RuntimeError),
     ):
         await provisioner.provision_tenant("acme")

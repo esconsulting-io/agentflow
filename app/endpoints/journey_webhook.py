@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.shared import collect_events_to_json, compact_metadata_values, get_agent_registry
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import (
     clear_context,
@@ -27,7 +28,6 @@ from framework.context.tool_context import (
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
 

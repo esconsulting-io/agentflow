@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     _enable_llmobs()
 
     # Initialize with new database-driven architecture
-    from core.startup import get_application
+    from framework.bootstrap.startup import get_application
 
     application = await get_application()
 

@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from framework.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
+from app.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

@@ -28,10 +28,10 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
 from framework.llm.litellm_service import _budget_key, get_tenant_spend, record_tenant_spend
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [
     pytest.mark.integration,

@@ -1,8 +1,8 @@
 from fastapi import Depends
 
 from app.endpoints.knowledge_bases import router
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.kb_templates import load_kb_templates
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @router.get("/templates")

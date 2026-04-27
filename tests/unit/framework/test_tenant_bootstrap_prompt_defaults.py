@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core.tenant_bootstrap import _sync_prompt_defaults, bootstrap_tenant
+from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, bootstrap_tenant
 
 
 @dataclass
@@ -75,7 +75,7 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
 
     monkeypatch.setattr(
-        "core.tenant_bootstrap.AgentFactory.list_implementations",
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
         lambda: {
             "MainAgent": _ConfiguredAgent,
             "GhostAgent": _MissingInDbAgent,
@@ -113,12 +113,12 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
         return 1, 1
 
     with (
-        patch("core.tenant_bootstrap._upsert_system_agents", _ok_int),
-        patch("core.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
-        patch("core.tenant_bootstrap._sync_relationships", _ok_int),
-        patch("core.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("core.tenant_bootstrap._sync_counts", _ok_int),
-        patch("core.tenant_bootstrap._sync_prompt_defaults", _boom),
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
         patch(
             "framework.knowledge.system_kbs.sync_system_kbs",
             new=AsyncMock(return_value={"kbs_upserted": 2}),

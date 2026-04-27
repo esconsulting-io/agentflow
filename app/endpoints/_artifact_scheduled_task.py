@@ -23,9 +23,9 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, 
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ArtifactService
 from framework.utils.graphql_helper import execute_graphql

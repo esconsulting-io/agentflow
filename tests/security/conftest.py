@@ -260,13 +260,13 @@ async def asgi_client_as():
     from app.asgi import app
     from app.endpoints import shared as _shared_module
     from app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
-    from framework.database.connection import set_current_tenant
-    from framework.middleware.auth0_middleware import (
+    from app.middleware.auth0_middleware import (
         Auth0User,
         get_current_principal,
         get_current_user,
         get_optional_user,
     )
+    from framework.database.connection import set_current_tenant
 
     # Endpoints that route through ``get_agent_by_id`` (prompts, management,
     # etc.) rely on a module-level agent registry that ``lifespan`` normally

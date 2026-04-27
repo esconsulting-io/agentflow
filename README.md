@@ -60,6 +60,7 @@ High-level pointers:
 - `app/asgi.py` — FastAPI app, middleware, router mounting.
 - `app/endpoints/` — HTTP surface (`execution.py` for `/api/v1/agent/{id}/chat`).
 - `framework/` — the engine (agents, tools, prompts, LLM, KB, services).
+- `framework/bootstrap/` — application startup and tenant system-data convergence.
 - `agents/` — concrete agent classes; `agents/__init__.py` registers them.
 - `tools/` — tool implementations grouped by domain.
 

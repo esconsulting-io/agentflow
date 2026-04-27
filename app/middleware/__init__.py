@@ -1,6 +1,6 @@
 """Middleware components for AgentFlow."""
 
-from framework.middleware.auth0_middleware import (
+from app.middleware.auth0_middleware import (
     Auth0User,
     get_current_principal,
     get_current_user,

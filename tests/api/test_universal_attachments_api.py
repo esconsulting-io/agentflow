@@ -12,7 +12,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 import framework.services.s3_service as s3_service_module
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]

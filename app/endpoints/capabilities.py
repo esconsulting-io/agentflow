@@ -12,8 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.agent import Agent
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.access_control_service import require_conversation_access
 
 router = APIRouter(

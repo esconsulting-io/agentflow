@@ -1,7 +1,7 @@
 from agents import register_agent_implementations
-from core.tenant_bootstrap import _build_agent_data
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
+from framework.bootstrap.tenant_bootstrap import _build_agent_data
 
 
 def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():

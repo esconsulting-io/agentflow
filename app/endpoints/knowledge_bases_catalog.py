@@ -18,13 +18,13 @@ from app.endpoints.knowledge_bases.helpers import (
     get_kb_from_database,
     resolve_history_for_rewrite,
 )
-from app.endpoints.knowledge_bases.models import AgentKBSearchRequest as KBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
 from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 router = APIRouter(tags=["knowledge-bases"])

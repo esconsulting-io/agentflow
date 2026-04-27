@@ -16,7 +16,7 @@ Three requests arrive at the same time:
 
 ## Code Path
 
-1. Auth resolves the principal and sets tenant DB context. User auth verifies JWT expiry/signature, then `_build_user_principal()` applies tenant context; machine auth validates token tenant against `snc-tenant` and applies the same tenant context (`framework/middleware/auth0_middleware.py:375`, `framework/middleware/auth0_middleware.py:392`, `framework/middleware/auth0_middleware.py:790`).
+1. Auth resolves the principal and sets tenant DB context. User auth verifies JWT expiry/signature, then `_build_user_principal()` applies tenant context; machine auth validates token tenant against `snc-tenant` and applies the same tenant context (`app/middleware/auth0_middleware.py:375`, `app/middleware/auth0_middleware.py:392`, `app/middleware/auth0_middleware.py:790`).
 2. Public chat acquires a request lock keyed by `(tenant, conversation_id, message_id)` before expensive work (`app/endpoints/execution.py:424` and `framework/utils/request_dedup.py:64`).
 3. Chat sets tool context, loads settings and agent in parallel, and stores request-scoped resource allowlists in a contextvar-backed cache (`app/endpoints/execution.py:130`, `app/endpoints/request_context.py:9`, `framework/context/tool_context.py:145`).
 4. Conversation creation/history rebuild, attachments, context refs, KB search, prompt blocks, archival memory, and settings load run concurrently via `asyncio.gather()` (`app/endpoints/execution.py:623`).

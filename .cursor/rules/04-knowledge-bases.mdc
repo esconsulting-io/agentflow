@@ -87,7 +87,7 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 
 ## Storage
 - **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts
-- **System KBs**: registered in `framework/knowledge/system_kbs.py` and synced per tenant via `core/tenant_bootstrap.py`
+- **System KBs**: registered in `framework/knowledge/system_kbs.py` and synced per tenant via `framework/bootstrap/tenant_bootstrap.py`
 - **Manifest**: `framework/knowledge/kb_persistence.py`
 
 ## Configuration

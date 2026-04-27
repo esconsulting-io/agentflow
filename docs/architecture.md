@@ -21,7 +21,7 @@ HTTP POST /api/v1/agent/{id}/chat      (router in app/endpoints/execution.py)
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
   |
   v
-Depends(get_current_principal)         (framework/middleware/auth0_middleware.py)
+Depends(get_current_principal)         (app/middleware/auth0_middleware.py)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
   |-- DynamoDB cache (30 min TTL) or Auth0 /userinfo for user principals
   |-- _apply_tenant_context()
@@ -75,8 +75,9 @@ check `context.cancellation_token`.
   exceptions remain outside `/api/v1` (`/internal/*`, Vapi paths, and
   health probes). `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
-  holds cross-endpoint helpers. `app/endpoints/principal_guards.py`
-  scopes machine principals to specific endpoints.
+  holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
+  middleware. `app/endpoints/principal_guards.py` scopes machine
+  principals to specific endpoints.
 - `framework/` — the engine. `agents/` (base `Agent`, `SubAgent`,
   `AgentFactory`, `ToolExecutor`, memory, history), `models/` (the
   `Executable` protocol, `Event`, `ExecutionContext`), `tools/`
@@ -84,9 +85,12 @@ check `context.cancellation_token`.
   builder, discovery), `knowledge/` (RAG + PGVector), `llm/`
   (multi-provider LiteLLM wrapper), `services/` (persistence:
   conversation, execution, approval, outbox), `database/`, `workers/`
-  (batch, scheduled, outbox, stale-call cleanup), `middleware/`,
+  (batch, scheduled, outbox, stale-call cleanup), `bootstrap/`
+  (application startup, tenant pre-warm, and system-data convergence),
+  `execution/` (request preparation and attachment assembly),
   `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
-  must not import from `app/` or `agents/`.
+  must not import from `app/`; `framework/bootstrap/` is the composition-root
+  exception that imports concrete `agents/` and extension modules at startup.
 - `agents/` — concrete classes (`MainAgent`, `EmailsAgent`,
   `MeetingsAgent`, `TasksAgent`, `RecordsAgent`, `ResearchAgent`,
   `JediAgent`). `agents/__init__.py` registers them with
@@ -95,9 +99,6 @@ check `context.cancellation_token`.
   by `framework.tools.discovery` at Phase 1 startup.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**
   (folder-per-item). See §7 and `docs/extending.md`.
-- `core/` — `core/startup.py` runs the two-phase init;
-  `core/tenant_bootstrap.py` upserts agents, tool assignments,
-  sub-agent edges, artifacts, and system KBs into a tenant DB.
 - `config/` — `config/settings.py` centralises env reads; exports
   `settings`, `MAIN_AGENT_NAME`, retrieval defaults, the
   `ADDITIONAL_CONTENT_PATHS` list, Auth0 claim keys.
@@ -117,7 +118,7 @@ column inside tenant DBs — the tenant *is* the database.
   `PostgreSQLDatabase` per tenant, and builds the URL via
   `_build_tenant_database_url` (Aurora creds preferred; falls back to
   rewriting `DATABASE_URL`'s path).
-- **Where it gets set.** `framework/middleware/auth0_middleware.py`
+- **Where it gets set.** `app/middleware/auth0_middleware.py`
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
   `snc-tenant` header (machine principals), then calls
@@ -143,7 +144,7 @@ column inside tenant DBs — the tenant *is* the database.
   `framework/registry.py` lazy-loads those per tenant on first access.
 
 Bootstrapping a tenant DB (migrations + agent/tool/KB upsert) runs
-via `core.tenant_bootstrap.bootstrap_tenant` during provisioning and
+via `framework.bootstrap.tenant_bootstrap.bootstrap_tenant` during provisioning and
 on-demand at first use.
 
 ## 4. Prompt assembly
@@ -267,7 +268,7 @@ the client observed is eventually reflected in the tenant DB.
 
 Every extension point is a decorator or a folder under a known
 top-level directory, evaluated at import time during Phase 1 startup
-(`core/startup.py`). No manual registration.
+(`framework/bootstrap/startup.py`). No manual registration.
 
 - **Content primitives.** `prompts/`, `artifacts/`, and `skills/` are
   folder-per-item. New folders are discovered automatically. Framework
@@ -281,7 +282,7 @@ top-level directory, evaluated at import time during Phase 1 startup
   or `@sub_agent(..., agent=MAIN_AGENT_NAME)`, registered in
   `agents/__init__.py` via `AgentFactory.register_implementation`.
   Name must match the DB `agents.name` row upserted by
-  `core/tenant_bootstrap.py`.
+  `framework/bootstrap/tenant_bootstrap.py`.
 - **Tools.** Function under `tools/<domain>/*.py` decorated with
   `@tool(agent="AgentName", ...)`. Auto-imported by
   `framework.tools.discovery.import_tool_modules`. Tenant-level

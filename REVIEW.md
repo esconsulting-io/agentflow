@@ -50,7 +50,7 @@ Phase 4 addressed the highest-risk localized and medium structural slices: durab
 ### Startup And Discovery
 
 - `app/lifespan.py` owns startup/shutdown, worker mode, LLM prewarm, and worker loops.
-- `core/startup.py` performs tenant-agnostic initialization first, then tenant bootstrap.
+- `framework/bootstrap/startup.py` performs tenant-agnostic initialization first, then tenant bootstrap.
 - Agents are registered explicitly in `agents/__init__.py`.
 - Tools, prompt blocks, artifacts, skills, entity resolvers, result summarizers, and system KBs rely heavily on import-time registration side effects.
 - Content extension folders are discovered from framework roots and optional customer paths.

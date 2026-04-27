@@ -377,7 +377,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: relationship sync failed: {e}")
 
     try:
-        from core.seed_kbs import register_seed_kbs
+        from framework.bootstrap.seed_kbs import register_seed_kbs
         from framework.database.connection import get_current_tenant
         from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
 

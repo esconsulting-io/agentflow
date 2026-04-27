@@ -9,9 +9,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
+from app.middleware.auth0_middleware import Auth0User
 from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
-from framework.middleware.auth0_middleware import Auth0User
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,

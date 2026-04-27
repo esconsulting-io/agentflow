@@ -20,9 +20,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_user_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.llm.litellm_service import next_month_reset_utc
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.tenant_config_service import (
     get_effective_monthly_budget,
     get_tenant_monthly_budget,

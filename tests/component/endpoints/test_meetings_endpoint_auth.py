@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.endpoints import meetings
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 
 def _build_test_app() -> FastAPI:

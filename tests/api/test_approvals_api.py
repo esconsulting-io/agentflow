@@ -7,8 +7,8 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import approval as approval_endpoints
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.base import ArtifactData
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,

@@ -14,10 +14,10 @@ from app.endpoints.knowledge_bases import (
     create_from_files as create_from_files_endpoints,
     list_get as list_get_endpoints,
 )
+from app.middleware import auth0_middleware
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware import auth0_middleware
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [
     pytest.mark.api,

@@ -7,8 +7,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.endpoints import _artifact_scheduled_task, artifacts
+from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
-from framework.middleware.auth0_middleware import Auth0User
 
 
 def _build_test_app(current_user_dependency):

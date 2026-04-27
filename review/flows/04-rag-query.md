@@ -26,7 +26,7 @@ A tenant user asks MainAgent: "Which onboarding accounts mentioned SOC 2 renewal
 
 ## State / Data Transitions
 
-- Request body is validated by `KBSearchRequest` / `MultiKBSearchRequest`: query trimming, `filters_sql` rejection, alpha/vector-weight normalization, limit bounds (`app/endpoints/knowledge_bases/models.py:18`).
+- Request body is validated by `KBSearchRequest` / `MultiKBSearchRequest`: query trimming, `filters_sql` rejection, alpha/vector-weight normalization, limit bounds (`app/schemas/knowledge_bases.py:18`).
 - Runtime chat selection is stored in request context via `set_knowledge_bases()` (`app/endpoints/execution.py:486` and `framework/context/tool_context.py:164`).
 - KB metadata rows become `KnowledgeBase` instances, then PGVector is constructed with a tenant-derived DSN; no tenant context raises rather than falling back to a shared database (`framework/knowledge/vectordb/pgvector_db.py:57`).
 - Search results become `SearchResult` objects, then final `Document` objects with score/source metadata (`framework/knowledge/search_orchestrator.py:362` and `framework/knowledge/search_orchestrator.py:536`).

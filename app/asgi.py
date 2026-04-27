@@ -50,10 +50,10 @@ from app.endpoints.knowledge_bases import doc_router, router as knowledge_bases_
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
+from app.middleware.compression_middleware import SelectiveGZipMiddleware
+from app.middleware.tracing_middleware import TracingMiddleware
 from framework.llm.litellm_service import TenantBudgetExceeded
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.compression_middleware import SelectiveGZipMiddleware
-from framework.middleware.tracing_middleware import TracingMiddleware
 
 logger = get_logger()
 

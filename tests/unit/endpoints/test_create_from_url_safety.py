@@ -5,9 +5,9 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.knowledge_bases import create_from_url as create_from_url_module
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import set_current_tenant
 from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = pytest.mark.unit
 

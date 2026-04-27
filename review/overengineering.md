@@ -21,7 +21,7 @@ The extension system is built around scanning packages and importing arbitrary m
 Evidence:
 
 - Tool loading scans only two package levels and imports modules for decorator side effects in `framework/tools/discovery.py:29-72`.
-- Startup invokes deterministic internal capability imports first, then best-effort package scanning in `core/startup.py:190-219`.
+- Startup invokes deterministic internal capability imports first, then best-effort package scanning in `framework/bootstrap/startup.py:190-219`.
 - A package has to manually import deeper modules because "the framework scanner only goes 2 levels deep" in `tools/research/account_research/__init__.py:13-22`.
 - Dynamic prompt blocks are imported from file paths and use a `ContextVar` so `@prompt_block` can infer its name from the enclosing folder in `framework/prompts/discovery.py:36-41` and `framework/prompts/discovery.py:138-159`; the decorator then reaches back into discovery state in `framework/prompts/block_registry.py:517-543`.
 - Merely importing `framework.prompts.blocks` triggers filesystem discovery and then eagerly imports artifacts for more registration side effects in `framework/prompts/blocks/__init__.py:26-34`.
@@ -47,7 +47,7 @@ The KB search surface has grown into a per-request control panel for retrieval i
 
 Evidence:
 
-- Public KB search accepts many advanced flags, plus deprecated `filters_sql` and Agno-compatible `vector_weight`, in `app/endpoints/knowledge_bases/models.py:18-108`.
+- Public KB search accepts many advanced flags, plus deprecated `filters_sql` and Agno-compatible `vector_weight`, in `app/schemas/knowledge_bases.py:18-108`.
 - `SearchParams` repeats the same concerns and still includes `limit` as a deprecated alias and `filters_sql` as a compatibility field in `framework/knowledge/search_models.py:59-107`.
 - Agent-scoped KB search defines a second, less strict request model with another copy of the same knobs in `app/endpoints/knowledge_bases_catalog.py:33-63`.
 - Multi-KB search passes through the same option set rather than establishing a simpler product contract in `framework/knowledge/multi_kb_search.py:89-116` and `framework/knowledge/multi_kb_search.py:156-179`.
@@ -173,7 +173,7 @@ Evidence:
 - `config/settings.py:52` labels individual constant exports as backward-compatible.
 - `config/settings.py:168-176` adds `ADDITIONAL_CONTENT_PATHS` customer extension scanning, which may be a future product but adds startup and collision complexity today.
 - `framework/knowledge/search_models.py:62` keeps `limit` as a deprecated alias for `top_k`.
-- `app/endpoints/knowledge_bases/models.py:75-88` keeps deprecated `filters_sql` and Agno-compatible `vector_weight`.
+- `app/schemas/knowledge_bases.py:75-88` keeps deprecated `filters_sql` and Agno-compatible `vector_weight`.
 - `framework/knowledge/vectordb/pgvector_db.py:103-108` tracks a sticky pre-migration dimension-check bypass, and `framework/knowledge/vectordb/pgvector_db.py:174-176` flattens legacy nested metadata.
 - `framework/knowledge/chunking.py:813-821` normalizes old overlap fields from YAML.
 

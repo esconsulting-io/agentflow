@@ -76,7 +76,7 @@ ruff check . --fix && ruff format .  # Both
 - `.secrets.baseline` exists for `detect-secrets` scanning (run manually, not in pre-commit)
 - `bandit` runs in pre-commit for security linting
 - `detect-private-key` hook in pre-commit catches committed private keys
-- Auth0 middleware in `framework/middleware/` handles authentication
+- Auth0 middleware in `app/middleware/` handles authentication
 - File uploads validated and sandboxed in `uploads/`
 
 ## Execution Protocol

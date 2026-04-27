@@ -21,10 +21,10 @@ from app.endpoints.knowledge_bases.processors import (
     register_kb_in_registry,
     validate_kb_config,
 )
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 async def _delete_failed_kb_record(

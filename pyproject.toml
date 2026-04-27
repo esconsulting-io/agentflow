@@ -190,7 +190,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "artifacts/**/ARTIFACT.py" = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["framework", "app", "tools", "agents", "config", "core"]
+known-first-party = ["framework", "app", "tools", "agents", "config"]
 force-sort-within-sections = true
 combine-as-imports = true
 

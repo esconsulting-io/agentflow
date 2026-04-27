@@ -166,13 +166,13 @@ system_kb(
     icon="book-open",
 )
 ```
-Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `core/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
+Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `framework/bootstrap/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
 
 ## Artifact Catalog (DB-Backed)
 
 Artifact type metadata is loaded from defaults and stored in tenant tables:
 - `framework/artifacts/defaults.py` — framework-shipped artifact defaults (`load_artifact_defaults()`)
-- `core/tenant_bootstrap.py` — upserts artifacts and agent assignments (`agent_artifacts`)
+- `framework/bootstrap/tenant_bootstrap.py` — upserts artifacts and agent assignments (`agent_artifacts`)
 - `framework/artifacts/catalog.py` — DB-backed artifact type lookup/listing
 
 Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.

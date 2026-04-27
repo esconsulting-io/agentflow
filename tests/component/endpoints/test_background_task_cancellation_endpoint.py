@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import cancellation
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 
 def _test_user() -> Auth0User:

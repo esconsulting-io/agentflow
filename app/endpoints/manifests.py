@@ -12,10 +12,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.endpoints.shared import get_agent_registry
+from app.middleware.auth0_middleware import get_current_principal
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.database.connection import get_database
-from framework.middleware.auth0_middleware import get_current_principal
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills import list_skills

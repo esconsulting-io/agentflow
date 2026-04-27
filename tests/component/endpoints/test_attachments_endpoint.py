@@ -9,7 +9,7 @@ from fastapi import HTTPException, UploadFile
 import pytest
 
 from app.endpoints import attachments
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 

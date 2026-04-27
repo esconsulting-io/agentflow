@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException, status
 
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 
 def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:

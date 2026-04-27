@@ -10,8 +10,8 @@ A user creates a scheduled task artifact that Journey later triggers via `/inter
 
 ## Code Path
 
-1. Machine auth is accepted only through `get_current_principal()`, which first tries user verification, then machine verification. Machine JWTs must be client-credentials-shaped, unexpired, signed for the configured issuer/audience, and optionally include a required scope (`framework/middleware/auth0_middleware.py:231` and `framework/middleware/auth0_middleware.py:270`).
-2. Machine requests must include `snc-tenant` and `snc-userid`; the token tenant claim must match the header (`framework/middleware/auth0_middleware.py:392`).
+1. Machine auth is accepted only through `get_current_principal()`, which first tries user verification, then machine verification. Machine JWTs must be client-credentials-shaped, unexpired, signed for the configured issuer/audience, and optionally include a required scope (`app/middleware/auth0_middleware.py:231` and `app/middleware/auth0_middleware.py:270`).
+2. Machine requests must include `snc-tenant` and `snc-userid`; the token tenant claim must match the header (`app/middleware/auth0_middleware.py:392`).
 3. Internal endpoints call `require_machine_principal()` before running (`app/endpoints/principal_guards.py:8`, `app/endpoints/journey_webhook.py:566`, `app/endpoints/execution.py:851`).
 4. Journey scheduled task validates payload tenant/user against the authenticated machine principal, sets tenant and tool context without a bearer token, loads the conversation and agent, reserves sequence numbers, writes a hidden user message part, rebuilds history, and runs the agent with a fixed call ID derived from `executionKey` (`app/endpoints/journey_webhook.py:570`, `app/endpoints/journey_webhook.py:603`, `app/endpoints/journey_webhook.py:623`).
 5. Idempotency for scheduled task callbacks checks for existing parts by derived call ID and returns `already_processed` / `in_progress` without rerunning (`app/endpoints/journey_webhook.py:624`).
@@ -22,7 +22,7 @@ A user creates a scheduled task artifact that Journey later triggers via `/inter
 
 ## State / Data Transitions
 
-- User/machine JWT becomes `Auth0User.principal_type`, tenant DB context, and usage attribution (`framework/middleware/auth0_middleware.py:349`).
+- User/machine JWT becomes `Auth0User.principal_type`, tenant DB context, and usage attribution (`app/middleware/auth0_middleware.py:349`).
 - Machine tool context intentionally has `bearer_token=None`, so downstream tools cannot accidentally reuse the machine JWT as a user bearer token (`app/endpoints/request_context.py:15`).
 - Scheduled-task payload becomes a hidden conversation user part with `trigger_type`, `scheduled_task_id`, and `execution_key` metadata (`app/endpoints/journey_webhook.py:653`).
 - Scheduled jobs move from `scheduled_jobs.next_run_at <= now()` to `scheduled_job_executions(status='running')`, then `completed` or `failed` (`framework/workers/scheduled_job_worker.py:54`).
@@ -30,8 +30,8 @@ A user creates a scheduled task artifact that Journey later triggers via `/inter
 
 ## Failure Behavior
 
-- Expired user and machine tokens fail closed with HTTP 401 (`framework/middleware/auth0_middleware.py:251`, `framework/middleware/auth0_middleware.py:300`).
-- Machine token type/scope/tenant mismatches fail with HTTP 403 (`framework/middleware/auth0_middleware.py:264`, `framework/middleware/auth0_middleware.py:406`).
+- Expired user and machine tokens fail closed with HTTP 401 (`app/middleware/auth0_middleware.py:251`, `app/middleware/auth0_middleware.py:300`).
+- Machine token type/scope/tenant mismatches fail with HTTP 403 (`app/middleware/auth0_middleware.py:264`, `app/middleware/auth0_middleware.py:406`).
 - Journey scheduled-task agent timeout returns a structured `success=False` response, and the endpoint clears context in `finally` (`app/endpoints/journey_webhook.py:720`, `app/endpoints/journey_webhook.py:738`).
 - Scheduled job handler timeout records a failed execution and job error (`framework/workers/scheduled_job_worker.py:160`).
 - Batch async job cancellation/timeout saves a failed result and finalizes state (`framework/batch/processor.py:915`, `framework/batch/processor.py:924`).

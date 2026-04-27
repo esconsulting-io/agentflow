@@ -16,12 +16,12 @@ from agentflow.events import AgentStarted, FinalResponse, ReasoningDelta, SubAge
 from app.asgi import app
 from app.endpoints import conversations as conversations_endpoints, execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
-from app.execution import request_preparation as request_preparation_module
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.agents import agent as agent_module, tool_executor as tool_executor_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from framework.execution import request_preparation as request_preparation_module
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import (

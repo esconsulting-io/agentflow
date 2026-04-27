@@ -13,8 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.skills import Skill, get_skill, list_skills
 

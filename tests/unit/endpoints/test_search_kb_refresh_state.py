@@ -2,8 +2,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import search as search_endpoint
-from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
+from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 
 
 def _auth_user(tenant_name: str) -> Auth0User:

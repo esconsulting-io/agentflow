@@ -33,10 +33,10 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 from framework.registry import tool_registry

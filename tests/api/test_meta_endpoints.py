@@ -13,7 +13,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = [pytest.mark.api]
 

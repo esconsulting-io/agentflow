@@ -33,6 +33,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_TENANT
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
@@ -42,7 +43,6 @@ from framework.llm.litellm_service import (
     check_tenant_budget,
     record_tenant_spend,
 )
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import tenant_config_service
 from framework.services.tenant_config_service import (
     _SINGLETON_ID,

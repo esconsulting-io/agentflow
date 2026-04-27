@@ -70,7 +70,7 @@ Action: localized cleanup after the scope primitive. Either require `tenant_id =
 
 ### P2 - Tracing tags tenant too early; stdout JSON logs omit tenant by default
 
-Evidence: `TracingMiddleware` reads tenant before auth dependencies run, so most request spans will not get the tenant tag there (`framework/middleware/tracing_middleware.py:29`). The JSON formatter includes request/conversation/call/agent/tool IDs but not tenant (`framework/logging/enhanced_logger.py:99` through `framework/logging/enhanced_logger.py:134`). The Datadog HTTP handler adds tenant from DB ContextVar later (`framework/logging/enhanced_logger.py:207` and `framework/logging/enhanced_logger.py:234`), but that does not cover normal stdout JSON logs or spans.
+Evidence: `TracingMiddleware` reads tenant before auth dependencies run, so most request spans will not get the tenant tag there (`app/middleware/tracing_middleware.py:29`). The JSON formatter includes request/conversation/call/agent/tool IDs but not tenant (`framework/logging/enhanced_logger.py:99` through `framework/logging/enhanced_logger.py:134`). The Datadog HTTP handler adds tenant from DB ContextVar later (`framework/logging/enhanced_logger.py:207` and `framework/logging/enhanced_logger.py:234`), but that does not cover normal stdout JSON logs or spans.
 
 Leak mode: not a data leak by itself, but incident response cannot reliably slice logs/traces by tenant. Missing tenant attributes also make it harder to detect cross-tenant anomalies.
 

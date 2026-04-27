@@ -89,7 +89,7 @@ class DatabaseBackedRegistry:
 
             if tenant_key not in self._bootstrapped_tenants:
                 try:
-                    from core.tenant_bootstrap import bootstrap_tenant
+                    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
                     await bootstrap_tenant(db)
                     self._bootstrapped_tenants.add(tenant_key)

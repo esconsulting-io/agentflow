@@ -6,7 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
 from app.endpoints import activity
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 
 def _test_user() -> Auth0User:

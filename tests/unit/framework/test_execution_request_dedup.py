@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 pytestmark = pytest.mark.unit
 

@@ -17,6 +17,7 @@ from app.endpoints import _artifact_scheduled_task as _sched
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.preview import compute_artifact_preview
@@ -25,7 +26,6 @@ from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ArtifactService
 from framework.utils.graphql_helper import execute_graphql

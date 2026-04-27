@@ -48,7 +48,7 @@ async def main():
         logger.error("Failed to connect to database")
         sys.exit(1)
 
-    from core.tenant_bootstrap import bootstrap_tenant
+    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
     result = await bootstrap_tenant(db)
 

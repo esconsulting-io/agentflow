@@ -13,11 +13,11 @@ from fastapi import Depends, File, Form, HTTPException, UploadFile  # type: igno
 from starlette.responses import StreamingResponse  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.llm.llm_protocol import LLMService
 from framework.llm.response_formats import strict_json_schema
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
 

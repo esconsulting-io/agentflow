@@ -7,8 +7,8 @@ from app.endpoints.knowledge_bases import (
     refresh as refresh_endpoint,
     templates as templates_endpoint,
 )
+from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge.kb_templates import scan_kb_template_root
-from framework.middleware.auth0_middleware import Auth0User
 
 
 def _auth_user(tenant_name: str) -> Auth0User:

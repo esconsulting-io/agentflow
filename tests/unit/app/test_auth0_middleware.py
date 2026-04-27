@@ -3,7 +3,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 from starlette.requests import Request
 
-from framework.middleware import auth0_middleware
+from app.middleware import auth0_middleware
 
 
 def _credentials() -> HTTPAuthorizationCredentials:

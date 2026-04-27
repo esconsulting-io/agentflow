@@ -15,7 +15,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]

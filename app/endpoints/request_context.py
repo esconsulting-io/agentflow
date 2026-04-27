@@ -2,8 +2,8 @@
 
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.middleware.auth0_middleware import Auth0User
 from framework.context.tool_context import set_full_context
-from framework.middleware.auth0_middleware import Auth0User
 
 
 def set_request_tool_context(

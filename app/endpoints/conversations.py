@@ -13,6 +13,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
 
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.agent import Agent
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -24,7 +25,6 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.scheduling.store import (
     SCHEDULED_WAKEUP_STATUS_CANCELLED,
     SCHEDULED_WAKEUP_STATUS_COMPLETED,
