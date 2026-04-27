@@ -33,7 +33,7 @@ class FakeResultCache:
 
 
 @pytest.fixture
-def make_middleware():
+def make_middleware(monkeypatch):
     def _build(entries: dict[str, Any]) -> tuple[ArtifactMiddleware, FakeResultCache]:
         cache = FakeResultCache(entries)
         mw = ArtifactMiddleware(
@@ -48,7 +48,7 @@ def make_middleware():
         # get_result_cache lazily — patch the source module.
         import framework.tools.result_cache as rc
 
-        rc.get_result_cache = _get_result_cache  # type: ignore[assignment]
+        monkeypatch.setattr(rc, "get_result_cache", _get_result_cache)
         return mw, cache
 
     return _build
@@ -86,6 +86,8 @@ class TestChartSlotPattern:
             '<div class="chart-slot" data-chart="sparkline" data-ref="cr_abcdef012345"></div>',
             '<div data-chart="bar" class="chart-slot" data-ref="cr_abcdef012345"></div>',
             '<DIV CLASS="chart-slot" DATA-CHART="donut" DATA-REF="cr_abcdef012345"></DIV>',
+            "<div class='chart-slot chart-wide' data-chart='gauge' data-ref='cr_abcdef012345'></div>",
+            '<div class="chart-slot" data-chart="bar" data-values=\'{"items":[{"label":"A","value":1}]}\'></div>',
         ]
         for html in cases:
             m = _MAGAZINE_CHART_SLOT_PATTERN.search(html)
@@ -151,6 +153,55 @@ class TestChartSlotResolution:
         assert ">72<" in out
         assert ">Health<" in out
         assert "#22c55e" in out
+
+    @pytest.mark.asyncio
+    async def test_gauge_slot_with_cached_account_health_shape(self, make_middleware):
+        mw, _ = make_middleware({"cr_9a03e00000aa": {"health_score": 68, "risk_level": "medium"}})
+        html = '<div class="chart-slot" data-chart="gauge" data-ref="cr_9a03e00000aa"></div>'
+        out = await mw.process_chunk(html)
+        assert ">68<" in out
+        assert ">Health<" in out
+
+    @pytest.mark.asyncio
+    async def test_sparkline_slot_with_cached_trajectory_shape(self, make_middleware):
+        mw, _ = make_middleware({"cr_7a11ec700001": {"trajectory": [42, 44, 49, 53]}})
+        html = '<div class="chart-slot" data-chart="sparkline" data-ref="cr_7a11ec700001"></div>'
+        out = await mw.process_chunk(html)
+        assert "<polyline" in out
+        assert "chart-slot" not in out
+
+    @pytest.mark.asyncio
+    async def test_chart_slot_with_inline_data_values_renders(self, make_middleware):
+        mw, cache = make_middleware({})
+        html = (
+            "<div class='chart-slot chart-wide' data-chart='bar' "
+            'data-values=\'{"items":[{"label":"Pipeline","value":12}]}\'></div>'
+        )
+        out = await mw.process_chunk(html)
+        assert "<svg" in out
+        assert ">Pipeline<" in out
+        assert "chart-slot" not in out
+        assert cache.get_calls == []
+
+    @pytest.mark.asyncio
+    async def test_chart_slot_with_invalid_inline_data_values_uses_placeholder(
+        self,
+        make_middleware,
+        capture_warnings,
+    ):
+        mw, _ = make_middleware({})
+        html = "<div class='chart-slot' data-chart='bar' data-values='{bad json}'></div>"
+        out = await mw.process_chunk(html)
+        assert 'aria-label="chart unavailable"' in out
+        assert any("data-values invalid" in record.getMessage() for record in capture_warnings)
+
+    @pytest.mark.asyncio
+    async def test_non_chart_slot_div_passes_through(self, make_middleware):
+        mw, cache = make_middleware({})
+        html = '<div class="metric" data-chart="bar" data-values=\'{"items":[{"label":"A","value":1}]}\'></div>'
+        out = await mw.process_chunk(html)
+        assert out == html
+        assert cache.get_calls == []
 
     @pytest.mark.asyncio
     async def test_cache_miss_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
@@ -252,3 +303,30 @@ class TestChartSlotResolution:
         out += await mw.flush()
         assert "<svg" in out
         assert "chart-slot" not in out
+
+    @pytest.mark.asyncio
+    async def test_inline_chart_values_inside_magazine_unescape_and_escape_labels(self, make_middleware):
+        mw, cache = make_middleware({})
+        full = (
+            "<magazine><!DOCTYPE html><html><body>"
+            "<div class='chart-slot' data-chart='bar' "
+            'data-values=\'{"items":['
+            '{"label":"R&amp;D","value":12},'
+            '{"label":"O&#39;Reilly","value":8},'
+            '{"label":"&lt;tag&gt;","value":4}'
+            "]}'></div>"
+            "</body></html></magazine>"
+        )
+
+        out = await mw.process_chunk(full)
+        out += await mw.flush()
+
+        assert "<svg" in out
+        assert "chart-slot" not in out
+        assert cache.get_calls == []
+        assert "R&amp;D" in out
+        assert "O&#x27;Reilly" in out
+        assert "&lt;tag&gt;" in out
+        assert ">R&D<" not in out
+        assert ">O'Reilly<" not in out
+        assert "><tag><" not in out

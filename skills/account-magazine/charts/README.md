@@ -1,14 +1,24 @@
 # Magazine Charts
 
-Five chart types render on magazine pages, all via a single path: the LLM emits a `chart-slot` div that references cached tool data, and the backend replaces it with inline SVG before the HTML reaches the iframe.
+Five chart types render on magazine pages via `chart-slot` divs. The backend replaces each slot with inline SVG before the HTML reaches the iframe.
+
+Use `data-ref` when you have a real cached tool result whose payload is chart-shaped:
 
 ```html
 <div class="chart-slot" data-chart="sparkline" data-ref="cr_abc123"></div>
 ```
 
+Use `data-values` when the chart uses a tiny payload derived from direct tool output:
+
+```html
+<div class="chart-slot" data-chart="bar" data-values='{"items":[{"label":"Discovery","value":3}]}'></div>
+```
+
+Do not put whole tool results into `data-values`; shape only the numbers/labels needed by the chart. Use a single-quoted attribute and HTML-escape apostrophes, ampersands, and angle brackets inside labels.
+
 ## Supported chart types
 
-| Type | Best for | Expected cache shape |
+| Type | Best for | Expected payload shape |
 |---|---|---|
 | `sparkline` | Trends over time | `[number, ...]` or `{values: [number, ...]}` |
 | `donut` | Proportional breakdowns (≤3 segments) | `{segments: [{label?: string, value: number}, ...]}` |
@@ -17,6 +27,10 @@ Five chart types render on magazine pages, all via a single path: the LLM emits 
 | `word_cloud` | Contact title / role distribution (≤6) | `[{text: string, size?: number, fill?: string}, ...]` or `{words: [...]}` |
 
 `data-chart` must match one of those names exactly.
+
+Additional aliases are accepted for common cached tool outputs:
+- `sparkline`: `{trajectory: [number, ...]}`
+- `gauge`: `{health_score: number, ...}` or `{churn_score: number, ...}`
 
 ## Where the SVG lives
 

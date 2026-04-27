@@ -287,6 +287,32 @@ class TestUIComponentBuffering:
         assert "<highlight>Important</highlight>" in result
         assert "<timeline>{}</timeline>" in result
 
+    @pytest.mark.asyncio
+    async def test_magazine_loading_marker_includes_topic_from_intro(self, middleware):
+        """Magazine placeholders can carry a lightweight topic for UI status copy."""
+        result = await middleware.process_chunk(
+            "Here's a magazine on **customer onboarding** -- built to stick. <magazine>"
+        )
+
+        assert '<magazine_loading topic="customer onboarding" />' in result
+        assert "<magazine>" not in result
+
+    @pytest.mark.asyncio
+    async def test_magazine_loading_marker_escapes_topic_attribute(self, middleware):
+        result = await middleware.process_chunk("Here's a magazine about **sales & expansion** -- built. <magazine>")
+
+        assert '<magazine_loading topic="sales &amp; expansion" />' in result
+
+    @pytest.mark.asyncio
+    async def test_magazine_loading_marker_includes_topic_from_previous_chunk(self, middleware):
+        """Topic hints survive normal token streaming before the magazine tag opens."""
+        intro = await middleware.process_chunk("Here's a magazine on **customer onboarding** -- built to stick. ")
+        result = await middleware.process_chunk("<magazine>")
+
+        assert "customer onboarding" in intro
+        assert '<magazine_loading topic="customer onboarding" />' in result
+        assert "<magazine>" not in result
+
 
 class TestSelfClosingTags:
     """Test handling of self-closing tags."""

@@ -4,11 +4,13 @@ Server-side chart renderer for the ``<magazine>`` artifact's ``chart-slot`` divs
 The account-magazine skill emits
 
     <div class="chart-slot" data-chart="<type>" data-ref="cr_..."></div>
+    <div class="chart-slot" data-chart="<type>" data-values='{"values":[...]}"></div>
 
-for every chart on a page. The middleware resolves the cache ref, calls
-:func:`render_chart`, and splices the returned SVG string back in. Output is
-self-contained: no ``<script>``, no external references beyond the magazine's
-own Google Fonts ``<link>``. A downloaded magazine works offline.
+for every chart on a page. The middleware resolves the cache ref or parses the
+small inline data payload, calls :func:`render_chart`, and splices the returned
+SVG string back in. Output is self-contained: no ``<script>``, no external
+references beyond the magazine's own Google Fonts ``<link>``. A downloaded
+magazine works offline.
 
 Each renderer is a small pure function returning an SVG string composed with
 an f-string. No template files, no placeholder syntax, no load-time caching —
@@ -259,6 +261,15 @@ _GAUGE_COLOR_WARN = "#f59e0b"
 _GAUGE_COLOR_RISK = "#ef4444"
 
 
+def _churn_gauge_color(churn_score: Any) -> str:
+    pct = _require_finite(churn_score, "churn_score")
+    if pct >= 70:
+        return _GAUGE_COLOR_RISK
+    if pct >= 40:
+        return _GAUGE_COLOR_WARN
+    return _GAUGE_COLOR_GOOD
+
+
 def render_gauge(
     percent: float,
     value: str | None = None,
@@ -398,16 +409,39 @@ def render_word_cloud(words: list[dict]) -> str:
 _GAUGE_KWARGS = ("percent", "value", "label", "color")
 
 
+def _sparkline_dispatch(data: Any) -> str:
+    if isinstance(data, list):
+        values = data
+    elif isinstance(data, dict):
+        values = data.get("values", data.get("trajectory"))
+    else:
+        values = data
+    return render_sparkline(values)
+
+
 def _gauge_dispatch(data: Any) -> str:
     # Tool results feeding a gauge commonly carry extra metadata (timestamps,
     # source attribution). Filter to the kwargs render_gauge accepts so the
     # chart renders instead of disappearing on an unexpected-keyword error.
-    kwargs = {k: data[k] for k in _GAUGE_KWARGS if k in data} if isinstance(data, dict) else {"percent": data}
+    if isinstance(data, dict):
+        kwargs = {k: data[k] for k in _GAUGE_KWARGS if k in data}
+        if "percent" not in kwargs:
+            if "health_score" in data:
+                kwargs["percent"] = data["health_score"]
+                kwargs.setdefault("value", str(data["health_score"]))
+                kwargs.setdefault("label", "Health")
+            elif "churn_score" in data:
+                kwargs["percent"] = data["churn_score"]
+                kwargs.setdefault("value", f"{data['churn_score']}%")
+                kwargs.setdefault("label", "Churn")
+                kwargs.setdefault("color", _churn_gauge_color(data["churn_score"]))
+    else:
+        kwargs = {"percent": data}
     return render_gauge(**kwargs)
 
 
 _RENDERERS = {
-    "sparkline": lambda data: render_sparkline(data if isinstance(data, list) else data["values"]),
+    "sparkline": _sparkline_dispatch,
     "donut": lambda data: render_donut(data if isinstance(data, list) else data["segments"]),
     "bar": lambda data: render_bar(data if isinstance(data, list) else data["items"]),
     "gauge": _gauge_dispatch,

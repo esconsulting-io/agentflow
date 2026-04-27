@@ -17,6 +17,7 @@ Two categories of tags are handled:
 """
 
 import asyncio
+import html
 import json
 import re
 from typing import Any
@@ -91,17 +92,31 @@ def _get_tag_open_pattern() -> re.Pattern:
 PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
 
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
-_MAGAZINE_DATA_REF_PATTERN = re.compile(r'data-ref="(cr_[a-f0-9]+)"')
+_MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
+_MAGAZINE_CACHE_ID_PATTERN = re.compile(r"cr_[a-f0-9]+", re.IGNORECASE)
+_HTML_ATTR_PATTERN = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", re.DOTALL)
 
 # Pattern for a full chart-slot div. Server-side renders the chart type using
-# the referenced cache data and replaces the whole div with inline SVG. The
-# attribute order inside the opening tag is permissive — the LLM often emits
-# ``data-chart`` before or after ``data-ref``.
+# either referenced cache data or a tiny inline data-values JSON payload, then
+# replaces the whole div with inline SVG. The attribute order inside the
+# opening tag is permissive — the LLM often emits ``data-chart`` before or
+# after ``data-ref`` / ``data-values``.
 _MAGAZINE_CHART_SLOT_PATTERN = re.compile(
-    r'<div\s+(?=[^>]*\bclass="chart-slot")(?=[^>]*\bdata-chart="(?P<type>[a-z_-]+)")'
-    r'(?=[^>]*\bdata-ref="(?P<ref>cr_[a-f0-9]+)")[^>]*>\s*</div>',
+    r"<div\s+"
+    r"(?P<attrs>"
+    r"(?=[^>]*\bclass\s*=)"
+    r"(?=[^>]*\bdata-chart\s*=)"
+    r"(?=[^>]*(?:\bdata-ref\s*=\s*['\"]cr_[a-f0-9]+['\"]|\bdata-values\s*=))"
+    r"[^>]*"
+    r")>\s*</div>",
     re.IGNORECASE,
 )
+
+_MAGAZINE_TOPIC_PATTERN = re.compile(
+    r"\bmagazine\s+(?:on|about|for)\s+(?:[*_`\"']|\s)*([A-Za-z0-9][^\n\.,;:!\?\u2013\u2014-]{0,80})",
+    re.IGNORECASE,
+)
+_MAGAZINE_TOPIC_CONTEXT_CHARS = 1200
 
 # SVG placeholder returned when a chart-slot cannot be rendered (cache miss,
 # unknown type, invalid data). Keeps the page layout intact without injecting
@@ -113,6 +128,22 @@ _CHART_SLOT_PLACEHOLDER = (
     '<rect x="0" y="0" width="300" height="80" fill="none" stroke="currentColor" '
     'stroke-width="1" stroke-dasharray="4 4" /></svg>'
 )
+
+
+def _parse_html_attrs(attr_text: str) -> dict[str, str]:
+    """Parse a small HTML attribute list.
+
+    This is intentionally narrow: magazine chart slots only need quoted
+    attributes on a single opening ``div``. Entity-unescaping lets the model
+    safely use JSON in ``data-values`` without the renderer seeing HTML
+    entities as literal data.
+    """
+    return {m.group(1).lower(): html.unescape(m.group(3)) for m in _HTML_ATTR_PATTERN.finditer(attr_text)}
+
+
+def _has_class_token(attrs: dict[str, str], token: str) -> bool:
+    return token in attrs.get("class", "").split()
+
 
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
 # Example: '<cite type="web" id="abc"' (no closing '>' yet)
@@ -202,6 +233,7 @@ class ArtifactMiddleware:
         # emits the same artifact twice). None is a legit value (expired
         # ref); the dict's absence vs presence is the "looked up?" signal.
         self._resolved_cache_refs: dict[tuple[str, str], Any] = {}
+        self._recent_emitted_text = ""
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -221,6 +253,7 @@ class ArtifactMiddleware:
             output = await self._resolve_magazine_chart_slots(output)
         if output and _MAGAZINE_DATA_REF_PATTERN.search(output):
             output = await self._resolve_magazine_data_refs(output)
+        self._remember_emitted_text(output)
         return output
 
     async def rescue_on_exception(self, exc: BaseException) -> str:
@@ -349,32 +382,70 @@ class ArtifactMiddleware:
         self.buffer = "".join(parts)
 
     async def _resolve_magazine_chart_slots(self, output: str) -> str:
-        """Replace ``<div class="chart-slot" data-chart="..." data-ref="cr_...">``
-        blocks with inline, server-rendered SVG.
+        """Replace magazine chart-slot blocks with inline, server-rendered SVG.
 
-        Best-effort: if a chart-slot is split across chunks, the regex won't
-        match on this pass and the slot resolves on a subsequent chunk. Cache
-        lookups are memoized across the stream so the same cache ref costs
+        Supported data sources:
+        - ``data-ref="cr_..."``: fetch cached tool data.
+        - ``data-values='{"values":[...]}'``: render a small derived payload
+          the agent computed from direct tool output.
+
+        Best-effort: when the whole ``<magazine>`` tag is buffered, chart slots
+        resolve once the closing tag arrives. Slots that appear split across
+        unbuffered chunks pass through unchanged rather than blocking the stream.
+        Cache lookups are memoized across the stream so the same cache ref costs
         one round-trip, even when referenced by multiple slots.
         """
         from framework.streaming.magazine_chart_renderer import render_chart
-        from framework.tools.result_cache import get_result_cache
 
-        cache = get_result_cache()
         matches = list(_MAGAZINE_CHART_SLOT_PATTERN.finditer(output))
         if not matches:
             return output
 
         slot_key = "_magazine_chart"
+        specs: list[dict[str, Any]] = []
         # Dedupe cache_ids before fetching: multiple slots can share a
         # single reference (e.g. the same sparkline rendered on two pages).
         unique_ids: list[str] = []
         for m in matches:
-            cid = m.group("ref")
-            if (slot_key, cid) not in self._resolved_cache_refs and cid not in unique_ids:
-                unique_ids.append(cid)
+            attrs = _parse_html_attrs(m.group("attrs"))
+            chart_type = attrs.get("data-chart", "").strip().lower()
+            cache_id = attrs.get("data-ref", "").strip().lower()
+            inline_values = attrs.get("data-values")
+
+            if not _has_class_token(attrs, "chart-slot") or not chart_type:
+                specs.append({"match": m, "skip": True})
+                continue
+
+            inline_data: Any = None
+            inline_error: str | None = None
+            valid_cache_id = cache_id if _MAGAZINE_CACHE_ID_PATTERN.fullmatch(cache_id) else None
+
+            if valid_cache_id:
+                cid = valid_cache_id
+                if (slot_key, cid) not in self._resolved_cache_refs and cid not in unique_ids:
+                    unique_ids.append(cid)
+            elif inline_values is not None:
+                try:
+                    inline_data = json.loads(inline_values)
+                except json.JSONDecodeError as exc:
+                    inline_error = str(exc)
+            else:
+                inline_error = "missing data-ref or data-values"
+
+            specs.append(
+                {
+                    "match": m,
+                    "chart_type": chart_type,
+                    "cache_id": valid_cache_id,
+                    "inline_data": inline_data,
+                    "inline_error": inline_error,
+                }
+            )
 
         if unique_ids:
+            from framework.tools.result_cache import get_result_cache
+
+            cache = get_result_cache()
             results = await asyncio.gather(
                 *(cache.get(self.conversation_id, cid) for cid in unique_ids),
                 return_exceptions=True,
@@ -383,21 +454,40 @@ class ArtifactMiddleware:
                 resolved = None if isinstance(data, Exception) else data
                 self._resolved_cache_refs[(slot_key, cache_id)] = resolved
 
-        fetched = [self._resolved_cache_refs[(slot_key, m.group("ref"))] for m in matches]
-
         parts: list[str] = []
         last_end = 0
-        for match, data in zip(matches, fetched, strict=True):
+        for spec in specs:
+            match = spec["match"]
             parts.append(output[last_end : match.start()])
-            chart_type = match.group("type")
-            cache_id = match.group("ref")
 
-            if data is None:
+            if spec.get("skip"):
+                parts.append(match.group(0))
+                last_end = match.end()
+                continue
+
+            chart_type = spec["chart_type"]
+            cache_id = spec["cache_id"]
+
+            if cache_id:
+                data = self._resolved_cache_refs[(slot_key, cache_id)]
+            elif spec["inline_error"]:
+                logger.warning(
+                    f"Magazine chart-slot data-values invalid for {chart_type}: {spec['inline_error']}",
+                    event="magazine.chart.render_failed",
+                    data={"chart_type": chart_type, "reason": "invalid_data_values"},
+                )
+                data = None
+            else:
+                data = spec["inline_data"]
+
+            if data is None and cache_id:
                 logger.warning(
                     f"Magazine chart-slot cache miss for {cache_id}",
                     event="magazine.chart.render_failed",
                     data={"chart_type": chart_type, "cache_id": cache_id, "reason": "cache_miss"},
                 )
+                parts.append(_CHART_SLOT_PLACEHOLDER)
+            elif data is None:
                 parts.append(_CHART_SLOT_PLACEHOLDER)
             else:
                 svg = render_chart(chart_type, data)
@@ -413,12 +503,13 @@ class ArtifactMiddleware:
         Best-effort: if a data-ref attribute is split across chunks, it passes
         through unresolved (graceful degradation — the chart renders without data).
         """
-        from framework.tools.result_cache import get_result_cache
-
-        cache = get_result_cache()
         matches = list(_MAGAZINE_DATA_REF_PATTERN.finditer(output))
         if not matches:
             return output
+
+        from framework.tools.result_cache import get_result_cache
+
+        cache = get_result_cache()
 
         # Reuse the cache_ref memo so a magazine that references the same
         # data-values multiple times pays one round-trip per unique id.
@@ -426,7 +517,7 @@ class ArtifactMiddleware:
         results: list[Any] = []
         pending: list[tuple[int, str]] = []
         for i, m in enumerate(matches):
-            cache_id = m.group(1)
+            cache_id = m.group(2).lower()
             cache_key = (magazine_key, cache_id)
             if cache_key in self._resolved_cache_refs:
                 results.append(self._resolved_cache_refs[cache_key])
@@ -497,7 +588,7 @@ class ArtifactMiddleware:
             if self.tag_type in get_artifact_types():
                 output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
             elif self.tag_type == "magazine":
-                output += "<magazine_loading />"
+                output += self._build_magazine_loading_marker(self._recent_emitted_text + prefix + output)
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
@@ -533,6 +624,44 @@ class ArtifactMiddleware:
         self.buffer = ""
         self._advance_markdown_code_context(output)
         return prefix + output
+
+    @staticmethod
+    def _escape_xml_attr(value: str) -> str:
+        return (
+            value.replace("&", "&amp;")
+            .replace('"', "&quot;")
+            .replace("'", "&#39;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+
+    @staticmethod
+    def _extract_magazine_loading_topic(text: str) -> str | None:
+        if not text:
+            return None
+
+        matches = list(_MAGAZINE_TOPIC_PATTERN.finditer(text[-_MAGAZINE_TOPIC_CONTEXT_CHARS:]))
+        if not matches:
+            return None
+
+        match = matches[-1]
+        topic = re.sub(r"<[^>]+>", "", match.group(1))
+        topic = re.sub(r"[*_`]+", "", topic)
+        topic = re.sub(r"\s+", " ", topic).strip(" \t\r\n\"'()[]")
+        if len(topic) < 2:
+            return None
+        return topic[:80]
+
+    def _build_magazine_loading_marker(self, preceding_text: str) -> str:
+        topic = self._extract_magazine_loading_topic(preceding_text)
+        if not topic:
+            return "<magazine_loading />"
+        return f'<magazine_loading topic="{self._escape_xml_attr(topic)}" />'
+
+    def _remember_emitted_text(self, text: str) -> None:
+        if not text:
+            return
+        self._recent_emitted_text = (self._recent_emitted_text + text)[-_MAGAZINE_TOPIC_CONTEXT_CHARS:]
 
     def _advance_markdown_code_context(self, text: str) -> None:
         """Advance markdown code-span state for emitted text."""

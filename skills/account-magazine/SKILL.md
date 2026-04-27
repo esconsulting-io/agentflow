@@ -36,7 +36,7 @@ Resolve the account first, then gather data. Not all calls are required — adap
 - `list_tasks(account_id=...)` — open tasks
 - `email_threads(account_id=...)` — recent threads
 
-Some tools return a `cache_id` — reference them in charts with `data-ref="CACHE_ID"` instead of inlining raw data. `get_account_information` does not produce a cache_id — inline its data directly.
+Some tools return a `cache_id`. Use it only when the cached result is directly displayable or can be rendered by a magazine chart slot. `get_account_information` does not produce a `cache_id` — derive small inline chart payloads from its data instead of inventing one.
 
 Adjust page count based on available data. Never pad with empty content.
 
@@ -67,15 +67,29 @@ The Google Fonts `<link>` MUST always include `Inter` (alongside the display+bod
 
 ### Data Visualizations
 
-Include 2-3 inline SVG data visualizations where you have the data (health gauge for health score, bar chart for pipeline stages, sparkline for meeting trends, donut for engagement breakdown, word cloud for contact titles).
+Include 2-3 data visualizations only when real data supports them (health gauge for health score, bar chart for pipeline stages, sparkline for a numeric trend, donut for a breakdown, word cloud for contact titles). Do not add charts as decoration.
 
-Emit a `chart-slot` div referencing a cached tool result:
+Use magazine `chart-slot` divs, not normal chat XML chart tags like `<bar_chart>`. The backend replaces each slot with inline SVG before the HTML reaches the iframe.
+
+There are two valid data paths:
+
+**Cached chart data** — use `data-ref` only with a real `cr_...` from the current conversation, and only when the cached payload already matches a supported chart shape or known alias:
 
 ```html
 <div class="chart-slot" data-chart="sparkline" data-ref="cr_abc123"></div>
 ```
 
-The backend resolves the cache, computes geometry deterministically, and replaces the div with inline SVG before the HTML reaches the iframe. See [charts/README.md](charts/README.md) for the chart types and expected cache shapes.
+Known aliases: `get_account_health` cache can feed `data-chart="gauge"` via `health_score`; churn-like caches can feed `data-chart="gauge"` via `churn_score` or `data-chart="sparkline"` via `trajectory`.
+
+**Derived inline data** — use `data-values` for small chart-shaped payloads derived from direct tool output, especially `get_account_information`:
+
+```html
+<div class="chart-slot" data-chart="bar" data-values='{"items":[{"label":"Discovery","value":3},{"label":"Proposal","value":2}]}'></div>
+```
+
+Keep `data-values` tiny and chart-shaped. Use a single-quoted attribute and HTML-escape any apostrophes, ampersands, or angle brackets inside labels. Never paste whole tool results into it. Never invent `cr_...` IDs. If you do not have enough numeric/categorical data, use an editorial big-stat spread or prose instead of a chart.
+
+Supported `data-chart` values and shapes are in [charts/README.md](charts/README.md).
 
 ### Spread Catalog
 
