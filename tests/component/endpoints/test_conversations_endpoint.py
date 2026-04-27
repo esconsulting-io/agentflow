@@ -175,7 +175,7 @@ def test_list_all_conversations_returns_paginated_results():
 
     convs = [
         _make_conversation(conversation_id="conv_1", title="First", has_active_generation=True),
-        _make_conversation(conversation_id="conv_2", title="Second"),
+        _make_conversation(conversation_id="conv_2", title=None),
     ]
     with patch.object(
         conversations.ConversationService,
@@ -191,7 +191,7 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["offset"] == 0
     assert len(body["conversations"]) == 2
     assert body["conversations"][0]["id"] == "conv_1"
-    assert body["conversations"][1]["title"] == "Second"
+    assert body["conversations"][1]["title"] == "New Conversation"
     assert body["conversations"][0]["has_active_generation"] is True
     assert body["conversations"][1]["has_active_generation"] is False
 
@@ -308,6 +308,48 @@ def test_get_conversation_timeline_returns_correct_structure():
     assistant_message = next(msg for msg in body["messages"] if msg["role"] == "assistant")
     assert assistant_message["feedback"] == "thumbs_up"
     assert assistant_message["feedback_updated_at"] == feedback_updated_at.isoformat()
+
+
+def test_get_conversation_timeline_normalizes_nullable_metadata():
+    """Regression: UI consumers expect conversation metadata to be an object."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_null_metadata")
+    conv.metadata = None
+    user_part = _make_part(part_id="p1", conversation_id="conv_null_metadata", part_type="user", seq=0, content="Hi")
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conv),
+        ),
+        patch.object(
+            conversations,
+            "get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+    ):
+        response = client.get("/conversations/conv_null_metadata/timeline")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["conversation"]["metadata"] == {}
 
 
 @pytest.mark.asyncio
