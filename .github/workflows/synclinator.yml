@@ -1,9 +1,8 @@
 name: Synclinator Review
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
-    branches: [dev, main]
+  # Disabled: keep workflow file for reference, but do not run automatically on PRs.
+  workflow_dispatch:
 
 permissions:
   contents: read
