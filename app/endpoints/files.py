@@ -8,9 +8,9 @@ import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 
-from app.endpoints.completions import CompletionRequest, OperationItemModel, submit_async_operation
+from app.endpoints.completions import submit_async_operation
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.batch.models import OperationJobResponse
+from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.file_parsers import parse_upload_file
 

@@ -7,6 +7,7 @@ import pytest
 
 from app.endpoints import activity
 from app.middleware.auth0_middleware import Auth0User
+from framework.services import activity_timeline_service
 
 
 def _test_user() -> Auth0User:
@@ -29,10 +30,10 @@ async def test_fetch_meeting_attendees_with_fallback_uses_batch_when_available(m
     batch_mock = AsyncMock(return_value=expected)
     single_mock = AsyncMock(return_value=set())
 
-    monkeypatch.setattr(activity, "_fetch_meeting_attendees_batch", batch_mock)
-    monkeypatch.setattr(activity, "_fetch_meeting_attendee_emails", single_mock)
+    monkeypatch.setattr(activity_timeline_service, "_fetch_meeting_attendees_batch", batch_mock)
+    monkeypatch.setattr(activity_timeline_service, "_fetch_meeting_attendee_emails", single_mock)
 
-    result = await activity._fetch_meeting_attendees_with_fallback(
+    result = await activity_timeline_service._fetch_meeting_attendees_with_fallback(
         client=object(),
         meeting_uuids=["m1"],
         bearer_token="token",
@@ -53,10 +54,10 @@ async def test_fetch_meeting_attendees_with_fallback_degrades_per_meeting(monkey
         return {"m1@example.com"} if meeting_uuid == "m1" else set()
 
     single_mock = AsyncMock(side_effect=fake_single)
-    monkeypatch.setattr(activity, "_fetch_meeting_attendees_batch", batch_mock)
-    monkeypatch.setattr(activity, "_fetch_meeting_attendee_emails", single_mock)
+    monkeypatch.setattr(activity_timeline_service, "_fetch_meeting_attendees_batch", batch_mock)
+    monkeypatch.setattr(activity_timeline_service, "_fetch_meeting_attendee_emails", single_mock)
 
-    result = await activity._fetch_meeting_attendees_with_fallback(
+    result = await activity_timeline_service._fetch_meeting_attendees_with_fallback(
         client=object(),
         meeting_uuids=["m1", "m2"],
         bearer_token="token",

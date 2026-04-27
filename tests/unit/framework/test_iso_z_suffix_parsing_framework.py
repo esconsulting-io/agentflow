@@ -39,7 +39,7 @@ def test_normalize_datetime_to_utc_passes_through_aware_datetime() -> None:
 
 
 def test_activity_parse_dt_handles_zulu_and_offset_identically() -> None:
-    from app.endpoints.activity import _parse_dt
+    from framework.services.activity_timeline_service import _parse_dt
 
     assert _parse_dt(None) is None
     assert _parse_dt("") is None

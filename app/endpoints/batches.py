@@ -11,10 +11,10 @@ import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 
-from app.endpoints.completions import MAX_RESULTS_LIMIT, CompletionRequest, submit_async_operation
+from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.job_store import get_results, get_status, mark_cancelled
-from framework.batch.models import JobResultsResponse, JobStatusResponse, OperationJobResponse
+from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 

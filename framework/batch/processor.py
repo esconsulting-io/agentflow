@@ -19,6 +19,7 @@ from framework.batch.job_store import (
     mark_processing,
     save_results,
 )
+from framework.batch.models import CompletionRequest
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database
@@ -65,9 +66,6 @@ async def process_batch_job(
     cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
 
     try:
-        # Import inside function to avoid circular import
-        from app.endpoints.completions import CompletionRequest
-
         request = CompletionRequest.model_validate(request_payload)
         config = request.to_config()
         results = await execute_operation(
