@@ -179,6 +179,59 @@ async def test_prewarm_enforces_timeout_budget(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
+    """Lifespan shutdown can cancel prewarm while child tasks are in-flight.
+
+    The actual production symptom is asyncio's runtime warning:
+
+        ERROR:asyncio:_GatheringFuture exception was never retrieved
+        future: <_GatheringFuture finished exception=CancelledError()>
+
+    fired by the loop's exception handler when an unretrieved exception
+    on a cancelled gather future is GC'd. Install a capturing exception
+    handler and assert the warning never fires after a mid-warmup cancel.
+    """
+    import gc
+
+    captured: list[dict] = []
+
+    loop = asyncio.get_running_loop()
+    original_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _l, ctx: captured.append(ctx))
+
+    try:
+
+        async def slow_head(url, timeout=None):
+            await asyncio.sleep(60)
+            return MagicMock()
+
+        fake_client = MagicMock()
+        fake_client.head = AsyncMock(side_effect=slow_head)
+        http_client._shared_client = fake_client
+
+        prewarm_task = asyncio.create_task(
+            http_client.prewarm_provider_connections(providers=["openai", "anthropic"]),
+        )
+        # Yield once so the inner gather scheduled its child tasks.
+        await asyncio.sleep(0)
+        prewarm_task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await prewarm_task
+
+        # Force GC so any unretrieved future exceptions surface to the
+        # exception handler now rather than at an arbitrary later point.
+        gc.collect()
+        await asyncio.sleep(0)
+        gc.collect()
+    finally:
+        loop.set_exception_handler(original_handler)
+
+    leaked = [ctx for ctx in captured if "exception was never retrieved" in ctx.get("message", "")]
+    assert leaked == [], f"Cancelled prewarm leaked an unretrieved exception: {leaked}"
+
+
+@pytest.mark.asyncio
 async def test_prewarm_skips_unknown_provider_names(monkeypatch):
     fake_client = MagicMock()
     fake_client.head = AsyncMock()

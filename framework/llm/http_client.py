@@ -164,6 +164,12 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
     We don't care about the response — a 401/403/404 is totally fine,
     it means the TLS handshake completed and the connection is in the
     pool for the next real request. We log but never raise.
+
+    ``except Exception`` deliberately does NOT catch ``CancelledError``
+    (which inherits from ``BaseException`` since Python 3.8) — when
+    prewarm is cancelled at shutdown, each child task ends with
+    ``CancelledError`` and ``prewarm_provider_connections``'s drain
+    ``asyncio.gather(..., return_exceptions=True)`` retrieves it.
     """
     try:
         # HEAD is lighter than GET on endpoints that support it; fall
@@ -210,15 +216,41 @@ async def prewarm_provider_connections(
     if not tasks:
         return
 
+    # Use `asyncio.timeout()` (3.11+, PEP 657 — context-manager equivalent
+    # of wait_for) instead of `asyncio.wait_for(asyncio.gather(...))`.
+    # `wait_for` wraps its inner awaitable in a separate _GatheringFuture
+    # whose stored CancelledError is never retrieved when the outer task
+    # is cancelled mid-flight — that's what produces the
+    # "_GatheringFuture exception was never retrieved" warning at
+    # shutdown. `asyncio.timeout()` operates directly on the awaited
+    # coroutine and never creates that intermediate future.
     try:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout_total)
+        async with asyncio.timeout(timeout_total):
+            await asyncio.gather(*tasks, return_exceptions=True)
     except asyncio.TimeoutError:
         logger.info(
             f"Provider prewarm exceeded {timeout_total:.1f}s budget; continuing startup with partial warmup",
         )
-        for task in tasks:
-            if not task.done():
-                task.cancel()
+        await _cancel_and_drain(tasks)
+    except asyncio.CancelledError:
+        # Lifespan shutdown cancelled us mid-warmup. Cancel + drain so
+        # each child's CancelledError is retrieved before we re-raise.
+        await _cancel_and_drain(tasks)
+        raise
+
+
+async def _cancel_and_drain(tasks: list[asyncio.Task]) -> None:
+    """Cancel any pending tasks and await them with ``return_exceptions=True``.
+
+    Used by both the timeout and cancellation branches of
+    ``prewarm_provider_connections`` to retrieve each task's stored
+    exception (CancelledError) so it doesn't surface as an asyncio
+    "exception was never retrieved" warning at GC time.
+    """
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def close_shared_http_client() -> None:
