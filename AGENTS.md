@@ -109,6 +109,7 @@ make db-shell     # psql shell
 | `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
 | `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2654 lines) |
+| `framework/llm/http_client.py` | Shared LiteLLM HTTP client, provider prewarm, stale-client healing, and shutdown-safe cancellation/draining |
 | `config/settings.py` | Centralized configuration |
 | `app/endpoints/__init__.py` | Router registration |
 | `pyproject.toml` | Ruff + pytest configuration |

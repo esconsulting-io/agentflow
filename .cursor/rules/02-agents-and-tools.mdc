@@ -229,6 +229,8 @@ tools/youtube/       # YouTube tools
 ## LLM Integration
 Multi-provider abstraction via LiteLLM in `framework/llm/`:
 - `litellm_service.py` — multi-provider LLM calls (OpenAI, Anthropic, xAI, Google, etc.)
+- `http_client.py` — shared HTTP/2 `httpx.AsyncClient`, provider connection prewarm, stale-client
+  healing, and shutdown-safe prewarm cancellation/draining
 - `llm_protocol.py` — LLM service protocol definition
 - `model_registry.py` — available model management
 - `retry_manager.py` — intelligent retry with backoff
