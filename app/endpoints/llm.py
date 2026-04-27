@@ -25,6 +25,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.llm.http_client import install_shared_http_client
+from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -233,7 +234,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     "X-Handler-Total-ms": f"{total_ms:.1f}",
                 },
             )
-        except HTTPException:
+        except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
             raise
         except Exception as e:
             logger.error(f"LLM non-stream call failed: {e}", exc_info=True)
@@ -347,7 +348,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         finally:
             if not slot_handed_off:
                 release_sse_slot()
-    except HTTPException:
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
         raise
     except Exception as e:
         logger.error(f"LLM stream failed: {e}", exc_info=True)
@@ -431,7 +432,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
         )
-    except HTTPException:
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -551,7 +552,7 @@ Rules:
 
         return AutocompleteResponse(completion=completion, model=model)
 
-    except HTTPException:
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
         raise
     except Exception as e:
         logger.error(f"Autocomplete error: {e}", exc_info=True)

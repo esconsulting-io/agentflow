@@ -11,17 +11,19 @@ Exercises the endpoint end-to-end against a real tenant Postgres:
   into the caller's rollup.
 - Live budget counter surfaces through the ``budget`` block.
 
-Requires a real ``DATABASE_URL`` — skipped when unset. Truncates
-``llm_usage_events`` before + after each test for isolation and resets
-the in-memory ``_tenant_spend`` counter around budget tests so spend
-from sibling tests (or prior runs) can't pollute the assertion.
+Requires a real ``DATABASE_URL`` and an explicit disposable ``TENANT``. Clears
+usage source tables before + after each test for isolation and resets the live
+budget counters so spend from sibling tests (or prior runs) can't pollute the
+assertion.
 """
 
 from __future__ import annotations
 
 import contextlib
 from datetime import datetime, timedelta, timezone
+import json
 import os
+import uuid
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -31,14 +33,28 @@ from app.asgi import app
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
-from framework.llm.litellm_service import _budget_key, get_tenant_spend, record_tenant_spend
+from framework.llm.litellm_service import (
+    _budget_key,
+    _user_budget_key,
+    get_tenant_spend,
+    record_tenant_spend,
+    record_user_spend,
+)
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+    pytest.mark.skipif(
+        not os.getenv("TENANT"),
+        reason="Explicit disposable TENANT required because usage source tables are cleared",
+    ),
+    pytest.mark.skipif(
+        os.getenv("TENANT", "").lower() == "syncly" and os.getenv("ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY") != "1",
+        reason="Refusing to clear usage tables in TENANT=syncly without ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY=1",
+    ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "")
 OTHER_TENANT = "other-tenant"
 
 
@@ -52,15 +68,27 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _cleanup_events():
-    """Truncate llm_usage_events around each test for isolation."""
+async def _cleanup_usage_sources():
+    """Remove usage-dashboard source rows around each test for isolation.
+
+    The endpoint intentionally reads all legacy ``execution_metrics`` rows in a
+    tenant DB, so these tests must run against a disposable tenant database.
+    """
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM execution_metrics"))
+        await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
+        await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_agent_%'"))
+        await session.execute(sa.text("DELETE FROM user_budget_config"))
         await session.commit()
     yield
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM execution_metrics"))
+        await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
+        await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_agent_%'"))
+        await session.execute(sa.text("DELETE FROM user_budget_config"))
         await session.commit()
 
 
@@ -86,6 +114,8 @@ async def _clear_budget_state() -> None:
         for tenant in (TENANT, OTHER_TENANT):
             with contextlib.suppress(Exception):
                 await r.delete(_budget_key(tenant))
+            with contextlib.suppress(Exception):
+                await r.delete(_user_budget_key(tenant, "auth0|alice"))
 
 
 @pytest.fixture
@@ -170,6 +200,76 @@ async def _insert_event(
                 "success": success,
             },
         )
+        await session.commit()
+
+
+async def _insert_legacy_metric(
+    *,
+    user_id: str | None = "auth0|alice",
+    principal_type: str | None = None,
+    agent_id: str = "usage_agent_main",
+    agent_name: str = "Usage Test MainAgent",
+    model_name: str = "claude-opus-4-7",
+    input_tokens: int = 100,
+    output_tokens: int = 200,
+    total_cost_usd: float = 0.5,
+    success: bool = True,
+    timestamp: datetime | None = None,
+) -> None:
+    """Insert pre-``llm_usage_events`` usage as a legacy execution metric."""
+    db = await get_database()
+    created_at = (timestamp or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    conversation_id = f"usage_conv_{uuid.uuid4().hex[:12]}"
+    agent_sql = sa.text(
+        """
+        INSERT INTO agents (id, name, implementation_type, is_active)
+        VALUES (:agent_id, :agent_name, 'user', true)
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+        """
+    )
+    conversation_sql = sa.text(
+        """
+        INSERT INTO conversations (id, user_id, title, agent_id, is_active)
+        VALUES (:conversation_id, :user_id, 'Usage legacy metric', :agent_id, true)
+        """
+    )
+    metric_sql = sa.text(
+        """
+        INSERT INTO execution_metrics (
+            id, call_id, conversation_id, execution_type,
+            total_tokens, input_tokens, output_tokens, total_cost, llm_calls,
+            models_used, success, custom_metrics, timestamp
+        ) VALUES (
+            :metric_id, :call_id, :conversation_id, 'agent',
+            :total_tokens, :input_tokens, :output_tokens, :total_cost, 1,
+            CAST(:models_used AS JSON), :success, CAST(:custom_metrics AS JSON), :timestamp
+        )
+        """
+    )
+    custom_metrics = {"primary_model": model_name}
+    if principal_type is not None:
+        custom_metrics["principal_type"] = principal_type
+
+    values = {
+        "agent_id": agent_id,
+        "agent_name": agent_name,
+        "conversation_id": conversation_id,
+        "user_id": user_id,
+        "metric_id": f"usage_metric_{uuid.uuid4().hex[:12]}",
+        "call_id": f"usage_call_{uuid.uuid4().hex[:12]}",
+        "total_tokens": input_tokens + output_tokens,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_cost": total_cost_usd,
+        "models_used": json.dumps([model_name]),
+        "custom_metrics": json.dumps(custom_metrics),
+        "success": success,
+        "timestamp": created_at,
+    }
+    async with db.async_session_factory() as session:
+        await session.execute(agent_sql, values)
+        await session.execute(conversation_sql, values)
+        await session.execute(metric_sql, values)
         await session.commit()
 
 
@@ -417,6 +517,87 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
 
 
 @pytest.mark.asyncio
+async def test_by_user_includes_live_monthly_cap_and_spend(authed_client):
+    """Per-user rows include the cap enforced by the hot-path budget check."""
+    from framework.services.user_budget_service import set_user_monthly_budget
+
+    await set_user_monthly_budget("auth0|alice", 12.5, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", 3.0)
+    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    alice = r.json()["by_user"][0]
+    assert alice["user_id"] == "auth0|alice"
+    assert alice["monthly_budget_usd"] == pytest.approx(12.5)
+    assert alice["effective_monthly_budget_usd"] == pytest.approx(12.5)
+    assert alice["monthly_spend_usd"] == pytest.approx(3.0)
+    assert alice["monthly_remaining_usd"] == pytest.approx(9.5)
+    assert alice["monthly_percent_used"] == pytest.approx(24.0)
+
+
+@pytest.mark.asyncio
+async def test_by_user_clamps_effective_cap_to_tenant_budget(authed_client):
+    """User rows display the binding cap when the tenant budget is lower."""
+    from framework.services.tenant_config_service import set_tenant_monthly_budget
+    from framework.services.user_budget_service import set_user_monthly_budget
+
+    await set_tenant_monthly_budget(10.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", 12.5, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", 3.0)
+    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+
+    try:
+        async with authed_client as client:
+            r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+        assert r.status_code == 200
+        alice = r.json()["by_user"][0]
+        assert alice["monthly_budget_usd"] == pytest.approx(12.5)
+        assert alice["effective_monthly_budget_usd"] == pytest.approx(10.0)
+        assert alice["monthly_remaining_usd"] == pytest.approx(7.0)
+        assert alice["monthly_percent_used"] == pytest.approx(30.0)
+    finally:
+        await set_tenant_monthly_budget(None, updated_by="auth0|admin")
+
+
+@pytest.mark.asyncio
+async def test_by_user_zero_default_budget_returns_zero_remaining_and_percent(authed_client, monkeypatch):
+    """A configured zero default is still a known cap, not an unattributed user."""
+    import app.endpoints.usage as usage_endpoint
+
+    monkeypatch.setattr(usage_endpoint, "LLM_BUDGET_PER_USER", 0.0)
+    await record_user_spend(TENANT, "auth0|alice", 3.0)
+    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    alice = r.json()["by_user"][0]
+    assert alice["effective_monthly_budget_usd"] == pytest.approx(0.0)
+    assert alice["monthly_remaining_usd"] == pytest.approx(0.0)
+    assert alice["monthly_percent_used"] == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_by_user_blank_user_id_does_not_load_budget_override(authed_client):
+    """Malformed blank attribution should not turn the summary endpoint into a 500."""
+    await _insert_event(user_id="   ", principal_type="human", total_cost_usd=1.25)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    row = r.json()["by_user"][0]
+    assert row["user_id"] is None
+    assert row["effective_monthly_budget_usd"] is None
+    assert row["monthly_spend_usd"] == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
 async def test_failed_requests_counted_but_cost_still_rolls_into_total(authed_client):
     """``success=false`` rows bump ``failed_requests`` and still contribute cost."""
     await _insert_event(success=True, total_cost_usd=1.0)
@@ -457,3 +638,83 @@ async def test_total_tokens_does_not_double_count_cached_or_reasoning(authed_cli
     assert totals["reasoning_tokens"] == 200
     # 1000 + 500 = 1500, NOT 1000 + 500 + 400 + 100 + 200 = 2200.
     assert totals["total_tokens"] == 1500
+
+
+@pytest.mark.asyncio
+async def test_legacy_execution_metrics_feed_summary_when_usage_events_are_empty(authed_client):
+    """Existing execution metrics should keep the dashboard from showing false zeroes."""
+    now = datetime.now(timezone.utc)
+    await _insert_legacy_metric(
+        timestamp=now,
+        user_id="auth0|alice",
+        agent_id="usage_agent_main",
+        agent_name="Usage Test MainAgent",
+        model_name="claude-opus-4-7",
+        input_tokens=100,
+        output_tokens=200,
+        total_cost_usd=1.25,
+    )
+    await _insert_legacy_metric(
+        timestamp=now - timedelta(days=1),
+        user_id="auth0|bob",
+        agent_id="usage_agent_sub",
+        agent_name="Usage Test SubAgent",
+        model_name="claude-sonnet-4-5",
+        input_tokens=50,
+        output_tokens=80,
+        total_cost_usd=0.75,
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    body = r.json()
+    assert r.status_code == 200
+    assert body["totals"]["cost_usd"] == pytest.approx(2.0)
+    assert body["totals"]["input_tokens"] == 150
+    assert body["totals"]["output_tokens"] == 280
+    assert body["totals"]["requests"] == 2
+
+    assert [(m["model"], m["cost_usd"]) for m in body["by_model"]] == [
+        ("claude-opus-4-7", pytest.approx(1.25)),
+        ("claude-sonnet-4-5", pytest.approx(0.75)),
+    ]
+    assert [(u["user_id"], u["monthly_spend_usd"]) for u in body["by_user"]] == [
+        ("auth0|alice", pytest.approx(1.25)),
+        ("auth0|bob", pytest.approx(0.75)),
+    ]
+    assert [a["agent_name"] for a in body["by_agent"]] == ["Usage Test MainAgent", "Usage Test SubAgent"]
+    assert body["budget"]["current_spend_usd"] == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+async def test_legacy_execution_metrics_preserve_principal_type_metadata(authed_client):
+    await _insert_legacy_metric(
+        user_id="svc|robot",
+        principal_type="machine",
+        total_cost_usd=1.25,
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert [(row["user_id"], row["principal_type"]) for row in body["by_user"]] == [("svc|robot", "service")]
+
+
+@pytest.mark.asyncio
+async def test_new_usage_events_cut_off_legacy_metrics_to_avoid_double_counting(authed_client):
+    """Once event rows exist in a range, later legacy metrics are not added on top."""
+    now = datetime.now(timezone.utc)
+    await _insert_legacy_metric(timestamp=now - timedelta(days=2), total_cost_usd=2.0)
+    await _insert_event(created_at=now - timedelta(days=1), total_cost_usd=3.0)
+    await _insert_legacy_metric(timestamp=now, total_cost_usd=99.0)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    totals = r.json()["totals"]
+    assert totals["requests"] == 2
+    assert totals["cost_usd"] == pytest.approx(5.0)

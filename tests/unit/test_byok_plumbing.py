@@ -310,7 +310,7 @@ class TestAutoResolveTenantId:
         clear_context()
 
     @staticmethod
-    def _budget_spy(tenant_id):
+    def _budget_spy(tenant_id, context=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
     async def test_auto_resolve_from_context_var_chat(self):

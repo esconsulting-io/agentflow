@@ -136,7 +136,11 @@ async def test_normalization_converts_enum_roles():
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
+        ),
     )
 
     with (
@@ -357,6 +361,102 @@ async def test_temperature_normalization_applied():
 
     call_kwargs = mock_litellm.acompletion.call_args
     assert call_kwargs.kwargs.get("temperature") == 0.42
+
+
+@pytest.mark.asyncio
+async def test_non_stream_completion_enqueues_usage_event(service):
+    """Successful non-stream calls write both live spend and durable usage telemetry."""
+    from framework.observability.usage_context import request_principal_type, request_user_id
+
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
+        ),
+    )
+    fake_breakdown = {
+        "input_cost_usd": 0.01,
+        "output_cost_usd": 0.02,
+        "cached_cost_usd": 0.003,
+        "cache_write_cost_usd": 0.004,
+        "total_cost_usd": 0.037,
+        "pricing_version": "test-pricing",
+    }
+
+    user_token = request_user_id.set("auth0|alice")
+    principal_token = request_principal_type.set("human")
+    try:
+        with (
+            patch("framework.llm.litellm_service.litellm") as mock_litellm,
+            patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
+            patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
+            patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()) as user_spend,
+            patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.observability.metrics.MetricsClient.get"),
+        ):
+            mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+            result = await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=False,
+                tenant_id="tenant-123",
+            )
+    finally:
+        request_principal_type.reset(principal_token)
+        request_user_id.reset(user_token)
+
+    assert result is fake_response
+    tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
+    user_spend.assert_awaited_once_with("tenant-123", "auth0|alice", 0.037)
+    enqueue.assert_awaited_once()
+    handler_name, payload = enqueue.await_args.args
+    assert handler_name == "record_llm_usage"
+    assert payload["tenant_name"] == "tenant-123"
+    assert payload["user_id"] == "auth0|alice"
+    assert payload["principal_type"] == "human"
+    assert payload["provider"] == "openai"
+    assert payload["model_name"] == "openai/gpt-5.4"
+    assert payload["input_tokens"] == 10
+    assert payload["output_tokens"] == 5
+    assert payload["reasoning_tokens"] == 2
+    assert payload["input_cost_usd"] == pytest.approx(0.01)
+    assert payload["cached_cost_usd"] == pytest.approx(0.003)
+    assert payload["cache_write_cost_usd"] == pytest.approx(0.004)
+    assert payload["total_cost_usd"] == pytest.approx(0.037)
+    assert payload["pricing_version"] == "test-pricing"
+    assert payload["success"] is True
+
+
+def test_usage_agent_name_ignores_generic_event_metadata():
+    """Usage attribution should only use explicit agent names, not UI labels."""
+    from framework.llm.litellm_service import _resolve_usage_agent_name
+    from framework.models.executable import EventMetadata, ExecutionContext
+
+    generic_context = ExecutionContext(
+        call_id="call-1",
+        metadata=EventMetadata(display_name="LLM Chat", label="Streaming response"),
+    )
+    assert _resolve_usage_agent_name(generic_context) is None
+
+    explicit_context = ExecutionContext(
+        call_id="call-2",
+        metadata=EventMetadata(additional_data={"agent_name": "MainAgent"}),
+    )
+    assert _resolve_usage_agent_name(explicit_context) == "MainAgent"
+    assert _resolve_usage_agent_name(SimpleNamespace(agent_name="RecordsAgent")) == "RecordsAgent"
 
 
 # ---------------------------------------------------------------------------

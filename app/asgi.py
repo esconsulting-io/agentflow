@@ -52,7 +52,7 @@ from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.tracing_middleware import TracingMiddleware
-from framework.llm.litellm_service import TenantBudgetExceeded
+from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -186,6 +186,46 @@ async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExce
                 f"Monthly LLM budget reached. Contact your admin or wait until "
                 f"{exc.period_resets_at.date().isoformat()} for the next reset."
             ),
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+        },
+        headers={"Retry-After": str(retry_after_seconds)},
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(UserBudgetExceeded)
+async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded):
+    """Map per-user LLM budget exhaustion to HTTP 429."""
+    now = datetime.now(timezone.utc)
+    retry_after_seconds = max(int(math.ceil((exc.period_resets_at - now).total_seconds())), 1)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    logger.warning(
+        f"User budget exceeded: tenant={exc.tenant_id} user={exc.user_id} "
+        f"spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
+        event="user_budget.exceeded",
+        data={
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+            "path": request.url.path,
+        },
+    )
+    response = JSONResponse(
+        status_code=429,
+        content={
+            "error": "user_budget_exceeded",
+            "message": (
+                f"Monthly LLM budget reached for this user. Contact your admin or wait until "
+                f"{reset_iso} for the cap to reset."
+            ),
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
             "current_spend_usd": exc.current_spend,
             "limit_usd": exc.limit,
             "period": exc.period,

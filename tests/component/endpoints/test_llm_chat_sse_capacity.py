@@ -10,6 +10,7 @@ import pytest
 
 from app.endpoints import llm
 from app.middleware.auth0_middleware import Auth0User
+from framework.llm.litellm_service import UserBudgetExceeded
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -26,6 +27,10 @@ def _user() -> Auth0User:
 async def _empty_stream():
     if False:
         yield {}
+
+
+def _user_budget_exceeded() -> UserBudgetExceeded:
+    return UserBudgetExceeded(tenant_id="tenant-a", user_id="auth0|u1", current_spend=10.0, limit=5.0)
 
 
 @pytest.mark.asyncio
@@ -72,4 +77,35 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Server at streaming capacity"
     service.create_chat_completion.assert_not_awaited()
+    create_sse_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_llm_chat_non_streaming_preserves_user_budget_exception():
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_user_budget_exceeded()))
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        pytest.raises(UserBudgetExceeded) as exc_info,
+    ):
+        await llm.llm_chat(llm.LLMChatRequest(prompt="hello", stream=False), current_user=_user())
+
+    assert exc_info.value.user_id == "auth0|u1"
+
+
+@pytest.mark.asyncio
+async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_slot():
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_user_budget_exceeded()))
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(llm, "release_sse_slot", Mock()) as release_sse_slot,
+        patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
+        pytest.raises(UserBudgetExceeded) as exc_info,
+    ):
+        await llm.llm_chat(llm.LLMChatRequest(prompt="hello", stream=True), current_user=_user())
+
+    assert exc_info.value.user_id == "auth0|u1"
+    release_sse_slot.assert_called_once_with()
     create_sse_response.assert_not_called()

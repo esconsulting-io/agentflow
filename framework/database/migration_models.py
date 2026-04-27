@@ -622,6 +622,20 @@ class UserSettings(Base):
     __table_args__ = (Index("idx_user_settings_user_id", "user_id", unique=True),)
 
 
+class UserBudgetConfig(Base):
+    """Per-user LLM budget configuration. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "user_budget_config"
+
+    user_id = Column(String(255), primary_key=True)
+    monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (Index("idx_user_budget_config_updated_at", "updated_at"),)
+
+
 class PromptConfig(Base):
     """Per-agent persisted prompt assembly config. FOR MIGRATIONS ONLY."""
 

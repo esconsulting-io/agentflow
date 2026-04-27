@@ -141,7 +141,7 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
     """
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
+        result = await session.execute(
             sa_text(
                 """
                 INSERT INTO tenant_config (id, monthly_budget_usd, updated_by_user_id, updated_at)
@@ -150,15 +150,18 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
                     monthly_budget_usd = EXCLUDED.monthly_budget_usd,
                     updated_by_user_id = EXCLUDED.updated_by_user_id,
                     updated_at = NOW()
+                RETURNING monthly_budget_usd
                 """
             ),
             {"id": _SINGLETON_ID, "value": value, "updated_by": updated_by},
         )
+        stored_value = result.scalar_one()
         await session.commit()
+    stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_tenant_cache()
     logger.info(
-        f"Tenant monthly budget updated: value={value} by={updated_by}",
+        f"Tenant monthly budget updated: value={stored_budget} by={updated_by}",
         event="tenant_config.budget.updated",
-        data={"monthly_budget_usd": value, "updated_by": updated_by},
+        data={"monthly_budget_usd": stored_budget, "updated_by": updated_by},
     )
-    return value
+    return stored_budget

@@ -117,6 +117,7 @@ DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
+LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from types import SimpleNamespace
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -34,20 +35,29 @@ import sqlalchemy as sa
 
 from app.asgi import app
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import LLM_BUDGET_PER_TENANT
+from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
 from framework.llm.litellm_service import (
     TenantBudgetExceeded,
+    UserBudgetExceeded,
     _budget_key,
+    _user_budget_key,
     check_tenant_budget,
     record_tenant_spend,
+    record_user_spend,
 )
-from framework.services import tenant_config_service
+from framework.observability.usage_context import request_user_id
+from framework.services import tenant_config_service, user_budget_service
 from framework.services.tenant_config_service import (
     _SINGLETON_ID,
     get_tenant_monthly_budget,
     set_tenant_monthly_budget,
+)
+from framework.services.user_budget_service import (
+    get_user_monthly_budget,
+    list_user_monthly_budgets,
+    set_user_monthly_budget,
 )
 
 pytestmark = [
@@ -84,9 +94,11 @@ async def _reset_tenant_config():
     """
     await _reset_budget_row()
     tenant_config_service._cache.clear()
+    user_budget_service._cache.clear()
     yield
     await _reset_budget_row()
     tenant_config_service._cache.clear()
+    user_budget_service._cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +119,7 @@ async def _reset_budget_row() -> None:
             ),
             {"id": _SINGLETON_ID},
         )
+        await session.execute(sa.text("DELETE FROM user_budget_config"))
         await session.commit()
 
 
@@ -117,6 +130,8 @@ async def _clear_budget_state() -> None:
         for tenant in (TENANT, OTHER_TENANT):
             with contextlib.suppress(Exception):
                 await r.delete(_budget_key(tenant))
+            with contextlib.suppress(Exception):
+                await r.delete(_user_budget_key(tenant, "auth0|alice"))
 
 
 @pytest.fixture
@@ -176,6 +191,25 @@ async def test_put_sets_value_and_get_reflects(authed_client):
     assert get_resp.json()["monthly_budget_usd"] == pytest.approx(42.5)
 
 
+async def test_put_rounds_budget_values_consistently(authed_client):
+    async with authed_client as client:
+        tenant_put = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 12.345})
+        user_put = await client.put(
+            "/api/v1/admin/budget/users",
+            json={"user_id": "auth0|alice", "monthly_budget_usd": 12.345},
+        )
+        tenant_get = await client.get("/api/v1/admin/budget")
+        user_get = await client.get("/api/v1/admin/budget/users", params={"user_id": "auth0|alice"})
+
+    assert tenant_put.status_code == 200, tenant_put.text
+    assert user_put.status_code == 200, user_put.text
+    assert tenant_put.json()["monthly_budget_usd"] == pytest.approx(12.35)
+    assert user_put.json()["monthly_budget_usd"] == pytest.approx(12.35)
+    assert tenant_get.json()["monthly_budget_usd"] == pytest.approx(12.35)
+    assert user_get.json()["users"][0]["monthly_budget_usd"] == pytest.approx(12.35)
+    assert await get_user_monthly_budget("auth0|alice") == pytest.approx(12.35)
+
+
 async def test_put_null_clears_override(authed_client):
     # Seed an override then clear it.
     await set_tenant_monthly_budget(25.0, updated_by="auth0|admin")
@@ -187,8 +221,8 @@ async def test_put_null_clears_override(authed_client):
     assert body["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
 
 
-@pytest.mark.parametrize("bad_value", [0, 0.0, -1, -0.01])
-async def test_put_zero_or_negative_is_400(authed_client, bad_value):
+@pytest.mark.parametrize("bad_value", [0, 0.0, 0.001, -1, -0.01])
+async def test_put_invalid_precision_or_non_positive_is_400(authed_client, bad_value):
     async with authed_client as client:
         resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": bad_value})
     assert resp.status_code == 400, resp.text
@@ -198,6 +232,79 @@ async def test_put_machine_principal_is_403(machine_client):
     async with machine_client as client:
         resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 50.0})
     assert resp.status_code == 403, resp.text
+
+
+async def test_list_user_budgets_returns_requested_users_with_defaults(authed_client):
+    await set_user_monthly_budget("auth0|alice", 25.0, updated_by="auth0|admin")
+    async with authed_client as client:
+        resp = await client.get(
+            "/api/v1/admin/budget/users",
+            params=[("user_id", "auth0|alice"), ("user_id", "auth0|bob")],
+        )
+    assert resp.status_code == 200, resp.text
+    rows = {row["user_id"]: row for row in resp.json()["users"]}
+    assert rows["auth0|alice"]["monthly_budget_usd"] == pytest.approx(25.0)
+    assert rows["auth0|alice"]["effective_monthly_budget_usd"] == pytest.approx(25.0)
+    assert rows["auth0|bob"]["monthly_budget_usd"] is None
+    assert rows["auth0|bob"]["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_USER)
+
+
+async def test_user_budget_effective_cap_is_clamped_by_tenant_cap(authed_client):
+    await set_tenant_monthly_budget(10.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", 25.0, updated_by="auth0|admin")
+
+    async with authed_client as client:
+        resp = await client.get(
+            "/api/v1/admin/budget/users",
+            params=[("user_id", "auth0|alice"), ("user_id", "auth0|bob")],
+        )
+
+    assert resp.status_code == 200, resp.text
+    rows = {row["user_id"]: row for row in resp.json()["users"]}
+    assert rows["auth0|alice"]["monthly_budget_usd"] == pytest.approx(25.0)
+    assert rows["auth0|alice"]["effective_monthly_budget_usd"] == pytest.approx(10.0)
+    assert rows["auth0|bob"]["monthly_budget_usd"] is None
+    assert rows["auth0|bob"]["effective_monthly_budget_usd"] == pytest.approx(10.0)
+
+
+async def test_put_user_budget_sets_value_and_get_reflects(authed_client):
+    async with authed_client as client:
+        put_resp = await client.put(
+            "/api/v1/admin/budget/users",
+            json={"user_id": "auth0|alice", "monthly_budget_usd": 12.5},
+        )
+        assert put_resp.status_code == 200, put_resp.text
+        assert put_resp.json()["monthly_budget_usd"] == pytest.approx(12.5)
+
+        get_resp = await client.get("/api/v1/admin/budget/users", params={"user_id": "auth0|alice"})
+    assert get_resp.status_code == 200
+    assert get_resp.json()["users"][0]["monthly_budget_usd"] == pytest.approx(12.5)
+    assert await get_user_monthly_budget("auth0|alice") == pytest.approx(12.5)
+
+
+@pytest.mark.parametrize("bad_value", [0, 0.001, -0.01])
+async def test_put_user_budget_invalid_precision_or_non_positive_is_400(authed_client, bad_value):
+    async with authed_client as client:
+        resp = await client.put(
+            "/api/v1/admin/budget/users",
+            json={"user_id": "auth0|alice", "monthly_budget_usd": bad_value},
+        )
+    assert resp.status_code == 400, resp.text
+
+
+async def test_list_user_budgets_blank_user_id_is_400(authed_client):
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/budget/users", params={"user_id": "   "})
+    assert resp.status_code == 400, resp.text
+
+
+async def test_list_user_budgets_without_filter_is_capped():
+    for index in range(3):
+        await set_user_monthly_budget(f"auth0|user-{index}", 10.0 + index, updated_by="auth0|admin")
+
+    values = await list_user_monthly_budgets(limit=2)
+
+    assert len(values) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +330,53 @@ async def test_enforcement_raises_tenant_budget_exceeded():
     assert exc.period_resets_at.day == 1
     assert exc.period_resets_at.hour == 0
     assert exc.period_resets_at.tzinfo is not None
+
+
+async def test_enforcement_raises_user_budget_exceeded():
+    """User cap=$3, user spend=$3 means next check raises before provider call."""
+    await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", 3.0)
+
+    token = request_user_id.set("auth0|alice")
+    try:
+        with pytest.raises(UserBudgetExceeded) as exc_info:
+            await check_tenant_budget(TENANT)
+    finally:
+        request_user_id.reset(token)
+
+    exc = exc_info.value
+    assert exc.tenant_id == TENANT
+    assert exc.user_id == "auth0|alice"
+    assert exc.current_spend == pytest.approx(3.0)
+    assert exc.limit == pytest.approx(3.0)
+
+
+async def test_enforcement_uses_context_user_id_when_request_user_contextvar_missing():
+    """Context-only user attribution must be checked before spend is recorded for that user."""
+    await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", 3.0)
+
+    with pytest.raises(UserBudgetExceeded) as exc_info:
+        await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+
+    assert exc_info.value.user_id == "auth0|alice"
+    assert exc_info.value.limit == pytest.approx(3.0)
+
+
+async def test_user_budget_context_mismatch_skips_unsafe_fallback_default():
+    """A tenant ContextVar mismatch should not enforce an env default in place of a user override."""
+    default_cap = max(LLM_BUDGET_PER_USER, 1.0)
+    await set_tenant_monthly_budget(1000.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", default_cap * 2, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", default_cap)
+
+    set_current_tenant(OTHER_TENANT)
+    try:
+        await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+    finally:
+        set_current_tenant(TENANT)
 
 
 async def test_enforcement_via_http_returns_structured_429(authed_client):

@@ -16,22 +16,24 @@ an internal job API.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.llm.litellm_service import next_month_reset_utc
-from framework.logging.enhanced_logger import get_logger
+from config.settings import LLM_BUDGET_PER_USER
+from framework.llm.litellm_service import get_user_spend, get_user_spends, next_month_reset_utc
 from framework.services.tenant_config_service import (
     get_effective_monthly_budget,
     get_tenant_monthly_budget,
     set_tenant_monthly_budget,
 )
-
-logger = get_logger()
+from framework.services.user_budget_service import list_user_monthly_budgets, set_user_monthly_budget
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
+_BUDGET_CENT = Decimal("0.01")
 
 
 class BudgetResponse(BaseModel):
@@ -62,6 +64,49 @@ class BudgetUpdateRequest(BaseModel):
     monthly_budget_usd: float | None
 
 
+class UserBudgetResponse(BaseModel):
+    user_id: str
+    monthly_budget_usd: float | None = Field(
+        ..., description="Per-user override; null means the env fallback is in effect."
+    )
+    effective_monthly_budget_usd: float = Field(..., description="The cap actually enforced on this user's LLM calls.")
+    current_spend_usd: float = Field(..., description="Current-month user spend from the live budget counter.")
+    remaining_usd: float = Field(..., description="Remaining current-month budget for this user.")
+    percent_used: float = Field(..., description="Current-month spend as a percent of the effective cap.")
+    period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
+
+
+class UserBudgetListResponse(BaseModel):
+    users: list[UserBudgetResponse]
+
+
+class UserBudgetUpdateRequest(BaseModel):
+    user_id: str
+    monthly_budget_usd: float | None
+
+
+def _normalize_monthly_budget(monthly_budget_usd: float | None) -> float | None:
+    if monthly_budget_usd is None:
+        return None
+    try:
+        value = Decimal(str(monthly_budget_usd))
+    except (InvalidOperation, ValueError):
+        value = Decimal("NaN")
+    if not value.is_finite() or value < _BUDGET_CENT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="monthly_budget_usd must be at least 0.01 when provided (use null to clear).",
+        )
+    return float(value.quantize(_BUDGET_CENT, rounding=ROUND_HALF_UP))
+
+
+def _normalize_user_id_for_request(user_id: str) -> str:
+    normalized = user_id.strip()
+    if not normalized:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_id is required.")
+    return normalized
+
+
 async def _current_budget_payload() -> BudgetResponse:
     override = await get_tenant_monthly_budget()
     effective = await get_effective_monthly_budget()
@@ -69,6 +114,30 @@ async def _current_budget_payload() -> BudgetResponse:
     return BudgetResponse(
         monthly_budget_usd=override,
         effective_monthly_budget_usd=effective,
+        period_resets_at=reset_iso,
+    )
+
+
+async def _user_budget_payload(
+    tenant_name: str,
+    user_id: str,
+    monthly_budget_usd: float | None,
+    *,
+    tenant_budget_usd: float | None = None,
+    current_spend: float | None = None,
+) -> UserBudgetResponse:
+    user_budget = monthly_budget_usd if monthly_budget_usd is not None else LLM_BUDGET_PER_USER
+    tenant_budget = tenant_budget_usd if tenant_budget_usd is not None else await get_effective_monthly_budget()
+    effective = min(user_budget, tenant_budget)
+    resolved_current_spend = current_spend if current_spend is not None else await get_user_spend(tenant_name, user_id)
+    reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
+    return UserBudgetResponse(
+        user_id=user_id,
+        monthly_budget_usd=monthly_budget_usd,
+        effective_monthly_budget_usd=effective,
+        current_spend_usd=resolved_current_spend,
+        remaining_usd=max(effective - resolved_current_spend, 0.0),
+        percent_used=(resolved_current_spend / effective * 100.0) if effective > 0 else 0.0,
         period_resets_at=reset_iso,
     )
 
@@ -96,13 +165,55 @@ async def update_budget(
     lower to the smallest sensible positive value instead.
     """
     require_user_principal(current_user, detail="Admin budget is user-scoped.")
-    if request.monthly_budget_usd is not None and request.monthly_budget_usd <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="monthly_budget_usd must be greater than 0 when provided (use null to clear).",
-        )
+    monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
     await set_tenant_monthly_budget(
-        request.monthly_budget_usd,
+        monthly_budget_usd,
         updated_by=current_user.auth0_user_id,
     )
     return await _current_budget_payload()
+
+
+@router.get("/users", response_model=UserBudgetListResponse)
+async def list_user_budgets(
+    user_id: list[str] | None = Query(None, description="Repeatable user id filter."),
+    current_user: Auth0User = Depends(get_current_user),
+) -> UserBudgetListResponse:
+    """Return per-user budget caps for requested users or configured users."""
+    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    normalized_user_ids = [_normalize_user_id_for_request(value) for value in user_id] if user_id else None
+    values = await list_user_monthly_budgets(normalized_user_ids)
+    if not values:
+        return UserBudgetListResponse(users=[])
+
+    resolved_user_ids = list(values)
+    tenant_budget = await get_effective_monthly_budget()
+    user_spends = await get_user_spends(current_user.tenant_name, resolved_user_ids)
+    users: list[UserBudgetResponse] = []
+    for resolved_user_id, monthly_budget in values.items():
+        users.append(
+            await _user_budget_payload(
+                current_user.tenant_name,
+                resolved_user_id,
+                monthly_budget,
+                tenant_budget_usd=tenant_budget,
+                current_spend=user_spends.get(resolved_user_id, 0.0),
+            )
+        )
+    return UserBudgetListResponse(users=users)
+
+
+@router.put("/users", response_model=UserBudgetResponse)
+async def update_user_budget(
+    request: UserBudgetUpdateRequest,
+    current_user: Auth0User = Depends(get_current_user),
+) -> UserBudgetResponse:
+    """Upsert a user's monthly LLM budget override."""
+    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    user_id = _normalize_user_id_for_request(request.user_id)
+    monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
+    monthly_budget = await set_user_monthly_budget(
+        user_id,
+        monthly_budget_usd,
+        updated_by=current_user.auth0_user_id,
+    )
+    return await _user_budget_payload(current_user.tenant_name, user_id, monthly_budget)
