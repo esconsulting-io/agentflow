@@ -1,4 +1,6 @@
-# pyright: reportUnboundVariable=false
+from pathlib import Path as PathLibPath
+
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
@@ -6,6 +8,30 @@ from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import get_file_metadata
+
+
+def _s3_error_status(error: Exception) -> str:
+    if isinstance(error, ClientError):
+        error_code = str(error.response.get("Error", {}).get("Code", ""))
+        if error_code in {"404", "NoSuchKey", "NotFound"}:
+            return "missing"
+    return "unavailable"
+
+
+async def _get_s3_file_size(
+    *,
+    s3_service,
+    s3_key: str | None,
+) -> tuple[int, str]:
+    if not s3_key:
+        return 0, "processed"
+    try:
+        s3_metadata = await s3_service.get_file_metadata(s3_key)
+        return int(s3_metadata.get("size", 0) or 0), "uploaded"
+    except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
+        s3_status = _s3_error_status(e)
+        logger.debug(f"Could not get S3 metadata for {s3_key}: {e}")
+        return 0, s3_status
 
 
 @router.get("/{id}/files")
@@ -27,24 +53,17 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
 
                 for doc in documents:
                     # Get filename from source_file
-                    from pathlib import Path as PathLibPath
-
                     filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
 
                     # Get file metadata from S3 if available
-                    size_bytes = 0
-                    size_mb = 0.0
+                    size_bytes, s3_status = await _get_s3_file_size(
+                        s3_service=s3_service,
+                        s3_key=doc.get("s3_key"),
+                    )
+                    size_mb = round(size_bytes / (1024 * 1024), 2)
                     # Extract file type from extension
                     suffix = PathLibPath(filename).suffix.lstrip(".")
                     file_type = suffix.upper() if suffix else "UNKNOWN"
-
-                    if doc.get("s3_key"):
-                        try:
-                            s3_metadata = await s3_service.get_file_metadata(doc["s3_key"])
-                            size_bytes = s3_metadata.get("size", 0)
-                            size_mb = round(size_bytes / (1024 * 1024), 2)
-                        except OSError as e:
-                            logger.debug(f"Could not get S3 metadata for {doc['s3_key']}: {e}")
 
                     # Ensure last_modified is never null - use created_at as fallback, then empty string
                     last_modified = ""
@@ -64,7 +83,7 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                             "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
                             "last_modified": last_modified,
                             "processing_status": "processed",
-                            "s3_status": "uploaded" if doc.get("s3_key") else "processed",
+                            "s3_status": s3_status,
                             "size_bytes": size_bytes,
                             "size_mb": size_mb,
                             "file_type": file_type,
@@ -77,6 +96,7 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                 raise HTTPException(status_code=500, detail="Error retrieving files from database") from e
         else:
             # Fallback to source_paths for FAISS/other KBs
+            s3_service = get_s3_service(current_user.tenant_name)
             for file_path in kb.source_paths:
                 try:
                     file_info = await get_file_metadata(file_path)
@@ -84,8 +104,6 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                     s3_status = "local_only"
                     s3_key = None
                     try:
-                        from pathlib import Path as PathLibPath
-
                         filename = PathLibPath(file_path).name
                         potential_s3_key = f"knowledge_bases/{kb.name}/{filename}"
                         if await s3_service.file_exists(potential_s3_key):
