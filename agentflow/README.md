@@ -130,5 +130,5 @@ agentflow approvals respond <id> --decide approve
 
 ## Examples
 
-Six runnable examples live in [`examples/`](../examples). Full reference at
+Six runnable examples live in [`examples/`](examples). Full reference at
 [docs.useagentflow.co](https://docs.useagentflow.co).

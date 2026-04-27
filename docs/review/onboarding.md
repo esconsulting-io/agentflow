@@ -1,6 +1,6 @@
 # Developer Ergonomics & Onboarding Audit
 
-Fresh current-tree assessment for a strong external engineer opening AgentFlow for the first time. Scope: `AGENTS.md`, `README.md`, `docs/`, `Makefile`, `pyproject.toml`, `.env.sample`, `examples/`, the `agentflow` SDK package, test docs, and startup scripts. Product code was not changed.
+Fresh current-tree assessment for a strong external engineer opening AgentFlow for the first time. Scope: `AGENTS.md`, `README.md`, `docs/`, `Makefile`, `pyproject.toml`, `.env.sample`, `agentflow/examples/`, the `agentflow` SDK package, test docs, and startup scripts. Product code was not changed.
 
 ## Overall Verdict
 
@@ -32,7 +32,7 @@ Proposed action: **localized cleanup**. Make `/api/v1/agent/{id}/chat` the only 
 
 ### P0 - Local SDK examples omit the server settings that make dev auth work
 
-`examples/README.md` tells users to run `uv run agentflow login --endpoint http://localhost:8000 --method dev` (`examples/README.md:8`), and `agentflow/README.md` says dev auth only works against `DEV_AUTH_BYPASS=true` (`agentflow/README.md:30`). But the top-level quick start does not set `DEV_AUTH_BYPASS=true`, `DEV_TENANT_NAME`, or a database URL, and `.env.sample` does not include a local-dev auth block near the required first-run keys.
+`agentflow/examples/README.md` tells users to run `uv run agentflow login --endpoint http://localhost:8000 --method dev` (`agentflow/examples/README.md:8`), and `agentflow/README.md` says dev auth only works against `DEV_AUTH_BYPASS=true` (`agentflow/README.md:30`). But the top-level quick start does not set `DEV_AUTH_BYPASS=true`, `DEV_TENANT_NAME`, or a database URL, and `.env.sample` does not include a local-dev auth block near the required first-run keys.
 
 Runtime auth requires credentials unless `DEV_AUTH_BYPASS` is true (`app/middleware/auth0_middleware.py:801`, `app/middleware/auth0_middleware.py:808`). The dev user derives tenant from `DATABASE_URL` or falls back to `seed` (`app/middleware/auth0_middleware.py:716`).
 
@@ -46,7 +46,7 @@ printf '\nDEV_AUTH_BYPASS=true\nDATABASE_URL=postgresql://postgres:postgres@loca
 make db-setup
 uv run python -m uvicorn main:app --reload --port 8000
 uv run agentflow login --endpoint http://localhost:8000 --method dev
-uv run python examples/01_quickstart.py
+uv run python agentflow/examples/01_quickstart.py
 ```
 
 Adjust exact database name for Docker vs local Postgres, but make the dependency chain explicit.
@@ -110,7 +110,7 @@ Proposed action: **localized cleanup**. Decide whether Docker dev should be 8000
 
 ### P2 - Generated artifacts and caches make first exploration noisy
 
-The current tree exposes many `__pycache__` directories under `tests/`, `examples/`, `agentflow/`, and `scripts/`, plus committed-looking test result JSON under `tests/results/`. `rg --files` and `find` return these alongside real source files, which makes first-pass discovery harder.
+The current tree exposes many `__pycache__` directories under `tests/`, `agentflow/examples/`, `agentflow/`, and `scripts/`, plus committed-looking test result JSON under `tests/results/`. `rg --files` and `find` return these alongside real source files, which makes first-pass discovery harder.
 
 Impact: not a runtime bug, but it makes the repo feel less curated and increases search noise.
 
@@ -169,7 +169,7 @@ cp .env.sample .env
 make db-setup
 uv run python -m uvicorn main:app --reload --port 8000
 uv run agentflow login --endpoint http://localhost:8000 --method dev
-uv run python examples/01_quickstart.py
+uv run python agentflow/examples/01_quickstart.py
 
 ## Docker Dev
 ...

@@ -29,5 +29,5 @@ that file for you.
 ## Run
 
 ```bash
-uv run python examples/01_quickstart.py
+uv run python agentflow/examples/01_quickstart.py
 ```

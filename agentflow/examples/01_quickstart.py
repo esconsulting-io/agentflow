@@ -5,7 +5,7 @@ Prereqs:
     uv run agentflow login --endpoint http://localhost:8000 --method dev
 
 Run:
-    uv run python examples/01_quickstart.py
+    uv run python agentflow/examples/01_quickstart.py
 """
 
 from agentflow import AgentFlow

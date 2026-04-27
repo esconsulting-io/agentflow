@@ -277,7 +277,7 @@ Registry: `framework/skills/`
 - `knowledge_base.py` — KB management
 - `conversation.py` — conversation management
 - `system.py` — system-level operations
-- Examples in `examples/` (15 .py files + docs)
+- Examples in `agentflow/examples/` (6 .py files + docs)
 
 ## Services (`framework/services/`)
 16 service modules including:

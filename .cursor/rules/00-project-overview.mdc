@@ -76,14 +76,13 @@ app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (20 files)
 skills/                    # Prompt-based agent playbooks (12 playbook dirs)
 agentflow/                 # Python SDK client library
-examples/                  # SDK usage examples
+agentflow/examples/        # SDK usage examples
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
 migrations/versions/       # Alembic migrations (currently through 0029_llm_usage_events)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
-assets/icons/              # Provider and tool icons (SVG)
 credentials/               # Service account credentials (SHOULD be gitignored)
 knowledge_bases/           # Top-level KB data files
 ```

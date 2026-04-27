@@ -105,26 +105,26 @@ The work intentionally focused on production-readiness risks and small structura
 
 ### Review Artifacts Added Or Replaced
 
-- Replaced `review/api.md` with a fresh API surface and endpoint-boundary audit.
-- Replaced `review/caching.md` with a fresh caching and latency audit.
-- Replaced `review/correctness.md` with a fresh correctness and bug audit.
-- Added `review/duplication.md` for duplication and redundancy findings.
-- Replaced `review/kb.md` with a fresh KB/RAG production-readiness review.
-- Replaced `review/onboarding.md` with a fresh developer onboarding audit.
-- Added `review/overengineering.md` for over-engineering and defensive cruft findings.
-- Replaced `review/quality.md` with a fresh code quality and AI-smells review.
-- Replaced `review/streaming.md` with a fresh streaming and failure-resilience review.
-- Replaced `review/tenancy.md` with a fresh tenant-scoping audit.
-- Replaced `review/tests.md` with a fresh test-suite audit.
+- Replaced `docs/review/api.md` with a fresh API surface and endpoint-boundary audit.
+- Replaced `docs/review/caching.md` with a fresh caching and latency audit.
+- Replaced `docs/review/correctness.md` with a fresh correctness and bug audit.
+- Added `docs/review/duplication.md` for duplication and redundancy findings.
+- Replaced `docs/review/kb.md` with a fresh KB/RAG production-readiness review.
+- Replaced `docs/review/onboarding.md` with a fresh developer onboarding audit.
+- Added `docs/review/overengineering.md` for over-engineering and defensive cruft findings.
+- Replaced `docs/review/quality.md` with a fresh code quality and AI-smells review.
+- Replaced `docs/review/streaming.md` with a fresh streaming and failure-resilience review.
+- Replaced `docs/review/tenancy.md` with a fresh tenant-scoping audit.
+- Replaced `docs/review/tests.md` with a fresh test-suite audit.
 
 ### Flow Walkthroughs Added
 
-- Added `review/flows/01-chat-streaming.md`.
-- Added `review/flows/02-stream-failures-and-tool-errors.md`.
-- Added `review/flows/03-tool-and-subagent-execution.md`.
-- Added `review/flows/04-rag-query.md`.
-- Added `review/flows/05-concurrency-and-tenant-isolation.md`.
-- Added `review/flows/06-background-auth-and-scheduler.md`.
+- Added `docs/review/flows/01-chat-streaming.md`.
+- Added `docs/review/flows/02-stream-failures-and-tool-errors.md`.
+- Added `docs/review/flows/03-tool-and-subagent-execution.md`.
+- Added `docs/review/flows/04-rag-query.md`.
+- Added `docs/review/flows/05-concurrency-and-tenant-isolation.md`.
+- Added `docs/review/flows/06-background-auth-and-scheduler.md`.
 
 ## Decisions Recorded
 

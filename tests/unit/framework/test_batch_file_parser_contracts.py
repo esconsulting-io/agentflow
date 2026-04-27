@@ -3,11 +3,11 @@ from pathlib import Path
 from framework.batch.models import JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.utils.file_parsers import parse_upload_file
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "batch_upload_files"
 
 
 def _fixture(name: str) -> str:
-    return (PROJECT_ROOT / "test_data" / name).read_text()
+    return (FIXTURE_DIR / name).read_text()
 
 
 def test_parse_upload_file_accepts_repository_sample_formats():

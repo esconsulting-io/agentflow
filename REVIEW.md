@@ -5,7 +5,7 @@ Status: Phase 1 through Phase 3 review complete. Phase 4 approved scope plus fol
 
 ## Fresh-Start Note
 
-The previous top-level `REVIEW.md` and `CHANGELOG-REVIEW.md` were deleted at the user's request. This file is a new synthesis from the current tree and fresh per-axis reports under `review/`.
+The previous top-level `REVIEW.md` and `CHANGELOG-REVIEW.md` were deleted at the user's request. This file is a new synthesis from the current tree and fresh per-axis reports under `docs/review/`.
 
 Phase 4 changes were applied after maintainer sign-off on the prioritized list. Several product files were already modified in the worktree before this review; this document does not claim ownership of those earlier changes.
 
@@ -137,9 +137,9 @@ Remaining risk: reflection-buffered drafts and sub-agent-internal streams are no
 
 Relevant reports:
 
-- `review/streaming.md`
-- `review/flows/01-chat-streaming.md`
-- `review/flows/02-stream-failures-and-tool-errors.md`
+- `docs/review/streaming.md`
+- `docs/review/flows/01-chat-streaming.md`
+- `docs/review/flows/02-stream-failures-and-tool-errors.md`
 
 ### P0 - Tenant Scope Is Too Implicit
 
@@ -157,8 +157,8 @@ Remaining risk: Vapi call state and data-analysis tool workspace isolation were 
 
 Relevant reports:
 
-- `review/tenancy.md`
-- `review/flows/05-concurrency-and-tenant-isolation.md`
+- `docs/review/tenancy.md`
+- `docs/review/flows/05-concurrency-and-tenant-isolation.md`
 
 ### P0 - Same-Tenant Ownership Gaps
 
@@ -175,9 +175,9 @@ Remaining risk: direct KB search scope and admin route semantics still need an e
 
 Relevant reports:
 
-- `review/api.md`
-- `review/correctness.md`
-- `review/flows/04-rag-query.md`
+- `docs/review/api.md`
+- `docs/review/correctness.md`
+- `docs/review/flows/04-rag-query.md`
 
 ### P0 - Scheduler And Background Work
 
@@ -189,9 +189,9 @@ Remaining risk: retry/advance behavior still needs a production policy by job ki
 
 Relevant reports:
 
-- `review/correctness.md`
-- `review/tenancy.md`
-- `review/flows/06-background-auth-and-scheduler.md`
+- `docs/review/correctness.md`
+- `docs/review/tenancy.md`
+- `docs/review/flows/06-background-auth-and-scheduler.md`
 
 ### P0 - Test Gate
 
@@ -203,7 +203,7 @@ Remaining risk: system/eval/live gates should still be wired into CI according t
 
 Relevant report:
 
-- `review/tests.md`
+- `docs/review/tests.md`
 
 ## Remaining P1 Before External Deployment
 
@@ -220,28 +220,28 @@ Relevant report:
 
 | Flow | Report | Key Finding |
 |---|---|---|
-| First chat to streaming response | `review/flows/01-chat-streaming.md` | Endpoint owns too much orchestration; user-message persistence is best effort despite comments claiming a guarantee. |
-| Stream interrupted by model/tool failure | `review/flows/02-stream-failures-and-tool-errors.md` | Partial model text can be lost; recoverable tool errors can look terminal. |
-| Long-running tool and sub-agent flow | `review/flows/03-tool-and-subagent-execution.md` | Sub-agent receives raw JSON args instead of delegated query; sub-agent start persistence can fail while execution continues. |
-| RAG hybrid search | `review/flows/04-rag-query.md` | Chat hides explicit RAG outages; API/tool/chat search paths disagree on auth and failure mode. |
-| Concurrency and tenant isolation | `review/flows/05-concurrency-and-tenant-isolation.md` | Tenant context hygiene is mostly task-local safe, but background inheritance and direct setters are fragile. |
-| Background auth and scheduler | `review/flows/06-background-auth-and-scheduler.md` | Machine-auth boundary is good; scheduled-job worker import and claim semantics need correction. |
+| First chat to streaming response | `docs/review/flows/01-chat-streaming.md` | Endpoint owns too much orchestration; user-message persistence is best effort despite comments claiming a guarantee. |
+| Stream interrupted by model/tool failure | `docs/review/flows/02-stream-failures-and-tool-errors.md` | Partial model text can be lost; recoverable tool errors can look terminal. |
+| Long-running tool and sub-agent flow | `docs/review/flows/03-tool-and-subagent-execution.md` | Sub-agent receives raw JSON args instead of delegated query; sub-agent start persistence can fail while execution continues. |
+| RAG hybrid search | `docs/review/flows/04-rag-query.md` | Chat hides explicit RAG outages; API/tool/chat search paths disagree on auth and failure mode. |
+| Concurrency and tenant isolation | `docs/review/flows/05-concurrency-and-tenant-isolation.md` | Tenant context hygiene is mostly task-local safe, but background inheritance and direct setters are fragile. |
+| Background auth and scheduler | `docs/review/flows/06-background-auth-and-scheduler.md` | Machine-auth boundary is good; scheduled-job worker import and claim semantics need correction. |
 
 ## Phase 2 Deep-Dive Map
 
 | Area | Report | Highest-Leverage Finding |
 |---|---|---|
-| API surface | `review/api.md` | Ownership/auth policy should be explicit at router/service boundaries. |
-| Code quality / AI smells | `review/quality.md` | Delete duplicate conversation API surface and stop silent production degradation. |
-| Duplication | `review/duplication.md` | Tool discovery and KB search have parallel implementations that should collapse. |
-| Over-engineering | `review/overengineering.md` | Import-time discovery and KB search expose too much hidden/future behavior. |
-| Correctness | `review/correctness.md` | Attachment ownership and scheduler idempotency are concrete bugs. |
-| Tenancy | `review/tenancy.md` | Unified tenant scope is the missing primitive. |
-| Streaming | `review/streaming.md` | Durable assistant partial state is the top launch blocker. |
-| Caching/latency | `review/caching.md` | Cache policies and Redis ownership need names and consistency guarantees. |
-| Developer onboarding | `review/onboarding.md` | First-run docs describe a runtime mode that no longer exists for real agent calls. |
-| Tests | `review/tests.md` | Custom runner should be replaced; production gate must exercise real lifecycles. |
-| KB/RAG | `review/kb.md` | KB document lifecycle and search budget need production hardening. |
+| API surface | `docs/review/api.md` | Ownership/auth policy should be explicit at router/service boundaries. |
+| Code quality / AI smells | `docs/review/quality.md` | Delete duplicate conversation API surface and stop silent production degradation. |
+| Duplication | `docs/review/duplication.md` | Tool discovery and KB search have parallel implementations that should collapse. |
+| Over-engineering | `docs/review/overengineering.md` | Import-time discovery and KB search expose too much hidden/future behavior. |
+| Correctness | `docs/review/correctness.md` | Attachment ownership and scheduler idempotency are concrete bugs. |
+| Tenancy | `docs/review/tenancy.md` | Unified tenant scope is the missing primitive. |
+| Streaming | `docs/review/streaming.md` | Durable assistant partial state is the top launch blocker. |
+| Caching/latency | `docs/review/caching.md` | Cache policies and Redis ownership need names and consistency guarantees. |
+| Developer onboarding | `docs/review/onboarding.md` | First-run docs describe a runtime mode that no longer exists for real agent calls. |
+| Tests | `docs/review/tests.md` | Custom runner should be replaced; production gate must exercise real lifecycles. |
+| KB/RAG | `docs/review/kb.md` | KB document lifecycle and search budget need production hardening. |
 
 ## Proposed Refactor Candidates, Ranked
 
