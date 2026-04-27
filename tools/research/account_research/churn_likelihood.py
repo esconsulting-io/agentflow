@@ -1,124 +1,46 @@
 """
-Churn likelihood tool returning deterministic mock churn data.
+Churn likelihood tool backed by the Core API's saved churn model scores.
 
-Picks a per-account RNG seeded by ``account_id`` so the same account always
-gets the same payload across calls, then samples factors from a curated risk
-and protective pool, generates a 12-week trajectory ending at the current
-score, and writes a one-sentence trend summary.
-
-There is no real model behind this yet — replace ``_mock_churn_payload`` with
-a real model call when one is available.
+The API training pipeline writes the latest account-level score to
+``synclyAccount.metrics.churnLikelihood``. This tool reads that payload through
+GraphQL and returns the same snake_case shape consumed by the SPA table cell and
+the dedicated AgentFlow artifact.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import hashlib
-import random
+from math import isfinite
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
-from framework.logging.enhanced_logger import get_logger
+from framework.base_client import depends_on_client
+from framework.exceptions import ToolError
+from framework.utils.graphql_helper import execute_graphql
 
-logger = get_logger()
+_TOOL_NAME = "get_churn_likelihood"
+_DEFAULT_THRESHOLDS = {"low_max": 0.333, "medium_max": 0.666}
 
+ACCOUNT_CHURN_LIKELIHOOD_QUERY = """\
+query AccountChurnLikelihood($accountId: String!) {
+  synclyAccount(accountId: $accountId) {
+    accountId
+    accountName
+    website
+    metrics
+    updatedAt
+  }
+}"""
 
-_RISK_FACTORS: list[dict[str, str]] = [
-    {
-        "name": "Logins dropped 60%",
-        "explanation": "Logins dropped 60% in the last 30 days — usually a strong signal that users are disengaging.",
-        "impact": "high",
-    },
-    {
-        "name": "Champion left the company",
-        "explanation": (
-            "Their champion (VP Engineering) left the company this month. "
-            "Without an internal advocate, renewals get harder."
-        ),
-        "impact": "high",
-    },
-    {
-        "name": "Active user count dropped 40%",
-        "explanation": (
-            "Active user count dropped 40% over the last 60 days, concentrated in the team that uses the product most."
-        ),
-        "impact": "high",
-    },
-    {
-        "name": "Support tickets tripled",
-        "explanation": "Support ticket volume tripled this quarter, suggesting friction with the product.",
-        "impact": "medium",
-    },
-    {
-        "name": "NPS dropped 9 → 4",
-        "explanation": "NPS dropped from 9 to 4 in the latest survey, signaling growing dissatisfaction.",
-        "impact": "medium",
-    },
-    {
-        "name": "Renewal in 45d, no sponsor",
-        "explanation": "Renewal is 45 days out and no executive sponsor has been engaged yet.",
-        "impact": "medium",
-    },
-    {
-        "name": "Negative sentiment in recent emails",
-        "explanation": "Sentiment turned negative in 5 of the last 7 customer emails.",
-        "impact": "medium",
-    },
-    {
-        "name": "Last QBR was 6 months ago",
-        "explanation": "Last QBR was 6 months ago — typical cadence is quarterly, so the relationship has gone quiet.",
-        "impact": "low",
-    },
-]
-
-_PROTECTIVE_FACTORS: list[dict[str, str]] = [
-    {
-        "name": "Adopted automation feature",
-        "explanation": "They adopted the new automation feature 2 weeks ago — typically a strong retention signal.",
-        "impact": "low",
-    },
-    {
-        "name": "Expansion conversation in pipeline",
-        "explanation": (
-            "An expansion conversation has been in the pipeline for 3 weeks, signaling continued investment."
-        ),
-        "impact": "medium",
-    },
-    {
-        "name": "Upgraded to Pro last quarter",
-        "explanation": "Upgraded to Pro tier last quarter — investing more in the product reduces churn risk.",
-        "impact": "medium",
-    },
-    {
-        "name": "Champion got promoted",
-        "explanation": "Their champion was promoted to Director — increases their internal influence over the renewal.",
-        "impact": "low",
-    },
-]
-
-_IMPACT_RANGE: dict[str, tuple[int, int]] = {
-    "high": (12, 22),
-    "medium": (5, 11),
-    "low": (2, 4),
-}
-
-_HIGH_RISK_THRESHOLD = 65
-_MEDIUM_RISK_THRESHOLD = 30
+_VALID_RISK_BANDS = {"low", "medium", "high"}
 
 
-def _band_for(score: int) -> str:
-    if score >= _HIGH_RISK_THRESHOLD:
-        return "high"
-    if score >= _MEDIUM_RISK_THRESHOLD:
-        return "medium"
-    return "low"
-
-
+@depends_on_client("graphql")
 @tool(
     agent=MAIN_AGENT_NAME,
     label="Get Churn Likelihood",
-    tags=["account", "churn", "intelligence", "artifact"],
+    tags=["account", "churn", "intelligence", "artifact", "graphql"],
     group="Account Intelligence",
     icon="presentation_chart_bar",
 )
@@ -126,91 +48,135 @@ async def get_churn_likelihood(
     account_id: str,
 ) -> dict[str, Any]:
     """
-    Estimate churn likelihood for an account.
+    Fetch the saved churn likelihood score for an account.
 
-    Returns a 0-100 score, risk band, contributing factors with signed
-    contribution values, a 12-week trajectory, and a short trend summary.
-    Emit the result as a ``<churn_likelihood ref="CACHE_ID" />`` artifact tag.
-
-    Mock data: deterministic per ``account_id`` until a real model is wired in.
+    Returns a 0-100 score, risk band, contributing factors, a 12-week
+    trajectory, and a short trend summary. Emit the result as a
+    ``<churn_likelihood ref="CACHE_ID" />`` artifact tag.
 
     Args:
         account_id: The Syncly account ID.
     """
-    digest = hashlib.sha256(account_id.encode("utf-8")).hexdigest()
-    seed = int(digest, 16) % (2**32)
-    rng = random.Random(seed)
-    return _mock_churn_payload(account_id, rng)
+    response = await execute_graphql(
+        "AccountChurnLikelihood",
+        ACCOUNT_CHURN_LIKELIHOOD_QUERY,
+        {"accountId": account_id},
+        tool_name=_TOOL_NAME,
+    )
 
-
-def _mock_churn_payload(account_id: str, rng: random.Random) -> dict[str, Any]:
-    churn_score = rng.randint(15, 92)
-    risk_band = _band_for(churn_score)
-
-    if risk_band == "high":
-        risk_count, protective_count = 5, 1
-    elif risk_band == "medium":
-        risk_count, protective_count = 3, 2
-    else:
-        risk_count, protective_count = 1, 3
-
-    risk_pool = rng.sample(_RISK_FACTORS, k=risk_count)
-    protective_pool = rng.sample(_PROTECTIVE_FACTORS, k=protective_count)
-
-    factors: list[dict[str, Any]] = []
-    for f in risk_pool:
-        lo, hi = _IMPACT_RANGE[f["impact"]]
-        factors.append(
-            {
-                "name": f["name"],
-                "explanation": f["explanation"],
-                "direction": "raises",
-                "impact": f["impact"],
-                "contribution": rng.randint(lo, hi),
-            }
+    account = (response or {}).get("synclyAccount")
+    if not account:
+        raise ToolError(
+            f"No account found for account_id={account_id}.",
+            tool_name=_TOOL_NAME,
+            error_type="NOT_FOUND",
         )
-    for f in protective_pool:
-        lo, hi = _IMPACT_RANGE[f["impact"]]
-        factors.append(
-            {
-                "name": f["name"],
-                "explanation": f["explanation"],
-                "direction": "lowers",
-                "impact": f["impact"],
-                "contribution": -rng.randint(lo, hi),
-            }
-        )
-    factors.sort(key=lambda f: -abs(f["contribution"]))
 
-    trajectory = _mock_trajectory(churn_score, rng)
-    summary = _mock_summary(risk_band, trajectory)
+    metrics = account.get("metrics") if isinstance(account, dict) else None
+    payload = metrics.get("churnLikelihood") if isinstance(metrics, dict) else None
+    if not isinstance(payload, dict):
+        raise ToolError(
+            "No churn likelihood score is saved for this account yet. "
+            "Train the churn model and let inference sync scores before requesting the artifact.",
+            tool_name=_TOOL_NAME,
+            error_type="NOT_FOUND",
+            details={"account_id": account_id},
+        )
+
+    return _normalize_payload(account_id, account, payload)
+
+
+def _normalize_payload(
+    account_id: str,
+    account: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    score = _coerce_score(payload.get("churn_score"))
+    risk_band = payload.get("risk_band")
+    if risk_band not in _VALID_RISK_BANDS:
+        raise ToolError(
+            "Saved churn likelihood payload is missing a valid risk_band.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+            details={"account_id": account_id, "risk_band": risk_band},
+        )
+
+    trajectory = _coerce_number_list(payload.get("trajectory"))
+    summary = payload.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        summary = _build_summary(risk_band, trajectory)
+
+    cached_at = payload.get("cached_at")
+    if not isinstance(cached_at, str) or not cached_at:
+        cached_at = account.get("updatedAt") or datetime.now(UTC).isoformat()
 
     return {
-        "account_id": account_id,
-        "churn_score": churn_score,
+        "account_id": account.get("accountId") or account_id,
+        "account_name": account.get("accountName"),
+        "website": account.get("website"),
+        "churn_score": score,
         "risk_band": risk_band,
-        "factors": factors,
+        "factors": _coerce_factor_list(payload.get("factors")),
         "trajectory": trajectory,
+        "thresholds": _coerce_thresholds(payload.get("thresholds")),
         "summary": summary,
-        "cached_at": datetime.now(UTC).isoformat(),
+        "model_uuid": payload.get("model_uuid"),
+        "cached_at": cached_at,
     }
 
 
-def _mock_trajectory(end_score: int, rng: random.Random) -> list[int]:
-    """12 weekly scores ending at ``end_score`` with a smooth ramp + small noise."""
-    drift = rng.randint(-25, 35)
-    start_score = max(5, min(95, end_score - drift))
-    series: list[int] = []
-    for week in range(12):
-        progress = week / 11
-        base = start_score + (end_score - start_score) * progress
-        noise = rng.randint(-3, 3)
-        series.append(max(0, min(100, round(base + noise))))
-    series[-1] = end_score
-    return series
+def _coerce_score(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+        raise ToolError(
+            "Saved churn likelihood payload is missing a numeric churn_score.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
+    return round(max(0, min(100, float(value))))
 
 
-def _mock_summary(risk_band: str, trajectory: list[int]) -> str:
+def _coerce_number_list(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    numbers: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(float(item)):
+            continue
+        numbers.append(round(max(0, min(100, float(item)))))
+    return numbers
+
+
+def _coerce_factor_list(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [factor for factor in value if isinstance(factor, dict)]
+
+
+def _coerce_thresholds(value: Any) -> dict[str, float]:
+    if not isinstance(value, dict):
+        return dict(_DEFAULT_THRESHOLDS)
+
+    low_raw = value.get("low_max")
+    medium_raw = value.get("medium_max")
+    if isinstance(low_raw, bool) or isinstance(medium_raw, bool):
+        return dict(_DEFAULT_THRESHOLDS)
+
+    try:
+        low = float(low_raw)
+        medium = float(medium_raw)
+    except (TypeError, ValueError):
+        return dict(_DEFAULT_THRESHOLDS)
+
+    if not isfinite(low) or not isfinite(medium) or not 0 < low < medium < 1:
+        return dict(_DEFAULT_THRESHOLDS)
+
+    return {"low_max": low, "medium_max": medium}
+
+
+def _build_summary(risk_band: str, trajectory: list[int]) -> str:
+    if len(trajectory) < 2:
+        return f"Risk is {risk_band.title()} based on the latest saved churn model score."
+
     delta = trajectory[-1] - trajectory[0]
     if delta > 5:
         movement = "climbing"
@@ -219,16 +185,4 @@ def _mock_summary(risk_band: str, trajectory: list[int]) -> str:
     else:
         movement = "holding steady"
 
-    points = f"{delta:+d} points"
-    band_label = risk_band.title()
-
-    if risk_band == "high":
-        crossover = next(
-            (i for i, s in enumerate(trajectory) if s >= _HIGH_RISK_THRESHOLD),
-            None,
-        )
-        if crossover is not None and 0 < crossover < 11:
-            weeks_ago = 11 - crossover
-            return f"Risk crossed into High {weeks_ago} weeks ago and is {movement} — {points} over the last 12 weeks."
-
-    return f"Risk is {band_label} and {movement} — {points} over the last 12 weeks."
+    return f"Risk is {risk_band.title()} and {movement} - {delta:+d} points over the last {len(trajectory)} weeks."
