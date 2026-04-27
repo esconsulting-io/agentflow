@@ -481,10 +481,139 @@ jobs:
           echo "- Service: \`${{ steps.meta.outputs.service }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- Reason: Optional ECS target not configured yet" >> $GITHUB_STEP_SUMMARY
 
+  # Register a fresh revision of the migration task definition with all
+  # GitHub-Environment-scoped secrets/vars baked into the container env.
+  #
+  # Why this exists: the Terraform-defined task def for `agentflow-migration-next`
+  # only ships DataDog env vars. The CI/CD `run-migrations` job below works
+  # because it injects DB creds via `--overrides` at run time. But other
+  # callers — onboarding's tenant lambda invokes the same task def via
+  # `ecs:RunTask` for tenant bootstrap and teardown — don't have access to
+  # those values, so the container starts without `AURORA_*`/`DATABASE_URL`
+  # and bombs in `_get_connection_params`.
+  #
+  # By registering a new revision with env baked in on every deploy, any
+  # caller of `runTask agentflow-migration-next` (without specifying revision)
+  # picks up the latest revision and inherits the creds. Mirrors the pattern
+  # used for the API task def in the `deploy` matrix above.
+  register-migration-task-def:
+    name: Register Migration Task Definition
+    needs: [determine-context, build-and-push-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: ${{ needs.determine-context.outputs.environment }}
+      url: ${{ needs.determine-context.outputs.deploy_url }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
+          role-session-name: github-register-migration-${{ github.run_id }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+
+      - name: Download current migration task definition
+        env:
+          MIGRATION_TASK_DEF: ${{ needs.determine-context.outputs.migration_task_def }}
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "$MIGRATION_TASK_DEF" \
+            --query taskDefinition > task-definition.json
+
+          jq 'del(
+            .compatibilities,
+            .taskDefinitionArn,
+            .requiresAttributes,
+            .revision,
+            .status,
+            .registeredAt,
+            .registeredBy,
+            .enableFaultInjection
+          )' task-definition.json > task-definition-clean.json
+
+          mv task-definition-clean.json task-definition.json
+
+      - name: Prepare environment variables
+        id: env-vars
+        run: |
+          echo '${{ toJson(secrets) }}' > secrets.json
+          echo '${{ toJson(vars) }}' > vars.json
+
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+
+          touch env-vars.txt
+
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
+
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          if [ -n "$DATADOG_KEY" ]; then
+            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
+          fi
+
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
+          cat env-vars.txt >> "$GITHUB_OUTPUT"
+          echo "$EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Total environment variables: $(wc -l < env-vars.txt)"
+
+      - name: Render migration task definition
+        id: render-task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ needs.determine-context.outputs.migration_container }}
+          # Pin to the SHA-tagged image so the revision's image and its
+          # GITHUB_SHA / DD_VERSION env stay aligned — needed for DataDog
+          # version correlation and predictable rollback. Mirrors the
+          # `deploy` matrix above which also pins the API container to
+          # ${{ needs.build-and-push-image.outputs.image }}.
+          image: ${{ needs.build-and-push-image.outputs.image }}
+          environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
+
+      - name: Register new task definition revision
+        env:
+          MIGRATION_TASK_DEF: ${{ needs.determine-context.outputs.migration_task_def }}
+          RENDERED_TASK_DEF: ${{ steps.render-task-def.outputs.task-definition }}
+        run: |
+          REVISION_ARN=$(aws ecs register-task-definition \
+            --cli-input-json "file://$RENDERED_TASK_DEF" \
+            --query taskDefinition.taskDefinitionArn \
+            --output text)
+
+          if [ -z "$REVISION_ARN" ] || [ "$REVISION_ARN" = "None" ]; then
+            echo "::error::Failed to register new revision of $MIGRATION_TASK_DEF"
+            exit 1
+          fi
+
+          echo "Registered: $REVISION_ARN"
+          echo "## Migration Task Definition Registered" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Family: \`$MIGRATION_TASK_DEF\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Revision: \`$REVISION_ARN\`" >> "$GITHUB_STEP_SUMMARY"
+
   # Run tenant-aware database migrations after ECS services are deployed.
+  #
+  # `register-migration-task-def` is in `needs:` for log ordering only — this
+  # job has no functional dependency on the new revision because it injects
+  # every env it needs via `--overrides`. We deliberately do NOT gate on
+  # `register-migration-task-def.result == 'success'`: a transient register
+  # failure (IAM hiccup, ECS API throttle, jq schema drift) would otherwise
+  # silently skip migrations and leave the deployed app code running against
+  # an un-migrated schema. The benefit of the new revision is purely for
+  # *other* callers (onboarding's lambda) — losing it here is acceptable.
   run-migrations:
     name: Run Tenant Migrations
-    needs: [determine-context, build-and-push-image, deploy]
+    needs: [determine-context, build-and-push-image, deploy, register-migration-task-def]
     if: ${{ always() && needs.deploy.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
