@@ -129,6 +129,5 @@ uv run python scripts/inspect_agent.py MainAgent
   module boundaries, multi-tenancy, streaming durability.
 - [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
-- [`REVIEW.md`](REVIEW.md) — architectural assessment + wave-based execution plan.
 - [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy
   (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`).

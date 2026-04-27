@@ -1,10 +1,9 @@
-"""Concurrency invariants — W3.6 of the production-readiness plan.
+"""Concurrency invariants for production-readiness risks.
 
-Scope: catch races in the primitives the review flagged as thin on concurrency
-coverage (REVIEW.md §3 item 10 — budget race; §3 item 16 — prompt-block cache
-races; §8 Wave 3 W3.6). Each test pins a single invariant with high signal
-density. The goal is loud failure if the invariant regresses, not throughput
-measurement.
+Scope: catch races in primitives with historically thin concurrency coverage:
+budget enforcement and prompt-block cache races. Each test pins a single
+invariant with high signal density. The goal is loud failure if the invariant
+regresses, not throughput measurement.
 
 Design rules for this module (see task brief):
 
@@ -20,8 +19,8 @@ Design rules for this module (see task brief):
    between check and record in the budget test, the tool body in the
    tool-executor cap test).
 5. Where the current code provably breaks an invariant, ``xfail`` with a
-   pointer to REVIEW so the bug is pinned but the test doesn't block CI
-   while the fix is pending.
+   precise reason so the bug is pinned but the test doesn't block CI while
+   the fix is pending.
 """
 
 from __future__ import annotations
@@ -127,12 +126,11 @@ class TestTenantContextIsolation:
 # 2. PromptBlockRegistry concurrent read + eviction
 # ---------------------------------------------------------------------------
 #
-# Invariant (REVIEW.md §3 item 16): concurrent ``get_block()`` reads and
-# ``_evict_if_oversized()`` runs share no lock, but the read path returns
-# registration metadata (not cached content), while eviction only mutates
-# ``_cache``. Under CPython's GIL a dict read and dict pop can interleave but
-# must not raise. Pin that: many readers + aggressive evictors → zero
-# exceptions, zero partial reads.
+# Invariant: concurrent ``get_block()`` reads and ``_evict_if_oversized()``
+# runs share no lock, but the read path returns registration metadata (not
+# cached content), while eviction only mutates ``_cache``. Under CPython's GIL
+# a dict read and dict pop can interleave but must not raise. Pin that: many
+# readers + aggressive evictors -> zero exceptions, zero partial reads.
 
 
 class TestPromptBlockRegistryConcurrentEviction:
@@ -210,7 +208,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 
 
 # ---------------------------------------------------------------------------
-# 3. Budget enforcement check-then-act race (REVIEW.md §3 item 10)
+# 3. Budget enforcement check-then-act race
 # ---------------------------------------------------------------------------
 #
 # Invariant the reviewer flagged and the *current* implementation does NOT
@@ -221,16 +219,15 @@ class TestPromptBlockRegistryConcurrentEviction:
 # The existing design does ``check_tenant_budget`` → external LLM call →
 # ``record_tenant_spend``. With N concurrent checks all seeing ``spend < cap``
 # before any recording lands, the total can overshoot by
-# ``(N-1) × per_request_cost``. REVIEW.md §3 item 10 tracks the fix (Redis
-# Lua / distributed mutex). This test pins the CURRENT (buggy) behaviour as
-# ``xfail`` so landing a fix flips it green automatically and regressing the
-# fix flips it red again.
+# ``(N-1) × per_request_cost``. This test pins the CURRENT (buggy) behaviour
+# as ``xfail`` so landing a fix flips it green automatically and regressing
+# the fix flips it red again.
 
 
 class TestBudgetEnforcementRace:
     @pytest.mark.xfail(
-        reason="REVIEW.md §3 item 10: check-then-act race allows overspend up to "
-        "concurrent_requests × per_request_cost. Fix is a distributed atomic "
+        reason="Budget check-then-act race allows overspend up to "
+        "concurrent_requests x per_request_cost. Fix is a distributed atomic "
         "check-and-incr (Redis Lua / mutex). This xfail pins current behaviour; "
         "remove when the atomic primitive lands.",
         strict=True,

@@ -264,7 +264,7 @@ class TenantProvisioner:
 
         # Step 3: Bootstrap system data. Must be explicit (not lazy) so a crash
         # between "create DB" and "first request" cannot leave a tenant that
-        # lazy-bootstrap later treats as fresh — see REVIEW.md §3 item 9 (W2.4).
+        # lazy-bootstrap later treats as fresh.
         if seed_data and result["migrations_run"]:
             await self.seed_default_data(tenant)
             result["data_seeded"] = True

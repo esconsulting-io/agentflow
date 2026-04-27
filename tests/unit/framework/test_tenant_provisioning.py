@@ -1,6 +1,6 @@
 """Unit tests for ``TenantProvisioner.provision_tenant``.
 
-Pins two production-safety invariants (REVIEW.md §3 item 9, W2.4):
+Pins two production-safety invariants:
 
 * ``bootstrap_tenant`` is called exactly once at the end of the provisioning
   flow — never skipped. Lazy-on-first-request bootstrap is a real ops hazard

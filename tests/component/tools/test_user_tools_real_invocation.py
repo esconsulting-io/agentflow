@@ -7,7 +7,7 @@ call to the GraphQL API is faked, and it's faked at the ``httpx`` transport
 layer so the real ``GraphQLClient.execute()`` code path (auth precedence,
 profile resolution, JSON parsing, GraphQL error handling) still runs.
 
-Intent (per REVIEW.md §3 item 4 / §8 Wave 2 / docs/review/tests.md):
+Intent:
 - DB/tool code are REAL — no monkeypatching of ``resolve_users``,
   ``fetch_users``, or ``match_users_by_name``.
 - Dispatch goes through the real ``Tool.run`` coroutine so plumbing bugs
