@@ -9,6 +9,7 @@ Only litellm.acompletion is mocked; internal methods are exercised for real.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -487,6 +488,63 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
     assert excinfo.value.tenant_id == "tenant-123"
     assert excinfo.value.current_spend == 100.0
     assert excinfo.value.limit == 100.0
+
+
+@pytest.mark.asyncio
+async def test_effective_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
+    from framework.llm.litellm_service import _effective_budget_cap
+
+    scoped_tenants: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(tenant_id: str):
+        scoped_tenants.append(tenant_id)
+        yield
+
+    async def fake_get_effective_monthly_budget() -> float:
+        return 7.0
+
+    with (
+        patch("framework.database.connection.get_current_tenant", return_value="tenant-b"),
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch(
+            "framework.services.tenant_config_service.get_effective_monthly_budget",
+            fake_get_effective_monthly_budget,
+        ),
+    ):
+        cap = await _effective_budget_cap("tenant-a")
+
+    assert cap == pytest.approx(7.0)
+    assert scoped_tenants == ["tenant-a"]
+
+
+@pytest.mark.asyncio
+async def test_effective_user_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
+    from framework.llm.litellm_service import _effective_user_budget_cap
+
+    scoped_tenants: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(tenant_id: str):
+        scoped_tenants.append(tenant_id)
+        yield
+
+    async def fake_get_effective_user_monthly_budget(user_id: str) -> float:
+        assert user_id == "auth0|alice"
+        return 3.0
+
+    with (
+        patch("framework.database.connection.get_current_tenant", return_value="tenant-b"),
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch(
+            "framework.services.user_budget_service.get_effective_user_monthly_budget",
+            fake_get_effective_user_monthly_budget,
+        ),
+    ):
+        cap = await _effective_user_budget_cap("tenant-a", "auth0|alice")
+
+    assert cap == pytest.approx(3.0)
+    assert scoped_tenants == ["tenant-a"]
 
 
 # ---------------------------------------------------------------------------

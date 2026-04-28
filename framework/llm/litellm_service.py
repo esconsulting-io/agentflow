@@ -343,38 +343,40 @@ async def _effective_budget_cap(tenant_id: str) -> float:
     goes through :func:`framework.database.connection.get_database`,
     which keys on the sibling ``_current_tenant`` ContextVar. Auth
     middleware sets both together; some background workers and ingestion
-    flows only set one. When they diverge we fall back to the env
-    default rather than risk looking up the cap from the wrong tenant's
-    DB (cross-tenant leak) — and rather than raise (which would 500
-    every LLM call from the affected code path).
+    flows only set one. When they diverge we temporarily scope the DB
+    read to ``tenant_id`` so configured caps are still enforced without
+    reading from the wrong tenant database.
     """
     # Import locally to avoid a module-load cycle: tenant_config_service
     # imports from framework.database.connection, which (indirectly, via
     # lifespan startup) imports from framework.llm.litellm_service.
     from config.settings import LLM_BUDGET_PER_TENANT
-    from framework.database.connection import get_current_tenant
+    from framework.database.connection import get_current_tenant, tenant_context
     from framework.services.tenant_config_service import get_effective_monthly_budget
 
     db_tenant = get_current_tenant()
     if db_tenant != tenant_id:
-        # Don't raise — pre-PR the cap was a constant and any caller could
-        # resolve it without a tenant ContextVar. Background workers and
-        # attachment ingestion flows that set only one of the two
-        # ContextVars would otherwise hard-fail on every LLM call.
-        # Falling back to the env default is safe (no cross-tenant DB
-        # query) and operationally visible via the warning.
         logger.warning(
             f"Tenant ContextVar mismatch resolving budget cap; "
-            f"falling back to env default ${LLM_BUDGET_PER_TENANT:.2f}. "
+            f"using explicit tenant DB scope. "
             f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
             event="budget.cap.context_mismatch",
             data={
                 "tool_context_tenant": tenant_id,
                 "db_connection_tenant": db_tenant,
-                "fallback_cap": LLM_BUDGET_PER_TENANT,
             },
         )
-        return LLM_BUDGET_PER_TENANT
+        try:
+            async with tenant_context(tenant_id):
+                return await get_effective_monthly_budget()
+        except Exception as e:  # noqa: BLE001 - DB failure must not block LLM calls
+            logger.warning(
+                f"Budget cap explicit tenant DB lookup failed for tenant {tenant_id}; "
+                f"falling back to env default ${LLM_BUDGET_PER_TENANT:.2f}: {e}",
+                event="budget.cap.explicit_tenant_fallback",
+                data={"tenant": tenant_id, "fallback_cap": LLM_BUDGET_PER_TENANT, "error": str(e)},
+            )
+            return LLM_BUDGET_PER_TENANT
 
     # Fail open on DB failure — the cap was a hard-coded constant before
     # PR #379 and could never raise, so an unreachable tenant DB or a
@@ -396,14 +398,14 @@ async def _effective_budget_cap(tenant_id: str) -> float:
 
 
 async def _effective_user_budget_cap(tenant_id: str, user_id: str) -> float | None:
-    from framework.database.connection import get_current_tenant
+    from framework.database.connection import get_current_tenant, tenant_context
     from framework.services.user_budget_service import get_effective_user_monthly_budget
 
     db_tenant = get_current_tenant()
     if db_tenant != tenant_id:
         logger.warning(
             f"Tenant ContextVar mismatch resolving user budget cap; "
-            f"skipping per-user cap check. "
+            f"using explicit tenant DB scope. "
             f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
             event="user_budget.cap.context_mismatch",
             data={
@@ -412,7 +414,22 @@ async def _effective_user_budget_cap(tenant_id: str, user_id: str) -> float | No
                 "user_id": user_id,
             },
         )
-        return None
+        try:
+            async with tenant_context(tenant_id):
+                return await get_effective_user_monthly_budget(user_id)
+        except Exception as e:  # noqa: BLE001 - DB failure must not block LLM calls
+            logger.warning(
+                f"User budget cap explicit tenant DB lookup failed for tenant {tenant_id} user {user_id}; "
+                f"falling back to env default ${LLM_BUDGET_PER_USER:.2f}: {e}",
+                event="user_budget.cap.explicit_tenant_fallback",
+                data={
+                    "tenant": tenant_id,
+                    "user_id": user_id,
+                    "fallback_cap": LLM_BUDGET_PER_USER,
+                    "error": str(e),
+                },
+            )
+            return LLM_BUDGET_PER_USER
 
     try:
         return await get_effective_user_monthly_budget(user_id)

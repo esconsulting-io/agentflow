@@ -365,18 +365,39 @@ async def test_enforcement_uses_context_user_id_when_request_user_contextvar_mis
     assert exc_info.value.limit == pytest.approx(3.0)
 
 
-async def test_user_budget_context_mismatch_skips_unsafe_fallback_default():
-    """A tenant ContextVar mismatch should not enforce an env default in place of a user override."""
-    default_cap = max(LLM_BUDGET_PER_USER, 1.0)
-    await set_tenant_monthly_budget(1000.0, updated_by="auth0|admin")
-    await set_user_monthly_budget("auth0|alice", default_cap * 2, updated_by="auth0|admin")
-    await record_user_spend(TENANT, "auth0|alice", default_cap)
+async def test_tenant_budget_context_mismatch_enforces_configured_cap():
+    """A tenant ContextVar mismatch should still enforce the requested tenant's configured cap."""
+    await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
+    await record_tenant_spend(TENANT, 5.0)
 
     set_current_tenant(OTHER_TENANT)
     try:
-        await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+        with pytest.raises(TenantBudgetExceeded) as exc_info:
+            await check_tenant_budget(TENANT)
     finally:
         set_current_tenant(TENANT)
+
+    assert exc_info.value.tenant_id == TENANT
+    assert exc_info.value.limit == pytest.approx(5.0)
+
+
+async def test_user_budget_context_mismatch_enforces_configured_cap():
+    """A tenant ContextVar mismatch should still enforce the requested tenant's per-user override."""
+    default_cap = max(LLM_BUDGET_PER_USER, 1.0)
+    await set_tenant_monthly_budget(1000.0, updated_by="auth0|admin")
+    await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
+    await record_user_spend(TENANT, "auth0|alice", max(default_cap, 3.0))
+
+    set_current_tenant(OTHER_TENANT)
+    try:
+        with pytest.raises(UserBudgetExceeded) as exc_info:
+            await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+    finally:
+        set_current_tenant(TENANT)
+
+    assert exc_info.value.tenant_id == TENANT
+    assert exc_info.value.user_id == "auth0|alice"
+    assert exc_info.value.limit == pytest.approx(3.0)
 
 
 async def test_enforcement_via_http_returns_structured_429(authed_client):
