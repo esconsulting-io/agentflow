@@ -279,6 +279,22 @@ async def test_start_execution_part_rejects_terminal_status(mock_db):
 
 
 # ---------------------------------------------------------------------------
+# update_execution_part_status
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_update_execution_part_status_touches_parent_conversation(mock_db):
+    await ExecutionService.update_execution_part_status("call_1", "running")
+
+    mock_db.update_conversation_part.assert_awaited_once_with(
+        "call_1",
+        {"status": "running"},
+        touch_conversation=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # complete_execution_part
 # ---------------------------------------------------------------------------
 
@@ -300,24 +316,24 @@ def _fake_request_part(part_id: str = "call_1") -> ConversationPartData:
 
 @pytest.mark.asyncio
 async def test_complete_execution_part_returns_none_when_request_missing(mock_db):
-    mock_db.get_parts_by_call_id.return_value = []
+    mock_db.complete_execution_part_atomic.return_value = None
 
     result = await ExecutionService.complete_execution_part("call_missing", output_data={"v": 1})
 
     assert result is None
-    mock_db.complete_execution_part_atomic.assert_not_called()
+    mock_db.get_parts_by_call_id.assert_not_called()
+    mock_db.complete_execution_part_atomic.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_complete_execution_part_rejects_non_request_row(mock_db):
-    # Someone passed a response row by mistake — must fail loudly, not
-    # silently overwrite it.
-    bad = _fake_request_part()
-    bad.part_type = "tool_response"
-    mock_db.get_parts_by_call_id.return_value = [bad]
+async def test_complete_execution_part_propagates_atomic_validation_errors(mock_db):
+    mock_db.complete_execution_part_atomic.side_effect = ValueError(
+        "Execution completion requires a request row, got part_type='tool_response'"
+    )
 
     with pytest.raises(ValueError, match="Execution completion requires a request row"):
         await ExecutionService.complete_execution_part("call_1", output_data={})
+    mock_db.get_parts_by_call_id.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -330,8 +346,6 @@ async def test_complete_execution_part_rejects_non_terminal_status(mock_db):
 
 @pytest.mark.asyncio
 async def test_complete_execution_part_delegates_to_atomic_helper(mock_db):
-    request = _fake_request_part()
-    mock_db.get_parts_by_call_id.return_value = [request]
     mock_db.complete_execution_part_atomic.return_value = "persisted"
 
     result = await ExecutionService.complete_execution_part(
@@ -351,31 +365,23 @@ async def test_complete_execution_part_delegates_to_atomic_helper(mock_db):
     assert kwargs["response_updates"]["output_data"] == {"answer": 42}
     assert kwargs["response_updates"]["extra_metadata"] == {"cached": True}
     assert kwargs["response_updates"]["seq"] == 10
-    # Template is built from the original row so response inherits scope.
-    template: ConversationPartData = kwargs["response_part_template"]
-    assert template.id == "call_1__response"
-    assert template.part_type == "tool_response"
-    assert template.parent_call_id == "parent_1"
-    assert template.root_call_id == "root_1"
-    assert template.tool_name == "calc"
+    assert "response_part_template" not in kwargs
+    mock_db.get_parts_by_call_id.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_complete_execution_part_defaults_seq_to_request_seq(mock_db):
-    request = _fake_request_part()  # request.seq == 5
-    mock_db.get_parts_by_call_id.return_value = [request]
+async def test_complete_execution_part_leaves_default_seq_to_atomic_helper(mock_db):
     mock_db.complete_execution_part_atomic.return_value = None
 
     await ExecutionService.complete_execution_part("call_1", output_data={})
 
     kwargs = mock_db.complete_execution_part_atomic.call_args.kwargs
-    assert kwargs["response_updates"]["seq"] == 5
+    assert "seq" not in kwargs["response_updates"]
+    mock_db.get_parts_by_call_id.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_complete_execution_part_omits_extra_metadata_when_unset(mock_db):
-    request = _fake_request_part()
-    mock_db.get_parts_by_call_id.return_value = [request]
     mock_db.complete_execution_part_atomic.return_value = None
 
     await ExecutionService.complete_execution_part("call_1", output_data={})

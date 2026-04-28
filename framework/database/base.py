@@ -6,6 +6,7 @@ enabling support for PostgreSQL, Snowflake, and other database backends.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -29,6 +30,8 @@ ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 CONVERSATION_RUN_OPEN_STATUSES = ("queued", "running", "waiting_for_user")
 CONVERSATION_RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CONVERSATION_RUN_STATUSES = frozenset((*CONVERSATION_RUN_OPEN_STATUSES, *CONVERSATION_RUN_TERMINAL_STATUSES))
+CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR = "\x1e"
+CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 # Drives ``ConversationData.has_active_generation`` (list/timeline/metadata API): true when
 # a root ``conversation_runs`` row is still in this agent-work phase. Excludes
 # ``waiting_for_user`` (run blocked on the human — not “generating”; use markers such as
@@ -426,6 +429,7 @@ class DatabaseInterface(ABC):
         conversation_id: str,
         *,
         status: str | None = None,
+        statuses: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -479,7 +483,13 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def update_conversation_part(self, part_id: str, updates: dict[str, Any]) -> ConversationPartData | None:
+    async def update_conversation_part(
+        self,
+        part_id: str,
+        updates: dict[str, Any],
+        *,
+        touch_conversation: bool = False,
+    ) -> ConversationPartData | None:
         """Update an existing conversation part record."""
         pass
 
@@ -490,7 +500,6 @@ class DatabaseInterface(ABC):
         request_part_id: str,
         response_part_id: str,
         request_updates: dict[str, Any],
-        response_part_template: "ConversationPartData",
         response_updates: dict[str, Any],
     ) -> "ConversationPartData | None":
         """Finalize an execution request and persist its terminal response in one transaction.
@@ -498,9 +507,9 @@ class DatabaseInterface(ABC):
         Reads the existing request row, applies ``request_updates`` to it,
         and either updates the existing response row (if one already exists
         for ``response_part_id``) with ``response_updates`` or inserts a
-        fresh response row built from ``response_part_template``. All three
-        operations commit together so a connection drop can never leave
-        the request marked completed without a matching response.
+        fresh response row derived from the request row. All operations
+        commit together so a connection drop can never leave the request
+        marked completed without a matching response.
         Returns the response part on success, or None if the request row
         is missing.
         """

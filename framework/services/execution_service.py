@@ -22,7 +22,6 @@ from framework.services.execution_contract import (
     is_execution_request_part_type,
     is_pending_status,
     is_terminal_status,
-    response_part_type_for_request,
     validate_execution_status,
 )
 from framework.utils.datetime_utils import utc_now_naive
@@ -161,7 +160,7 @@ class ExecutionService:
         """Update only the lifecycle status for an existing execution part."""
         validate_execution_status(status)
         db = await get_database()
-        return await db.update_conversation_part(part_id, {"status": status})
+        return await db.update_conversation_part(part_id, {"status": status}, touch_conversation=True)
 
     @staticmethod
     async def complete_execution_part(
@@ -185,63 +184,26 @@ class ExecutionService:
         db = await get_database()
         completed_at = utc_now_naive()
 
-        # Pre-read just to validate the request row exists and has the right
-        # type before issuing the atomic write. The atomic helper re-reads
-        # under the same session so duration is derived from the latest row.
-        parts = await db.get_parts_by_call_id(part_id)
-        original = next((p for p in parts if p.id == part_id), None)
-        if original is None:
-            return None
-        if not is_execution_request_part_type(original.part_type):
-            raise ValueError(f"Execution completion requires a request row, got part_type={original.part_type!r}")
-
-        duration_ms = None
-        if original.started_at:
-            duration_ms = int((completed_at - original.started_at).total_seconds() * 1000)
-
         response_part_id = build_execution_response_part_id(part_id)
-        response_part_type = response_part_type_for_request(original.part_type)
-        response_seq = seq if isinstance(seq, int) else original.seq
-
         request_updates: dict[str, Any] = {
             "status": status,
             "completed_at": completed_at,
-            "duration_ms": duration_ms,
         }
         response_updates: dict[str, Any] = {
-            "seq": response_seq,
             "output_data": output_data,
             "error_info": error_info,
             "status": status,
             "completed_at": completed_at,
-            "duration_ms": duration_ms,
         }
+        if isinstance(seq, int):
+            response_updates["seq"] = seq
         if extra_metadata is not None:
             response_updates["extra_metadata"] = extra_metadata
-
-        response_template = ConversationPartData(
-            id=response_part_id,
-            conversation_id=original.conversation_id,
-            part_type=response_part_type,
-            seq=response_seq,
-            call_id=original.call_id,
-            parent_call_id=original.parent_call_id,
-            root_call_id=original.root_call_id,
-            tool_name=original.tool_name,
-            output_data=output_data,
-            error_info=error_info,
-            status=status,
-            extra_metadata=extra_metadata,
-            started_at=completed_at,
-            completed_at=completed_at,
-            duration_ms=duration_ms,
-        )
 
         return await db.complete_execution_part_atomic(
             request_part_id=part_id,
             response_part_id=response_part_id,
             request_updates=request_updates,
-            response_part_template=response_template,
             response_updates=response_updates,
         )
 
@@ -380,7 +342,7 @@ class ExecutionService:
             metadata["error_message"] = error_info.get("error_message")
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
             updates["completed_at"] = _coerce_datetime(completed_at) or utc_now_naive()
-        return await db.update_conversation_part(part_id, updates)
+        return await db.update_conversation_part(part_id, updates, touch_conversation=True)
 
     @staticmethod
     async def record_interaction_event(

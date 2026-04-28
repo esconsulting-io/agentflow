@@ -370,9 +370,22 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = AsyncMock(
+        return_value={
+            "type_counts": {},
+            "total": 2,
+            "latest_time": agent_part.started_at,
+            "max_seq": 1,
+            "streaming_text_count": 0,
+            "streaming_text_signature": None,
+        }
+    )
 
     async def fake_list_runs(*args, **kwargs):
         status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
+        if statuses is not None:
+            return [run] if run.status in statuses else []
         return [run] if status is None or run.status == status else []
 
     with (
@@ -417,9 +430,14 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
     )
     completed_run = _make_run(run_id="run_recent", conversation_id="conv_stream_many_runs", status="completed")
     active_run = _make_run(run_id="run_active", conversation_id="conv_stream_many_runs", status="waiting_for_user")
+    list_run_calls: list[dict[str, object]] = []
 
     async def fake_list_runs(*args, **kwargs):
+        list_run_calls.append(kwargs)
         status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
+        if statuses is not None:
+            return [active_run] if active_run.status in statuses else []
         if status is None:
             return [completed_run]
         return [active_run] if status == active_run.status else []
@@ -448,6 +466,12 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
     assert snapshot["conversation"]["has_active_generation"] is False
     assert snapshot["active_run_ids"] == ["run_active"]
     assert [run["id"] for run in snapshot["runs"]] == ["run_recent", "run_active"]
+    active_run_limit = conversations.CONVERSATION_STREAM_RUN_LIMIT * len(conversations.CONVERSATION_RUN_OPEN_STATUSES)
+    assert any(
+        call.get("statuses") == tuple(conversations.CONVERSATION_RUN_OPEN_STATUSES)
+        and call.get("limit") == active_run_limit
+        for call in list_run_calls
+    )
 
 
 @pytest.mark.asyncio
@@ -493,9 +517,10 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
         [user_part, second_agent_part],
         [user_part, final_agent_part],
     ]
+    running_run = _make_run(conversation_id="conv_stream_active", status="running")
     run_snapshots = [
-        [_make_run(conversation_id="conv_stream_active", status="running")],
-        [_make_run(conversation_id="conv_stream_active", status="running")],
+        [running_run],
+        [running_run],
         [_make_run(conversation_id="conv_stream_active", status="completed")],
     ]
     state = {"index": 0}
@@ -505,7 +530,10 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
 
     async def fake_list_runs(*args, **kwargs):
         status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
         runs = run_snapshots[state["index"]]
+        if statuses is not None:
+            return [run for run in runs if run.status in statuses]
         if status is None:
             return runs
         return [run for run in runs if run.status == status]
@@ -513,9 +541,21 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
     async def fake_sleep(_delay):
         state["index"] += 1
 
+    async def fake_get_conversation_parts_stats(_conversation_id):
+        parts = part_snapshots[state["index"]]
+        return {
+            "type_counts": {},
+            "total": len(parts),
+            "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
+            "max_seq": max((part.seq for part in parts), default=0),
+            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
+            "streaming_text_signature": conversations._streaming_text_signature(parts),
+        }
+
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
@@ -554,6 +594,135 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
 
 
 @pytest.mark.asyncio
+async def test_conversation_stream_events_detects_feedback_only_updates():
+    initial_updated_at = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
+    feedback_updated_at = datetime(2026, 4, 24, 12, 1, tzinfo=timezone.utc)
+    final_updated_at = datetime(2026, 4, 24, 12, 2, tzinfo=timezone.utc)
+
+    conv_initial = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_initial.updated_at = initial_updated_at
+    conv_feedback = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_feedback.updated_at = feedback_updated_at
+    conv_final = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_final.updated_at = final_updated_at
+
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_stream_feedback",
+        part_type="user",
+        seq=0,
+        content="Hi",
+    )
+    initial_agent_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_feedback",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        status="streaming",
+        extra_metadata={"stream_state": "streaming", "partial": True},
+    )
+    feedback_agent_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_feedback",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        status="streaming",
+        extra_metadata={"stream_state": "streaming", "partial": True},
+        feedback="thumbs_up",
+        feedback_updated_at=feedback_updated_at,
+    )
+    final_agent_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_feedback",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        status="completed",
+        extra_metadata={"stream_state": "completed", "partial": False},
+        feedback="thumbs_up",
+        feedback_updated_at=feedback_updated_at,
+    )
+
+    running_run = _make_run(conversation_id="conv_stream_feedback", status="running")
+    final_run = _make_run(conversation_id="conv_stream_feedback", status="completed")
+    conversation_snapshots = [conv_initial, conv_feedback, conv_final]
+    part_snapshots = [
+        [user_part, initial_agent_part],
+        [user_part, feedback_agent_part],
+        [user_part, final_agent_part],
+    ]
+    run_snapshots = [[running_run], [running_run], [final_run]]
+    state = {"index": 0}
+
+    async def fake_get_conversation(_conversation_id):
+        return conversation_snapshots[state["index"]]
+
+    async def fake_get_conversation_parts(*args, **kwargs):
+        return part_snapshots[state["index"]]
+
+    async def fake_list_runs(*args, **kwargs):
+        status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
+        runs = run_snapshots[state["index"]]
+        if statuses is not None:
+            return [run for run in runs if run.status in statuses]
+        if status is None:
+            return runs
+        return [run for run in runs if run.status == status]
+
+    async def fake_sleep(_delay):
+        state["index"] = min(state["index"] + 1, len(part_snapshots) - 1)
+
+    async def fake_get_conversation_parts_stats(_conversation_id):
+        parts = part_snapshots[state["index"]]
+        return {
+            "type_counts": {},
+            "total": len(parts),
+            "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
+            "max_seq": max((part.seq for part in parts), default=0),
+            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
+            "streaming_text_signature": conversations._streaming_text_signature(parts),
+        }
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
+        patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_stream_feedback",
+                "auth0|user_test",
+                poll_interval=0,
+            )
+        ]
+
+    assert [event["type"] for event in events] == [
+        "conversation_snapshot",
+        "conversation_update",
+        "conversation_update",
+        "conversation_stream_complete",
+    ]
+    feedback_values = [
+        next(message for message in event["content"]["messages"] if message["role"] == "assistant")["feedback"]
+        for event in events
+        if event["type"] != "conversation_stream_complete"
+    ]
+    assert feedback_values == [None, "thumbs_up", "thumbs_up"]
+
+
+@pytest.mark.asyncio
 async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
     create_sse_response_mock = Mock(return_value=response)
@@ -583,6 +752,30 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     build_snapshot_mock.assert_awaited_once_with("conv_stream_route", "auth0|user_test")
     create_sse_response_mock.assert_called_once()
     assert create_sse_response_mock.call_args.kwargs["cancel_on_disconnect"] is False
+
+
+@pytest.mark.asyncio
+async def test_stream_conversation_updates_rejects_before_building_snapshot_when_sse_full():
+    build_snapshot_mock = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations,
+            "_build_conversation_stream_snapshot",
+            new=build_snapshot_mock,
+        ),
+        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=False)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await conversations.stream_conversation_updates(
+            conversation_id="conv_stream_route",
+            current_user=_test_user(),
+            poll_interval=0.5,
+        )
+
+    assert exc_info.value.status_code == 503
+    build_snapshot_mock.assert_not_awaited()
 
 
 def test_update_conversation_part_feedback_sets_assistant_feedback():
@@ -628,6 +821,7 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
             "feedback": "thumbs_down",
             "feedback_updated_at": ANY,
         },
+        touch_conversation=True,
     )
 
 
@@ -774,6 +968,7 @@ def test_update_conversation_part_feedback_clears_assistant_feedback():
             "feedback": None,
             "feedback_updated_at": None,
         },
+        touch_conversation=True,
     )
 
 

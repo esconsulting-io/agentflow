@@ -74,8 +74,15 @@ class _FakeDb:
             ),
         ]
 
-    async def update_conversation_part(self, part_id: str, updates: dict[str, str]):
+    async def update_conversation_part(
+        self,
+        part_id: str,
+        updates: dict[str, str],
+        *,
+        touch_conversation: bool = False,
+    ):
         assert updates == {"status": "cancelled"}
+        assert touch_conversation is True
         self.updated_parts.append(part_id)
         return SimpleNamespace(id=part_id, status="cancelled")
 
@@ -101,4 +108,4 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
     assert response.json()["success"] is True
     cancel_call_mock.assert_awaited_once_with("root_call_1", tenant="tenant-a", user_id="auth0|user_123")
     assert fake_db.updated_parts == ["tool_call_1", "sub_call_1"]
-    assert fake_db.updated_conversations == ["conv_1"]
+    assert fake_db.updated_conversations == []

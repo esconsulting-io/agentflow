@@ -3,6 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 import uuid
@@ -305,14 +306,30 @@ class ConversationService:
         conversation_id: str,
         *,
         status: str | None = None,
+        statuses: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
+        if status is not None and statuses is not None:
+            raise ValueError("Pass either status or statuses, not both")
         if status is not None:
             ConversationService._validate_run_status(status)
+        statuses_tuple: tuple[str, ...] | None = None
+        if statuses is not None:
+            statuses_tuple = tuple(statuses)
+            if not statuses_tuple:
+                return []
+            for candidate in statuses_tuple:
+                ConversationService._validate_run_status(candidate)
         db = await get_database()
-        return await db.list_conversation_runs(conversation_id, status=status, limit=limit, offset=offset)
+        return await db.list_conversation_runs(
+            conversation_id,
+            status=status,
+            statuses=statuses_tuple,
+            limit=limit,
+            offset=offset,
+        )
 
     @staticmethod
     async def count_runs(
@@ -544,6 +561,7 @@ class ConversationService:
                 "extra_metadata": extra_metadata,
                 "completed_at": utc_now_naive(),
             },
+            touch_conversation=True,
         )
         if existing:
             return existing

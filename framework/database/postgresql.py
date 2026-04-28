@@ -12,13 +12,14 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 import json
 from typing import Any
 import uuid
 
-from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Integer, String, and_, cast, desc, exists, func, or_, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -28,6 +29,8 @@ from framework.database.base import (
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ArtifactData,
     AttachmentData,
     ConversationData,
@@ -40,6 +43,8 @@ from framework.database.base import (
     MemoryBlockData,
     PromptConfigData,
     UserSettingsData,
+    is_execution_request_part_type,
+    response_part_type_for_request,
     with_pgbouncer_dialect_args,
 )
 from framework.database.migration_models import (
@@ -474,15 +479,21 @@ class PostgreSQLDatabase(DatabaseInterface):
         conversation_id: str,
         *,
         status: str | None = None,
+        statuses: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
         try:
+            statuses_tuple = tuple(statuses) if statuses is not None else None
+            if statuses_tuple == ():
+                return []
             async with self.async_session_factory() as session:
                 stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
                 if status:
                     stmt = stmt.where(ConversationRun.status == status)
+                if statuses_tuple is not None:
+                    stmt = stmt.where(ConversationRun.status.in_(statuses_tuple))
                 stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
@@ -734,7 +745,13 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to create conversation part {part.id}: {e}")
             raise
 
-    async def update_conversation_part(self, part_id: str, updates: dict[str, Any]) -> ConversationPartData | None:
+    async def update_conversation_part(
+        self,
+        part_id: str,
+        updates: dict[str, Any],
+        *,
+        touch_conversation: bool = False,
+    ) -> ConversationPartData | None:
         """Update an existing conversation part record."""
         try:
             async with self.async_session_factory() as session:
@@ -755,6 +772,11 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
                     db_part.completed_at = utc_now_naive()
+                if touch_conversation:
+                    await session.execute(
+                        text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                        {"now": utc_now_naive(), "conversation_id": db_part.conversation_id},
+                    )
 
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
@@ -768,7 +790,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         request_part_id: str,
         response_part_id: str,
         request_updates: dict[str, Any],
-        response_part_template: ConversationPartData,
         response_updates: dict[str, Any],
     ) -> ConversationPartData | None:
         """Apply request UPDATE + response UPSERT in a single transaction.
@@ -779,53 +800,102 @@ class PostgreSQLDatabase(DatabaseInterface):
         with no output. Wrapping all three operations in one session makes
         the completion all-or-nothing.
         """
+
+        def _coerce_update_value(key: str, value: Any) -> Any:
+            if key in ("completed_at", "started_at") and isinstance(value, str):
+                try:
+                    return datetime.fromisoformat(value).replace(tzinfo=None)
+                except (ValueError, AttributeError):
+                    return None
+            return value
+
+        def _apply_part_updates(row: ConversationPart, updates: dict[str, Any]) -> None:
+            for key, value in updates.items():
+                if not hasattr(row, key):
+                    continue
+                value = _coerce_update_value(key, value)
+                if value is None and key in ("completed_at", "started_at"):
+                    continue
+                setattr(row, key, value)
+
         try:
             async with self.async_session_factory() as session:
                 request_row = await session.get(ConversationPart, request_part_id)
                 if request_row is None:
                     return None
+                if not is_execution_request_part_type(request_row.part_type):
+                    raise ValueError(
+                        f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
+                    )
 
-                for key, value in request_updates.items():
-                    if hasattr(request_row, key):
-                        setattr(request_row, key, value)
-                terminal_status = request_updates.get("status") in ("completed", "failed", "cancelled")
-                if terminal_status and not request_row.completed_at:
-                    request_row.completed_at = utc_now_naive()
+                normalized_request_updates = dict(request_updates)
+                normalized_response_updates = dict(response_updates)
 
+                completed_at = normalized_response_updates.get("completed_at") or normalized_request_updates.get(
+                    "completed_at"
+                )
+                completed_at = _coerce_update_value("completed_at", completed_at) if completed_at is not None else None
+                if not isinstance(completed_at, datetime):
+                    completed_at = utc_now_naive()
+
+                if "completed_at" not in normalized_request_updates:
+                    normalized_request_updates["completed_at"] = completed_at
+                if "completed_at" not in normalized_response_updates:
+                    normalized_response_updates["completed_at"] = completed_at
+
+                duration_ms = normalized_response_updates.get(
+                    "duration_ms", normalized_request_updates.get("duration_ms")
+                )
+                if duration_ms is None and request_row.started_at:
+                    duration_ms = int((completed_at - request_row.started_at).total_seconds() * 1000)
+                if duration_ms is not None:
+                    normalized_request_updates["duration_ms"] = duration_ms
+                    normalized_response_updates["duration_ms"] = duration_ms
+                if "seq" not in normalized_response_updates:
+                    normalized_response_updates["seq"] = request_row.seq
+
+                _apply_part_updates(request_row, normalized_request_updates)
+                terminal_status = normalized_request_updates.get("status") in ("completed", "failed", "cancelled")
+                if terminal_status and request_row.completed_at is None:
+                    request_row.completed_at = completed_at
+
+                response_terminal_status = normalized_response_updates.get("status") in (
+                    "completed",
+                    "failed",
+                    "cancelled",
+                )
                 response_row = await session.get(ConversationPart, response_part_id)
                 if response_row is not None:
-                    for key, value in response_updates.items():
-                        if hasattr(response_row, key):
-                            setattr(response_row, key, value)
-                    if (
-                        response_updates.get("status") in ("completed", "failed", "cancelled")
-                        and not response_row.completed_at
-                    ):
-                        response_row.completed_at = utc_now_naive()
+                    _apply_part_updates(response_row, normalized_response_updates)
+                    if response_terminal_status and response_row.completed_at is None:
+                        response_row.completed_at = completed_at
                 else:
                     response_row = ConversationPart(
-                        id=response_part_template.id,
-                        conversation_id=response_part_template.conversation_id,
-                        part_type=response_part_template.part_type,
-                        seq=response_part_template.seq,
-                        content=response_part_template.content,
-                        enrichment_data=response_part_template.enrichment_data,
-                        call_id=response_part_template.call_id,
-                        parent_call_id=response_part_template.parent_call_id,
-                        root_call_id=response_part_template.root_call_id,
-                        tool_name=response_part_template.tool_name,
-                        input_data=response_part_template.input_data,
-                        output_data=response_part_template.output_data,
-                        error_info=response_part_template.error_info,
-                        status=response_part_template.status,
-                        started_at=response_part_template.started_at or utc_now_naive(),
-                        completed_at=response_part_template.completed_at,
-                        duration_ms=response_part_template.duration_ms,
-                        display_metadata=response_part_template.display_metadata,
-                        extra_metadata=response_part_template.extra_metadata,
-                        feedback=response_part_template.feedback,
-                        feedback_updated_at=response_part_template.feedback_updated_at,
+                        id=response_part_id,
+                        conversation_id=request_row.conversation_id,
+                        part_type=response_part_type_for_request(request_row.part_type),
+                        seq=request_row.seq,
+                        content=None,
+                        enrichment_data=None,
+                        call_id=request_row.call_id,
+                        parent_call_id=request_row.parent_call_id,
+                        root_call_id=request_row.root_call_id,
+                        tool_name=request_row.tool_name,
+                        input_data=None,
+                        output_data=None,
+                        error_info=None,
+                        status=normalized_response_updates.get("status"),
+                        started_at=completed_at,
+                        completed_at=None,
+                        duration_ms=None,
+                        display_metadata=None,
+                        extra_metadata=None,
+                        feedback=None,
+                        feedback_updated_at=None,
                     )
+                    _apply_part_updates(response_row, normalized_response_updates)
+                    if response_terminal_status and response_row.completed_at is None:
+                        response_row.completed_at = completed_at
                     session.add(response_row)
 
                 # Bump parent conversation's ``updated_at`` so the request
@@ -899,10 +969,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
-        """Get aggregate stats for a conversation's parts in a single SQL query."""
+        """Get aggregate stats for a conversation's parts using lightweight aggregate queries."""
         try:
             async with self.async_session_factory() as session:
-                stmt = (
+                type_counts_stmt = (
                     select(
                         ConversationPart.part_type,
                         func.count().label("count"),
@@ -911,7 +981,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .where(ConversationPart.conversation_id == conversation_id)
                     .group_by(ConversationPart.part_type)
                 )
-                result = await session.execute(stmt)
+                result = await session.execute(type_counts_stmt)
                 rows = result.all()
 
                 type_counts: dict[str, int] = {}
@@ -923,7 +993,52 @@ class PostgreSQLDatabase(DatabaseInterface):
                     if latest and (latest_time is None or latest > latest_time):
                         latest_time = latest
 
-                return {"type_counts": type_counts, "total": total, "latest_time": latest_time}
+                stream_state = ConversationPart.extra_metadata["stream_state"].as_string()
+                streaming_text_filter = and_(
+                    ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                    or_(ConversationPart.status == "streaming", stream_state == "streaming"),
+                )
+                streaming_text_signature_value = func.concat(
+                    ConversationPart.id,
+                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                    cast(ConversationPart.seq, String),
+                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                    func.coalesce(ConversationPart.status, ""),
+                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                    func.coalesce(stream_state, ""),
+                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                    func.coalesce(ConversationPart.content, ""),
+                )
+                aggregate_stmt = select(
+                    func.max(ConversationPart.seq).label("max_seq"),
+                    func.count().filter(streaming_text_filter).label("streaming_text_count"),
+                    func.md5(
+                        func.coalesce(
+                            func.string_agg(
+                                aggregate_order_by(
+                                    streaming_text_signature_value,
+                                    ConversationPart.seq.asc(),
+                                    ConversationPart.id.asc(),
+                                ),
+                                CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+                            ).filter(streaming_text_filter),
+                            "",
+                        )
+                    ).label("streaming_text_signature"),
+                ).where(ConversationPart.conversation_id == conversation_id)
+                aggregate_row = (await session.execute(aggregate_stmt)).one()
+                streaming_text_count = aggregate_row.streaming_text_count or 0
+
+                return {
+                    "type_counts": type_counts,
+                    "total": total,
+                    "latest_time": latest_time,
+                    "max_seq": aggregate_row.max_seq,
+                    "streaming_text_count": streaming_text_count,
+                    "streaming_text_signature": aggregate_row.streaming_text_signature
+                    if streaming_text_count
+                    else None,
+                }
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
             raise

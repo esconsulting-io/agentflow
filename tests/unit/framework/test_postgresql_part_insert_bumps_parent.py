@@ -85,7 +85,9 @@ class _CapturingSession:
         return _Result()
 
     async def get(self, model, key):
-        return self._part_row
+        if self._part_row is not None and self._part_row.id == key:
+            return self._part_row
+        return None
 
     async def commit(self):
         self._captured.append({"op": "commit"})
@@ -150,28 +152,51 @@ async def test_create_conversation_part_bumps_parent_updated_at():
 async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_1", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
     db = _make_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
-
-    response_template = ConversationPartData(
-        id="call_1__response",
-        conversation_id="conv_atomic",
-        part_type="agent_response",
-        seq=2,
-        content="",
-        status="completed",
-    )
 
     await db.complete_execution_part_atomic(
         request_part_id="call_1",
         response_part_id="call_1__response",
         request_updates={"status": "completed"},
-        response_part_template=response_template,
         response_updates={"status": "completed"},
     )
+
+    added_rows = [entry["obj"] for entry in captured if entry.get("op") == "add"]
+    assert len(added_rows) == 1
+    response_row = added_rows[0]
+    assert response_row.id == "call_1__response"
+    assert response_row.conversation_id == "conv_atomic"
+    assert response_row.part_type == "tool_response"
+    assert response_row.seq == request_row.seq
+    assert response_row.call_id == request_row.call_id
+    assert response_row.parent_call_id == request_row.parent_call_id
+    assert response_row.root_call_id == request_row.root_call_id
+    assert response_row.tool_name == request_row.tool_name
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1, f"Expected exactly one parent bump, captured: {captured}"
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_atomic"
+    assert isinstance(bump["params"]["now"], datetime)
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_part_can_bump_parent_updated_at():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
+    db = _make_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_1",
+        {"content": "new checkpoint", "status": "completed"},
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1, f"Expected exactly one parent bump, captured: {captured}"
+    bump = bumps[0]
+    assert bump["params"]["conversation_id"] == "conv_update"
     assert isinstance(bump["params"]["now"], datetime)

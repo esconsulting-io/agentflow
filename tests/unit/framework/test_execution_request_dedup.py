@@ -226,6 +226,30 @@ async def test_chat_streaming_hands_dedup_lock_to_detached_consumer(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_chat_streaming_rejects_capacity_before_persisting_user_message(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    acquire_sse_mock = AsyncMock(return_value=False)
+    persist_user_message_mock = AsyncMock(return_value=0)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", acquire_sse_mock)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=True),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 503
+    acquire_sse_mock.assert_awaited_once()
+    persist_user_message_mock.assert_not_awaited()
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
 async def test_detached_relay_detaches_without_blocking_when_queue_fills():
     from app.endpoints import execution as exec_mod
 

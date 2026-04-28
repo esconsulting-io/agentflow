@@ -935,6 +935,7 @@ async def chat_with_agent(
     _conversation_run_id: str | None = None
     _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
+    _sse_slot_acquired = False
     try:
         # Dedup lock first — reject duplicates before any expensive DB work.
         conversation_id, message_id = extract_client_ids(request)
@@ -956,6 +957,11 @@ async def chat_with_agent(
                 ),
             )
         _request_lock_key = (conversation_id, message_id)
+
+        if request.stream:
+            if not await try_acquire_sse_slot():
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
+            _sse_slot_acquired = True
 
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -1258,8 +1264,6 @@ async def chat_with_agent(
 
         # Return response
         if request.stream:
-            if not await try_acquire_sse_slot():
-                raise HTTPException(status_code=503, detail="Server at streaming capacity")
             try:
                 if is_new_conversation:
                     fire_and_forget(
@@ -1303,7 +1307,9 @@ async def chat_with_agent(
                 _execution_handed_off = True
                 return response
             except Exception:
-                release_sse_slot()
+                if _sse_slot_acquired:
+                    release_sse_slot()
+                    _sse_slot_acquired = False
                 raise
         else:
             events = await collect_events_to_json(event_generator)
@@ -1368,6 +1374,9 @@ async def chat_with_agent(
                 _request_lock_key[0],
                 _request_lock_key[1],
             )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -1396,6 +1405,9 @@ async def chat_with_agent(
                 _request_lock_key[0],
                 _request_lock_key[1],
             )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
