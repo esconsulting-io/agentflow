@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
+import contextlib
 from dataclasses import dataclass, field
 import inspect
 import time
@@ -32,6 +33,22 @@ BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
 ScopeKeyGetter = Callable[[], str]
 
 _VALID_CATEGORIES: frozenset[str] = frozenset(get_args(Category))
+_DEFAULT_TTL_SEC = 300
+_MAX_TTL_SEC = 3600
+
+
+class SkipPromptBlockCache(Exception):
+    """Signal that a rendered dynamic block should be used but not cached.
+
+    Builders should raise this only for narrow, recognized transient states
+    where rendering can degrade gracefully but writing that degraded result
+    to the TTL cache would make future healthy requests stale.
+    """
+
+    def __init__(self, content: str | None = None, *, reason: str | None = None) -> None:
+        super().__init__(reason or "prompt block result should not be cached")
+        self.content = content
+        self.reason = reason
 
 
 @dataclass(slots=True)
@@ -66,6 +83,17 @@ class PromptBlockRegistration:
                 f"Invalid category {self.category!r} for block {self.name!r}. "
                 f"Expected one of: {sorted(_VALID_CATEGORIES)}"
             )
+        if self.ttl is not None:
+            if isinstance(self.ttl, bool) or not isinstance(self.ttl, int):
+                raise ValueError(
+                    f"Invalid ttl {self.ttl!r} for block {self.name!r}. "
+                    f"Expected integer seconds between 1 and {_MAX_TTL_SEC}."
+                )
+            if self.ttl < 1 or self.ttl > _MAX_TTL_SEC:
+                raise ValueError(
+                    f"Invalid ttl {self.ttl!r} for block {self.name!r}. "
+                    f"Expected integer seconds between 1 and {_MAX_TTL_SEC}."
+                )
         if self.no_cache and self.scope_key is not None:
             raise ValueError(
                 f"Block {self.name!r} sets both ``no_cache=True`` and ``scope_key``. "
@@ -90,8 +118,8 @@ class PromptBlockRegistry:
     (e.g. ALB ``stickiness.enabled=true`` with the ``lb_cookie`` strategy).
     """
 
-    DEFAULT_TTL_SEC = 300
-    MAX_TTL_SEC = 3600
+    DEFAULT_TTL_SEC = _DEFAULT_TTL_SEC
+    MAX_TTL_SEC = _MAX_TTL_SEC
     MAX_CACHE_SIZE = 1200
 
     def __init__(self) -> None:
@@ -190,14 +218,25 @@ class PromptBlockRegistry:
         reg = self._blocks.get(name)
         return reg.category if reg is not None else "capabilities"
 
-    def invalidate_user_cache(self) -> None:
+    @staticmethod
+    def _normalize_cache_context_value(value: str | None, field_name: str) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"{field_name} must be a string")
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(f"{field_name} cannot be empty")
+        return normalized
+
+    def invalidate_user_cache(self, *, tenant_id: str | None = None, user_id: str | None = None) -> None:
         from framework.context.tool_context import get_tenant_id, get_user_id
 
-        user_id = get_user_id()
-        if not user_id:
+        resolved_user_id = self._normalize_cache_context_value(user_id, "user_id") or get_user_id()
+        if not resolved_user_id:
             return
-        tenant_id = get_tenant_id() or "_"
-        prefix = f"{tenant_id}:{user_id}:"
+        resolved_tenant_id = self._normalize_cache_context_value(tenant_id, "tenant_id") or get_tenant_id() or "_"
+        prefix = f"{resolved_tenant_id}:{resolved_user_id}:"
         stale = [k for k in self._cache if k.startswith(prefix)]
         for k in stale:
             self._cache.pop(k, None)
@@ -291,8 +330,9 @@ class PromptBlockRegistry:
         """Emit a hit/miss metric for the per-block cache.
 
         ``event`` is one of ``"hit"`` / ``"miss"`` / ``"skip_no_cache"`` /
-        ``"skip_no_user"``. Routes through the shared ``safe_increment``
-        helper so a telemetry outage never breaks prompt rendering.
+        ``"skip_no_user"`` / ``"skip_signal"``. Routes through the shared
+        ``safe_increment`` helper so a telemetry outage never breaks prompt
+        rendering.
         """
         from framework.observability.metrics import safe_increment
 
@@ -301,17 +341,32 @@ class PromptBlockRegistry:
             tags=[f"event:{event}", f"block:{block_name}"],
         )
 
+    @staticmethod
+    def _emit_build_timing_metric(block_name: str, agent_name: str, elapsed_ms: float) -> None:
+        """Emit per-block builder latency without putting telemetry on the hot path."""
+        with contextlib.suppress(Exception):
+            from framework.observability.metrics import MetricsClient
+
+            MetricsClient.get().histogram(
+                "prompt_block_build_duration_ms",
+                elapsed_ms,
+                tags=[f"block:{block_name}", f"agent:{agent_name}"],
+            )
+
     async def build_blocks(
         self,
         agent_name: str,
         *,
         tier: Tier | None = None,
         names: list[str] | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """Build async prompt blocks for an agent, running builders in parallel.
 
         Static blocks return content directly. Async blocks are cached with
-        per-block TTL.
+        per-block TTL. By default, builder failures are logged and omitted so
+        prompt rendering degrades gracefully; callers that need per-block error
+        reporting can set ``raise_on_error=True``.
         """
         candidates = self.list(agent_name, tier=tier)
         if names:
@@ -321,13 +376,14 @@ class PromptBlockRegistry:
         if not candidates:
             return {}
 
-        results: dict[str, str] = {}
+        content_by_name: dict[str, str] = {}
+        cache_keys: dict[str, str | None] = {}
         to_build: list[PromptBlockRegistration] = []
         now = time.monotonic()
 
         for reg in candidates:
             if reg.content is not None and reg.builder is None:
-                results[reg.name] = reg.content
+                content_by_name[reg.name] = reg.content
                 continue
 
             if reg.builder is None:
@@ -339,6 +395,7 @@ class PromptBlockRegistry:
                 continue
 
             cache_key = self._cache_key(reg, agent_name)
+            cache_keys[reg.name] = cache_key
             if cache_key:
                 cached = self._cache.get(cache_key)
                 if cached is not None:
@@ -348,7 +405,7 @@ class PromptBlockRegistry:
                         self._cache[cache_key] = (content, write_ts, now)
                         self._emit_cache_metric("hit", reg.name)
                         if content:
-                            results[reg.name] = content
+                            content_by_name[reg.name] = content
                         continue
                 self._emit_cache_metric("miss", reg.name)
             else:
@@ -356,7 +413,7 @@ class PromptBlockRegistry:
             to_build.append(reg)
 
         if not to_build:
-            return results
+            return {reg.name: content_by_name[reg.name] for reg in candidates if reg.name in content_by_name}
 
         built = await asyncio.gather(
             *(self._run_builder_timed(reg, agent_name) for reg in to_build),
@@ -364,18 +421,25 @@ class PromptBlockRegistry:
         )
 
         for reg, result in zip(to_build, built, strict=True):
+            if isinstance(result, SkipPromptBlockCache):
+                self._emit_cache_metric("skip_signal", reg.name)
+                if isinstance(result.content, str) and result.content.strip():
+                    content_by_name[reg.name] = result.content.strip()
+                continue
             if isinstance(result, BaseException):
+                if raise_on_error:
+                    raise result
                 logger.warning(f"Prompt block '{reg.name}' failed: {result}")
                 continue
             content, _ = result
             if reg.no_cache:
                 if isinstance(content, str) and content.strip():
-                    results[reg.name] = content.strip()
+                    content_by_name[reg.name] = content.strip()
                 continue
-            cache_key = self._cache_key(reg, agent_name)
+            cache_key = cache_keys.get(reg.name)
             if isinstance(content, str) and content.strip():
                 stripped = content.strip()
-                results[reg.name] = stripped
+                content_by_name[reg.name] = stripped
                 if cache_key:
                     write_now = time.monotonic()
                     self._cache[cache_key] = (stripped, write_now, write_now)
@@ -385,7 +449,7 @@ class PromptBlockRegistry:
 
         self._evict_expired()
         self._evict_if_oversized()
-        return results
+        return {reg.name: content_by_name[reg.name] for reg in candidates if reg.name in content_by_name}
 
     @staticmethod
     async def _run_builder_timed(
@@ -394,11 +458,14 @@ class PromptBlockRegistry:
     ) -> tuple[str | None, float]:
         assert reg.builder is not None
         start = time.perf_counter()
-        if _builder_takes_agent_name(reg.builder):
-            content = await reg.builder(agent_name)
-        else:
-            content = await reg.builder()
-        elapsed_ms = (time.perf_counter() - start) * 1000
+        try:
+            if _builder_takes_agent_name(reg.builder):
+                content = await reg.builder(agent_name)
+            else:
+                content = await reg.builder()
+        finally:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            PromptBlockRegistry._emit_build_timing_metric(reg.name, agent_name, elapsed_ms)
         return content, elapsed_ms
 
 
@@ -418,8 +485,8 @@ def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
     return "agent_name" in sig.parameters
 
 
-def invalidate_user_prompt_block_cache() -> None:
-    prompt_block_registry.invalidate_user_cache()
+def invalidate_user_prompt_block_cache(*, tenant_id: str | None = None, user_id: str | None = None) -> None:
+    prompt_block_registry.invalidate_user_cache(tenant_id=tenant_id, user_id=user_id)
 
 
 def invalidate_tenant_prompt_block_cache(tenant_id: str) -> None:

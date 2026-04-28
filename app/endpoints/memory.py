@@ -11,6 +11,7 @@ from framework.memory.memory_service import (
     get_memory_block,
     update_memory_block,
 )
+from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 
 router = APIRouter(prefix="/memory", tags=["Memory"])
 
@@ -23,6 +24,15 @@ class MemoryBlockResponse(BaseModel):
 
 class MemoryBlockUpdateRequest(BaseModel):
     content: str
+
+
+def _invalidate_user_memory_prompt_cache(current_user: Auth0User, block_type: str) -> None:
+    if block_type != "core":
+        return
+    invalidate_user_prompt_block_cache(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
 
 @router.get("/blocks")
@@ -69,6 +79,7 @@ async def update_memory_block_endpoint(
         result = await update_memory_block(current_user.auth0_user_id, request.content, block_type)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    _invalidate_user_memory_prompt_cache(current_user, block_type)
     return MemoryBlockResponse(
         block_type=result.block_type,
         content=result.content,
@@ -89,4 +100,5 @@ async def delete_memory_block_endpoint(
     deleted = await delete_memory_block(current_user.auth0_user_id, block_type)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory block not found")
+    _invalidate_user_memory_prompt_cache(current_user, block_type)
     return {"status": "deleted"}

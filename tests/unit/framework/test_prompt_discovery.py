@@ -99,3 +99,73 @@ def test_both_md_and_py_in_same_folder_is_error(tmp_path: Path):
     assert "dual-file" not in result.static
     assert "dual-file" not in result.dynamic
     assert any("both PROMPT.md and PROMPT.py" in msg for msg in result.errors.values())
+
+
+def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from framework.prompts.discovery import discover_prompts
+
+    static_block("collision", "Framework body.", agent=["MainAgent"], category="core")
+    _write_prompt_md(
+        tmp_path, "collision", "agents: [MainAgent]\ndescription: customer\ncategory: core", "Customer body."
+    )
+
+    result = discover_prompts(tmp_path, skip_existing=True)
+
+    assert result.count == 0
+    assert result.errors == {}
+    assert prompt_block_registry.render_block_sync("collision") == "Framework body."
+
+
+def test_dynamic_prompt_must_register_folder_canonical_name(tmp_path: Path):
+    from framework.prompts.discovery import discover_prompts
+
+    folder = tmp_path / "customer-alias"
+    folder.mkdir()
+    (folder / "PROMPT.py").write_text(
+        "\n".join(
+            [
+                "from framework.prompts.block_registry import prompt_block",
+                "",
+                "@prompt_block(name='different-name')",
+                "async def render():",
+                "    return 'bad'",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = discover_prompts(tmp_path)
+
+    assert result.count == 0
+    assert str(folder) in result.errors
+    assert "must register exactly the folder's canonical name" in result.errors[str(folder)]
+
+
+def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collides(tmp_path: Path):
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from framework.prompts.discovery import discover_prompts
+
+    static_block("framework-block", "Framework body.", agent=["MainAgent"], category="core")
+    folder = tmp_path / "customer-alias"
+    folder.mkdir()
+    (folder / "PROMPT.py").write_text(
+        "\n".join(
+            [
+                "from framework.prompts.block_registry import prompt_block",
+                "",
+                "@prompt_block(name='framework-block')",
+                "async def render():",
+                "    return 'Customer body.'",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = discover_prompts(tmp_path, skip_existing=True)
+
+    assert result.count == 0
+    assert str(folder) in result.errors
+    assert prompt_block_registry.render_block_sync("framework-block") == "Framework body."

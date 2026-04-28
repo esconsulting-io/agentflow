@@ -4,6 +4,7 @@ Integration tests for the CRM context engine.
 Tests the @prompt_block and @entity_resolver systems for CRM context.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -216,6 +217,51 @@ class TestEntityResolvers:
         assert len(result) == 2
         crm_resolver.assert_called_once()
         slack_resolver.assert_called_once()
+
+    async def test_resolve_entities_dedupes_and_skips_malformed_refs(self):
+        crm_resolver = AsyncMock(return_value=[])
+
+        with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": crm_resolver}, clear=True):
+            refs = [
+                {"system": "crm", "type": "account", "id": "001"},
+                {"system": "crm", "type": "account", "id": "001"},
+                {"system": "crm", "type": "", "id": "bad"},
+                {"system": "crm", "id": "missing-type"},
+                {"system": "crm", "type": "contact", "id": "003"},
+                {"system": "", "type": "account", "id": "004"},
+                "not-a-ref",
+            ]
+            await resolve_entities(refs)
+
+        crm_resolver.assert_called_once_with(
+            [
+                {"system": "crm", "type": "account", "id": "001"},
+                {"system": "crm", "type": "contact", "id": "003"},
+            ]
+        )
+
+    async def test_resolve_entities_caps_total_refs(self):
+        crm_resolver = AsyncMock(return_value=[])
+
+        with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": crm_resolver}, clear=True):
+            refs = [{"system": "crm", "type": "account", "id": str(i)} for i in range(30)]
+            await resolve_entities(refs)
+
+        crm_resolver.assert_called_once()
+        assert len(crm_resolver.call_args.args[0]) == 25
+
+    async def test_resolve_entities_handles_timeout(self):
+        async def slow_resolver(_refs):
+            await asyncio.sleep(1)
+            return [{"id": "too-late"}]
+
+        with (
+            patch.dict("framework.context.entity_resolvers._resolvers", {"crm": slow_resolver}, clear=True),
+            patch("framework.context.entity_resolvers.RESOLVER_TIMEOUT_SEC", 0.01),
+        ):
+            result = await resolve_entities([{"system": "crm", "type": "account", "id": "001"}])
+
+        assert result == []
 
     async def test_resolve_entities_handles_unknown_system(self):
         with patch.dict("framework.context.entity_resolvers._resolvers", {}, clear=True):

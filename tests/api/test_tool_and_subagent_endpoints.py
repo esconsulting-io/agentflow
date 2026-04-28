@@ -566,12 +566,17 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
 @pytest.mark.asyncio
 async def test_tool_run_aggregated_events_returns_events_key(test_registry):
     # Reuse same agent; register a trivial tool that returns a dict
+    from framework.context.tool_context import get_agent_id
     from framework.tools.tool import Tool
 
+    seen: dict[str, str | None] = {}
+
     def simple_tool(x: int = 1) -> dict:
+        seen["agent_id"] = get_agent_id()
         return {"x": x}
 
     master = Agent(name="MainAgent", description="test2")
+    master._db_agent_id = "db-agent-tool-test"
     t = Tool(name="simple_tool", description="d", func=simple_tool)
     master.register_tool(t)
     agent_id = test_registry.register(master)
@@ -597,6 +602,51 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
         assert end is not None
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
+        assert seen["agent_id"] == "db-agent-tool-test"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry):
+    from framework.context.tool_context import get_agent_id
+    from framework.tools.tool import Tool
+
+    seen: dict[str, str | None] = {}
+
+    def sub_agent_tool() -> dict:
+        seen["agent_id"] = get_agent_id()
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="parent")
+    master._db_agent_id = "db-parent-agent"
+    sub = MinimalSubAgent()
+    sub._db_agent_id = "db-sub-agent"
+    sub.register_tool(Tool(name="sub_agent_tool", description="d", func=sub_agent_tool))
+    master.register_sub_agent(sub)
+    master.register_sub_agent_id(sub.id)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/sub_agent_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "c-sub-tool",
+                "message_id": "m-sub-tool",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert seen["agent_id"] == "db-sub-agent"
 
 
 @pytest.mark.asyncio

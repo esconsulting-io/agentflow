@@ -4,6 +4,7 @@ import sys
 import pytest
 
 import framework.prompts  # noqa: F401 — trigger content discovery
+from framework.prompts.block_registry import SkipPromptBlockCache
 
 tasks = sys.modules["_prompts.tasks_overview"]
 
@@ -73,3 +74,39 @@ async def test_get_task_count_overdue_uses_before_operator(
             "dueAtOperator": "before",
         }
     }
+
+
+async def test_render_raises_skip_cache_with_degraded_content_on_overdue_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_task_count(completed: bool, overdue: bool = False) -> int:
+        assert completed is False
+        if overdue:
+            raise RuntimeError("graphql temporarily unavailable")
+        return 4
+
+    monkeypatch.setattr(tasks, "_get_task_count", fake_get_task_count)
+
+    with pytest.raises(SkipPromptBlockCache) as exc_info:
+        await tasks.render()
+
+    assert exc_info.value.reason == "tasks_overview dependency failure"
+    assert exc_info.value.content == "<tasks_overview>\n  outstanding: 4\n</tasks_overview>"
+
+
+async def test_render_raises_skip_cache_with_empty_content_on_outstanding_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_task_count(completed: bool, overdue: bool = False) -> int:
+        assert completed is False
+        if not overdue:
+            raise RuntimeError("graphql temporarily unavailable")
+        return 1
+
+    monkeypatch.setattr(tasks, "_get_task_count", fake_get_task_count)
+
+    with pytest.raises(SkipPromptBlockCache) as exc_info:
+        await tasks.render()
+
+    assert exc_info.value.reason == "tasks_overview dependency failure"
+    assert exc_info.value.content == ""

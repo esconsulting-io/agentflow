@@ -198,7 +198,7 @@ async def render() -> str:
 
 **Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents."
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first, but collision behavior differs by content type: for `skills/`, `artifacts/`, and `knowledge_bases/`, a customer entry whose name matches a framework entry is skipped with a WARN log (first-wins); for `prompts/`, the later registration replaces the earlier block with the same name (last-wins). Rename to keep both versions.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework entries are skipped with a WARN log (first-wins). Rename to keep both versions.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 

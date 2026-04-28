@@ -27,6 +27,8 @@ logger = get_logger()
 EntityResolverFn = Callable[[list[dict[str, Any]]], Coroutine[Any, Any, list[dict[str, Any]]]]
 
 _resolvers: dict[str, EntityResolverFn] = {}
+MAX_CONTEXT_REFS = 25
+RESOLVER_TIMEOUT_SEC = 8.0
 
 
 def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
@@ -59,16 +61,33 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return []
 
     by_system: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str, str]] = set()
     for ref in refs:
+        if len(seen) >= MAX_CONTEXT_REFS:
+            logger.warning(f"Context refs capped at {MAX_CONTEXT_REFS}; extra refs skipped")
+            break
+        if not isinstance(ref, dict):
+            continue
         system = ref.get("system", "")
-        if system:
-            by_system.setdefault(system, []).append(ref)
+        ref_type = ref.get("type", "")
+        ref_id = ref.get("id", "")
+        if not isinstance(system, str) or not system.strip():
+            continue
+        if not isinstance(ref_type, str) or not ref_type.strip():
+            continue
+        if not isinstance(ref_id, str) or not ref_id.strip():
+            continue
+        key = (system.strip(), ref_type.strip(), ref_id.strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        by_system.setdefault(key[0], []).append(ref)
 
     tasks: list[tuple[str, Coroutine]] = []
     for system, system_refs in by_system.items():
         resolver = _resolvers.get(system)
         if resolver:
-            tasks.append((system, resolver(system_refs)))
+            tasks.append((system, asyncio.wait_for(resolver(system_refs), timeout=RESOLVER_TIMEOUT_SEC)))
         else:
             logger.warning(f"No entity resolver registered for system '{system}'")
 
@@ -79,7 +98,9 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     entities: list[dict[str, Any]] = []
     for (system, _), result in zip(tasks, results, strict=True):
-        if isinstance(result, Exception):
+        if isinstance(result, asyncio.TimeoutError):
+            logger.warning(f"{system} entity resolver timed out after {RESOLVER_TIMEOUT_SEC:.1f}s")
+        elif isinstance(result, Exception):
             logger.warning(f"{system} entity resolver failed (non-fatal): {result}")
         elif isinstance(result, list):
             entities.extend(result)

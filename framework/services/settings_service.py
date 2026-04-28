@@ -7,6 +7,7 @@ from typing import Any, Final
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -154,15 +155,26 @@ class SettingsService:
             # than round-tripping the DB + cache.get() chain.
             merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
             await _settings_cache.set(f"{tenant}:{user_id}", merged)
-            return merged
-
         except Exception as e:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                return self._deep_merge(DEFAULT_SETTINGS, settings)
-            logger.error(f"Error updating user settings for {user_id}: {e}")
-            raise
+                merged = self._deep_merge(DEFAULT_SETTINGS, settings)
+            else:
+                logger.error(f"Error updating user settings for {user_id}: {e}")
+                raise
+
+        # Cache invalidation runs after the DB + settings-cache write so a
+        # failure here can't masquerade as a database error. Best-effort:
+        # the next read will repopulate from the source of truth. The
+        # only realistic failure is ``_normalize_cache_context_value``
+        # raising ``ValueError`` on a bad tenant/user id.
+        try:
+            invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
+        except ValueError as e:
+            logger.warning(f"Failed to invalidate prompt-block cache for {user_id}: {e}")
+
+        return merged
 
     async def reset_user_settings(self, user_id: str) -> dict[str, Any]:
         """Reset user settings to defaults.
@@ -180,6 +192,16 @@ class SettingsService:
         # Write defaults through the cache so every worker sees the reset.
         merged = self._deep_merge(DEFAULT_SETTINGS, {})
         await _settings_cache.set(f"{tenant}:{user_id}", merged)
+
+        # Best-effort cache invalidation — see update_user_settings for
+        # the rationale. ValueError surfaces on bad tenant/user id, which
+        # we don't want to convert into a 500 after the reset has
+        # already persisted.
+        try:
+            invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
+        except ValueError as e:
+            logger.warning(f"Failed to invalidate prompt-block cache for {user_id}: {e}")
+
         return merged
 
     def get_default_settings(self) -> dict[str, Any]:

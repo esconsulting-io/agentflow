@@ -23,8 +23,9 @@ def get_block_category(block_id: str) -> str:
     return prompt_block_registry.get_block_category(block_id)
 
 
-for _root in [default_prompt_root(), *customer_prompt_roots()]:
-    _discovery = discover_prompts(_root)
+_default_prompt_root = default_prompt_root()
+for _root in [_default_prompt_root, *customer_prompt_roots()]:
+    _discovery = discover_prompts(_root, skip_existing=_root != _default_prompt_root)
     if _discovery.errors:
         for _path, _err in _discovery.errors.items():
             logger.warning(f"Prompt discovery error at {_path}: {_err}")

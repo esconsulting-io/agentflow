@@ -100,6 +100,12 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch, _isolate_settings_cache
 @pytest.mark.asyncio
 async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    invalidations: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        settings_service_module,
+        "invalidate_user_prompt_block_cache",
+        lambda **kwargs: invalidations.append(kwargs),
+    )
 
     svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "old"}})
 
@@ -116,11 +122,18 @@ async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_s
     assert fresh["personalization"]["aboutUser"] == "new"
     # get_settings after update must have served from the cache (no extra get_calls)
     assert stub_db.get_calls == 2  # one for update's existing lookup, none for final read
+    assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
 
 
 @pytest.mark.asyncio
 async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    invalidations: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        settings_service_module,
+        "invalidate_user_prompt_block_cache",
+        lambda **kwargs: invalidations.append(kwargs),
+    )
 
     svc, stub_db = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "bob"}})
 
@@ -132,6 +145,7 @@ async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _i
     await svc.reset_user_settings("user-1")
     reset = await svc.get_settings("user-1")
     assert reset["personalization"]["aboutUser"] == DEFAULT_SETTINGS["personalization"]["aboutUser"]
+    assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
 
 
 @pytest.mark.asyncio

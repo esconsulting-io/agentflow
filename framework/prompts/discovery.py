@@ -28,7 +28,7 @@ from typing import Any
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import Category
+from framework.prompts.block_registry import Category, PromptBlockRegistration, prompt_block_registry
 
 logger = get_logger()
 
@@ -48,7 +48,7 @@ class PromptDiscoveryResult:
         return len(self.static) + len(self.dynamic)
 
 
-def discover_prompts(root: Path) -> PromptDiscoveryResult:
+def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscoveryResult:
     """Scan ``root`` for ``<name>/PROMPT.md`` and ``<name>/PROMPT.py`` folders."""
     result = PromptDiscoveryResult()
     if not root.exists():
@@ -62,10 +62,12 @@ def discover_prompts(root: Path) -> PromptDiscoveryResult:
         if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
             continue
         try:
-            kind, name = _register_folder(folder)
+            kind, name = _register_folder(folder, skip_existing=skip_existing)
         except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
             result.errors[str(folder)] = str(exc)
             logger.warning(f"Failed to load prompt at {folder}: {exc}")
+            continue
+        if kind == "skipped":
             continue
         if kind == "static":
             result.static.append(name)
@@ -74,7 +76,7 @@ def discover_prompts(root: Path) -> PromptDiscoveryResult:
     return result
 
 
-def _register_folder(folder: Path) -> tuple[str, str]:
+def _register_folder(folder: Path, *, skip_existing: bool = False) -> tuple[str, str]:
     md = folder / _PROMPT_MD
     py = folder / _PROMPT_PY
     if md.exists() and py.exists():
@@ -84,6 +86,13 @@ def _register_folder(folder: Path) -> tuple[str, str]:
         )
 
     name, order = split_order_prefix(folder.name)
+    if skip_existing:
+        from framework.prompts.block_registry import prompt_block_registry
+
+        if prompt_block_registry.get_block(name) is not None:
+            logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
+            return "skipped", name
+
     if md.exists():
         _register_static_from_md(md, name=name, order=order)
         return "static", name
@@ -129,14 +138,43 @@ def _import_prompt_module(path: Path, *, name: str) -> None:
         raise ImportError(f"Cannot load prompt module from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    before = dict(prompt_block_registry._blocks)
 
     try:
         spec.loader.exec_module(module)
+        _validate_dynamic_prompt_registration(path, name=name, before=before)
     except BaseException:
         # Don't leave a broken module in sys.modules — the next discovery scan
         # or a direct import would see a half-initialized module.
         sys.modules.pop(module_name, None)
+        prompt_block_registry._blocks = before
         raise
+
+
+def _validate_dynamic_prompt_registration(
+    path: Path,
+    *,
+    name: str,
+    before: dict[str, PromptBlockRegistration],
+) -> None:
+    after = prompt_block_registry._blocks
+    changed_names = {block_name for block_name, registration in after.items() if before.get(block_name) != registration}
+    removed_names = set(before) - set(after)
+
+    if removed_names:
+        raise ValueError(f"{path} removed existing prompt block registrations: {sorted(removed_names)}")
+
+    unexpected_names = changed_names - {name}
+    if unexpected_names:
+        raise ValueError(
+            f"{path} registered unexpected prompt block(s) {sorted(unexpected_names)}. "
+            f"PROMPT.py must register exactly the folder's canonical name: {name!r}."
+        )
+
+    if name not in after:
+        raise ValueError(
+            f"{path} did not register prompt block {name!r}. Use @prompt_block(name={name!r}, ...) inside PROMPT.py."
+        )
 
 
 def _validate_frontmatter_keys(metadata: dict[str, Any], path: Path) -> None:

@@ -23,6 +23,18 @@ class TestCategoryValidation:
             PromptBlockRegistration(name="x", category=category)
 
 
+class TestTTLValidation:
+    def test_valid_ttls_accepted(self):
+        PromptBlockRegistration(name="x", ttl=1)
+        PromptBlockRegistration(name="x", ttl=3600)
+        PromptBlockRegistration(name="x", ttl=None)
+
+    @pytest.mark.parametrize("ttl", [0, -1, 3601, True, 1.5])
+    def test_invalid_ttl_raises(self, ttl):
+        with pytest.raises(ValueError, match="Invalid ttl.*x"):
+            PromptBlockRegistration(name="x", ttl=ttl)  # type: ignore[arg-type]
+
+
 class TestNoCacheScopeKeyConflict:
     def test_no_cache_alone_is_fine(self):
         PromptBlockRegistration(name="x", no_cache=True)

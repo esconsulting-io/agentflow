@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -49,30 +49,40 @@ async def render() -> str:
     """Outstanding and overdue task counts for the current user."""
     # return_exceptions=True so one failing count doesn't strip the other
     # from the context block. A transient GraphQL failure should degrade
-    # the block, not remove it entirely.
+    # the block, not remove it entirely — but the degraded output must not
+    # be written to the TTL cache.
     results = await asyncio.gather(
         _get_task_count(completed=False),
         _get_task_count(completed=False, overdue=True),
         return_exceptions=True,
     )
     outstanding_raw, overdue_raw = results
+    dependency_failed = False
     if isinstance(outstanding_raw, BaseException):
         logger.warning(f"tasks_overview outstanding count failed: {outstanding_raw}")
+        dependency_failed = True
         outstanding = 0
     else:
         outstanding = outstanding_raw
     if isinstance(overdue_raw, BaseException):
         logger.warning(f"tasks_overview overdue count failed: {overdue_raw}")
+        dependency_failed = True
         overdue = 0
     else:
         overdue = overdue_raw
 
     if outstanding == 0:
-        return ""
+        content = ""
+        if dependency_failed:
+            raise SkipPromptBlockCache(content, reason="tasks_overview dependency failure")
+        return content
 
     lines = ["<tasks_overview>"]
     lines.append(f"  outstanding: {outstanding}")
     if overdue > 0:
         lines.append(f"  overdue: {overdue}")
     lines.append("</tasks_overview>")
-    return "\n".join(lines).strip()
+    content = "\n".join(lines).strip()
+    if dependency_failed:
+        raise SkipPromptBlockCache(content, reason="tasks_overview dependency failure")
+    return content

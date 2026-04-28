@@ -11,6 +11,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.prompts import PromptBuilder, build_prompt
+from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
@@ -47,6 +48,34 @@ class PromptMixin:
 
         config = prompt_configs.get(self._db_agent_id)
         return config if isinstance(config, dict) else None
+
+    def _configured_session_block_names(self, prompt_config: dict[str, Any] | None) -> list[str] | None:
+        """Return session block names allowed by a saved prompt config.
+
+        ``prompt_configs.block_ids`` may include configurable session blocks.
+        Legacy/default configs often contain only agent-tier block IDs, so
+        absence of any session block IDs means "use session defaults" rather
+        than "disable every configurable session block."
+        """
+        if not isinstance(prompt_config, dict):
+            return None
+
+        raw_block_ids = prompt_config.get("block_ids")
+        if not isinstance(raw_block_ids, list):
+            return None
+
+        from framework.prompts.block_registry import prompt_block_registry
+
+        registrations = prompt_block_registry.list(self.name, tier="session", renderable_only=True)
+        if not any(reg.configurable for reg in registrations):
+            return None
+
+        selected = set(normalize_prompt_block_ids(raw_block_ids))
+        configurable_names = {reg.name for reg in registrations if reg.configurable}
+        if selected.isdisjoint(configurable_names):
+            return None
+
+        return [reg.name for reg in registrations if not reg.configurable or reg.name in selected]
 
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
 
@@ -167,6 +196,9 @@ class PromptMixin:
         )
 
         cache_hit = False
+        prompt_config = self._get_runtime_prompt_configuration(ctx)
+        session_block_names = self._configured_session_block_names(prompt_config)
+        session_block_name_set = set(session_block_names) if session_block_names is not None else None
         try:
             from framework.prompts.block_registry import prompt_block_registry
 
@@ -178,6 +210,10 @@ class PromptMixin:
             snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             if isinstance(snapshot, dict):
                 registry_blocks = snapshot
+                if session_block_name_set is not None:
+                    registry_blocks = {
+                        key: value for key, value in registry_blocks.items() if key in session_block_name_set
+                    }
                 cache_hit = True
             elif snapshot is None:
                 # Sentinel: endpoint attempted build_blocks but got empty/timeout.
@@ -190,7 +226,11 @@ class PromptMixin:
                         f"Context block snapshot cache miss for root agent '{self.name}' "
                         f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
                     )
-                registry_blocks = await prompt_block_registry.build_blocks(self.name, tier="session")
+                registry_blocks = await prompt_block_registry.build_blocks(
+                    self.name,
+                    tier="session",
+                    names=session_block_names,
+                )
                 all_snapshots[self.name] = registry_blocks
 
             for key, value in registry_blocks.items():

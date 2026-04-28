@@ -1512,6 +1512,9 @@ async def run_tool_directly(
         )
 
         agent = await get_agent_by_id(id)
+        tool_owner = agent
+        if tool_owner._db_agent_id:
+            set_agent_id(tool_owner._db_agent_id)
 
         # Try to look up tool by ID (UUID) first, then by name
         tool = None
@@ -1539,11 +1542,16 @@ async def run_tool_directly(
                     continue
                 tool = sub_agent.tool_manager.get_tool(tool_id)
                 if tool:
+                    tool_owner = sub_agent
                     logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
                     break
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        # Unconditional so a sub-agent owner without ``_db_agent_id``
+        # clears the parent's value set above instead of letting it
+        # leak into the tool's execution context.
+        set_agent_id(tool_owner._db_agent_id)
 
         conversation_id, message_id = extract_client_ids(request)
 
