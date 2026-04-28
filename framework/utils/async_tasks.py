@@ -60,23 +60,27 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:
     persistence, attachment links, conversation titles, etc.) that were
     scheduled while the process was still draining HTTP connections.
 
-    Tasks that don't finish within *timeout* are cancelled and awaited so
-    they can unwind. Snapshot the set first — the done callback mutates
-    it as tasks finish.
+    Tasks that finish within *timeout* run to completion. Anything still
+    running at the timeout boundary is cancelled and awaited so it can
+    unwind. Snapshot the set first — the done callback mutates it as
+    tasks finish.
+
+    Uses ``asyncio.wait`` rather than ``asyncio.wait_for(asyncio.gather(...))``
+    because ``wait_for`` cancels its inner future on timeout, which
+    propagates to every child task in the gather — including ones that
+    were milliseconds from completing. ``wait`` returns a (done, pending)
+    split without cancelling, so only the genuinely hung tasks are torn
+    down.
     """
     pending = [t for t in _background_tasks if not t.done()]
     if not pending:
         return
     logger.info(f"Draining {len(pending)} background tasks (timeout={timeout}s)")
-    try:
-        await asyncio.wait_for(
-            asyncio.gather(*pending, return_exceptions=True),
-            timeout=timeout,
-        )
+    _, still_running = await asyncio.wait(pending, timeout=timeout)
+    if not still_running:
         logger.info(f"Background task drain complete ({len(pending)} tasks)")
-    except asyncio.TimeoutError:
-        still_running = [t for t in pending if not t.done()]
-        logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(still_running)} stragglers")
-        for t in still_running:
-            t.cancel()
-        await asyncio.gather(*still_running, return_exceptions=True)
+        return
+    logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(still_running)} stragglers")
+    for t in still_running:
+        t.cancel()
+    await asyncio.gather(*still_running, return_exceptions=True)
