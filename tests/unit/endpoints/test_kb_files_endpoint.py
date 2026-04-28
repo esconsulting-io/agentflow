@@ -36,12 +36,39 @@ class _FakeKB:
     vector_db = _FakeVectorDB()
 
 
+class _FakeVectorDBWithoutS3Key:
+    async def list_documents(self) -> list[dict]:
+        now = datetime(2026, 4, 27, tzinfo=timezone.utc)
+        return [
+            {
+                "document_id": "legacy_upload",
+                "source_file": None,
+                "file_hash": None,
+                "chunk_count": 2,
+                "created_at": now,
+                "updated_at": None,
+            }
+        ]
+
+
+class _FakeKBWithoutS3Key:
+    _initialized = True
+    vector_db_type = "pgvector"
+    source_paths: list[str] = []
+    vector_db = _FakeVectorDBWithoutS3Key()
+
+
 class _MissingS3:
     async def get_file_metadata(self, s3_key: str) -> dict:
         raise ClientError(
             {"Error": {"Code": "404", "Message": "Not Found"}},
             "HeadObject",
         )
+
+
+class _UnexpectedS3Lookup:
+    async def get_file_metadata(self, s3_key: str) -> dict:
+        raise AssertionError(f"S3 metadata should not be requested for missing key {s3_key!r}")
 
 
 @pytest.mark.asyncio
@@ -72,5 +99,39 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
             "size_bytes": 0,
             "size_mb": 0.0,
             "file_type": "MD",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_kb_from_database(_id: str) -> _FakeKBWithoutS3Key:
+        return _FakeKBWithoutS3Key()
+
+    monkeypatch.setattr(files_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
+
+    response = await files_endpoint.list_kb_files(
+        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        current_user=_auth_user(),
+    )
+
+    assert response == [
+        {
+            "filename": "legacy_upload",
+            "filepath": "legacy_upload",
+            "document_id": "legacy_upload",
+            "s3_key": None,
+            "file_hash": None,
+            "chunk_count": 2,
+            "created_at": "2026-04-27T00:00:00+00:00",
+            "last_modified": "2026-04-27T00:00:00+00:00",
+            "processing_status": "processed",
+            "s3_status": "processed",
+            "size_bytes": 0,
+            "size_mb": 0.0,
+            "file_type": "UNKNOWN",
         }
     ]
