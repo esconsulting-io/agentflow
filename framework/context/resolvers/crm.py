@@ -143,6 +143,8 @@ _QUERY_MAP = {
     "contact": ("GetSynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
 }
 
+CRM_CONTEXT_RESOLVER_MAX_CONCURRENCY = 10
+
 
 async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
     record_type = (ref.get("type") or "").lower()
@@ -187,5 +189,11 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
 @entity_resolver("crm")
 async def resolve_crm_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Resolve CRM entity @ mentions via GraphQL (synclyAccount, etc.)."""
-    results = await asyncio.gather(*(_resolve_single(ref) for ref in refs), return_exceptions=True)
+    sem = asyncio.Semaphore(CRM_CONTEXT_RESOLVER_MAX_CONCURRENCY)
+
+    async def _resolve_bounded(ref: dict[str, Any]) -> dict[str, Any] | None:
+        async with sem:
+            return await _resolve_single(ref)
+
+    results = await asyncio.gather(*(_resolve_bounded(ref) for ref in refs), return_exceptions=True)
     return [r for r in results if isinstance(r, dict)]

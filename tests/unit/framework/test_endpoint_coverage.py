@@ -11,10 +11,14 @@ import pytest
 from app.endpoints.execution import _apply_user_setting_defaults
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
+    CONTEXT_REFS_MAX_ITEMS,
+    REQUEST_ID_LIST_MAX_ITEMS,
+    SESSION_CONTEXT_MAX_STRING_CHARS,
     AgentConfigUpdate,
     BaseAgentRequest,
     CapabilityRequest,
     SubAgentCallRequest,
+    SystemPromptPreviewRequest,
     ToolCallRequest,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
@@ -176,6 +180,70 @@ class TestRequiredFieldValidation:
 
         with pytest.raises(ValueError):
             BaseAgentRequest(message="Test", conversation_id="conv-123")
+
+
+class TestContextInputBounds:
+    """Regression coverage for request-controlled context fan-out limits."""
+
+    def test_id_lists_are_bounded(self):
+        with pytest.raises(ValidationError, match="knowledge_bases"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                knowledge_bases=[f"kb-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+            )
+
+    def test_context_refs_are_bounded(self):
+        with pytest.raises(ValidationError, match="context_refs"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                context_refs=[
+                    {"system": "crm", "type": "account", "id": f"acct-{i}"} for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
+                ],
+            )
+
+    def test_context_ref_field_values_are_bounded(self):
+        with pytest.raises(ValidationError, match="context_refs"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                context_refs=[{"system": "crm", "type": "account", "id": "x" * 300}],
+            )
+
+    def test_session_context_strings_are_bounded(self):
+        with pytest.raises(ValidationError, match="session_context"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                session_context={
+                    "page": {"page_id": "accounts", "llm_context": "x" * (SESSION_CONTEXT_MAX_STRING_CHARS + 1)}
+                },
+            )
+
+    def test_system_prompt_preview_uses_same_context_bounds(self):
+        with pytest.raises(ValidationError, match="knowledge_bases"):
+            SystemPromptPreviewRequest(
+                knowledge_bases=[f"kb-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+            )
+
+        with pytest.raises(ValidationError, match="context_refs"):
+            SystemPromptPreviewRequest(
+                context_refs=[
+                    {"system": "crm", "type": "account", "id": f"acct-{i}"} for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="session_context"):
+            SystemPromptPreviewRequest(
+                session_context={
+                    "page": {"page_id": "accounts", "llm_context": "x" * (SESSION_CONTEXT_MAX_STRING_CHARS + 1)}
+                },
+            )
 
 
 class TestToolInfoSerialization:

@@ -71,6 +71,39 @@ def test_pack_files_only_includes_uploaded_documents_block():
     assert 'file="notes.txt"' in packed.llm_input
 
 
+def test_pack_context_escapes_xml_like_attributes():
+    kb_results = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_id": 'kb"1',
+                "kb_name": "Acme & Sons <KB>",
+                "chunk": {"id": "chunk&1", "content": "safe body", "source_file": 'bad"name<&.txt'},
+            }
+        ],
+    }
+    file_contents = [
+        {
+            "metadata": {"file_id": 'file"1', "original_name": "report<&.txt"},
+            "content": {"text": "file body"},
+        }
+    ]
+    packed = build_llm_input_with_context_tags(
+        message="Use context",
+        kb_results=kb_results,
+        file_contents=file_contents,
+        entities=[{"system": "crm", "type": "account", "id": "001<&", "name": 'A " B', "content": "entity"}],
+    )
+
+    assert 'name="Acme &amp; Sons &lt;KB&gt;"' in packed.llm_input
+    assert 'uuid="kb&quot;1"' in packed.llm_input
+    assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'id="file&quot;1"' in packed.llm_input
+    assert 'file="report&lt;&amp;.txt"' in packed.llm_input
+    assert 'id="001&lt;&amp;"' in packed.llm_input
+    assert 'name="A &quot; B"' in packed.llm_input
+
+
 def test_pack_document_middle_truncation_includes_truncated_marker():
     file_id = str(uuid.uuid4())
     long_text = "A" * 120_000

@@ -80,6 +80,46 @@ def test_stringify_image_only_list_falls_back_to_str():
     assert "image_url" in result
 
 
+def test_tool_call_deltas_use_index_for_interleaved_argument_fragments():
+    agent = Agent.__new__(Agent)
+    tool_calls_buffer: dict[str, dict] = {}
+
+    agent._process_tool_call_deltas(
+        [
+            SimpleNamespace(index=0, id="call_a", function=SimpleNamespace(name="tool_a", arguments='{"a"')),
+            SimpleNamespace(index=1, id="call_b", function=SimpleNamespace(name="tool_b", arguments='{"b"')),
+        ],
+        tool_calls_buffer,
+    )
+    agent._process_tool_call_deltas(
+        [
+            SimpleNamespace(index=1, id=None, function=SimpleNamespace(name=None, arguments=": 2}")),
+            SimpleNamespace(index=0, id=None, function=SimpleNamespace(name=None, arguments=": 1}")),
+        ],
+        tool_calls_buffer,
+    )
+
+    by_id = {tool_call["id"]: tool_call for tool_call in tool_calls_buffer.values()}
+    assert by_id["call_a"]["function"]["arguments"] == '{"a": 1}'
+    assert by_id["call_b"]["function"]["arguments"] == '{"b": 2}'
+
+
+def test_tool_call_deltas_do_not_guess_when_idless_fragments_are_ambiguous():
+    agent = Agent.__new__(Agent)
+    tool_calls_buffer: dict[str, dict] = {
+        "index:0": {"id": "call_a", "type": "function", "function": {"name": "tool_a", "arguments": "{}"}},
+        "index:1": {"id": "call_b", "type": "function", "function": {"name": "tool_b", "arguments": "{}"}},
+    }
+
+    agent._process_tool_call_deltas(
+        [SimpleNamespace(index=None, id=None, function=SimpleNamespace(name=None, arguments="bad"))],
+        tool_calls_buffer,
+    )
+
+    assert tool_calls_buffer["index:0"]["function"]["arguments"] == "{}"
+    assert tool_calls_buffer["index:1"]["function"]["arguments"] == "{}"
+
+
 def test_stringify_non_list_non_string_falls_back_to_str():
     # Some callers pass dicts or numbers — must not raise.
     assert _stringify_user_input_for_capabilities({"a": 1}) == "{'a': 1}"

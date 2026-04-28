@@ -960,33 +960,37 @@ class Agent(PromptMixin, Executable):
             return
         for delta in tool_call_deltas:
             try:
-                # Some fragments omit the call id; fall back to the most recent entry.
+                # Some fragments omit the call id but still carry a stable
+                # index. Key by index first so interleaved multi-tool streams
+                # cannot append arguments to whichever call happened to arrive
+                # most recently.
+                delta_index = getattr(delta, "index", None)
                 delta_id = getattr(delta, "id", None)
-                if (
-                    not delta_id
-                    and getattr(delta, "function", None)
-                    and getattr(delta.function, "arguments", None)
-                    and tool_calls_buffer
-                ):
-                    last_key = next(reversed(tool_calls_buffer))
-                    tool_calls_buffer[last_key]["function"]["arguments"] += delta.function.arguments
+                if delta_index is not None:
+                    buffer_key = f"index:{delta_index}"
+                elif delta_id:
+                    buffer_key = f"id:{delta_id}"
+                elif len(tool_calls_buffer) == 1:
+                    # Compatibility for providers that stream a single call
+                    # and omit both id and index on argument continuations.
+                    buffer_key = next(iter(tool_calls_buffer))
+                else:
                     continue
 
-                if not delta_id:
-                    continue
-
-                if delta_id not in tool_calls_buffer:
-                    tool_calls_buffer[delta_id] = {
-                        "id": delta_id,
+                if buffer_key not in tool_calls_buffer:
+                    tool_calls_buffer[buffer_key] = {
+                        "id": delta_id or "",
                         "type": "function",
                         "function": {"name": "", "arguments": ""},
                     }
+                elif delta_id:
+                    tool_calls_buffer[buffer_key]["id"] = delta_id
 
                 if delta.function:
                     if delta.function.name:
-                        tool_calls_buffer[delta_id]["function"]["name"] += delta.function.name
+                        tool_calls_buffer[buffer_key]["function"]["name"] += delta.function.name
                     if delta.function.arguments:
-                        tool_calls_buffer[delta_id]["function"]["arguments"] += delta.function.arguments
+                        tool_calls_buffer[buffer_key]["function"]["arguments"] += delta.function.arguments
 
             except (ValueError, TypeError, KeyError) as e:
                 logger.warning(f"Error processing tool call delta: {e}")

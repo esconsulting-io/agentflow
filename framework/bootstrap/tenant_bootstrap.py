@@ -99,7 +99,7 @@ async def _upsert_system_agents(db: Any) -> int:
         # than crashing the whole bootstrap with AttributeError.
         agent_config = getattr(cls, "_agent_config", None)
         if agent_config is None:
-            logger.warning("System agent '%s' has no _agent_config; skipping upsert", name)
+            logger.warning(f"System agent '{name}' has no _agent_config; skipping upsert")
             continue
 
         await db.upsert_agent(_build_agent_data(name, agent_config.model_dump()))

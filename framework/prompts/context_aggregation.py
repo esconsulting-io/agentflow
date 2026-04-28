@@ -16,6 +16,7 @@ Goals:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html import escape
 from typing import Any
 
 
@@ -43,9 +44,9 @@ def _safe_str(value: Any) -> str:
 
 
 def _xml_attr(value: Any) -> str:
-    """Best-effort escaping for XML-like attributes (we control parsing; keep it simple)."""
+    """Escape model-visible XML-like attributes."""
     s = _safe_str(value)
-    return s.replace('"', "'").replace("\n", " ").strip()
+    return escape(s.replace("\n", " ").strip(), quote=True)
 
 
 def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:

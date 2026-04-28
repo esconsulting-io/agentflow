@@ -1,10 +1,6 @@
-"""
-Shared components for agent endpoints.
+"""Shared components for agent endpoints."""
 
-This module contains common models, utilities, and helper functions
-used across all agent endpoint modules.
-"""
-
+import json
 from typing import Any, cast
 
 from fastapi import HTTPException, status
@@ -20,6 +16,16 @@ from framework.utils.event_collection import collect_events_to_json  # noqa: F40
 
 logger = get_logger()
 
+REQUEST_ID_LIST_MAX_ITEMS = 50
+CONTEXT_REFS_MAX_ITEMS = 25
+CONTEXT_REF_MAX_FIELDS = 8
+CONTEXT_REF_FIELD_MAX_CHARS = 256
+SESSION_CONTEXT_MAX_BYTES = 20_000
+SESSION_CONTEXT_MAX_DEPTH = 6
+SESSION_CONTEXT_MAX_ITEMS = 100
+SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
+SESSION_CONTEXT_MAX_KEY_CHARS = 128
+
 
 def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
     """Drop null and blank-string metadata values while preserving other values."""
@@ -28,6 +34,97 @@ def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
         for key, value in metadata.items()
         if value is not None and (not isinstance(value, str) or bool(value.strip()))
     }
+
+
+def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "session_context") -> None:
+    if depth > SESSION_CONTEXT_MAX_DEPTH:
+        raise ValueError(f"'{path}' cannot be nested deeper than {SESSION_CONTEXT_MAX_DEPTH} levels")
+    if isinstance(value, dict):
+        if len(value) > SESSION_CONTEXT_MAX_ITEMS:
+            raise ValueError(f"'{path}' cannot contain more than {SESSION_CONTEXT_MAX_ITEMS} keys")
+        for raw_key, child in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError(f"'{path}' keys must be strings")
+            key = raw_key.strip()
+            if not key:
+                raise ValueError(f"'{path}' cannot contain empty keys")
+            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+                raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
+            _validate_session_context_value(child, depth=depth + 1, path=f"{path}.{key}")
+        return
+    if isinstance(value, list):
+        if len(value) > SESSION_CONTEXT_MAX_ITEMS:
+            raise ValueError(f"'{path}' cannot contain more than {SESSION_CONTEXT_MAX_ITEMS} items")
+        for index, child in enumerate(value):
+            _validate_session_context_value(child, depth=depth + 1, path=f"{path}[{index}]")
+        return
+    if isinstance(value, str):
+        if len(value) > SESSION_CONTEXT_MAX_STRING_CHARS:
+            raise ValueError(f"'{path}' strings cannot exceed {SESSION_CONTEXT_MAX_STRING_CHARS} characters")
+        return
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
+
+
+def _normalize_optional_id_list(v: list[str] | None, field_name: str) -> list[str] | None:
+    if v is None:
+        return None
+    if len(v) > REQUEST_ID_LIST_MAX_ITEMS:
+        raise ValueError(f"'{field_name}' cannot contain more than {REQUEST_ID_LIST_MAX_ITEMS} entries")
+    normalized: list[str] = []
+    for raw in v:
+        if not isinstance(raw, str):
+            raise ValueError(f"'{field_name}' entries must be strings")
+        item = raw.strip()
+        if not item:
+            raise ValueError(f"'{field_name}' cannot contain empty values")
+        if len(item) > CONTEXT_REF_FIELD_MAX_CHARS:
+            raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
+        normalized.append(item)
+    return normalized
+
+
+def _normalize_context_refs(v: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
+    if v is None:
+        return None
+    if len(v) > CONTEXT_REFS_MAX_ITEMS:
+        raise ValueError(f"'context_refs' cannot contain more than {CONTEXT_REFS_MAX_ITEMS} entries")
+
+    normalized: list[dict[str, str]] = []
+    for index, ref in enumerate(v):
+        if not isinstance(ref, dict):
+            raise ValueError("'context_refs' entries must be objects")
+        if len(ref) > CONTEXT_REF_MAX_FIELDS:
+            raise ValueError(f"'context_refs[{index}]' cannot contain more than {CONTEXT_REF_MAX_FIELDS} fields")
+        normalized_ref: dict[str, str] = {}
+        for raw_key, raw_value in ref.items():
+            if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+                raise ValueError("'context_refs' keys and values must be strings")
+            key = raw_key.strip()
+            value = raw_value.strip()
+            if not key or not value:
+                raise ValueError("'context_refs' keys and values cannot be empty")
+            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+                raise ValueError(f"'context_refs' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
+            if len(value) > CONTEXT_REF_FIELD_MAX_CHARS:
+                raise ValueError(f"'context_refs' values cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
+            normalized_ref[key] = value
+        normalized.append(normalized_ref)
+    return normalized
+
+
+def _normalize_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    if v is None:
+        return None
+    _validate_session_context_value(v)
+    try:
+        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'session_context' must be JSON-serializable") from exc
+    if len(encoded.encode("utf-8")) > SESSION_CONTEXT_MAX_BYTES:
+        raise ValueError(f"'session_context' cannot exceed {SESSION_CONTEXT_MAX_BYTES} bytes")
+    return v
 
 
 # =============================================================================
@@ -185,17 +282,19 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
-        if v is None:
-            return None
-        normalized: list[str] = []
-        for raw in v:
-            if not isinstance(raw, str):
-                raise ValueError(f"'{info.field_name}' entries must be strings")
-            item = raw.strip()
-            if not item:
-                raise ValueError(f"'{info.field_name}' cannot contain empty values")
-            normalized.append(item)
-        return normalized
+        return _normalize_optional_id_list(v, info.field_name)
+
+    @field_validator("context_refs")
+    @classmethod
+    def validate_context_refs(cls, v: list[dict[str, str]] | None):
+        """Bound per-turn entity resolution fan-out and prompt-visible field sizes."""
+        return _normalize_context_refs(v)
+
+    @field_validator("session_context")
+    @classmethod
+    def validate_session_context(cls, v: dict[str, Any] | None):
+        """Keep client-provided page/selection context bounded before prompt rendering."""
+        return _normalize_session_context(v)
 
     @field_validator("model")
     @classmethod
@@ -435,6 +534,38 @@ class SystemPromptPreviewRequest(BaseModel):
     image_detail: str | None = "auto"
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None
+
+    @field_validator("attachment_ids", "knowledge_bases")
+    @classmethod
+    def validate_optional_id_lists(cls, v: list[str] | None, info):
+        return _normalize_optional_id_list(v, info.field_name)
+
+    @field_validator("context_refs")
+    @classmethod
+    def validate_context_refs(cls, v: list[dict[str, str]] | None):
+        return _normalize_context_refs(v)
+
+    @field_validator("session_context")
+    @classmethod
+    def validate_session_context(cls, v: dict[str, Any] | None):
+        return _normalize_session_context(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v):
+        """Validate that model is a supported model."""
+        if v is not None and not is_supported_model(v):
+            supported_models = get_supported_model_ids()
+            raise ValueError(f"Unsupported model '{v}'. Supported models are: {', '.join(supported_models)}")
+        return v
+
+    @field_validator("image_detail")
+    @classmethod
+    def validate_image_detail(cls, v):
+        """Validate that image_detail is a supported value."""
+        if v is not None and v not in ["low", "high", "auto"]:
+            raise ValueError(f"Unsupported image_detail '{v}'. Supported values are: 'low', 'high', 'auto'")
+        return v
 
 
 class SystemPromptPreviewResponse(BaseModel):
