@@ -72,7 +72,7 @@ def _load_search_config() -> SearchConfig:
         return _cached_search_config
 
     # Get the config file path (same pattern as chunking)
-    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to agentflow/
+    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to repository root.
     config_path = os.path.join(config_dir, "config", "search_defaults.yaml")
 
     try:

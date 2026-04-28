@@ -269,16 +269,6 @@ Registry: `framework/skills/`
 - `context_aggregation.py` — context assembly
 - `formatters.py` — output formatting
 
-## AgentFlow SDK
-`agentflow/` — Python client library for programmatic access:
-- `client.py` — HTTP client
-- `agent.py` — agent management
-- `tool.py` — tool management
-- `knowledge_base.py` — KB management
-- `conversation.py` — conversation management
-- `system.py` — system-level operations
-- Examples in `agentflow/examples/` (6 .py files + docs)
-
 ## Services (`framework/services/`)
 16 service modules including:
 - `approval_manager.py` — tool execution approval workflows

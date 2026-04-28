@@ -11,26 +11,11 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "agentflow"
+name = "agentflow-backend"
 version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-    { name = "tenacity" },
-]
-
-[package.optional-dependencies]
-cli = [
-    { name = "rich" },
-    { name = "typer" },
-]
+source = { virtual = "." }
 
 [package.dev-dependencies]
-cli = [
-    { name = "rich" },
-    { name = "typer" },
-]
 dev = [
     { name = "bandit" },
     { name = "mypy" },
@@ -41,10 +26,8 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
-    { name = "rich" },
     { name = "ruff" },
     { name = "safety" },
-    { name = "typer" },
 ]
 lint = [
     { name = "ruff" },
@@ -69,6 +52,7 @@ server = [
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "greenlet" },
+    { name = "httpx" },
     { name = "langchain-community" },
     { name = "langchain-experimental" },
     { name = "langchain-text-splitters" },
@@ -81,6 +65,7 @@ server = [
     { name = "pillow" },
     { name = "psutil" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt" },
     { name = "pymupdf" },
@@ -117,20 +102,8 @@ typecheck = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "pydantic", specifier = ">=2" },
-    { name = "rich", marker = "extra == 'cli'", specifier = ">=13" },
-    { name = "tenacity", specifier = ">=8.2.3" },
-    { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12" },
-]
-provides-extras = ["cli"]
 
 [package.metadata.requires-dev]
-cli = [
-    { name = "rich", specifier = ">=13" },
-    { name = "typer", specifier = ">=0.12" },
-]
 dev = [
     { name = "bandit", specifier = ">=1.7.0" },
     { name = "mypy", specifier = ">=1.0.0" },
@@ -141,10 +114,8 @@ dev = [
     { name = "pytest-cov", specifier = ">=4.0.0" },
     { name = "pytest-timeout", specifier = ">=2.3.0" },
     { name = "pytest-xdist", specifier = ">=3.0.0" },
-    { name = "rich", specifier = ">=13" },
     { name = "ruff", specifier = ">=0.6.0" },
     { name = "safety", specifier = ">=3.0.0" },
-    { name = "typer", specifier = ">=0.12" },
 ]
 lint = [{ name = "ruff", specifier = ">=0.6.0" }]
 security = [
@@ -167,6 +138,7 @@ server = [
     { name = "duckdb", specifier = ">=0.10.0" },
     { name = "fastapi", specifier = ">=0.109.0" },
     { name = "greenlet", specifier = ">=3.0.0" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "langchain-community", specifier = ">=0.2.0" },
     { name = "langchain-experimental", specifier = ">=0.0.57" },
     { name = "langchain-text-splitters" },
@@ -179,6 +151,7 @@ server = [
     { name = "pillow", specifier = ">=9.0.0" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.1" },
+    { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2.0.0" },
     { name = "pyjwt", specifier = ">=2.8.0" },
     { name = "pymupdf", specifier = ">=1.23.0" },

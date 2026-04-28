@@ -1720,7 +1720,7 @@ class LiteLLMService:
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
             )
 
-        # Heal a stale shared httpx if it's been closed (the OpenAI SDK's
+        # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
         # call is a fast no-op when the client is alive; on a closed client
         # it rebuilds and clears LiteLLM's cached OpenAI clients so the next

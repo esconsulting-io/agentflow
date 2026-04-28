@@ -315,7 +315,7 @@ reference.
 - `.cursor/rules/01-code-conventions.mdc` — imports, formatting,
   security, execution protocol.
 - `.cursor/rules/02-agents-and-tools.mdc` — agent roster,
-  `AgentFactory`, every decorator, LLM, skills, SDK.
+  `AgentFactory`, every decorator, LLM, and skills.
 - `.cursor/rules/03-api-and-streaming.mdc` — endpoint files, URL
   patterns, SSE, cancellation, auth.
 - `.cursor/rules/04-knowledge-bases.mdc` — RAG pipeline, PGVector,

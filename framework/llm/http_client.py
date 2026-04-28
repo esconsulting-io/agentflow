@@ -110,7 +110,7 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
 
     Idempotent for live clients: subsequent calls return the
     already-installed client. If the previous shared client has been
-    closed (the OpenAI SDK's ``AsyncOpenAI.close()`` calls
+    closed (the OpenAI client library's ``AsyncOpenAI.close()`` calls
     ``await self._client.aclose()`` on whatever ``http_client`` it was
     constructed with — including ours), the next install rebuilds a
     fresh httpx and clears LiteLLM's cached OpenAI clients so they

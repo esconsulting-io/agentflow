@@ -75,8 +75,6 @@ tools/                     # Tool implementations by domain
 app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (20 files)
 skills/                    # Prompt-based agent playbooks (12 playbook dirs)
-agentflow/                 # Python SDK client library
-agentflow/examples/        # SDK usage examples
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts

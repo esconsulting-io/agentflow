@@ -30,8 +30,7 @@ PostgreSQL, migrations, and authentication or explicit local dev bypass.
 
 ## Quick start (full — PostgreSQL + Redis via Docker)
 
-Use this for SDK examples, agent chat, conversations, artifacts, and
-multi-tenant work.
+Use this for agent chat, conversations, artifacts, and multi-tenant work.
 Requires Docker.
 
 ```bash

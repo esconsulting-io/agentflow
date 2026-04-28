@@ -301,7 +301,7 @@ async def test_close_shared_http_client_tolerates_aclose_error():
 @pytest.mark.asyncio
 async def test_install_rebuilds_when_existing_client_is_closed(monkeypatch):
     """A closed shared client is the canonical failure mode the heal path
-    guards against — the OpenAI SDK's ``AsyncOpenAI.close()`` cascades
+    guards against — the OpenAI client library's ``AsyncOpenAI.close()`` cascades
     into ``await self._client.aclose()`` on whatever ``http_client`` it
     was given. The next install must rebuild rather than hand back the
     dead instance.
@@ -322,7 +322,7 @@ async def test_install_rebuilds_when_existing_client_is_closed(monkeypatch):
     first = http_client.install_shared_http_client(fake_litellm)
     assert first is not None
 
-    # Simulate the OpenAI SDK closing our shared client out from under us.
+    # Simulate the OpenAI client library closing our shared client out from under us.
     first.is_closed = True
 
     second = http_client.install_shared_http_client(fake_litellm)

@@ -19,7 +19,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 |------|--------|
 | `00-project-overview` | Directory structure, architecture, multi-tenancy, deployment |
 | `01-code-conventions` | Imports, formatting (ruff, 120 chars), security, execution protocol |
-| `02-agents-and-tools` | Agent roster, factory registration, all decorators (@agent, @sub_agent, @tool, @prompt_block, @entity_resolver, system_kb, artifact), LLM, skills, SDK |
+| `02-agents-and-tools` | Agent roster, factory registration, all decorators (@agent, @sub_agent, @tool, @prompt_block, @entity_resolver, system_kb, artifact), LLM, skills |
 | `03-api-and-streaming` | Endpoint files, URL patterns, SSE, cancellation, auth |
 | `04-knowledge-bases` | RAG pipeline, PGVector, document sources, search, KB endpoints |
 | `05-testing-and-ops` | Test runner, quality standards, Makefile, migrations, Docker, debugging |

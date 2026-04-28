@@ -1,6 +1,6 @@
 """Add ``enrichment_completed_at`` timestamp to ``knowledge_bases``.
 
-Records when chunk-level enrichment finished for a KB so the SPA / SDK can
+Records when chunk-level enrichment finished for a KB so API consumers can
 distinguish "KB metadata exists, no chunks" from "KB built, chunks enriched".
 The column is nullable; rows that haven't finished an enrichment pass stay
 NULL. No backfill is needed — existing KBs are treated as "not yet enriched

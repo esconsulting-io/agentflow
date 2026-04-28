@@ -1471,7 +1471,7 @@ class KnowledgeBase:
 
         Mirrors the full set persisted by ``build_kb_config_dict`` (minus
         ``tenant``, which is infrastructure scoped) so admins editing a KB
-        through the SDK / UI see every setting that was configured. The
+        through the API or UI see every setting that was configured. The
         derived ``capabilities`` block is for LLM discovery convenience.
         """
         multi_backend_supported = False

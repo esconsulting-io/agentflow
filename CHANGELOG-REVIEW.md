@@ -79,9 +79,9 @@ The work intentionally focused on production-readiness risks and small structura
 - Replaced the bespoke unified test runner with a thin pytest profile wrapper.
 - Made the CI profile delegate to `scripts/run_ci_tests.sh` so the wrapper no longer approximates CI with a divergent pytest expression.
 - Added the `system` pytest marker.
-- Updated README and `.env.sample` guidance so no-DB mode is documented as health/docs only and local chat/SDK development points at real DB plus dev auth bypass.
+- Updated README and `.env.sample` guidance so no-DB mode is documented as health/docs only and local chat development points at real DB plus dev auth bypass.
 - Fixed Docker quick-start docs and `docker/docker-start.sh dev --with-db` so the Postgres service/profile is actually included and the documented dev port matches the compose stack.
-- Normalized `/api/v1/...` route vocabulary in architecture, SDK, and example docs.
+- Normalized `/api/v1/...` route vocabulary in architecture and example docs.
 - Rewrote test docs around pytest-native gates and artifact hygiene.
 
 ### Phase 4 Discovery And Runtime Surface Trim

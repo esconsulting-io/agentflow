@@ -35,7 +35,7 @@ uv run python tests/runners/unified_test_runner.py --profile quick
 ## Directory Guide
 
 - `tests/unit/` - pure Python behavior, no external services.
-- `tests/contract/` - request/response schemas, SDK/server contracts, event shapes.
+- `tests/contract/` - request/response schemas and event shapes.
 - `tests/component/` - one subsystem with controlled dependencies.
 - `tests/integration/` - multiple AgentFlow components, often with Postgres/Redis.
 - `tests/security/` - auth, tenant isolation, permissions, and vulnerability checks.

@@ -4,7 +4,7 @@ from botocore.exceptions import ClientError
 import pytest
 
 from app.endpoints.knowledge_bases import files as files_endpoint
-from framework.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import Auth0User
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

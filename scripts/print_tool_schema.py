@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print OpenAI tool schema for any registered tool. Run from agentflow directory."""
+"""Print OpenAI tool schema for any registered tool. Run from the repository root."""
 
 import argparse
 import asyncio

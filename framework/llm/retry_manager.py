@@ -125,8 +125,7 @@ class RetryManager:
             # bare ``wait_exponential`` so concurrent LLM calls that hit a
             # provider 429 simultaneously don't all back off in lockstep
             # and re-collide on the same retry tick — the classic
-            # thundering-herd failure mode for shared rate limits. Matches
-            # the jitter strategy used in ``agentflow/_transport.py``.
+            # thundering-herd failure mode for shared rate limits.
             if strategy == RetryStrategy.EXPONENTIAL:
                 retry_config["wait"] = wait_random_exponential(
                     multiplier=backoff_factor,
