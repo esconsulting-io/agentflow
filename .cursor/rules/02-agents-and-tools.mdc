@@ -132,7 +132,10 @@ async def build_crm_context() -> str:
 - `name`: unique block id
 - `agent`: `""` / `str` / `list[str]` — which agents receive this block (empty = all)
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
-- `ttl`: TTL seconds for cached content
+- `ttl`: TTL seconds for cached content (1-3600 seconds when set)
+- `no_cache`: bypass the per-block TTL cache for request-scoped content
+- `scope_key`: callable that appends a per-call scope string to the cache key; mutually exclusive with `no_cache`
+- `configurable`: surfaces the block in the prompt configuration UI
 - If the builder takes `agent_name: str`, the registry detects that parameter and passes the current agent name.
 
 `static_block(name, content, *, category, description)` — immediate one-shot registration for fixed content (no builder function).
@@ -170,8 +173,8 @@ Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `framewo
 
 ## Artifact Catalog (DB-Backed)
 
-Artifact type metadata is loaded from defaults and stored in tenant tables:
-- `framework/artifacts/defaults.py` — framework-shipped artifact defaults (`load_artifact_defaults()`)
+Artifact type metadata is loaded from discovered `ARTIFACT.py` files and stored in tenant tables:
+- `artifacts/<type>/ARTIFACT.py` — framework-shipped artifact definitions discovered by `load_artifact_defaults()`
 - `framework/bootstrap/tenant_bootstrap.py` — upserts artifacts and agent assignments (`agent_artifacts`)
 - `framework/artifacts/catalog.py` — DB-backed artifact type lookup/listing
 
@@ -270,7 +273,7 @@ Registry: `framework/skills/`
 - `formatters.py` — output formatting
 
 ## Services (`framework/services/`)
-16 service modules including:
+27 service modules including:
 - `approval_manager.py` — tool execution approval workflows
 - `service_registry.py` — service lifecycle management
 - `execution_service.py` — agent execution orchestration
@@ -280,6 +283,7 @@ Registry: `framework/skills/`
 - `s3_service.py` — S3 storage operations
 - `secrets_manager.py` — credential management
 - `settings_service.py` — settings management
+- `tenant_config_service.py` / `user_budget_service.py` — tenant and per-user LLM budget configuration
 - `access_control_service.py` — access control
 - `slack_context_service.py` — Slack context integration
 - `tenant_llm_service.py` — per-tenant LLM configuration

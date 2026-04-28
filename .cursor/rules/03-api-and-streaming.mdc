@@ -15,6 +15,7 @@ app/endpoints/
   capabilities.py        # Capability overrides
   conversations.py       # Conversation management
   knowledge_bases_catalog.py  # Agent-scoped KB assignment/search operations
+  budget.py              # Admin tenant/user LLM budget endpoints
   cancellation.py        # Request cancellation
   llm.py                 # Direct LLM service access
   prompts.py             # Prompt configuration
@@ -36,6 +37,7 @@ app/endpoints/
   files.py               # File management
   manifests.py           # Agent content catalog endpoint
   memory.py              # User memory block endpoints
+  usage.py               # Admin LLM usage summary endpoints
   skills.py              # Skill catalog + agent skill assignment
   artifact_types.py      # Artifact type catalog + agent artifact assignment
   context_blocks.py      # Prompt/context block introspection + rendering
@@ -60,7 +62,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{approvals,attachments,activity,batches,cancel,completions,conversations,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,cancel,completions,conversations,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/journey/*` — server-to-server contracts
@@ -78,12 +80,18 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:
   1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
   This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
-- **Report artifact content**: `framework/artifacts/defaults.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
+- **Report artifact content**: `artifacts/report/ARTIFACT.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
 
 ## Models & Validation
 - Pydantic models for all request/response validation
 - Consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
 - OpenAPI docs at `/docs` (Swagger) and `/redoc`
+
+## LLM Budget & Usage Admin APIs
+- `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.
+- `/api/v1/admin/budget/users` lists or upserts per-user monthly LLM budget overrides; `null` means inherit `LLM_BUDGET_PER_USER`.
+- Tenant and user budget exhaustion raise HTTP `429` from `app/asgi.py` with structured JSON and `Retry-After`.
+- `/api/v1/admin/usage/summary` aggregates LLM usage events, legacy execution metrics, and live budget counters for admin dashboards.
 
 ## Cancellation
 - Cooperative cancellation with `call_id` propagation

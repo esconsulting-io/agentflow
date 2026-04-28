@@ -60,13 +60,14 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 |---|---|---|---|
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
 | Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func) | Auto at startup |
-| Artifact type defaults | `framework/artifacts/defaults.py` | `ArtifactDefault(...)` entries | Synced per tenant at bootstrap |
+| Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` | Auto-discovered, then synced per tenant at bootstrap |
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
+| Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
 | Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, and `artifacts/` subdirectories — all three are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 
@@ -76,9 +77,9 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 uv run ruff check . --fix && uv run ruff format .
 
 # Test
-uv run python tests/runners/unified_test_runner.py --profile quick   # Fast feedback
-uv run python tests/runners/unified_test_runner.py --profile ci      # Before merge
-uv run pytest tests/unit/ -v                                         # Direct pytest
+uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+uv run bash scripts/run_ci_tests.sh                                  # CI gate
+uv run python tests/runners/unified_test_runner.py --profile quick   # Legacy shim
 
 # Database
 make db-migrate                    # Run migrations
@@ -97,7 +98,7 @@ make db-shell     # psql shell
 |------|---------|
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
-| `agents/__init__.py` | Agent factory registration (8 agents) |
+| `agents/__init__.py` | Agent factory registration (7 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
 | `framework/agents/agent.py` | Base Agent class (~2523 lines) |

@@ -8,69 +8,47 @@ alwaysApply: true
 ```
 tests/
   unit/              # Fast, isolated tests (framework/, tools/, utils/, context/)
+  contract/          # API schema and data contract tests
   component/         # Component tests with minimal deps (agents/, knowledge/, tools/, streaming/)
   integration/       # Multi-component integration tests
-  api/               # HTTP endpoint tests (21+ files)
-  knowledge/         # Knowledge base-specific tests
-  core/              # Core conftest (minimal)
-  contract/          # API schema and data contract tests
+  security/          # Auth, tenant isolation, permissions, and vulnerability checks
+  api/               # HTTP/API behavior; ASGI clients and live-server tests
   e2e/               # End-to-end workflow tests
+  knowledge/         # Knowledge base-specific tests
   performance/       # Benchmarks
   runners/           # Test runner scripts
   fixtures/          # Test data and fixtures
   utils/             # Test utilities (real_data_factory.py, etc.)
-  config/            # Test configuration
-  results/           # Test results output
+  results/           # Local/generated outputs only
 ```
 
-## Unified Test Runner
-Primary runner: `tests/runners/unified_test_runner.py` (~1370 lines)
+## Pytest Gates
+Pytest collection is the source of truth. `tests/runners/unified_test_runner.py` is a compatibility wrapper that maps legacy profiles to pytest commands and delegates its `ci` profile to `scripts/run_ci_tests.sh`; do not add a second discovery list there.
 
-### Profiles
-| Profile | Duration | Use Case |
-|---------|----------|----------|
-| `quick` | ~30s | Dev feedback loop |
-| `core` | ~2-3min | Default validation |
-| `ci` | ~10-15min | CI/CD pipelines |
-| `full` | ~20-30min | Pre-deployment (no real APIs) |
-| `real` | ~10-20min | Production validation (needs API keys) |
-| `smoke` | ~1min | Quick sanity check |
-
-### Common Commands
 ```bash
-# Profiles
-python tests/runners/unified_test_runner.py                    # Default (core)
-python tests/runners/unified_test_runner.py --profile quick    # Fast feedback
-python tests/runners/unified_test_runner.py --profile ci       # Before merge
+# Fast local feedback: isolated unit and schema/contract checks.
+uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
 
-# Categories
-python tests/runners/unified_test_runner.py --unit             # Unit only
-python tests/runners/unified_test_runner.py --core             # Core framework
-python tests/runners/unified_test_runner.py --api              # API endpoints
-python tests/runners/unified_test_runner.py --knowledge        # KB tests
-python tests/runners/unified_test_runner.py --integration      # Integration
+# Component checks: subsystem behavior with controlled dependencies.
+uv run pytest tests/component -m "not slow and not real_api and not live" --no-cov
 
-# Speed filters
-python tests/runners/unified_test_runner.py --fast             # < 10s each
-python tests/runners/unified_test_runner.py --slow             # 60-300s each
+# Integration gate: requires local Postgres/Redis when tests are database-backed.
+uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 
-# Options
-python tests/runners/unified_test_runner.py --parallel 4       # Parallel workers
-python tests/runners/unified_test_runner.py --verbose          # Detailed output
-python tests/runners/unified_test_runner.py --save-baseline    # Perf baseline
-python tests/runners/unified_test_runner.py --compare-baseline # Compare to baseline
+# System gate: live server or external providers; run against an ephemeral env.
+uv run pytest tests/e2e tests/api -m "e2e or live or real_api" --no-cov
 
-# Direct pytest
-pytest tests/unit/ -v
-pytest -m "unit and not slow"
-pytest -m "not real_api and not flaky"
+# CI gate: skip-policy check plus the repository CI pytest expression.
+uv run bash scripts/run_ci_tests.sh
+
+# Legacy shim still works for profile names.
+uv run python tests/runners/unified_test_runner.py --profile quick
 ```
 
 ### Pytest Markers (from pyproject.toml)
-**Categories**: `unit`, `core`, `integration`, `api`, `knowledge`, `evaluation`, `real_api`
+**Categories**: `unit`, `component`, `core`, `integration`, `api`, `knowledge`, `e2e`, `system`, `evaluation`, `real_api`, `database`, `live`, `llm_integration`
 **Speed**: `fast`, `medium`, `slow`, `very_slow`
-**Features**: `streaming`, `sub_agents`, `smoke`, `critical`
-**Environment**: `mock_only`, `flaky`, `security`, `performance`, `regression`, `experimental`
+**Features/Environment**: `streaming`, `sub_agents`, `smoke`, `critical`, `mock_only`, `flaky`, `requires_llm`, `security`, `performance`, `regression`, `experimental`
 
 ## Test Quality Standards
 
@@ -100,18 +78,21 @@ test_id = "test-approval-123"  # NEVER do this
 Validate with `TestDataValidator.validate_*()` methods.
 Clean up test resources after completion.
 
-## Makefile (Docker-based)
+## Makefile
 **Note**: `make format` runs `ruff format .` and `make lint` runs `ruff check . --fix`. These are the authoritative formatting and linting tools per `pyproject.toml`.
 
 ```bash
 # Lifecycle
+make sync                 # Create or update the local uv environment
 make dev                  # Development with hot reload
+make dev-db               # Development with PostgreSQL + Redis
 make start                # Production stack
+make prod-full            # Production stack with database profile
 make stop                 # Stop all services
 make build                # Build images
 make clean                # Clean containers/volumes
 
-# Testing (runs in Docker container)
+# Testing
 make test                 # Core tests
 make test-quick           # Quick feedback
 make test-ci              # CI-safe tests
@@ -127,6 +108,7 @@ make security-scan        # Docker Scout image vulnerability scan
 make db-setup             # Local PostgreSQL setup
 make db-migrate           # Run migrations (main DB)
 make db-migrate-all       # Migrate main + all tenant databases
+make db-migrate-docker    # Run migrations inside Docker (all databases)
 make db-check             # Health check
 make db-heads             # Check for migration conflicts
 make db-current           # Show current migration revision
@@ -158,7 +140,7 @@ make debug                # Debug info
 ## Database Operations
 
 ### Migrations (Alembic)
-Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py` (30 migration files).
+Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py`.
 
 ```bash
 alembic upgrade head                # Apply all
@@ -181,6 +163,9 @@ scripts/migrate_all_databases.sh
 3. If multiple heads, merge before creating new migration
 4. Always review auto-generated migrations
 5. Test both upgrade and downgrade paths locally
+
+### Drift Repair Migrations
+Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intentionally inert downgrade when reversing would drop a column that legitimately exists in correctly migrated databases. `0042_repair_kb_enrichment_completed_at.py` is the current example: it only ensures `knowledge_bases.enrichment_completed_at` exists after drifted stamps.
 
 ## Pre-Commit Hooks
 Configured in `.pre-commit-config.yaml` (14+ hooks):

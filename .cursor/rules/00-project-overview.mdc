@@ -36,7 +36,7 @@ framework/                 # Core framework
   prompts/                 # Prompt engineering: blocks, builders, templates, registry
   database/                # PostgreSQL layer (base, connection, postgresql, tenant_database, tenant_provisioning, migration_models)
   execution/               # Request preparation and attachment assembly used by execution routes/services
-  services/                # Service registry, approval manager, conversation/agent persistence
+  services/                # Service registry, approval manager, conversation/agent persistence, usage/budget helpers
   streaming/               # Artifact middleware, parsers, context builder, plan payloads
   observability/           # DataDog APM metrics and tracing
   workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
@@ -78,7 +78,7 @@ skills/                    # Prompt-based agent playbooks (12 playbook dirs)
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0029_llm_usage_events)
+migrations/versions/       # Alembic migrations (currently through 0042_repair_kb_enrichment_completed_at)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)
@@ -100,6 +100,7 @@ knowledge_bases/           # Top-level KB data files
 
 ### Deployment (Production)
 - **AWS ECS** — two services: API + Scheduled Wake Worker
+- **Fargate migration task** — deploy workflow runs tenant-aware migrations after ECS services deploy
 - **Aurora PostgreSQL** with PGVector extension
 - **Redis** — caching and pub/sub
 - **DataDog** — APM tracing and metrics (`framework/observability/`)
@@ -121,18 +122,20 @@ datadog-agent   # APM (profile: observability)
 ### Quick Start
 ```bash
 # Local development (no Docker)
-source venv/bin/activate
-uvicorn main:app --reload --port 8000
+uv sync --locked
+uv run python -m uvicorn main:app --reload --port 8000
 
-# Docker development
-make dev
+# Docker development with PostgreSQL + Redis
+make dev-db
+make db-migrate-docker
 
 # Docker production
 make start
 ```
 
 ### Key URLs
-- API: http://localhost:8000
+- Local API: http://localhost:8000
+- Docker dev API: http://localhost:8001
 - Swagger: http://localhost:8000/docs
 - ReDoc: http://localhost:8000/redoc
 - PostgreSQL: postgresql://postgres:postgres@localhost:5432/agentflow

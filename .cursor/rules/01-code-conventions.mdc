@@ -32,6 +32,9 @@ from ..tools import something
 **Import ordering**: stdlib -> third-party -> first-party (`framework`, `app`, `tools`, `agents`, `config`, `core`)
 Enforced by ruff isort with `known-first-party` in pyproject.toml.
 
+**Layer boundary**: `framework/` and `tools/` must not import from `app/`. Shared logic belongs below the app layer
+so FastAPI endpoint modules depend inward; `tests/unit/framework/test_dependency_boundaries.py` enforces this.
+
 ## Formatting & Linting
 **Formatter: ruff** (not black):
 ```bash

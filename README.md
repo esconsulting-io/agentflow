@@ -108,10 +108,12 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 | Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` with `@prompt_block` |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` |
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + playbook) |
+| Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |
 
 Customer-specific content lives under any path in `ADDITIONAL_CONTENT_PATHS`
-(comma-separated). Framework-first collision rule applies; name collisions
-are skipped with a WARN log.
+(comma-separated). Each content root may provide `prompts/`, `skills/`,
+`artifacts/`, and `knowledge_bases/` subdirectories. Framework-first collision
+rule applies; name collisions are skipped with a WARN log.
 
 Inspect what a given agent has registered:
 
