@@ -4,12 +4,12 @@ Synclinator is the automated PR reviewer configured in `.github/workflows/syncli
 
 ## Behavior
 
-- Runs on `pull_request_target` against `dev` and `main`.
+- Runs manually through `workflow_dispatch` with a required pull request number input.
 - Checks out the trusted base commit, then fetches the PR head as git data for review.
 - Uses `.github/prompts/synclinator.md` as the reviewer prompt.
 - Runs through Bash scripts under `scripts/github/`; no Python code or repo test suite is required for this automation.
-- Reviews the diff range for the current event. On later commits, it prefers the incremental `before..head` range and
-  includes the previous Synclinator comment as prior state.
+- Reviews the PR diff from the current merge base to the PR head and includes the previous Synclinator comment as
+  prior state.
 - Updates one existing Synclinator PR comment instead of creating a new comment on every commit.
 - Fails the workflow when Critical findings are present, which blocks merging when required checks are enforced.
 - Does not fail the workflow for Warning findings, but also does not auto-approve while warnings exist.
@@ -41,8 +41,15 @@ https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/openrouter/v1/cha
 Then set the model to an OpenRouter model id:
 
 ```text
-deepseek/deepseek-chat-v3.1
+deepseek/deepseek-v4-pro
 ```
+
+## Manual Run
+
+1. Open the `Synclinator Review` workflow in GitHub Actions.
+2. Select `Run workflow`.
+3. Enter the pull request number in `pr_number`.
+4. Start the run. Synclinator updates its existing PR comment when one already exists.
 
 ## Review Blocks
 

@@ -1,8 +1,12 @@
 name: Synclinator Review
 
 on:
-  # Disabled: keep workflow file for reference, but do not run automatically on PRs.
   workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -10,13 +14,12 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: synclinator-${{ github.event.pull_request.number }}
+  group: synclinator-${{ inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
   review:
     name: Review Pull Request
-    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -27,10 +30,51 @@ jobs:
       SYNCLINATOR_CF_AIG_BYOK_ALIAS: ${{ vars.SYNCLINATOR_CF_AIG_BYOK_ALIAS }}
 
     steps:
+      - name: Resolve pull request
+        id: pr
+        shell: bash
+        env:
+          API_ROOT: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::pr_number must be a numeric pull request number."
+            exit 2
+          fi
+
+          curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API_ROOT}/repos/${REPO}/pulls/${PR_NUMBER}" > pr.json
+
+          state="$(jq -r '.state' pr.json)"
+          draft="$(jq -r '.draft' pr.json)"
+          base_sha="$(jq -r '.base.sha' pr.json)"
+          head_sha="$(jq -r '.head.sha' pr.json)"
+
+          if [ "${state}" != "open" ]; then
+            echo "::error::Pull request #${PR_NUMBER} is ${state}; Synclinator only reviews open PRs."
+            exit 1
+          fi
+          if [ "${draft}" = "true" ]; then
+            echo "::error::Pull request #${PR_NUMBER} is a draft; mark it ready for review before running Synclinator."
+            exit 1
+          fi
+
+          {
+            echo "number=${PR_NUMBER}"
+            echo "base_sha=${base_sha}"
+            echo "head_sha=${head_sha}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Check out trusted base
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ steps.pr.outputs.base_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -38,10 +82,9 @@ jobs:
         id: refs
         shell: bash
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BEFORE_SHA: ${{ github.event.before || '' }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
 
@@ -49,13 +92,10 @@ jobs:
 
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags --depth=200 origin "${BASE_SHA}" || true
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags --depth=200 origin "pull/${PR_NUMBER}/head:synclinator-pr-head"
-          if [ -n "${BEFORE_SHA}" ]; then
-            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags --depth=200 origin "${BEFORE_SHA}" || true
-          fi
 
           RESOLVED_HEAD="$(git rev-parse synclinator-pr-head)"
-          REVIEW_BASE="${BEFORE_SHA:-${BASE_SHA}}"
-          if ! git cat-file -e "${REVIEW_BASE}^{commit}" 2>/dev/null; then
+          REVIEW_BASE="$(git merge-base "${BASE_SHA}" "${RESOLVED_HEAD}" || true)"
+          if [ -z "${REVIEW_BASE}" ] || ! git cat-file -e "${REVIEW_BASE}^{commit}" 2>/dev/null; then
             REVIEW_BASE="${BASE_SHA}"
           fi
 
@@ -72,9 +112,9 @@ jobs:
         run: |
           bash scripts/github/synclinator_review.sh \
             --repo '${{ github.repository }}' \
-            --pr-number '${{ github.event.pull_request.number }}' \
+            --pr-number '${{ steps.pr.outputs.number }}' \
             --base-sha '${{ steps.refs.outputs.review_base }}' \
-            --fallback-base-sha '${{ github.event.pull_request.base.sha }}' \
+            --fallback-base-sha '${{ steps.pr.outputs.base_sha }}' \
             --head-sha '${{ steps.refs.outputs.head }}' \
             --prompt-file .github/prompts/synclinator.md
 
@@ -83,5 +123,5 @@ jobs:
         run: |
           bash scripts/github/cleanup_synclinator_comments.sh \
             '${{ github.repository }}' \
-            '${{ github.event.pull_request.number }}' \
+            '${{ steps.pr.outputs.number }}' \
             '${{ steps.synclinator.outputs.comment_id }}'
