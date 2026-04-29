@@ -8,17 +8,33 @@ Synclinator is the automated PR reviewer configured in `.github/workflows/syncli
 - Checks out the trusted workflow revision, then fetches the PR base and head as git data for review.
 - Uses `.github/prompts/synclinator.md` as the reviewer prompt.
 - Runs through Bash scripts under `scripts/github/`; no Python code or repo test suite is required for this automation.
+- Builds a deterministic review manifest before the model call, including risk categories, changed-line counts,
+  changed tests/docs, migration/workflow/auth/LLM/API signals, and possible secret-looking added lines.
+- Sends risk-ranked changed-file context instead of blindly filling context in path order.
 - Reviews the PR diff from the current merge base to the PR head and includes the previous Synclinator comment as
   prior state.
+- Stores compact hidden review state in the Synclinator comment, including the reviewed head SHA, full review base,
+  normalized findings, and unresolved Critical/Warning findings.
+- On later runs for the same base, reviews only `previous_reviewed_head..current_head` when the previous reviewed head
+  is an ancestor of the current PR head.
+- Falls back to a full `merge-base..current-head` review when the base changes, the PR is force-pushed in a way that
+  invalidates the previous head, or prior state is missing/corrupt.
+- Reuses the previous normalized result without calling the model when the PR head has not changed.
 - Updates one existing Synclinator PR comment instead of creating a new comment on every commit.
+- Renders the PR comment with a compact score/findings table, severity icons, horizontal section dividers,
+  collapsible severity sections, inline file/line locations, and best-effort impacted-code snippets with fenced-code
+  languages inferred from each file path.
+- Fails closed when the model response cannot be normalized into the expected review schema.
+- Downgrades low-confidence Warning output to Suggestion so speculative findings do not prevent automatic approval.
 - Fails the workflow when Critical findings are present, which blocks merging when required checks are enforced.
 - Does not fail the workflow for Warning findings, but also does not auto-approve while warnings exist.
 - Auto-approves only when all of these are true:
   - score is at least 4.0 out of 5
   - Critical finding count is zero
   - Warning finding count is zero
-  - non-test, non-markdown changed line count is below 500
-- Comments that manual approval is required when the non-test, non-markdown changed line count is 500 or higher.
+  - full-PR non-test, non-markdown changed line count is below 500
+- Comments that manual approval is required when the full-PR non-test, non-markdown changed line count is 500 or
+  higher.
 
 ## Required GitHub Configuration
 
@@ -78,3 +94,28 @@ Synclinator comments are intentionally structured into three severity blocks:
 - Critical: merge-blocking issues. These fail the workflow and should be treated as required remediation before merge.
 - Warning: issues that should be fixed before merging. These do not fail the workflow, but prevent automatic approval.
 - Suggestion: nice-to-have improvements. These do not block merging or automatic approval.
+
+Each visible finding includes evidence, impacted code when the referenced file/line can be resolved, impact,
+recommendation, and an inline location. Category, confidence, and blocking metadata stay in the hidden state payload
+and are not shown in the rendered finding block.
+
+The visible review comment keeps the top table to only two rows: score and finding counts. Detailed review metadata is
+collapsed so the main review stays readable on GitHub.
+
+## Subsequent Commit Handling
+
+Synclinator carries state in the single PR comment rather than creating separate comments per commit. The hidden state
+is base64-encoded JSON under the `synclinator-state-v1` marker so the next run can recover the exact previously
+reviewed head and normalized findings without scraping visible markdown.
+
+The next run uses this decision table:
+
+| Previous state | Current behavior |
+|---|---|
+| Previous reviewed head is an ancestor of the current head and the base is unchanged | Review only the new commit range. |
+| Previous reviewed head equals the current head and state has a normalized result | Reuse the previous result without a model call. |
+| Previous state is missing, corrupt, from another PR, from another base, or no longer on the current branch history | Review the full PR range again. |
+
+Automatic approval still uses the full PR line count and the final carried-forward finding state. Incremental runs can
+reduce model context and cost, but they cannot clear unresolved Critical or Warning findings unless the model marks the
+stored finding `state_key` as resolved by the new delta.

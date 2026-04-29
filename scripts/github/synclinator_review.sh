@@ -2,10 +2,13 @@
 set -euo pipefail
 
 MARKER="<!-- synclinator-review -->"
-MAX_DIFF_CHARS=120000
-MAX_FILE_CONTEXT_CHARS=80000
-MAX_REPOSITORY_CONTEXT_CHARS=70000
-MAX_PREVIOUS_COMMENT_CHARS=30000
+STATE_PREFIX="<!-- synclinator-state-v1: "
+STATE_SUFFIX=" -->"
+MAX_DIFF_CHARS=90000
+MAX_FILE_CONTEXT_CHARS=90000
+MAX_FILE_CONTEXT_PER_FILE_CHARS=25000
+MAX_REPOSITORY_CONTEXT_CHARS=30000
+MAX_PREVIOUS_COMMENT_CHARS=12000
 
 usage() {
   echo "Usage: $0 --repo <owner/repo> --pr-number <number> --base-sha <sha> --fallback-base-sha <sha> --head-sha <sha> --prompt-file <path>" >&2
@@ -53,6 +56,22 @@ trap 'rm -rf "$tmpdir"' EXIT
 
 commit_exists() {
   git cat-file -e "$1^{commit}" 2>/dev/null
+}
+
+base64_decode_file() {
+  local input_path="$1"
+  local output_path="$2"
+
+  if base64 --decode "$input_path" > "$output_path" 2>/dev/null; then
+    return 0
+  fi
+  if base64 -d "$input_path" > "$output_path" 2>/dev/null; then
+    return 0
+  fi
+  if base64 -D -i "$input_path" -o "$output_path" 2>/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 is_cloudflare_gateway_url() {
@@ -111,6 +130,82 @@ display_path_from_numstat_path() {
   printf '%s' "$path"
 }
 
+is_source_path() {
+  local path="$1"
+  if is_markdown_path "$path" || is_test_path "$path"; then
+    return 1
+  fi
+  case "$path" in
+    *.py|*.sh|*.yml|*.yaml|*.json|*.toml|*.sql|Dockerfile|Makefile|docker-compose*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+classify_path() {
+  local path="$1"
+  local lower
+  lower="$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
+
+  if is_test_path "$path"; then
+    printf 'Tests'
+  elif is_markdown_path "$path"; then
+    printf 'Docs'
+  elif [[ "$lower" == .github/* ]] || [[ "$lower" == *workflow* ]] || [[ "$lower" == *ci* ]]; then
+    printf 'Docs/CI/Workflow'
+  elif [[ "$lower" == migrations/* ]] || [[ "$lower" == *database* ]] || [[ "$lower" == *postgres* ]] || [[ "$lower" == *sql* ]]; then
+    printf 'Data/Migrations/Persistence'
+  elif [[ "$lower" == framework/llm/* ]] || [[ "$lower" == *llm* ]] || [[ "$lower" == *model_policy* ]] || [[ "$lower" == *budget* ]]; then
+    printf 'LLM/Provider/Budget/Policy'
+  elif [[ "$lower" == *auth* ]] || [[ "$lower" == *principal* ]] || [[ "$lower" == *permission* ]] || [[ "$lower" == *tenant* ]]; then
+    printf 'Security/Auth/Authorization'
+  elif [[ "$lower" == app/endpoints/* ]] || [[ "$lower" == app/asgi.py ]] || [[ "$lower" == *schema* ]]; then
+    printf 'API Contracts'
+  elif [[ "$lower" == *background* ]] || [[ "$lower" == *async* ]] || [[ "$lower" == *batch* ]] || [[ "$lower" == *sleep_time* ]]; then
+    printf 'Background Tasks/Concurrency'
+  else
+    printf 'Code Quality/Maintainability'
+  fi
+}
+
+risk_score_for() {
+  local category="$1"
+  local changed="$2"
+  local score
+  case "$category" in
+    "Security/Auth/Authorization") score=80 ;;
+    "Data/Migrations/Persistence") score=75 ;;
+    "LLM/Provider/Budget/Policy") score=70 ;;
+    "API Contracts") score=60 ;;
+    "Background Tasks/Concurrency") score=55 ;;
+    "Code Quality/Maintainability") score=40 ;;
+    "Docs/CI/Workflow") score=30 ;;
+    "Tests") score=20 ;;
+    "Docs") score=10 ;;
+    *) score=35 ;;
+  esac
+  if [ "$changed" -ge 200 ]; then
+    score=$((score + 15))
+  elif [ "$changed" -ge 50 ]; then
+    score=$((score + 8))
+  fi
+  printf '%s' "$score"
+}
+
+risk_reason_for() {
+  local category="$1"
+  case "$category" in
+    "Security/Auth/Authorization") printf 'auth, tenant, or principal boundary changed' ;;
+    "Data/Migrations/Persistence") printf 'migration, database, or persistence behavior changed' ;;
+    "LLM/Provider/Budget/Policy") printf 'LLM provider, model policy, or budget behavior changed' ;;
+    "API Contracts") printf 'public endpoint or request/response behavior changed' ;;
+    "Background Tasks/Concurrency") printf 'background task, async, batch, or concurrency behavior changed' ;;
+    "Docs/CI/Workflow") printf 'workflow or CI behavior changed' ;;
+    "Tests") printf 'test coverage changed' ;;
+    "Docs") printf 'documentation changed' ;;
+    *) printf 'application code changed' ;;
+  esac
+}
+
 changed_lines=0
 while IFS=$'\t' read -r added deleted raw_path; do
   [ -z "${raw_path:-}" ] && continue
@@ -135,6 +230,155 @@ truncate_file() {
     head -c "$limit" "$path"
     printf '\n\n[truncated %s characters]\n' "$((size - limit))"
   fi
+}
+
+contains_nul() {
+  local path="$1"
+  local original_size
+  local without_nul_size
+  original_size="$(wc -c < "$path" | tr -d ' ')"
+  without_nul_size="$(LC_ALL=C tr -d '\000' < "$path" | wc -c | tr -d ' ')"
+  [ "$without_nul_size" != "$original_size" ]
+}
+
+language_for_path() {
+  local path="$1"
+  local name
+  name="$(basename "$path")"
+
+  case "$name" in
+    Dockerfile|Containerfile) printf 'dockerfile'; return ;;
+    Makefile|GNUmakefile) printf 'makefile'; return ;;
+  esac
+
+  case "$path" in
+    *.py|*.pyi) printf 'python' ;;
+    *.js|*.mjs|*.cjs) printf 'javascript' ;;
+    *.jsx) printf 'jsx' ;;
+    *.ts|*.mts|*.cts) printf 'typescript' ;;
+    *.tsx) printf 'tsx' ;;
+    *.go) printf 'go' ;;
+    *.rs) printf 'rust' ;;
+    *.java) printf 'java' ;;
+    *.kt|*.kts) printf 'kotlin' ;;
+    *.swift) printf 'swift' ;;
+    *.rb) printf 'ruby' ;;
+    *.php) printf 'php' ;;
+    *.cs) printf 'csharp' ;;
+    *.c|*.h) printf 'c' ;;
+    *.cc|*.cpp|*.cxx|*.hpp|*.hh|*.hxx) printf 'cpp' ;;
+    *.sh|*.bash|*.zsh) printf 'bash' ;;
+    *.ps1) printf 'powershell' ;;
+    *.yml|*.yaml) printf 'yaml' ;;
+    *.json|*.jsonc) printf 'json' ;;
+    *.toml) printf 'toml' ;;
+    *.ini|*.cfg|*.conf) printf 'ini' ;;
+    *.sql) printf 'sql' ;;
+    *.tf|*.tfvars) printf 'hcl' ;;
+    *.graphql|*.gql) printf 'graphql' ;;
+    *.proto) printf 'protobuf' ;;
+    *.html|*.htm) printf 'html' ;;
+    *.css) printf 'css' ;;
+    *.scss) printf 'scss' ;;
+    *.less) printf 'less' ;;
+    *.xml) printf 'xml' ;;
+    *.md|*.mdx|*.markdown) printf 'markdown' ;;
+    *.vue) printf 'vue' ;;
+    *.svelte) printf 'svelte' ;;
+    *.dart) printf 'dart' ;;
+    *.lua) printf 'lua' ;;
+    *.r|*.R) printf 'r' ;;
+    *.ex|*.exs) printf 'elixir' ;;
+    *.erl|*.hrl) printf 'erlang' ;;
+    *.clj|*.cljs|*.cljc) printf 'clojure' ;;
+    *.pl|*.pm) printf 'perl' ;;
+    *) printf 'text' ;;
+  esac
+}
+
+find_evidence_line() {
+  local source_path="$1"
+  local evidence="$2"
+  local token
+  local lower_token
+  local line
+  local prefer_underscore
+
+  for prefer_underscore in true false; do
+    while IFS= read -r token; do
+      [ -z "$token" ] && continue
+      if [ "$prefer_underscore" = "true" ] && [[ "$token" != *_* ]]; then
+        continue
+      fi
+      lower_token="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
+      case "$lower_token" in
+        this|that|with|from|into|when|where|which|should|could|would|there|their|models|model|provider|endpoint|returns|raw|line|code|tenant|admins|submit|invalid|causing|calls|fail|policy|error|string|field|fields|default|public|helper|function|stored|test|impact|recommendation|evidence|render|renders|rendered|impacted|critical|warning|suggestion|alter|table|column|exists|jsonb|null)
+          continue
+          ;;
+      esac
+      if [[ "$token" != *_* && "$token" != *[A-Z]* && "${#token}" -lt 8 ]]; then
+        continue
+      fi
+
+      line="$(git show "${HEAD_SHA}:${source_path}" | grep -nF -m 1 -- "$token" | cut -d: -f1 || true)"
+      if [[ "$line" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$line"
+        return 0
+      fi
+    done < <(printf '%s' "$evidence" | grep -Eo '[A-Za-z_][A-Za-z0-9_]{2,}' | awk '!seen[$0]++')
+  done
+
+  return 1
+}
+
+write_location_snippet() {
+  local location="$1"
+  local evidence="$2"
+  local output_path="$3"
+  local source_path
+  local raw_line
+  local line_number
+  local total_lines
+  local start_line
+  local end_line
+
+  if [[ "$location" != *:* ]]; then
+    return 1
+  fi
+
+  source_path="${location%:*}"
+  raw_line="${location##*:}"
+  line_number="$(printf '%s' "$raw_line" | sed -E 's/^([0-9]+).*/\1/')"
+  if ! [[ "$line_number" =~ ^[0-9]+$ ]] || [ "$line_number" -lt 1 ]; then
+    return 1
+  fi
+  if ! git cat-file -e "${HEAD_SHA}:${source_path}" 2>/dev/null; then
+    return 1
+  fi
+
+  line_number="$(find_evidence_line "$source_path" "$evidence" || true)"
+  if [ -z "$line_number" ]; then
+    line_number="$(printf '%s' "$raw_line" | sed -E 's/^([0-9]+).*/\1/')"
+  fi
+  if ! [[ "$line_number" =~ ^[0-9]+$ ]] || [ "$line_number" -lt 1 ]; then
+    return 1
+  fi
+
+  total_lines="$(git show "${HEAD_SHA}:${source_path}" | wc -l | tr -d ' ')"
+  if [ "$line_number" -gt "$total_lines" ]; then
+    return 1
+  fi
+
+  start_line=$((line_number - 3))
+  if [ "$start_line" -lt 1 ]; then
+    start_line=1
+  fi
+  end_line=$((line_number + 3))
+  if [ "$end_line" -gt "$total_lines" ]; then
+    end_line="$total_lines"
+  fi
+
+  git show "${HEAD_SHA}:${source_path}" | sed -n "${start_line},${end_line}p" > "$output_path"
 }
 
 fetch_existing_comment() {
@@ -169,11 +413,234 @@ fetch_existing_comment() {
 fetch_existing_comment
 comment_id="$(jq -r '.id // empty' "$tmpdir/existing-comment.json" 2>/dev/null || true)"
 jq -r '.body // ""' "$tmpdir/existing-comment.json" 2>/dev/null > "$tmpdir/previous-comment.md" || true
+sed '/^<!-- synclinator-state-v1: /d' "$tmpdir/previous-comment.md" > "$tmpdir/previous-comment-visible.md"
 
-git diff --name-status --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA" > "$tmpdir/name-status.txt"
-git diff --unified=80 --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA" > "$tmpdir/diff.patch"
+awk -v prefix="$STATE_PREFIX" -v suffix="$STATE_SUFFIX" '
+  index($0, prefix) == 1 {
+    line = substr($0, length(prefix) + 1)
+    if (suffix != "" && substr(line, length(line) - length(suffix) + 1) == suffix) {
+      line = substr(line, 1, length(line) - length(suffix))
+    }
+    print line
+    exit
+  }
+' "$tmpdir/previous-comment.md" > "$tmpdir/previous-state.b64"
+
+if [ -s "$tmpdir/previous-state.b64" ] \
+  && base64_decode_file "$tmpdir/previous-state.b64" "$tmpdir/previous-state.raw" \
+  && jq . "$tmpdir/previous-state.raw" > "$tmpdir/previous-state.json" 2>/dev/null; then
+  :
+else
+  printf '{}\n' > "$tmpdir/previous-state.json"
+fi
+
+jq '
+  [
+    .open_findings[]?
+    | select((.severity == "critical" or .severity == "warning") and ((.state_key? | type) == "string"))
+  ]
+' "$tmpdir/previous-state.json" > "$tmpdir/previous-open-findings.json"
+
+previous_repository="$(jq -r '.repository // empty' "$tmpdir/previous-state.json")"
+previous_pr_number="$(jq -r '.pr_number // empty' "$tmpdir/previous-state.json")"
+previous_full_base="$(jq -r '.full_review_base_sha // empty' "$tmpdir/previous-state.json")"
+previous_reviewed_head="$(jq -r '.reviewed_head_sha // empty' "$tmpdir/previous-state.json")"
+
+REVIEW_START_SHA="$REVIEW_BASE_SHA"
+review_mode="full"
+reuse_previous_result=false
+if [ "$previous_repository" = "$REPO" ] \
+  && [ "$previous_pr_number" = "$PR_NUMBER" ] \
+  && [ "$previous_full_base" = "$REVIEW_BASE_SHA" ] \
+  && [ -n "$previous_reviewed_head" ] \
+  && commit_exists "$previous_reviewed_head" \
+  && git merge-base --is-ancestor "$previous_reviewed_head" "$HEAD_SHA"; then
+  REVIEW_START_SHA="$previous_reviewed_head"
+  if [ "$previous_reviewed_head" = "$HEAD_SHA" ] \
+    && jq -e '
+      (.review_result? | type) == "object"
+      and ((.review_result.score? | type) == "number")
+      and ((.review_result.critical? | type) == "array")
+      and ((.review_result.warning? | type) == "array")
+      and ((.review_result.suggestion? | type) == "array")
+    ' "$tmpdir/previous-state.json" >/dev/null; then
+    review_mode="unchanged"
+    reuse_previous_result=true
+  else
+    review_mode="incremental"
+  fi
+elif [ -n "$previous_reviewed_head" ]; then
+  review_mode="full_state_reset"
+fi
+
+review_changed_lines=0
+while IFS=$'\t' read -r added deleted raw_path; do
+  [ -z "${raw_path:-}" ] && continue
+  path="$(display_path_from_numstat_path "$raw_path")"
+  if is_markdown_path "$path" || is_test_path "$path"; then
+    continue
+  fi
+  if [ "$added" = "-" ] || [ "$deleted" = "-" ]; then
+    continue
+  fi
+  review_changed_lines=$((review_changed_lines + added + deleted))
+done < <(git diff --numstat --find-renames "$REVIEW_START_SHA" "$HEAD_SHA")
+
+git diff --name-status --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/name-status.txt"
+git diff --numstat --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/numstat.txt"
+git diff --unified=80 --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/diff.patch"
 truncate_file "$tmpdir/diff.patch" "$MAX_DIFF_CHARS" > "$tmpdir/diff-truncated.patch"
-truncate_file "$tmpdir/previous-comment.md" "$MAX_PREVIOUS_COMMENT_CHARS" > "$tmpdir/previous-comment-truncated.md"
+truncate_file "$tmpdir/previous-comment-visible.md" "$MAX_PREVIOUS_COMMENT_CHARS" > "$tmpdir/previous-comment-truncated.md"
+
+: > "$tmpdir/file-manifest.jsonl"
+while IFS=$'\t' read -r added deleted raw_path; do
+  [ -z "${raw_path:-}" ] && continue
+  path="$(display_path_from_numstat_path "$raw_path")"
+  binary=false
+  added_count="$added"
+  deleted_count="$deleted"
+  if [ "$added" = "-" ] || [ "$deleted" = "-" ]; then
+    binary=true
+    added_count=0
+    deleted_count=0
+  fi
+  total_changed=$((added_count + deleted_count))
+  category="$(classify_path "$path")"
+  risk_score="$(risk_score_for "$category" "$total_changed")"
+  risk_reason="$(risk_reason_for "$category")"
+  if is_markdown_path "$path"; then is_markdown=true; else is_markdown=false; fi
+  if is_test_path "$path"; then is_test=true; else is_test=false; fi
+  if is_source_path "$path"; then is_source=true; else is_source=false; fi
+
+  jq -cn \
+    --arg path "$path" \
+    --arg category "$category" \
+    --arg risk_reason "$risk_reason" \
+    --argjson added "$added_count" \
+    --argjson deleted "$deleted_count" \
+    --argjson total_changed "$total_changed" \
+    --argjson binary "$binary" \
+    --argjson is_markdown "$is_markdown" \
+    --argjson is_test "$is_test" \
+    --argjson is_source "$is_source" \
+    --argjson risk_score "$risk_score" \
+    '{
+      path: $path,
+      added: $added,
+      deleted: $deleted,
+      total_changed: $total_changed,
+      binary: $binary,
+      is_markdown: $is_markdown,
+      is_test: $is_test,
+      is_source: $is_source,
+      category: $category,
+      risk_score: $risk_score,
+      risk_reason: $risk_reason
+    }' >> "$tmpdir/file-manifest.jsonl"
+done < "$tmpdir/numstat.txt"
+jq -s '.' "$tmpdir/file-manifest.jsonl" > "$tmpdir/file-manifest.json"
+
+git diff --unified=0 --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/diff-zero.patch"
+grep -E '^\+[^+]' "$tmpdir/diff-zero.patch" > "$tmpdir/added-lines.txt" || true
+possible_secret_count="$(grep -Eci '(api[_-]?key|secret|token|password).{0,30}(:=|=|:)' "$tmpdir/added-lines.txt" || true)"
+possible_secret_count="${possible_secret_count:-0}"
+
+source_file_count="$(jq '[.[] | select(.is_source)] | length' "$tmpdir/file-manifest.json")"
+test_file_count="$(jq '[.[] | select(.is_test)] | length' "$tmpdir/file-manifest.json")"
+markdown_file_count="$(jq '[.[] | select(.is_markdown)] | length' "$tmpdir/file-manifest.json")"
+migration_file_count="$(jq '[.[] | select(.path | startswith("migrations/"))] | length' "$tmpdir/file-manifest.json")"
+workflow_file_count="$(jq '[.[] | select(.category == "Docs/CI/Workflow")] | length' "$tmpdir/file-manifest.json")"
+auth_sensitive_file_count="$(jq '[.[] | select(.category == "Security/Auth/Authorization")] | length' "$tmpdir/file-manifest.json")"
+llm_sensitive_file_count="$(jq '[.[] | select(.category == "LLM/Provider/Budget/Policy")] | length' "$tmpdir/file-manifest.json")"
+api_contract_file_count="$(jq '[.[] | select(.category == "API Contracts")] | length' "$tmpdir/file-manifest.json")"
+
+missing_downgrade_count=0
+while IFS= read -r migration_path; do
+  [ -z "$migration_path" ] && continue
+  if ! git show "${HEAD_SHA}:${migration_path}" 2>/dev/null | grep -q 'def downgrade'; then
+    missing_downgrade_count=$((missing_downgrade_count + 1))
+  fi
+done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdir/file-manifest.json")
+
+{
+  printf '### Review Manifest\n\n'
+  printf '#### Deterministic Signals\n\n'
+  printf '| Signal | Value |\n'
+  printf '|---|---:|\n'
+  printf '| Review mode | `%s` |\n' "$review_mode"
+  printf '| Full PR reviewable changed lines | `%s` |\n' "$changed_lines"
+  printf '| Current review changed lines | `%s` |\n' "$review_changed_lines"
+  printf '| Source files changed in current review | `%s` |\n' "$source_file_count"
+  printf '| Test files changed in current review | `%s` |\n' "$test_file_count"
+  printf '| Markdown files changed in current review | `%s` |\n' "$markdown_file_count"
+  printf '| Migration files changed in current review | `%s` |\n' "$migration_file_count"
+  printf '| Current-review migrations missing `downgrade` | `%s` |\n' "$missing_downgrade_count"
+  printf '| Workflow/CI files changed in current review | `%s` |\n' "$workflow_file_count"
+  printf '| Auth/authorization-sensitive files changed in current review | `%s` |\n' "$auth_sensitive_file_count"
+  printf '| LLM/provider/budget-sensitive files changed in current review | `%s` |\n' "$llm_sensitive_file_count"
+  printf '| API contract files changed in current review | `%s` |\n' "$api_contract_file_count"
+  printf '| Possible secret-looking added lines in current review | `%s` |\n\n' "$possible_secret_count"
+  printf '#### Review Focus\n\n'
+  if [ "$changed_lines" -ge 500 ]; then
+    printf -- '- Large PR: automatic approval is disabled; prioritize high-confidence risks over style-only feedback.\n'
+  fi
+  if [ "$review_mode" = "incremental" ]; then
+    printf -- '- Incremental review: inspect only the new commit range while preserving unresolved prior Critical and Warning findings.\n'
+  elif [ "$review_mode" = "unchanged" ]; then
+    printf -- '- No new commits since the last Synclinator review; prior normalized findings are being reused.\n'
+  elif [ "$review_mode" = "full_state_reset" ]; then
+    printf -- '- Previous review state was not applicable to this head/base; the full pull request diff is being reviewed again.\n'
+  fi
+  if [ "$source_file_count" -gt 0 ] && [ "$test_file_count" -eq 0 ]; then
+    printf -- '- Source changed without test files in this PR; inspect whether existing coverage is sufficient.\n'
+  fi
+  if [ "$migration_file_count" -gt 0 ]; then
+    printf -- '- Migration changed; inspect data safety, reversibility, and model/schema compatibility.\n'
+  fi
+  if [ "$missing_downgrade_count" -gt 0 ]; then
+    printf -- '- One or more migration files do not define `downgrade`; verify that is intentional.\n'
+  fi
+  if [ "$possible_secret_count" -gt 0 ]; then
+    printf -- '- Secret-looking added lines detected; inspect for committed credentials before merge.\n'
+  fi
+  if [ "$auth_sensitive_file_count" -gt 0 ]; then
+    printf -- '- Auth or tenant-boundary files changed; inspect access control and tenant isolation carefully.\n'
+  fi
+  if [ "$llm_sensitive_file_count" -gt 0 ]; then
+    printf -- '- LLM provider, model policy, or budget files changed; inspect fallback, key resolution, and cost controls.\n'
+  fi
+  if [ "$api_contract_file_count" -gt 0 ]; then
+    printf -- '- API contract files changed; inspect request validation, response compatibility, and error mapping.\n'
+  fi
+  printf '\n#### Risk-Ranked Changed Files\n\n'
+  if [ "$(jq 'length' "$tmpdir/file-manifest.json")" -eq 0 ]; then
+    printf 'No files changed in the current review range.\n'
+  else
+    printf '| Risk | Category | File | +/- | Reason |\n'
+    printf '|---:|---|---|---:|---|\n'
+    jq -r '
+      sort_by(-.risk_score, .path)
+      | .[:50]
+      | .[]
+      | "| `\(.risk_score)` | \(.category) | `\(.path)` | `+\(.added)/-\(.deleted)` | \(.risk_reason) |"
+    ' "$tmpdir/file-manifest.json"
+  fi
+  printf '\n#### Category Counts\n\n'
+  if [ "$(jq 'length' "$tmpdir/file-manifest.json")" -eq 0 ]; then
+    printf 'No changed-file categories in the current review range.\n'
+  else
+    printf '| Category | Files |\n'
+    printf '|---|---:|\n'
+    jq -r '
+      sort_by(.category)
+      | group_by(.category)
+      | map({category: .[0].category, count: length})
+      | sort_by(-.count, .category)
+      | .[]
+      | "| \(.category) | `\(.count)` |"
+    ' "$tmpdir/file-manifest.json"
+  fi
+} > "$tmpdir/review-manifest.md"
 
 : > "$tmpdir/file-context.md"
 remaining="$MAX_FILE_CONTEXT_CHARS"
@@ -187,13 +654,13 @@ while IFS= read -r path; do
   if ! git show "${HEAD_SHA}:${path}" > "$blob_path" 2>/dev/null; then
     continue
   fi
-  if LC_ALL=C grep -q $'\000' "$blob_path"; then
+  if contains_nul "$blob_path"; then
     continue
   fi
   snippet_path="$tmpdir/snippet"
   {
     printf '\n\n### %s\n```text\n' "$path"
-    cat "$blob_path"
+    truncate_file "$blob_path" "$MAX_FILE_CONTEXT_PER_FILE_CHARS"
     printf '\n```\n'
   } > "$snippet_path"
   snippet_size="$(wc -c < "$snippet_path" | tr -d ' ')"
@@ -205,7 +672,7 @@ while IFS= read -r path; do
     remaining=$((remaining - snippet_size))
   fi
   [ "$remaining" -le 0 ] && break
-done < <(git diff --name-only --diff-filter=ACMR "$REVIEW_BASE_SHA" "$HEAD_SHA")
+done < <(jq -r 'sort_by(-.risk_score, .path) | .[] | select(.binary | not) | .path' "$tmpdir/file-manifest.json")
 
 : > "$tmpdir/repository-context.md"
 for path in AGENTS.md .cursor/rules/00-project-overview.mdc .cursor/rules/01-code-conventions.mdc; do
@@ -227,8 +694,17 @@ truncate_file "$tmpdir/repository-context.md" "$MAX_REPOSITORY_CONTEXT_CHARS" > 
 {
   printf 'Repository: %s\n' "$REPO"
   printf 'Pull request: #%s\n' "$PR_NUMBER"
-  printf 'Reviewed git range: %s..%s\n' "$REVIEW_BASE_SHA" "$HEAD_SHA"
-  printf 'Reviewable changed lines excluding tests and markdown: %s\n\n' "$changed_lines"
+  printf 'Full pull request git range: %s..%s\n' "$REVIEW_BASE_SHA" "$HEAD_SHA"
+  printf 'Current review git range: %s..%s\n' "$REVIEW_START_SHA" "$HEAD_SHA"
+  printf 'Review mode: %s\n' "$review_mode"
+  printf 'Full PR reviewable changed lines excluding tests and markdown: %s\n' "$changed_lines"
+  printf 'Current review changed lines excluding tests and markdown: %s\n\n' "$review_changed_lines"
+  printf 'Review manifest:\n'
+  cat "$tmpdir/review-manifest.md"
+  printf '\n\n'
+  printf 'Previous Synclinator state:\n'
+  jq . "$tmpdir/previous-state.json"
+  printf '\n\n'
   printf 'Previous Synclinator comment:\n'
   cat "$tmpdir/previous-comment-truncated.md"
   printf '\n\nChanged files:\n'
@@ -241,101 +717,283 @@ truncate_file "$tmpdir/repository-context.md" "$MAX_REPOSITORY_CONTEXT_CHARS" > 
   cat "$tmpdir/diff-truncated.patch"
 } > "$tmpdir/review-context.md"
 
-jq -n \
-  --rawfile prompt "$PROMPT_FILE" \
-  --rawfile review_context "$tmpdir/review-context.md" \
-  --arg model "$MODEL" \
-  '{
-    model: $model,
-    temperature: 0,
-    messages: [
-      {role: "system", content: $prompt},
-      {role: "user", content: $review_context}
-    ]
-  }' > "$tmpdir/gateway-request.json"
+if [ "$reuse_previous_result" = "true" ]; then
+  jq '.review_result' "$tmpdir/previous-state.json" > "$tmpdir/review-result.json"
+else
+  jq -n \
+    --rawfile prompt "$PROMPT_FILE" \
+    --rawfile review_context "$tmpdir/review-context.md" \
+    --arg model "$MODEL" \
+    '{
+      model: $model,
+      temperature: 0,
+      messages: [
+        {role: "system", content: $prompt},
+        {role: "user", content: $review_context}
+      ]
+    }' > "$tmpdir/gateway-request.json"
 
-headers=(-H "Content-Type: application/json")
-if is_cloudflare_gateway_url; then
-  if [ -n "$BYOK_ALIAS" ]; then
-    headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
-  elif [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+  headers=(-H "Content-Type: application/json")
+  if is_cloudflare_gateway_url; then
+    if [ -n "$BYOK_ALIAS" ]; then
+      headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
+    elif [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+      headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
+    fi
+    if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
+      headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
+    fi
+  else
     headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
   fi
-  if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
-    headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
+
+  set +e
+  http_status="$(
+    curl --silent --show-error \
+      --write-out "%{http_code}" \
+      --output "$tmpdir/gateway-response.json" \
+      "${headers[@]}" \
+      --data-binary "@$tmpdir/gateway-request.json" \
+      "$CHAT_COMPLETIONS_URL"
+  )"
+  curl_status=$?
+  set -e
+
+  if [ "$curl_status" -ne 0 ]; then
+    echo "Synclinator chat completions request failed before receiving a response." >&2
+    exit "$curl_status"
   fi
-else
-  headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
-fi
 
-set +e
-http_status="$(
-  curl --silent --show-error \
-    --write-out "%{http_code}" \
-    --output "$tmpdir/gateway-response.json" \
-    "${headers[@]}" \
-    --data-binary "@$tmpdir/gateway-request.json" \
-    "$CHAT_COMPLETIONS_URL"
-)"
-curl_status=$?
-set -e
+  case "$http_status" in
+    2*) ;;
+    *)
+      echo "Synclinator chat completions request failed with HTTP ${http_status}." >&2
+      if [ -s "$tmpdir/gateway-response.json" ]; then
+        jq -r '.error.message? // .message? // .error? // .' "$tmpdir/gateway-response.json" >&2 \
+          || cat "$tmpdir/gateway-response.json" >&2
+      fi
+      exit 1
+      ;;
+  esac
 
-if [ "$curl_status" -ne 0 ]; then
-  echo "Synclinator chat completions request failed before receiving a response." >&2
-  exit "$curl_status"
-fi
-
-case "$http_status" in
-  2*) ;;
-  *)
-    echo "Synclinator chat completions request failed with HTTP ${http_status}." >&2
-    if [ -s "$tmpdir/gateway-response.json" ]; then
-      jq -r '.error.message? // .message? // .error? // .' "$tmpdir/gateway-response.json" >&2 \
-        || cat "$tmpdir/gateway-response.json" >&2
-    fi
-    exit 1
-    ;;
-esac
-
-jq -r '.choices[0].message.content // empty' "$tmpdir/gateway-response.json" > "$tmpdir/review-content.raw"
-if jq . "$tmpdir/review-content.raw" > "$tmpdir/review-result.json" 2>/dev/null; then
-  :
-else
-  awk '
-    /^```/ {
-      if (in_fence) {
-        exit
+  jq -r '.choices[0].message.content // empty' "$tmpdir/gateway-response.json" > "$tmpdir/review-content.raw"
+  if jq . "$tmpdir/review-content.raw" > "$tmpdir/review-result.json" 2>/dev/null; then
+    :
+  else
+    awk '
+      /^```/ {
+        if (in_fence) {
+          exit
+        }
+        in_fence = 1
+        next
       }
-      in_fence = 1
-      next
-    }
-    in_fence {
-      print
-    }
-  ' "$tmpdir/review-content.raw" > "$tmpdir/review-content-fenced.json"
-  if ! jq . "$tmpdir/review-content-fenced.json" > "$tmpdir/review-result.json" 2>/dev/null; then
-    echo "Synclinator response did not contain valid review JSON." >&2
+      in_fence {
+        print
+      }
+    ' "$tmpdir/review-content.raw" > "$tmpdir/review-content-fenced.json"
+    if ! jq . "$tmpdir/review-content-fenced.json" > "$tmpdir/review-result.json" 2>/dev/null; then
+      echo "Synclinator response did not contain valid review JSON." >&2
+      exit 1
+    fi
+  fi
+fi
+
+if ! jq '
+  def severity_array($key):
+    (
+      if has($key) then .[$key]
+      elif ((.findings? | type) == "object") and (.findings | has($key)) then .findings[$key]
+      else []
+      end
+    )
+    | if type == "array" then . else error($key + " must be an array") end;
+
+  def normalized_confidence($value):
+    ($value // "medium" | tostring | ascii_downcase) as $confidence
+    | if (["high", "medium", "low"] | index($confidence)) then $confidence else "medium" end;
+
+  def validated_findings($items; $severity):
+    $items
+    | map(
+        if type != "object" then
+          error($severity + " finding must be an object")
+        elif ((.title? | type) != "string")
+          or ((.impact? | type) != "string")
+          or ((.recommendation? | type) != "string")
+          or ((.location? | type) != "string") then
+          error($severity + " finding must include string title, impact, recommendation, and location")
+        else
+          (.category // "Code Quality/Maintainability" | tostring) as $category
+          | (.location | tostring) as $location
+          | (.title | tostring) as $title
+          | {
+            state_key: (.state_key // ([$severity, $category, $location, $title] | join(" | ")) | tostring),
+            title: .title,
+            impact: .impact,
+            recommendation: .recommendation,
+            location: $location,
+            category: $category,
+            confidence: normalized_confidence(.confidence),
+            blocking: ($severity == "critical"),
+            evidence: (.evidence // "" | tostring)
+          }
+        end
+      );
+
+  {
+    score: (.score | tonumber),
+    summary: (.summary // "" | tostring),
+    critical: validated_findings(severity_array("critical"); "critical"),
+    warning: validated_findings(severity_array("warning"); "warning"),
+    suggestion: validated_findings(severity_array("suggestion"); "suggestion"),
+    resolved_previous_finding_keys: (
+      .resolved_previous_finding_keys // []
+      | if type == "array" then map(tostring) else error("resolved_previous_finding_keys must be an array") end
+    )
+  }
+  | .suggestion += (.warning | map(select(.confidence == "low") | .blocking = false))
+  | .warning |= map(select(.confidence != "low"))
+  | if (.summary | gsub("\\s"; "") | length) == 0 then
+      .summary = "Synclinator completed the review. See severity sections for findings."
+    else
+      .
+    end
+  | if (.score < 1 or .score > 5) then error("score must be between 1 and 5") else . end
+' "$tmpdir/review-result.json" > "$tmpdir/review-result-normalized.json"; then
+  echo "Synclinator response did not match the expected review schema." >&2
+  exit 1
+fi
+mv "$tmpdir/review-result-normalized.json" "$tmpdir/review-result.json"
+
+if [ "$reuse_previous_result" != "true" ]; then
+  if ! jq --slurpfile previous "$tmpdir/previous-open-findings.json" '
+    def keyset($items):
+      reduce ($items // [])[] as $key ({}; .[$key] = true);
+
+    ($previous[0] // []) as $previous_findings
+    | ((.resolved_previous_finding_keys // []) | keyset(.)) as $resolved_set
+    | (((.critical // []) + (.warning // [])) | map(.state_key) | keyset(.)) as $present_set
+    | (
+        $previous_findings
+        | map(
+            select(
+              (($resolved_set[.state_key] // false) | not)
+              and (($present_set[.state_key] // false) | not)
+            )
+          )
+      ) as $carry_forward
+    | .critical += ($carry_forward | map(select(.severity == "critical") | del(.severity)))
+    | .warning += ($carry_forward | map(select(.severity == "warning") | del(.severity)))
+  ' "$tmpdir/review-result.json" > "$tmpdir/review-result-carried.json"; then
+    echo "Synclinator could not merge previous review state into the current result." >&2
     exit 1
   fi
+  mv "$tmpdir/review-result-carried.json" "$tmpdir/review-result.json"
 fi
 
 score="$(jq -r '.score' "$tmpdir/review-result.json")"
 critical_count="$(jq '.critical | length' "$tmpdir/review-result.json")"
 warning_count="$(jq '.warning | length' "$tmpdir/review-result.json")"
+suggestion_count="$(jq '.suggestion | length' "$tmpdir/review-result.json")"
+
+if [ "$critical_count" -gt 0 ] && awk "BEGIN { exit !($score > 1.0) }"; then
+  jq '.score = 1.0' "$tmpdir/review-result.json" > "$tmpdir/review-result-scored.json"
+  mv "$tmpdir/review-result-scored.json" "$tmpdir/review-result.json"
+  score="1.0"
+elif [ "$warning_count" -gt 0 ] && awk "BEGIN { exit !($score > 3.0) }"; then
+  jq '.score = 3.0' "$tmpdir/review-result.json" > "$tmpdir/review-result-scored.json"
+  mv "$tmpdir/review-result-scored.json" "$tmpdir/review-result.json"
+  score="3.0"
+fi
+
+while IFS= read -r finding_ref; do
+  severity="$(jq -r '.severity' <<< "$finding_ref")"
+  index="$(jq -r '.index' <<< "$finding_ref")"
+  location="$(jq -r '.location' <<< "$finding_ref")"
+  evidence="$(jq -r '.evidence' <<< "$finding_ref")"
+  source_path="${location%:*}"
+  snippet_path="$tmpdir/finding-snippet-${severity}-${index}.txt"
+  if write_location_snippet "$location" "$evidence" "$snippet_path" && [ -s "$snippet_path" ]; then
+    jq \
+      --arg severity "$severity" \
+      --argjson index "$index" \
+      --rawfile code_snippet "$snippet_path" \
+      --arg code_language "$(language_for_path "$source_path")" \
+      '.[$severity][$index].code_snippet = $code_snippet | .[$severity][$index].code_language = $code_language' \
+      "$tmpdir/review-result.json" > "$tmpdir/review-result-with-snippet.json"
+    mv "$tmpdir/review-result-with-snippet.json" "$tmpdir/review-result.json"
+  fi
+done < <(
+  jq -c '
+    ["critical", "warning", "suggestion"][] as $severity
+    | .[$severity]
+    | to_entries[]
+    | {
+        severity: $severity,
+        index: .key,
+        location: (.value.location // ""),
+        evidence: (.value.evidence // "")
+      }
+  ' "$tmpdir/review-result.json"
+)
 
 jq -r '
-  def findings($items; $empty):
-    if ($items | length) == 0 then $empty
-    else
-      $items
-      | map("- **\(.title)**\n  - Location: `\(.location)`\n  - Impact: \(.impact)\n  - Recommendation: \(.recommendation)")
-      | join("\n")
+  def finding_word($count):
+    if $count == 1 then "finding" else "findings" end;
+
+  def severity_icon($label):
+    if $label == "Critical" then "🚨"
+    elif $label == "Warning" then "⚠️"
+    elif $label == "Suggestion" then "💡"
+    else ""
     end;
 
-  "### Summary\n" + (.summary | rtrimstr("\n")) + "\n\n"
-  + "### Critical\n" + findings(.critical; "No critical issues found.") + "\n\n"
-  + "### Warning\n" + findings(.warning; "No warnings found.") + "\n\n"
-  + "### Suggestion\n" + findings(.suggestion; "No suggestions.")
+  def finding_block($label; $finding; $index):
+    "#### \(severity_icon($label)) \($label) \($index + 1): \($finding.title) (`\($finding.location)`)\n\n"
+    + (
+      if (($finding.evidence // "") | length) == 0 then
+        ""
+      else
+        "- **Evidence:** \($finding.evidence)\n"
+      end
+    )
+    + (
+      if (($finding.code_snippet // "") | length) == 0 then
+        ""
+      else
+        "- **Impacted code:**\n\n"
+        + "````\($finding.code_language // "python")\n"
+        + ($finding.code_snippet | rtrimstr("\n"))
+        + "\n````\n\n"
+      end
+    )
+    + "- **Impact:** \($finding.impact)\n"
+    + "- **Recommendation:** \($finding.recommendation)\n";
+
+  def severity_section($label; $items; $empty; $open):
+    "<details" + (if $open then " open" else "" end) + ">\n"
+    + "<summary><strong>\(severity_icon($label)) \($label)</strong> (\($items | length) \(finding_word($items | length)))</summary>\n\n"
+    + (
+      if ($items | length) == 0 then
+        $empty + "\n"
+      else
+        $items
+        | to_entries
+        | map(finding_block($label; .value; .key))
+        | join("\n---\n\n")
+      end
+    )
+    + "\n</details>\n";
+
+  "### Summary\n\n" + (.summary | rtrimstr("\n")) + "\n\n"
+  + "---\n\n"
+  + "### Findings\n\n"
+  + severity_section("Critical"; .critical; "No critical issues found."; true) + "\n"
+  + "---\n\n"
+  + severity_section("Warning"; .warning; "No warnings found."; true) + "\n"
+  + "---\n\n"
+  + severity_section("Suggestion"; .suggestion; "No suggestions."; false)
 ' "$tmpdir/review-result.json" > "$tmpdir/rendered-blocks.md"
 
 auto_approved=false
@@ -346,30 +1004,71 @@ if awk "BEGIN { exit !($score >= 4.0) }" \
   auto_approved=true
 fi
 
-if [ "$critical_count" -gt 0 ]; then
-  status="Blocked by Critical findings"
-elif [ "$warning_count" -gt 0 ]; then
-  status="Warnings require remediation before approval"
-else
-  status="Review completed"
-fi
-
-if [ "$auto_approved" = "true" ]; then
-  approval="PR has been approved automatically."
-elif [ "$changed_lines" -ge 500 ]; then
-  approval="Manual approval is required because this PR exceeds the 500-line automatic approval limit."
-else
-  approval="PR was not approved automatically."
-fi
+jq -n \
+  --arg repository "$REPO" \
+  --arg pr_number "$PR_NUMBER" \
+  --arg model "$MODEL" \
+  --arg full_review_base_sha "$REVIEW_BASE_SHA" \
+  --arg current_review_base_sha "$REVIEW_START_SHA" \
+  --arg reviewed_head_sha "$HEAD_SHA" \
+  --arg review_mode "$review_mode" \
+  --argjson total_reviewable_changed_lines "$changed_lines" \
+  --argjson current_reviewable_changed_lines "$review_changed_lines" \
+  --argjson auto_approved "$auto_approved" \
+  --slurpfile review_result "$tmpdir/review-result.json" \
+  '
+  ($review_result[0]) as $review
+  | {
+      schema_version: 1,
+      repository: $repository,
+      pr_number: $pr_number,
+      model: $model,
+      full_review_base_sha: $full_review_base_sha,
+      current_review_base_sha: $current_review_base_sha,
+      reviewed_head_sha: $reviewed_head_sha,
+      review_mode: $review_mode,
+      total_reviewable_changed_lines: $total_reviewable_changed_lines,
+      current_reviewable_changed_lines: $current_reviewable_changed_lines,
+      score: $review.score,
+      critical_count: ($review.critical | length),
+      warning_count: ($review.warning | length),
+      suggestion_count: ($review.suggestion | length),
+      auto_approved: $auto_approved,
+      resolved_previous_finding_keys: ($review.resolved_previous_finding_keys // []),
+      review_result: $review,
+      open_findings: (
+        (($review.critical // []) | map(. + {severity: "critical"}))
+        + (($review.warning // []) | map(. + {severity: "warning"}))
+      )
+    }
+  ' > "$tmpdir/next-state.json"
+state_payload="$(base64 < "$tmpdir/next-state.json" | tr -d '\n')"
 
 {
   printf '%s\n' "$MARKER"
+  printf '%s%s%s\n' "$STATE_PREFIX" "$state_payload" "$STATE_SUFFIX"
   printf '## Synclinator Review\n\n'
-  printf '**Score:** %.1f/5\n' "$score"
-  printf '**Status:** %s\n' "$status"
-  printf '**Approval:** %s\n' "$approval"
-  printf '**Reviewable changed lines:** %s/500 (tests and markdown excluded)\n' "$changed_lines"
-  printf '**Reviewed range:** `%s..%s`\n\n' "${REVIEW_BASE_SHA:0:12}" "${HEAD_SHA:0:12}"
+  printf '| Field | Result |\n'
+  printf '|---|---|\n'
+  printf '| Score | `%.1f/5` |\n' "$score"
+  printf '| Findings | 🚨 Critical: `%s`; ⚠️ Warning: `%s`; 💡 Suggestion: `%s` |\n\n' \
+    "$critical_count" "$warning_count" "$suggestion_count"
+  printf '<details>\n'
+  printf '<summary><strong>Review metadata</strong></summary>\n\n'
+  printf '%s `%s`\n' '- **Repository:**' "$REPO"
+  printf '%s `#%s`\n' '- **Pull request:**' "$PR_NUMBER"
+  printf '%s `%s`\n' '- **Review mode:**' "$review_mode"
+  printf '%s\n' '- **Ranges:**'
+  printf '%s `%s..%s`\n' '  - Full PR:' "$REVIEW_BASE_SHA" "$HEAD_SHA"
+  printf '%s `%s..%s`\n' '  - Current review:' "$REVIEW_START_SHA" "$HEAD_SHA"
+  printf '%s\n' '- **Line counts:**'
+  printf '%s `%s`\n' '  - Full PR reviewable lines:' "$changed_lines"
+  printf '%s `%s`\n' '  - Current review lines:' "$review_changed_lines"
+  printf '%s\n\n' '  - Tests and markdown excluded: `true`'
+  printf '%s\n\n' '---'
+  cat "$tmpdir/review-manifest.md"
+  printf '\n\n'
+  printf '</details>\n\n'
   cat "$tmpdir/rendered-blocks.md"
 } > "$tmpdir/comment.md"
 
@@ -415,8 +1114,11 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf 'auto_approved=%s\n' "$auto_approved"
     printf 'critical_count=%s\n' "$critical_count"
     printf 'warning_count=%s\n' "$warning_count"
+    printf 'suggestion_count=%s\n' "$suggestion_count"
     printf 'score=%.1f\n' "$score"
     printf 'reviewable_changed_lines=%s\n' "$changed_lines"
+    printf 'current_review_changed_lines=%s\n' "$review_changed_lines"
+    printf 'review_mode=%s\n' "$review_mode"
   } >> "$GITHUB_OUTPUT"
 fi
 

@@ -1,6 +1,12 @@
 name: Synclinator Review
 
 on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
   workflow_dispatch:
     inputs:
       pr_number:
@@ -14,13 +20,14 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: synclinator-${{ inputs.pr_number }}
+  group: synclinator-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
   review:
     name: Review Pull Request
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SYNCLINATOR_CHAT_COMPLETIONS_URL: ${{ vars.SYNCLINATOR_CHAT_COMPLETIONS_URL }}
@@ -36,7 +43,8 @@ jobs:
         env:
           API_ROOT: ${{ github.api_url }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          TRUSTED_CHECKOUT_REF: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
 
@@ -69,12 +77,13 @@ jobs:
             echo "number=${PR_NUMBER}"
             echo "base_sha=${base_sha}"
             echo "head_sha=${head_sha}"
+            echo "checkout_ref=${TRUSTED_CHECKOUT_REF}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out trusted workflow revision
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.pr.outputs.checkout_ref }}
           fetch-depth: 0
           persist-credentials: false
 
