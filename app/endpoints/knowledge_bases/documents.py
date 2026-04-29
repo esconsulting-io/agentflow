@@ -135,7 +135,7 @@ async def upload_kb_documents(
     """Upload documents to an existing knowledge base.
 
     Files are saved to S3 and a background ingestion job is created.
-    Poll GET /api/batches/{job_id} for progress.
+    Poll GET /api/v1/batches/{job_id} for progress.
     """
     kb = await get_kb_from_database(id)
 

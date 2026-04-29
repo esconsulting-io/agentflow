@@ -17,6 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 
 from app.endpoints.conversations import _generate_title_background
+from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
 from app.endpoints.principal_guards import require_machine_principal
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -290,7 +291,83 @@ def _build_runtime_kwargs(
         if request.reasoning_summary is not None:
             kwargs["reasoning_summary"] = request.reasoning_summary
 
+    retrieval_options = _build_agent_retrieval_options(request)
+    if retrieval_options:
+        kwargs["retrieval_options"] = retrieval_options
+
     return kwargs
+
+
+def _effective_enable_query_rewrite(request: Any) -> bool:
+    retrieval_options = getattr(request, "retrieval_options", None)
+    if retrieval_options and retrieval_options.enable_query_rewrite is not None:
+        return retrieval_options.enable_query_rewrite
+    return bool(getattr(request, "enable_query_rewrite", False))
+
+
+def _search_type_value(search_type: Any) -> str:
+    return str(getattr(search_type, "value", search_type))
+
+
+def _search_params_to_retrieval_tool_kwargs(params: SearchParams) -> dict[str, Any]:
+    candidates = {
+        "limit": params.top_k,
+        "search_type": _search_type_value(params.search_type),
+        "similarity_threshold": params.similarity_threshold,
+        "enable_query_rewrite": params.enable_query_rewrite,
+        "enable_query_expansion": params.enable_query_expansion,
+        "enable_hyde": params.enable_hyde,
+        "enable_surrounding_chunks": params.enable_surrounding_chunks,
+        "neighboring_chunks_count": params.neighboring_chunks_count,
+        "enable_mmr": params.enable_mmr,
+        "mmr_lambda": params.mmr_lambda,
+        "metadata_filters": params.metadata_filters,
+        "filters_sql": params.filters_sql,
+        "alpha": params.alpha,
+        "rrf_k": params.rrf_k,
+        "freshness_boost": params.freshness_boost,
+        "freshness_half_life_days": params.freshness_half_life_days,
+        "title_alpha": params.title_alpha,
+        "field_alphas": params.field_alphas,
+        "rerank": params.rerank,
+    }
+    return {key: value for key, value in candidates.items() if value is not None}
+
+
+def _build_retrieval_search_params(
+    request: Any,
+    *,
+    conversation_history: list[dict[str, Any]] | None = None,
+) -> SearchParams:
+    retrieval_options = getattr(request, "retrieval_options", None)
+    if retrieval_options:
+        return retrieval_options.to_search_params(
+            query=request.message,
+            default_top_k=DEFAULT_RETRIEVAL_TOP_K,
+            default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+            default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+            fallback_enable_query_rewrite=getattr(request, "enable_query_rewrite", False),
+            conversation_history=conversation_history,
+        )
+
+    return SearchParams(
+        query=request.message,
+        top_k=DEFAULT_RETRIEVAL_TOP_K,
+        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+        enable_query_rewrite=_effective_enable_query_rewrite(request),
+        conversation_history=conversation_history,
+    )
+
+
+def _build_agent_retrieval_options(request: Any) -> dict[str, Any] | None:
+    retrieval_options = getattr(request, "retrieval_options", None)
+    if not retrieval_options:
+        if _effective_enable_query_rewrite(request):
+            return {"enable_query_rewrite": True}
+        return None
+
+    return _search_params_to_retrieval_tool_kwargs(_build_retrieval_search_params(request))
 
 
 def _clean_origin_string(value: Any) -> str | None:
@@ -987,28 +1064,13 @@ async def chat_with_agent(
 
         allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
-            if not agent._db_agent_id:
-                logger.warning("Run-scoped KB search denied because agent has no database id")
-                raise HTTPException(
-                    status_code=403,
-                    detail="No requested knowledge bases are assigned to this agent.",
-                )
-
             db = await get_database()
-            assigned_kb_ids = set(await db.get_knowledge_bases(agent._db_agent_id))
-            allowed_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id in assigned_kb_ids]
-            denied_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id not in assigned_kb_ids]
-            if denied_kb_ids:
-                logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{id}'")
-            if not allowed_kb_ids:
-                denied_ids = ", ".join(denied_kb_ids)
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "No requested knowledge bases are assigned to this agent. "
-                        f"Denied knowledge base IDs: {denied_ids}"
-                    ),
-                )
+            allowed_kb_ids = await resolve_agent_knowledge_base_scope(
+                db=db,
+                agent_db_id=agent._db_agent_id,
+                agent_label=id,
+                requested_kb_ids=request.knowledge_bases,
+            )
 
         # Per-call allowlist — narrows the catalog rendering.
         if request.skills:
@@ -1118,35 +1180,15 @@ async def chat_with_agent(
             try:
                 # Rewrite is opt-in: auto-enabling on any existing history
                 # would add an LLM call to every multi-turn KB search.
-                retrieval_options = request.retrieval_options
-                enable_query_rewrite = (
-                    retrieval_options.enable_query_rewrite
-                    if retrieval_options and retrieval_options.enable_query_rewrite is not None
-                    else request.enable_query_rewrite
-                )
                 history_for_rewrite = (
                     await ConversationService.recent_history_for_rewrite(conversation_id)
-                    if enable_query_rewrite
+                    if _effective_enable_query_rewrite(request)
                     else None
                 )
-                if retrieval_options:
-                    search_params = retrieval_options.to_search_params(
-                        query=request.message,
-                        default_top_k=DEFAULT_RETRIEVAL_TOP_K,
-                        default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                        default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                        fallback_enable_query_rewrite=request.enable_query_rewrite,
-                        conversation_history=history_for_rewrite,
-                    )
-                else:
-                    search_params = SearchParams(
-                        query=request.message,
-                        top_k=DEFAULT_RETRIEVAL_TOP_K,
-                        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                        enable_query_rewrite=enable_query_rewrite,
-                        conversation_history=history_for_rewrite,
-                    )
+                search_params = _build_retrieval_search_params(
+                    request,
+                    conversation_history=history_for_rewrite,
+                )
                 search_result = await search_knowledge_bases_by_ids(
                     kb_ids=allowed_kb_ids,
                     params=search_params,
@@ -1263,6 +1305,10 @@ async def chat_with_agent(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
+        if allowed_kb_ids:
+            retrieval_options = dict(kwargs.get("retrieval_options") or {})
+            retrieval_options["knowledge_bases"] = allowed_kb_ids
+            kwargs["retrieval_options"] = retrieval_options
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
@@ -1692,8 +1738,20 @@ async def run_sub_agent_directly(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+        allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
-            set_knowledge_bases(request.knowledge_bases)
+            db = await get_database()
+            allowed_kb_ids = await resolve_agent_knowledge_base_scope(
+                db=db,
+                agent_db_id=getattr(sub_agent, "_db_agent_id", None),
+                agent_label=subagent_id,
+                requested_kb_ids=request.knowledge_bases,
+            )
+            if allowed_kb_ids:
+                set_knowledge_bases(allowed_kb_ids)
+                retrieval_options = dict(kwargs.get("retrieval_options") or {})
+                retrieval_options["knowledge_bases"] = allowed_kb_ids
+                kwargs["retrieval_options"] = retrieval_options
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         try:

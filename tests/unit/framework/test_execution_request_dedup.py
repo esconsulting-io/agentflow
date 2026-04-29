@@ -21,6 +21,7 @@ class _FakeAgent:
         self.name = "TestAgent"
         self.config_as_json = None
         self._db_agent_id: str | None = None
+        self.run_kwargs: list[dict] = []
 
     async def run(
         self,
@@ -33,6 +34,7 @@ class _FakeAgent:
         conversation_history: list[dict],
         **kwargs,
     ):
+        self.run_kwargs.append(kwargs)
         _ = (input, stream, verbose, call_id, conversation_id, message_id, conversation_history, kwargs)
         if False:
             yield None
@@ -211,7 +213,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_kb_search_filters_to_assigned_kbs_and_applies_retrieval_options(monkeypatch):
+async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     class _CapturingAgent(_FakeAgent):
@@ -281,7 +283,7 @@ async def test_chat_kb_search_filters_to_assigned_kbs_and_applies_retrieval_opti
     response = await exec_mod.chat_with_agent(
         _build_request(
             exec_mod,
-            knowledge_bases=["allowed-kb", "denied-kb"],
+            knowledge_bases=["allowed-kb"],
             retrieval_options={
                 "search_type": "keyword",
                 "limit": 3,
@@ -310,6 +312,98 @@ async def test_chat_kb_search_filters_to_assigned_kbs_and_applies_retrieval_opti
     assert params.neighboring_chunks_count == 2
     assert params.alpha == pytest.approx(0.2)
     assert fake_agent.inputs and '<KB name="Allowed KB"' in fake_agent.inputs[0]
+
+
+@pytest.mark.asyncio
+async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["allowed-kb"]
+
+    fake_agent = _FakeAgent()
+    fake_agent._db_agent_id = "agent-db-id"
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
+    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, knowledge_bases=["allowed-kb", "denied-kb"]),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == (
+        "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb"
+    )
+    search_knowledge_bases.assert_not_awaited()
+    assert fake_agent.run_kwargs == []
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_auto_retrieval_passes_retrieval_options_to_agent(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _CapturingAgent(_FakeAgent):
+        def __init__(self) -> None:
+            super().__init__()
+            self._db_agent_id = "agent-db-id"
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["allowed-kb"]
+
+    build_runtime_kwargs = exec_mod._build_runtime_kwargs
+    fake_agent = _CapturingAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
+    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", build_runtime_kwargs)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(
+            exec_mod,
+            knowledge_bases=["allowed-kb"],
+            enable_retrieval=True,
+            retrieval_options={
+                "search_type": "keyword",
+                "limit": 3,
+                "metadata_filters": {"category": "support"},
+                "neighboring_chunks_count": 2,
+                "keyword_weight": 0.8,
+            },
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    search_knowledge_bases.assert_not_awaited()
+    retrieval_options = fake_agent.run_kwargs[0]["retrieval_options"]
+    assert retrieval_options["knowledge_bases"] == ["allowed-kb"]
+    assert retrieval_options["limit"] == 3
+    assert retrieval_options["search_type"] == "keyword"
+    assert retrieval_options["metadata_filters"] == {"category": "support"}
+    assert retrieval_options["enable_surrounding_chunks"] is True
+    assert retrieval_options["neighboring_chunks_count"] == 2
+    assert retrieval_options["alpha"] == pytest.approx(0.2)
 
 
 @pytest.mark.asyncio

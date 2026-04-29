@@ -47,6 +47,15 @@ class _RetrievalAgent:
         return _events()
 
 
+class _CapabilityDatabase:
+    def __init__(self, assigned_kb_ids: list[str]) -> None:
+        self.assigned_kb_ids = assigned_kb_ids
+
+    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+        assert agent_id == "agent_123"
+        return list(self.assigned_kb_ids)
+
+
 def test_retrieval_capability_endpoint_passes_search_options():
     app = _build_test_app()
     client = TestClient(app)
@@ -54,6 +63,7 @@ def test_retrieval_capability_endpoint_passes_search_options():
 
     with (
         patch.object(capabilities, "get_agent_by_id", new=AsyncMock(return_value=agent)),
+        patch.object(capabilities, "get_database", new=AsyncMock(return_value=_CapabilityDatabase(["kb_123"]))),
         patch.object(capabilities, "_load_capability_history", new=AsyncMock(return_value=[])),
     ):
         response = client.post(
@@ -79,3 +89,30 @@ def test_retrieval_capability_endpoint_passes_search_options():
         "parent_call_id": None,
         "root_call_id": None,
     }
+
+
+def test_retrieval_capability_rejects_unassigned_knowledge_base():
+    app = _build_test_app()
+    client = TestClient(app)
+    agent = _RetrievalAgent()
+
+    with (
+        patch.object(capabilities, "get_agent_by_id", new=AsyncMock(return_value=agent)),
+        patch.object(capabilities, "get_database", new=AsyncMock(return_value=_CapabilityDatabase(["allowed-kb"]))),
+        patch.object(capabilities, "_load_capability_history", new=AsyncMock(return_value=[])),
+    ):
+        response = client.post(
+            "/agent/agent_123/capability/retrieve",
+            json={
+                "query": "refund policy",
+                "knowledge_bases": ["allowed-kb", "denied-kb"],
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": (
+            "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb"
+        )
+    }
+    assert agent.retrieve_kwargs is None

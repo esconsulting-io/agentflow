@@ -566,6 +566,19 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
     assert response.json() == {"detail": "Authentication required"}
 
 
+async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get("/api/v1/knowledge-bases/search-defaults")
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert "global_search_defaults" in payload
+    assert "search_quality_presets" in payload
+
+
 async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
     monkeypatch,
     auth_user: Auth0User,
@@ -632,6 +645,43 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-denied-kb", "msg-denied-kb")
+    finally:
+        app.dependency_overrides.pop(get_current_principal, None)
+
+
+async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
+    monkeypatch,
+    auth_user: Auth0User,
+):
+    patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
+
+    try:
+        _set_dependency_override(get_current_principal, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/agent/test-agent/chat",
+                json={
+                    "message": "Need selected context",
+                    "conversation_id": "conv-mixed-kb",
+                    "message_id": "msg-mixed-kb",
+                    "stream": False,
+                    "knowledge_bases": ["allowed-kb", "denied-kb"],
+                },
+            )
+
+        assert response.status_code == 403, response.text
+        assert response.json() == {
+            "detail": (
+                "One or more requested knowledge bases are not assigned to this agent. "
+                "Denied knowledge base IDs: denied-kb"
+            )
+        }
+        patched["ensure_conversation_exists"].assert_not_awaited()
+        patched["search_knowledge_bases"].assert_not_awaited()
+        assert patched["agent"].run_calls == 0
+        patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-mixed-kb", "msg-mixed-kb")
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
 

@@ -367,11 +367,21 @@ async def test_retrieval_tool_passes_history_to_search_params(monkeypatch: pytes
         async for result in retrieval_module.retrieval(
             query="docs",
             conversation_history=history,
+            metadata_filters={"category": "support"},
+            freshness_boost=True,
+            freshness_half_life_days=14,
+            title_alpha=0.7,
+            field_alphas={"heading": 0.4},
         )
     ]
 
     assert results
     assert captured_params[0].conversation_history is history
+    assert captured_params[0].metadata_filters == {"category": "support"}
+    assert captured_params[0].freshness_boost is True
+    assert captured_params[0].freshness_half_life_days == 14
+    assert captured_params[0].title_alpha == 0.7
+    assert captured_params[0].field_alphas == {"heading": 0.4}
 
 
 @pytest.mark.asyncio
@@ -396,6 +406,13 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
 
     monkeypatch.setattr(capabilities, "get_agent_by_id", AsyncMock(return_value=_FakeAgent()))
     monkeypatch.setattr(capabilities, "_load_capability_history", AsyncMock(return_value=[]))
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-1"
+            return ["550e8400-e29b-41d4-a716-446655440000"]
+
+    monkeypatch.setattr(capabilities, "get_database", AsyncMock(return_value=_FakeDb()))
 
     try:
         response = await capabilities.call_retrieval_capability(
@@ -473,3 +490,56 @@ async def test_retrieval_runtime_override_on_disabled_config_raises_without_muta
     # The defining invariant: no permanent registration leaked onto the
     # shared agent instance.
     assert captured_registrations == []
+
+
+@pytest.mark.asyncio
+async def test_agent_auto_retrieval_threads_runtime_options():
+    from framework.agents.agent import Agent
+    from framework.models.executable import ExecutionContext
+
+    class _StopAfterRetrieval(Exception):
+        pass
+
+    class _StubToolManager:
+        def get_tool(self, name: str):
+            assert name == "retrieval"
+            return object()
+
+    captured: dict[str, object] = {}
+
+    async def _capture_retrieve(**kwargs):  # noqa: ANN003
+        captured.update(kwargs)
+        yield Event.end(call_id="retrieve_agent-db-1", result={"total_results": 0})
+
+    async def _stop_before_llm(**_kwargs):  # noqa: ANN003
+        raise _StopAfterRetrieval
+
+    agent = Agent.__new__(Agent)
+    agent.name = "TestAgent"
+    agent.config = SimpleNamespace(id="agent-db-1", enable_retrieval=True)
+    agent._llm_service = object()
+    agent.tool_manager = _StubToolManager()  # type: ignore[assignment]
+    agent._ensure_initialized = lambda: None  # type: ignore[method-assign]
+    agent.retrieve = _capture_retrieve  # type: ignore[method-assign]
+    agent._prepare_run = _stop_before_llm  # type: ignore[method-assign]
+
+    with pytest.raises(_StopAfterRetrieval):
+        async for _ in agent._do(
+            input="Need context",
+            context=ExecutionContext(call_id="agent-call", conversation_history=[]),
+            enable_retrieval=True,
+            retrieval_options={
+                "knowledge_bases": ["kb-1"],
+                "limit": 3,
+                "search_type": "keyword",
+                "metadata_filters": {"category": "support"},
+                "enable_mmr": False,
+            },
+        ):
+            pass
+
+    assert captured["knowledge_bases"] == ["kb-1"]
+    assert captured["limit"] == 3
+    assert captured["search_type"] == "keyword"
+    assert captured["metadata_filters"] == {"category": "support"}
+    assert captured["enable_mmr"] is False

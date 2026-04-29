@@ -23,12 +23,12 @@ _submodules = [
     "documents",
     "files",
     "filter",
+    "search",
     "templates",
     "list_get",
     "preview",
     "processors",
     "refresh",
-    "search",
     "summary",
     "update",
 ]

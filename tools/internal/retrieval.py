@@ -201,9 +201,14 @@ async def retrieval(
             enable_mmr=kwargs.get("enable_mmr", True),
             mmr_lambda=kwargs.get("mmr_lambda", 0.5),
             metadata_filters=kwargs.get("metadata_filters"),
+            filters_sql=kwargs.get("filters_sql"),
             rerank=kwargs.get("rerank"),
             rrf_k=kwargs.get("rrf_k") if kwargs.get("rrf_k") is not None else 60,
             alpha=kwargs.get("alpha") if kwargs.get("alpha") is not None else 0.5,
+            freshness_boost=kwargs.get("freshness_boost"),
+            freshness_half_life_days=kwargs.get("freshness_half_life_days"),
+            title_alpha=kwargs.get("title_alpha"),
+            field_alphas=kwargs.get("field_alphas"),
         )
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,

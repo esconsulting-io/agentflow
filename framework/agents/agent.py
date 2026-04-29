@@ -1286,6 +1286,7 @@ class Agent(PromptMixin, Executable):
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
         capability_query: str | None = None,
+        retrieval_options: dict[str, Any] | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str] | None = None,
@@ -1347,15 +1348,23 @@ class Agent(PromptMixin, Executable):
                     "enable_retrieval=False; the capability tool was not registered at init. "
                     "Update the agent config to enable retrieval, or drop the runtime override."
                 )
+            retrieval_kwargs = dict(retrieval_options or {})
+            retrieval_knowledge_bases = retrieval_kwargs.pop("knowledge_bases", None)
+            retrieval_limit = retrieval_kwargs.pop("limit", 5)
+            retrieval_search_type = retrieval_kwargs.pop("search_type", "hybrid")
             retrieval_result: dict[str, Any] | None = None
             async for event in self.retrieve(
                 query=normalized_capability_query,
+                knowledge_bases=retrieval_knowledge_bases,
+                limit=retrieval_limit,
+                search_type=retrieval_search_type,
                 conversation_history=context.conversation_history[-10:],
                 verbose=context.verbose,
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
+                **retrieval_kwargs,
             ):
                 yield event
                 if event.type == EventType.END and isinstance(event.content, dict):
@@ -2579,6 +2588,7 @@ class Agent(PromptMixin, Executable):
         root_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
+        **search_options: Any,
     ) -> AsyncIterator[Event]:
         """Execute retrieval capability."""
         _retrieve_handle = start_llmobs_span(
@@ -2598,6 +2608,7 @@ class Agent(PromptMixin, Executable):
                     "limit": limit,
                     "search_type": search_type,
                     "conversation_history": conversation_history or [],
+                    **search_options,
                 },
                 call_id=call_id,
                 verbose=verbose,
