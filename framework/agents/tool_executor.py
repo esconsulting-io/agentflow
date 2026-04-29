@@ -918,6 +918,7 @@ class ToolExecutor:
                         "verbose": context.verbose,
                         "conversation_id": context.conversation_id,
                         "message_id": context.message_id,
+                        "conversation_history": context.conversation_history,
                         "model": self._model_override,
                         "temperature": self._temperature_override,
                         "request_context": self._request_context,

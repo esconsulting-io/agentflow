@@ -221,6 +221,7 @@ class BaseAgentRequest(BaseModel):
     # Conversation-specific capability overrides. These default from user
     # settings when absent and are passed through to Agent._do().
     enable_planning: bool | None = None
+    enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
 
     # LLM overrides
@@ -351,6 +352,9 @@ class CapabilityRequest(BaseModel):
     query: str
     call_id: str | None = None
     conversation_id: str | None = None
+    knowledge_bases: list[str] | None = None
+    limit: int = Field(default=5, ge=1, le=50)
+    search_type: str = Field(default="hybrid", pattern="^(semantic|keyword|hybrid)$")
 
     # For reflection
     original_query: str | None = None
@@ -367,6 +371,11 @@ class CapabilityRequest(BaseModel):
         if not normalized:
             raise ValueError("'conversation_id' cannot be empty")
         return normalized
+
+    @field_validator("knowledge_bases")
+    @classmethod
+    def validate_knowledge_bases(cls, v: list[str] | None):
+        return _normalize_optional_id_list(v, "knowledge_bases")
 
 
 class ToolRegistrationRequest(BaseModel):
@@ -472,6 +481,7 @@ class AgentConfigResponse(BaseModel):
     additional_context: dict[str, Any] | None
     max_turns: int
     enable_planning: bool
+    enable_retrieval: bool
     enable_reflection: bool
     max_reflection_attempts: int
     knowledge_bases: list[str] | None
@@ -484,11 +494,18 @@ class AgentConfigUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    description: str | None = None
+    icon: str | None = None
+    icon_type: str | None = None
     llm_config: dict[str, Any] | None = None
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int | None = None
+    enable_planning: bool | None = None
+    enable_retrieval: bool | None = None
+    enable_reflection: bool | None = None
+    max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None
 
 

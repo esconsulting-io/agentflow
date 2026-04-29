@@ -43,6 +43,7 @@ class SubAgentCreateRequest(BaseModel):
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_planning: bool = Field(default=False, description="Enable planning capability")
+    enable_retrieval: bool = Field(default=False, description="Enable retrieval capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
@@ -61,6 +62,7 @@ class SubAgentUpdateRequest(BaseModel):
     icon_color: str | None = None
     animation_type: str | None = None
     enable_planning: bool | None = None
+    enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
@@ -83,6 +85,7 @@ class SubAgentResponse(BaseModel):
     created_by_user_id: str | None  # Auth0 user ID
     tool_count: int
     enable_planning: bool
+    enable_retrieval: bool
     enable_reflection: bool
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
@@ -111,6 +114,7 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
         created_by_user_id=agent.created_by_user_id,
         tool_count=agent.tool_count,
         enable_planning=agent.enable_planning,
+        enable_retrieval=agent.enable_retrieval,
         enable_reflection=agent.enable_reflection,
         tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
         knowledge_bases=kb_ids,
@@ -181,6 +185,7 @@ async def create_sub_agent(
             icon_color=request.icon_color,
             animation_type=request.animation_type,
             enable_planning=request.enable_planning,
+            enable_retrieval=request.enable_retrieval,
             enable_reflection=request.enable_reflection,
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
@@ -268,6 +273,7 @@ async def get_sub_agent_config(
             "custom_instructions": sub_config.custom_instructions,
             "max_turns": sub_config.max_turns,
             "enable_planning": sub_config.enable_planning,
+            "enable_retrieval": sub_config.enable_retrieval,
             "enable_reflection": sub_config.enable_reflection,
             "max_reflection_attempts": sub_config.max_reflection_attempts,
             "knowledge_bases": kb_ids,

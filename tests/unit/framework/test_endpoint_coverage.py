@@ -65,31 +65,39 @@ class TestRemovedFieldsRejected:
             )
 
     def test_chat_request_accepts_conversation_capability_toggles(self):
-        """Planning/reflection are conversation-specific request overrides."""
+        """Capabilities are conversation-specific request overrides."""
         request = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
             message_id="msg-456",
             enable_planning=True,
+            enable_retrieval=True,
             enable_reflection=False,
         )
 
         assert request.enable_planning is True
+        assert request.enable_retrieval is True
         assert request.enable_reflection is False
 
-    def test_agent_config_update_rejects_capability_toggles(self):
-        """Admin config updates cannot toggle planning/reflection at runtime."""
-        with pytest.raises(ValidationError, match="enable_planning"):
-            AgentConfigUpdate(enable_planning=True)
+    def test_agent_config_update_accepts_admin_capability_toggles(self):
+        """Admin config updates can persist agent-level capability flags."""
+        request = AgentConfigUpdate(
+            enable_planning=True,
+            enable_retrieval=True,
+            enable_reflection=False,
+            max_reflection_attempts=2,
+        )
 
-        with pytest.raises(ValidationError, match="max_reflection_attempts"):
-            AgentConfigUpdate(max_reflection_attempts=5)
+        assert request.enable_planning is True
+        assert request.enable_retrieval is True
+        assert request.enable_reflection is False
+        assert request.max_reflection_attempts == 2
 
     def test_chat_request_does_not_default_capabilities_from_user_settings(self):
         """User settings must NOT silently populate per-request capability flags.
 
-        Capabilities like ``enable_planning`` / ``enable_reflection`` are
-        admin-controlled (see ``test_agent_config_update_rejects_capability_toggles``)
+        Capabilities like ``enable_planning`` / ``enable_retrieval`` /
+        ``enable_reflection`` are admin-controlled
         — letting user settings auto-fill them would route around that gate.
         Explicit values in the request body still flow through
         ``_build_runtime_kwargs(include_capability_overrides=True)``.
@@ -102,11 +110,12 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {"capabilities": {"enablePlanning": True, "enableReflection": True}},
+            {"capabilities": {"enablePlanning": True, "enableRetrieval": True, "enableReflection": True}},
             include_model=False,
         )
 
         assert request.enable_planning is None
+        assert request.enable_retrieval is None
         assert request.enable_reflection is None
 
 

@@ -3,6 +3,7 @@ Agent Capabilities Endpoints.
 
 This module contains endpoints for agent capabilities:
 - POST /capability/plan - Planning capability
+- POST /capability/retrieve - Retrieval capability
 - POST /capability/reflect - Reflection capability
 """
 
@@ -10,16 +11,21 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.agent import Agent
+from framework.context.tool_context import set_agent_id, set_knowledge_bases
+from framework.models.executable import EventType
 from framework.services.access_control_service import require_conversation_access
 
 router = APIRouter(
     prefix="/agent",
     tags=["agent-capabilities"],
 )
+security = HTTPBearer(auto_error=False)
 
 # =============================================================================
 # CAPABILITY ENDPOINTS
@@ -37,11 +43,36 @@ def _build_capability_call_id(request_call_id: str | None, prefix: str, agent_id
     return request_call_id or f"{prefix}_{agent_id}"
 
 
+def _bind_capability_context(
+    *,
+    agent: Any,
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+    knowledge_bases: list[str] | None = None,
+) -> None:
+    """Bind request and agent scope before invoking capability tools."""
+    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    agent_id = getattr(agent, "_db_agent_id", None) or getattr(agent.config, "id", None)
+    if agent_id:
+        set_agent_id(agent_id)
+    if knowledge_bases:
+        set_knowledge_bases(knowledge_bases)
+
+
 async def _collect_capability_result(events: AsyncIterator[Any]) -> Any:
     """Aggregate streamed capability delta events into a final result payload."""
     result_content: Any = ""
     async for event in events:
-        if event.type.value != "delta" or not event.content:
+        if event.type == EventType.ERROR:
+            content = event.content if isinstance(event.content, dict) else {}
+            raise HTTPException(
+                status_code=500,
+                detail=content.get("error_message") or "Capability execution failed",
+            )
+        if event.type == EventType.END and isinstance(event.content, dict) and "result" in event.content:
+            result_content = event.content["result"]
+            continue
+        if event.type != EventType.DELTA or not event.content:
             continue
         if isinstance(event.content, str):
             result_content = result_content + event.content if isinstance(result_content, str) else event.content
@@ -77,9 +108,11 @@ async def call_planning_capability(
     request: CapabilityRequest,
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Call the planning capability of an agent."""
     agent = await get_agent_by_id(id)
+    _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,
@@ -103,14 +136,57 @@ async def call_planning_capability(
     return {"result": result}
 
 
+@router.post("/{id}/capability/retrieve")
+async def call_retrieval_capability(
+    request: CapabilityRequest,
+    id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Call the retrieval capability of an agent."""
+    agent = await get_agent_by_id(id)
+    _bind_capability_context(
+        agent=agent,
+        current_user=current_user,
+        credentials=credentials,
+        knowledge_bases=request.knowledge_bases,
+    )
+    conversation_history = await _load_capability_history(
+        conversation_id=request.conversation_id,
+        user_id=current_user.auth0_user_id,
+    )
+
+    _ensure_capability_enabled(
+        agent,
+        "enable_retrieval",
+        "Agent does not have retrieval capability enabled",
+    )
+    call_id = _build_capability_call_id(request.call_id, "retrieve", id)
+    result = await _collect_capability_result(
+        agent.retrieve(
+            query=request.query,
+            knowledge_bases=request.knowledge_bases,
+            limit=request.limit,
+            search_type=request.search_type,
+            conversation_history=conversation_history,
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None,
+        )
+    )
+    return {"result": result}
+
+
 @router.post("/{id}/capability/reflect")
 async def call_reflection_capability(
     request: CapabilityRequest,
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(id)
+    _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,

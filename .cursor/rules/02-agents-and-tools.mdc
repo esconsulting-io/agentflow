@@ -91,7 +91,7 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 
 Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
 
-Key parameters: `name`, `label`, `description`, `agent` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`. (Retrieval is no longer a capability flag — it's a regular `@tool(agent=…)` registered to whichever agents should have it.)
+Key parameters: `name`, `label`, `description`, `agent` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_retrieval`, `enable_reflection`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`. Retrieval is both a capability flag and an internal `retrieval` tool: `enable_retrieval` turns on automatic pre-run KB retrieval and exposes the retrieval capability tool for model calls, while per-run `knowledge_bases` only narrows the agent's assigned KB grants.
 
 ## @tool Decorator
 

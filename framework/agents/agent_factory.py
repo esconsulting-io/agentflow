@@ -170,7 +170,11 @@ class AgentFactory:
         # 1. Remove code-registered tools the tenant has deactivated (is_active=false)
         #    but never remove capability tools — those are config-driven.
         # 2. Add tenant-specific tools (DB assignments, user-created tools).
-        scoped_tools = await tool_registry.get_tools_for_agent_scoped(agent.name)
+        scoped_tools = [
+            tool
+            for tool in await tool_registry.get_tools_for_agent_scoped(agent.name)
+            if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
+        ]
         scope = {t.name for t in scoped_tools}
 
         for name in list(agent.tool_manager.tools.keys()):

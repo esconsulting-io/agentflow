@@ -9,6 +9,10 @@ import uuid
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.services.knowledge_base_assignments import (
+    reconcile_agent_knowledge_bases,
+    validate_knowledge_base_ids,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -30,6 +34,7 @@ class SubAgentService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         enable_planning: bool = False,
+        enable_retrieval: bool = False,
         enable_reflection: bool = False,
         custom_instructions: str | None = None,
         tool_assignments: list[str] | None = None,
@@ -43,13 +48,18 @@ class SubAgentService:
 
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
+        validated_kb_ids = await validate_knowledge_base_ids(db, knowledge_bases)
+
         metadata = {
             "tool_assignments": tool_assignments or [],
             "ui_created": True,
             "created_via": "api",
             "parent_agent_id": parent_agent_id,
-            "animation_type": animation_type,  # Store animation type in metadata
         }
+        if icon_color is not None:
+            metadata["icon_color"] = icon_color
+        if animation_type is not None:
+            metadata["animation_type"] = animation_type
         agent_config = AgentConfig(
             id=agent_id,
             name=normalized_name,
@@ -67,9 +77,10 @@ class SubAgentService:
             additional_context=None,
             max_turns=10,
             enable_planning=enable_planning,
+            enable_retrieval=enable_retrieval,
             enable_reflection=enable_reflection,
             max_reflection_attempts=3,
-            knowledge_bases=knowledge_bases or [],
+            knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
             target_conversation_messages=30,
             preserve_recent_turns=10,
@@ -84,10 +95,9 @@ class SubAgentService:
         # Assign KBs using the junction table. Sequential (not asyncio.gather)
         # so a mid-batch failure stops further writes instead of leaving an
         # arbitrary subset committed with no clear retry boundary.
-        if knowledge_bases:
-            for kb_id in knowledge_bases:
-                await db.assign_knowledge_base(agent_id, kb_id)
-            logger.debug(f"Assigned {len(knowledge_bases)} KBs to sub-agent '{name}'")
+        if validated_kb_ids:
+            await reconcile_agent_knowledge_bases(db, agent_id, validated_kb_ids)
+            logger.debug(f"Assigned {len(validated_kb_ids)} KBs to sub-agent '{name}'")
 
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
         return created
@@ -109,23 +119,18 @@ class SubAgentService:
             updates["metadata"] = current_metadata
             updates["tool_count"] = len(current_metadata["tool_assignments"])
 
+        if "icon_color" in updates or "animation_type" in updates:
+            current_metadata = dict(updates.get("metadata") or agent.metadata or {})
+            if "icon_color" in updates:
+                current_metadata["icon_color"] = updates.pop("icon_color")
+            if "animation_type" in updates:
+                current_metadata["animation_type"] = updates.pop("animation_type")
+            updates["metadata"] = current_metadata
+
         # Handle knowledge_bases updates via junction table
         if "knowledge_bases" in updates:
-            new_kb_ids = updates.pop("knowledge_bases") or []
-            new_kb_set = set(new_kb_ids)
-            current_kb_ids = await db.get_knowledge_bases(agent_id)
-            current_kb_set = set(current_kb_ids)
-
-            to_remove = current_kb_set - new_kb_set
-            to_add = new_kb_set - current_kb_set
-
-            # Sequential (not asyncio.gather) so a mid-batch failure stops
-            # further writes. Removals first so we never double-assign on
-            # partial failure.
-            for kb_id in to_remove:
-                await db.unassign_knowledge_base(agent_id, kb_id)
-            for kb_id in to_add:
-                await db.assign_knowledge_base(agent_id, kb_id)
+            new_kb_ids = await validate_knowledge_base_ids(db, updates.pop("knowledge_bases") or [])
+            await reconcile_agent_knowledge_bases(db, agent_id, new_kb_ids)
 
             logger.debug(f"Updated KB assignments for sub-agent '{agent_id}': {new_kb_ids}")
 

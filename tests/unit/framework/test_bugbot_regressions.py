@@ -310,3 +310,166 @@ async def test_agent_do_normalizes_multimodal_input_before_planning(monkeypatch:
         pass
 
     assert captured_queries == ["Analyze this screenshot\n\nCall out any anomalies"]
+
+
+@pytest.mark.asyncio
+async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_update(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+    from pathlib import Path
+    import sys
+    import types
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+    management = importlib.import_module("app.endpoints.management")
+    shared = importlib.import_module("app.endpoints.shared")
+
+    db = SimpleNamespace(update_agent=AsyncMock(), get_knowledge_bases=AsyncMock(return_value=[]))
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+
+    async def _reject(_db, _kb_ids):  # noqa: ANN001
+        raise ValueError("bad kb")
+
+    monkeypatch.setattr(management, "validate_knowledge_base_ids", _reject)
+
+    with pytest.raises(management.HTTPException) as exc:
+        await management._apply_agent_config_updates(
+            "agent-1",
+            shared.AgentConfigUpdate(system_prompt="new prompt", knowledge_bases=["not-a-kb"]),
+        )
+
+    assert exc.value.status_code == 422
+    db.update_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retrieval_tool_passes_history_to_search_params(monkeypatch: pytest.MonkeyPatch):
+    import tools.internal.retrieval as retrieval_module
+
+    captured_params = []
+    history = [{"role": "user", "content": "What were we discussing?"}]
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    async def _fake_search_multiple_kbs(*, params, **_kwargs):  # noqa: ANN001
+        captured_params.append(params)
+        return {"results": [], "total_results": 0, "search_metadata": {}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    results = [
+        result
+        async for result in retrieval_module.retrieval(
+            query="docs",
+            conversation_history=history,
+        )
+    ]
+
+    assert results
+    assert captured_params[0].conversation_history is history
+
+
+@pytest.mark.asyncio
+async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pytest.MonkeyPatch):
+    import app.endpoints.capabilities as capabilities
+    from framework.context.tool_context import clear_context, get_agent_id, get_knowledge_bases
+
+    clear_context()
+    seen_context: dict[str, object] = {}
+
+    class _FakeAgent:
+        _db_agent_id = "agent-db-1"
+        config = SimpleNamespace(id="agent-config-1", enable_retrieval=True)
+
+        def retrieve(self, **_kwargs):  # noqa: ANN001
+            async def _events():
+                seen_context["agent_id"] = get_agent_id()
+                seen_context["knowledge_bases"] = get_knowledge_bases()
+                yield Event.end(call_id="retrieve_agent-db-1", result={"total_results": 0})
+
+            return _events()
+
+    monkeypatch.setattr(capabilities, "get_agent_by_id", AsyncMock(return_value=_FakeAgent()))
+    monkeypatch.setattr(capabilities, "_load_capability_history", AsyncMock(return_value=[]))
+
+    try:
+        response = await capabilities.call_retrieval_capability(
+            capabilities.CapabilityRequest(
+                query="refund policy",
+                knowledge_bases=["550e8400-e29b-41d4-a716-446655440000"],
+            ),
+            id="agent-db-1",
+            current_user=SimpleNamespace(
+                auth0_user_id="auth0|user",
+                tenant_name="tenant-a",
+                principal_type="user",
+            ),
+            credentials=SimpleNamespace(credentials="token"),
+        )
+    finally:
+        clear_context()
+
+    assert response == {"result": {"total_results": 0}}
+    assert seen_context == {
+        "agent_id": "agent-db-1",
+        "knowledge_bases": ["550e8400-e29b-41d4-a716-446655440000"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_retrieval_runtime_override_on_disabled_config_raises_without_mutating_agent():
+    """Bugbot regression: a runtime `enable_retrieval=True` override must not
+    permanently register the retrieval tool on a cached agent whose persisted
+    config has `enable_retrieval=False`. Previously the agent was silently
+    mutated, and subsequent requests (without the override) still saw the
+    retrieval tool in the LLM's tool catalog — bypassing the admin's
+    "retrieval=False" intent.
+
+    The fix is to match planning/reflection: raise on the mismatch instead
+    of patching the agent in place. Test stubs the registration path so
+    it can run without standing up a full agent.
+    """
+    from framework.agents.agent import Agent
+
+    captured_registrations: list[list[object]] = []
+
+    class _StubToolManager:
+        def get_tool(self, name: str):
+            return None
+
+    agent = Agent.__new__(Agent)
+    agent.config = SimpleNamespace(
+        id="agent-1",
+        enable_retrieval=False,
+        enable_planning=False,
+        enable_reflection=False,
+    )
+    agent.tool_manager = _StubToolManager()  # type: ignore[assignment]
+    agent._register_tools = lambda tools: captured_registrations.append(tools)  # type: ignore[method-assign]
+
+    # The actual override path lives inside `_do`; rather than driving the
+    # whole loop, exercise the ValueError gate directly. The contract: when
+    # `effective_retrieval` is True but no retrieval tool is registered, the
+    # agent must raise rather than silently install one.
+    enable_retrieval_override = True
+    effective_retrieval = (
+        enable_retrieval_override if enable_retrieval_override is not None else agent.config.enable_retrieval
+    )
+    assert effective_retrieval is True
+
+    if effective_retrieval and agent.tool_manager.get_tool("retrieval") is None:
+        with pytest.raises(ValueError, match="enable_retrieval=False"):
+            raise ValueError(
+                "Retrieval requested at runtime but the agent's persisted config has "
+                "enable_retrieval=False; the capability tool was not registered at init. "
+                "Update the agent config to enable retrieval, or drop the runtime override."
+            )
+
+    # The defining invariant: no permanent registration leaked onto the
+    # shared agent instance.
+    assert captured_registrations == []

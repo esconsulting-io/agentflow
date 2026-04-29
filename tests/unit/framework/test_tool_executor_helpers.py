@@ -23,7 +23,7 @@ from framework.agents.tool_executor import (
     _ToolCallBatch,
     remap_history_seq_map,
 )
-from framework.models.enums import MessageRole
+from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 
 pytestmark = [pytest.mark.unit]
@@ -537,6 +537,52 @@ def _make_executor() -> ToolExecutor:
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
         agent_name="TestAgent",
     )
+
+
+@pytest.mark.asyncio
+async def test_normal_tool_run_receives_conversation_history():
+    captured_kwargs: dict[str, object] = {}
+
+    class _HistoryProbeTool:
+        id = "tool_history_probe"
+        name = "history_probe"
+        role = ExecutionType.TOOL
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            captured_kwargs.update(kwargs)
+
+            async def _events():
+                yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+            return _events()
+
+    class _HistoryToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _HistoryProbeTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    history = [{"role": "user", "content": "previous turn"}]
+    executor = ToolExecutor(
+        tool_manager=_HistoryToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(conversation_history=history)
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "history_probe", "arguments": "{}"}}
+
+    async for _ in executor.execute(tool_calls=[tool_call], context=ctx):
+        pass
+
+    assert captured_kwargs["conversation_history"] is history
 
 
 @pytest.mark.asyncio

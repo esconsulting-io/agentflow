@@ -41,6 +41,10 @@ from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
+from framework.services.knowledge_base_assignments import (
+    reconcile_agent_knowledge_bases,
+    validate_knowledge_base_ids,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 # Router with authentication required for all routes
@@ -132,6 +136,7 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         additional_context=config.additional_context,
         max_turns=config.max_turns,
         enable_planning=config.enable_planning,
+        enable_retrieval=config.enable_retrieval,
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         knowledge_bases=kb_ids,
@@ -161,6 +166,7 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
         sub_agent_count=len(agent.list_sub_agents()),
         capabilities={
             "planning": agent.config.enable_planning,
+            "retrieval": agent.config.enable_retrieval,
             "reflection": agent.config.enable_reflection,
         },
     )
@@ -212,6 +218,11 @@ async def _apply_agent_config_updates(
 
     # Handle knowledge_bases via agent_knowledge_bases junction table (not an agents column)
     new_kb_ids: list[str] | None = updates.pop("knowledge_bases", None)
+    if new_kb_ids is not None:
+        try:
+            new_kb_ids = await validate_knowledge_base_ids(db, new_kb_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     updated = await db.update_agent(agent_id, updates)
 
@@ -219,17 +230,7 @@ async def _apply_agent_config_updates(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     if new_kb_ids is not None:
-        current_kb_ids = await db.get_knowledge_bases(agent_id)
-        current_set = set(current_kb_ids)
-        new_set = set(new_kb_ids)
-        to_add = new_set - current_set
-        to_remove = current_set - new_set
-        # Sequential (not asyncio.gather) so a mid-batch failure stops further
-        # writes instead of leaving an arbitrary subset committed.
-        for kb_id in to_remove:
-            await db.unassign_knowledge_base(agent_id, kb_id)
-        for kb_id in to_add:
-            await db.assign_knowledge_base(agent_id, kb_id)
+        await reconcile_agent_knowledge_bases(db, agent_id, new_kb_ids)
 
     registry = get_agent_registry()
     await registry.invalidate_cache(agent_id)

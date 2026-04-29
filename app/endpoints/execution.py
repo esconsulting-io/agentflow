@@ -1083,6 +1083,13 @@ async def chat_with_agent(
         async def _search_kb():
             if not request.knowledge_bases:
                 return None
+            effective_auto_retrieval = (
+                request.enable_retrieval
+                if request.enable_retrieval is not None
+                else getattr(agent.config, "enable_retrieval", False)
+            )
+            if effective_auto_retrieval:
+                return None
             try:
                 # Rewrite is opt-in: auto-enabling on any existing history
                 # would add an LLM call to every multi-turn KB search.
@@ -1251,6 +1258,7 @@ async def chat_with_agent(
             message_id=message_id,
             conversation_history=conversation_history,
             conversation_history_seq_map=conversation_history_seq_map,
+            capability_query=request.message,
             request_context=request_context,
             initial_seq=initial_seq,
             history_preloaded=True,
@@ -1626,7 +1634,7 @@ async def run_sub_agent_directly(
 
         kwargs = _build_runtime_kwargs(
             request,
-            # Pass through enable_planning / enable_reflection so the
+            # Pass through capability overrides so the
             # sub-agent body's overrides reach the runtime (mirrors chat).
             include_capability_overrides=True,
             include_llm_overrides=True,
@@ -1635,6 +1643,8 @@ async def run_sub_agent_directly(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+        if request.knowledge_bases:
+            set_knowledge_bases(request.knowledge_bases)
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         try:

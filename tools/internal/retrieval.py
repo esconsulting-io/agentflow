@@ -41,10 +41,8 @@ async def _get_available_kbs(
     """
     from framework.context.tool_context import get_knowledge_bases
 
-    all_kbs = await list_registered_knowledge_bases(limit=100)
-    if not all_kbs:
-        return []
-
+    scoped_ids = get_knowledge_bases()
+    assigned_kb_ids: list[str] = []
     if agent_id:
         from framework.database.connection import get_database
 
@@ -52,13 +50,27 @@ async def _get_available_kbs(
         assigned_kb_ids = await db.get_knowledge_bases(agent_id)
 
         if assigned_kb_ids:
-            all_kbs = [kb for kb in all_kbs if kb.id in assigned_kb_ids]
+            all_kbs = await list_registered_knowledge_bases(kb_ids=assigned_kb_ids, limit=len(assigned_kb_ids))
         else:
+            all_kbs = await list_registered_knowledge_bases(limit=100)
             all_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
             if not all_kbs:
                 return []
+    elif scoped_ids or kb_filter:
+        # `list_knowledge_bases(kb_ids=...)` matches BOTH the `id` (UUID) and
+        # `name` columns via OR — see `framework/knowledge/kb_lookup.py`. So
+        # mixed UUIDs and names in `kb_filter` resolve correctly in the same
+        # round trip; no need to fall back to fetching all 100 and filtering
+        # in Python. The downstream `kb.name in kb_filter` check on line 72
+        # then dedups against the same union.
+        requested = [*(scoped_ids or []), *(kb_filter or [])]
+        all_kbs = await list_registered_knowledge_bases(kb_ids=requested, limit=max(len(requested), 1))
+    else:
+        all_kbs = await list_registered_knowledge_bases(limit=100)
 
-    scoped_ids = get_knowledge_bases()
+    if not all_kbs:
+        return []
+
     if scoped_ids:
         all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]
 
@@ -181,6 +193,7 @@ async def retrieval(
             search_type=search_type,
             similarity_threshold=kwargs.get("similarity_threshold"),
             enable_query_rewrite=kwargs.get("enable_query_rewrite", False),
+            conversation_history=kwargs.get("conversation_history"),
             enable_query_expansion=kwargs.get("enable_query_expansion", False),
             enable_hyde=kwargs.get("enable_hyde", False),
             enable_surrounding_chunks=kwargs.get("enable_surrounding_chunks", False),

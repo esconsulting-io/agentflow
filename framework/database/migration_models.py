@@ -72,6 +72,7 @@ class Agent(Base):
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
+    enable_retrieval = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
@@ -92,6 +93,7 @@ class Agent(Base):
         Index("idx_agents_created_at", "created_at"),
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
+        Index("idx_agents_enable_retrieval", "enable_retrieval"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_implementation_type", "implementation_type"),
         Index("idx_agents_created_by", "created_by_user_id"),

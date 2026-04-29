@@ -1,9 +1,8 @@
 """
 Test sub-agent capability parameter handling.
 
-Validates that sub-agents accept capability parameters (enable_planning,
-enable_reflection) without executing actual LLM calls. Retrieval is no
-longer a capability flag — it's a regular @tool — so it's not exercised here.
+Validates that sub-agents accept capability parameters without executing
+actual LLM calls.
 """
 
 import pytest
@@ -24,6 +23,7 @@ pytestmark = [
     description="Test sub-agent for capability parameter testing",
     agent=["MainAgent"],
     enable_reflection=False,
+    enable_retrieval=False,
     enable_planning=False,
 )
 class CapabilitySubAgentForTest(SubAgent):
@@ -52,6 +52,7 @@ class TestSubAgentCapabilityParameters:
         sub = CapabilitySubAgentForTest()
         assert sub.name == "TestCapabilitySubAgent"
         assert sub.config.enable_planning is False
+        assert sub.config.enable_retrieval is False
 
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
@@ -59,6 +60,7 @@ class TestSubAgentCapabilityParameters:
 
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
+        assert sub.config.enable_retrieval is False
         assert sub.config.enable_planning is False
 
     def test_sub_agent_tool_registration_preserves_approval_config(self):
