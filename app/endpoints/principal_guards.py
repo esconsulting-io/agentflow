@@ -4,6 +4,16 @@ from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import Auth0User
 
+_TENANT_ADMIN_SCOPES = frozenset(
+    {
+        "admin",
+        "tenant:admin",
+        "llm:admin",
+        "llm:config:write",
+        "agentflow:admin",
+    }
+)
+
 
 def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
@@ -17,6 +27,24 @@ def require_machine_principal(current_principal: Auth0User, *, detail: str) -> N
 def require_user_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_type != "user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+
+def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
+    """Fail closed unless the caller may administer tenant-level settings.
+
+    AgentFlow does not own the product user table, so tenant-admin identity is
+    conveyed through token scopes/permissions from the upstream auth service for
+    direct user calls. Trusted machine principals are accepted for the Syncly API
+    facade after it performs the product-admin check.
+    """
+    if current_principal.principal_type == "machine":
+        return
+    require_user_principal(current_principal, detail="This endpoint requires a user principal.")
+    if not (_TENANT_ADMIN_SCOPES & set(current_principal.token_scopes or [])):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,

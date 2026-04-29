@@ -94,18 +94,21 @@ class LiteLLMReranker(BaseReranker):
             # LiteLLM rerank accepts either strings or dicts with "text" key
             doc_texts = [doc.content for doc in documents]
 
+            from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+
+            tenant_id = get_tenant_id()
+            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="rerank")
+
             rerank_kwargs: dict = {
-                "model": self.model,
+                "model": resolved_model.model,
                 "query": query,
                 "documents": doc_texts,
                 "top_n": top_n,
-                "custom_llm_provider": self.provider,
+                "custom_llm_provider": resolved_model.model.split("/", 1)[0],
                 "return_documents": self.return_documents,
             }
 
-            from framework.services.tenant_llm_service import resolve_tenant_api_key
-
-            api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+            api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
             if api_key:
                 rerank_kwargs["api_key"] = api_key
 

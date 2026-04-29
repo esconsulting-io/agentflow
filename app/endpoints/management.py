@@ -651,6 +651,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
 async def generate_tool_code(
     request: ToolGenerationRequest,
     id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Generate Python function code for a tool using the configured LLM service."""
     try:
@@ -698,6 +699,9 @@ async def generate_tool_code(
             model=model or "openai/gpt-5.4",
             temperature=temperature,
             stream=False,
+            tenant_id=current_user.tenant_name,
+            model_use_case="code_generation",
+            allow_model_policy_fallback=request.model is None,
         )
         # Robust content extraction across providers/shapes
         content = None

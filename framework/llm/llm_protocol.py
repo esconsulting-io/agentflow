@@ -52,6 +52,9 @@ class LLMService(Protocol):
         context: Any | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
+        model_use_case: str = "chat",
+        allow_model_policy_fallback: bool = True,
+        require_vision_model: bool = False,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
         pass
@@ -76,6 +79,9 @@ class LLMService(Protocol):
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         response_metadata: ResponseMetadata | None = None,
+        model_use_case: str = "chat",
+        allow_model_policy_fallback: bool = True,
+        require_vision_model: bool = False,
     ) -> Any:
         """Create a response via litellm.aresponses() for all providers.
 
@@ -105,6 +111,7 @@ class LLMService(Protocol):
         seed: int | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
+        model_use_case: str = "batch",
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.

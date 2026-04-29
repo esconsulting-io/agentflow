@@ -626,6 +626,7 @@ class ConversationMemoryManager:
                 # summary latency budget. Summarization is background
                 # work — fastest reasoning wins.
                 reasoning_effort="low",
+                model_use_case="conversation_summary",
             ),
             timeout=self.config.summary_timeout_seconds,
         )
@@ -655,6 +656,7 @@ Condensed summary:"""
                 # See _build_summary: pin minimal reasoning for the
                 # background compaction path for the same reason.
                 reasoning_effort="low",
+                model_use_case="conversation_summary",
             ),
             timeout=self.config.summary_timeout_seconds,
         )

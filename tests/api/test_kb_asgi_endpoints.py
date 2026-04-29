@@ -852,7 +852,12 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
         saved_filenames.extend([f.filename for f in files])
         return [f"/tmp/{f.filename}" for f in files]
 
-    async def _fake_generate_description_if_missing(description: str, _has_schema: bool, _saved_files: list[str]):
+    async def _fake_generate_description_if_missing(
+        description: str,
+        enable_llm_enrichment: bool,
+        saved_files: list[str],
+        tenant_id: str | None = None,
+    ):
         return description or "Generated test description"
 
     def _fake_apply_adaptive_chunking_defaults(

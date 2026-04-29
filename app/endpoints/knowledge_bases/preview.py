@@ -474,6 +474,7 @@ async def preview_knowledge_base(
                     stream=False,
                     response_format=_KB_PREVIEW_SCHEMA,
                     tenant_id=current_user.tenant_name,
+                    model_use_case="enrichment",
                 )
                 content = completion.choices[0].message.content if completion and completion.choices else None
                 if content:

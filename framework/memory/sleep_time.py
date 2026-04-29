@@ -458,6 +458,7 @@ async def _run_sleep_time_creation(
         max_tokens=3000,
         response_format=schema,
         tenant_id=get_tenant_id(),
+        model_use_case="tool",
     )
 
     raw_content = response.choices[0].message.content

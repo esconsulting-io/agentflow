@@ -833,6 +833,8 @@ class Agent(PromptMixin, Executable):
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
             "service_tier": get_chat_service_tier(),
+            "model_use_case": "sub_agent" if context.depth > 0 else "agent",
+            "allow_model_policy_fallback": model is None,
         }
         try:
             stream_generator = await asyncio.wait_for(

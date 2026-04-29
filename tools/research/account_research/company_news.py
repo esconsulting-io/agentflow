@@ -198,6 +198,7 @@ async def company_news(
         response_format=_COMPANY_NEWS_SCHEMA,
         stream=False,
         tenant_id=get_tenant_id(),
+        model_use_case="tool",
     )
     content = response.choices[0].message.content or "" if response and response.choices else ""
     summary_text, sources = _parse_synthesis_response(content)

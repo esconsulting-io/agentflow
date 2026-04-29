@@ -111,6 +111,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     stream=False,
                     response_format=_MULTI_QUERY_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
+                    model_use_case="query_processing",
                 ),
                 timeout=get_timeout("knowledge_embedding"),
             )

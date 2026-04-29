@@ -112,6 +112,7 @@ class ConversationTitleService:
                 reasoning_effort="low",
                 tenant_id=get_tenant_id(),
                 service_tier=get_background_service_tier(),
+                model_use_case="title",
             )
 
             # Extract title from response

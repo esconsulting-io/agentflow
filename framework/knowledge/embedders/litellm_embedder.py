@@ -204,8 +204,13 @@ class LiteLLMEmbedder(BaseEmbedder):
 
     async def _embed_batch(self, documents: list[str]) -> list[list[float]]:
         """Embed a single batch of documents."""
+        from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+
+        tenant_id = get_tenant_id()
+        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+
         kwargs = {
-            "model": self.model,
+            "model": resolved_model.model,
             "input": documents,
             "encoding_format": self.encoding_format,
         }
@@ -215,14 +220,12 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         # Add input_type for asymmetric models (improves recall 10-15%)
         if self.supports_input_type:
-            if "cohere" in self.model.lower():
+            if "cohere" in resolved_model.model.lower():
                 kwargs["input_type"] = "search_document"
-            elif "voyage" in self.model.lower():
+            elif "voyage" in resolved_model.model.lower():
                 kwargs["input_type"] = "document"
 
-        from framework.services.tenant_llm_service import resolve_tenant_api_key
-
-        tenant_api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+        tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
         if tenant_api_key:
             kwargs["api_key"] = tenant_api_key
 
@@ -249,17 +252,21 @@ class LiteLLMEmbedder(BaseEmbedder):
         if not query or not query.strip():
             return []
 
-        cache_key = (self.model, query)
-        cached = self._query_cache.get(cache_key)
-        if cached is not None:
-            self._query_cache.move_to_end(cache_key)
-            self._emit_cache_metric(hit=True)
-            return list(cached)
-        self._emit_cache_metric(hit=False)
-
         try:
+            from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+
+            tenant_id = get_tenant_id()
+            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+            cache_key = (resolved_model.model, query)
+            cached = self._query_cache.get(cache_key)
+            if cached is not None:
+                self._query_cache.move_to_end(cache_key)
+                self._emit_cache_metric(hit=True)
+                return list(cached)
+            self._emit_cache_metric(hit=False)
+
             kwargs = {
-                "model": self.model,
+                "model": resolved_model.model,
                 "input": [query],
                 "encoding_format": self.encoding_format,
             }
@@ -269,14 +276,12 @@ class LiteLLMEmbedder(BaseEmbedder):
 
             # Add input_type for asymmetric models (critical for recall!)
             if self.supports_input_type:
-                if "cohere" in self.model.lower():
+                if "cohere" in resolved_model.model.lower():
                     kwargs["input_type"] = "search_query"
-                elif "voyage" in self.model.lower():
+                elif "voyage" in resolved_model.model.lower():
                     kwargs["input_type"] = "query"
 
-            from framework.services.tenant_llm_service import resolve_tenant_api_key
-
-            tenant_api_key = await resolve_tenant_api_key(get_tenant_id(), self.model)
+            tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
             if tenant_api_key:
                 kwargs["api_key"] = tenant_api_key
 

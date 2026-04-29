@@ -79,6 +79,7 @@ class LLMQueryRewriter(BaseQueryRewriter):
                 max_tokens=120,
                 stream=False,
                 tenant_id=get_tenant_id(),
+                model_use_case="query_rewrite",
             )
         except Exception as e:  # noqa: BLE001 — query rewriting is optional; degrade to original query
             logger.warning(f"Query rewrite failed: {e}")

@@ -14,6 +14,7 @@ import pytest
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.tenant_llm_service import TenantModelPolicy
 
 pytestmark = [pytest.mark.api]
 
@@ -32,13 +33,19 @@ class _StubRegistry:
         return None
 
 
+class _StubTenantLLMService:
+    async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
+        return TenantModelPolicy("platform", frozenset(), frozenset(), {})
+
+
 @pytest.fixture
-def client_with_stub_registry():
+def client_with_stub_registry(monkeypatch):
     # Surgical teardown: pop only the override we installed so we don't
     # clobber module/session-scoped overrides from sibling tests, and
     # reset the tenant registry to None (tests/api/ has no autouse
     # fixture that does this — tests/unit/conftest.py does).
     set_agent_registry(_StubRegistry())
+    monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
         auth0_user_id="auth0|test",
         email="test@example.com",

@@ -54,6 +54,7 @@ from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.tracing_middleware import TracingMiddleware
 from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import TenantModelPolicyError
 
 logger = get_logger()
 
@@ -232,6 +233,21 @@ async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded
             "period_resets_at": reset_iso,
         },
         headers={"Retry-After": str(retry_after_seconds)},
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(TenantModelPolicyError)
+async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPolicyError):
+    """Map BYO model policy violations to a structured 403."""
+    logger.warning(
+        f"Tenant model policy blocked LLM request at {request.url.path}: {exc}",
+        event="tenant_model_policy.blocked",
+        data={"path": request.url.path, "error": str(exc)},
+    )
+    response = JSONResponse(
+        status_code=403,
+        content={"error": "tenant_model_policy_violation", "message": str(exc)},
     )
     return _attach_cors_headers(request, response)
 

@@ -39,6 +39,7 @@ class BatchLLMService:
         response_format: dict | None = None,
         max_concurrent: int = 10,
         tenant_id: str | None = None,
+        model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
     ) -> list[dict]:
         """
@@ -96,6 +97,7 @@ class BatchLLMService:
             response_format=response_format,
             max_tokens=max_tokens,
             tenant_id=tenant_id,
+            model_use_case=model_use_case,
             cancellation_token=cancellation_token,
         )
 

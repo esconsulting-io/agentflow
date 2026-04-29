@@ -95,10 +95,13 @@ async def test_custom_keys_cache_expired_entry_counts_as_miss(_mock_metrics_clie
 
     with patch("framework.services.tenant_llm_service.get_database") as mock_db:
         mock_db.side_effect = RuntimeError("stop here")
-        with pytest.raises(RuntimeError, match="stop here"):
-            await svc._tenant_uses_custom_keys("tenant-a")
+        # _tenant_uses_custom_keys catches the DB failure and degrades to
+        # the platform-key default; the cache miss metric still fires.
+        result = await svc._tenant_uses_custom_keys("tenant-a")
 
-    # A miss was recorded before the DB call raised.
+    assert result is False
+
+    # A miss was recorded for the expired entry.
     miss_calls = [
         call
         for call in _mock_metrics_client.increment.call_args_list

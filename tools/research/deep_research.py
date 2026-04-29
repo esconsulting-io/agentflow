@@ -100,6 +100,7 @@ async def _llm_structured_json(
     prompt: str,
     config: dict[str, Any],
     response_format: dict[str, Any],
+    model_use_case: str = "research_planning",
 ) -> dict[str, Any]:
     """Call the LLM with a strict json_schema response_format and return the parsed payload.
 
@@ -113,6 +114,7 @@ async def _llm_structured_json(
         stream=False,
         response_format=response_format,
         tenant_id=get_tenant_id(),
+        model_use_case=model_use_case,
     )
     content = response.choices[0].message.content
     if not content:
@@ -667,7 +669,11 @@ current research quality (0.0-1.0)."""
 
     try:
         return await _llm_structured_json(
-            llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG, _GAP_ANALYSIS_SCHEMA
+            llm_service,
+            prompt,
+            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+            _GAP_ANALYSIS_SCHEMA,
+            model_use_case="research_reflection",
         )
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Gap analysis failed: {e}")
@@ -713,7 +719,11 @@ Set is_complete=true iff quality_score >= the threshold AND coverage_score is hi
 
     try:
         return await _llm_structured_json(
-            llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG, _QUALITY_ASSESSMENT_SCHEMA
+            llm_service,
+            prompt,
+            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+            _QUALITY_ASSESSMENT_SCHEMA,
+            model_use_case="research_reflection",
         )
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Quality assessment failed: {e}")
@@ -777,6 +787,7 @@ Write in a professional, analytical tone suitable for business/research use."""
             temperature=temperature,
             stream=True,
             tenant_id=get_tenant_id(),
+            model_use_case="research_synthesis",
         ):
             if chunk and hasattr(chunk, "choices") and chunk.choices:
                 delta = getattr(chunk.choices[0], "delta", None)

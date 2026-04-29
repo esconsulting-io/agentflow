@@ -638,6 +638,18 @@ class UserBudgetConfig(Base):
     __table_args__ = (Index("idx_user_budget_config_updated_at", "updated_at"),)
 
 
+class TenantConfigModel(Base):
+    """Singleton tenant-scoped configuration row. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "tenant_config"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
+    llm_key_mode = Column(String(20), nullable=False, server_default="platform")
+    updated_by_user_id = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class PromptConfig(Base):
     """Per-agent persisted prompt assembly config. FOR MIGRATIONS ONLY."""
 
@@ -893,6 +905,10 @@ class LLMConfigurationModel(Base):
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
+    allowed_models = Column(JSONB, nullable=True)
+    default_models = Column(JSONB, nullable=True)
+    key_last_four = Column(String(16), nullable=True)
+    key_fingerprint = Column(String(64), nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"), index=True)
     created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string

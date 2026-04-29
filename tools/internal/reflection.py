@@ -96,6 +96,7 @@ async def reflection(
         stream=False,
         reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
+        model_use_case="reflection",
     )
 
     reflection_content = ""

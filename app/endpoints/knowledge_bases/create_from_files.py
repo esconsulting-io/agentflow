@@ -60,6 +60,7 @@ async def _generate_and_persist_description(
         description="",
         enable_llm_enrichment=enable_llm_enrichment,
         saved_files=saved_files,
+        tenant_id=tenant_name,
     )
     if not generated or not generated.strip():
         return

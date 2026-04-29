@@ -5,6 +5,8 @@ A centralized service for analyzing images with vision-capable LLMs.
 import base64
 import mimetypes
 
+from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_vision_message
@@ -83,9 +85,12 @@ class VisionAnalyzer:
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
-                model="gpt-5.4",
+                model=DEFAULT_AGENT_LLM_MODEL,
                 temperature=0.1,
                 stream=False,
+                tenant_id=get_tenant_id(),
+                model_use_case="vision",
+                require_vision_model=True,
             )
 
             if response.choices and response.choices[0].message.content:

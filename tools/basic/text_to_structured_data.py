@@ -4,6 +4,7 @@ from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
+from framework.context.tool_context import get_tenant_id
 from framework.llm.llm_protocol import LLMService
 from framework.services.service_registry import ServiceRegistry
 
@@ -76,11 +77,14 @@ async def convert_text_to_structured_data(
     target_temperature = kwargs.get("temperature", DEFAULT_TOOL_LLM_CONFIG["temperature"])
     target_max_tokens = kwargs.get("max_tokens", DEFAULT_TOOL_LLM_CONFIG["max_tokens"])
 
-    completion = await llm_service.create_completion(
+    completion = await llm_service.create_chat_completion(
         messages=messages,
         model=target_model,
         temperature=target_temperature,
         max_tokens=target_max_tokens,
+        stream=False,
+        tenant_id=get_tenant_id(),
+        model_use_case="tool",
     )
 
     # Extract the content from the completion

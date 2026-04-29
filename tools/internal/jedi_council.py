@@ -175,6 +175,7 @@ async def _cast_council(
                 response_format=CASTING_RESPONSE_FORMAT,
                 max_tokens=1200,
                 tenant_id=tenant_id,
+                model_use_case="tool",
             )
             content = response.choices[0].message.content or ""
             payload = json.loads(content)
@@ -473,6 +474,7 @@ async def _stream_synthesis(
                 stream=True,
                 max_tokens=1200,
                 tenant_id=tenant_id,
+                model_use_case="tool",
             )
             async for chunk in stream:
                 try:

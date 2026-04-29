@@ -77,7 +77,7 @@ from framework.observability.tracing import start_span
 from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
-from framework.services.tenant_llm_service import resolve_tenant_api_key
+from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
 from framework.utils.async_tasks import fire_and_forget
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
@@ -1711,6 +1711,9 @@ class LiteLLMService:
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
+        model_use_case: str = "chat",
+        allow_model_policy_fallback: bool = True,
+        require_vision_model: bool = False,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -1722,7 +1725,6 @@ class LiteLLMService:
 
         Args:
             tenant_id: Optional tenant identifier for API key lookup
-
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
         if tenant_id is None:
@@ -1736,6 +1738,15 @@ class LiteLLMService:
             raise ValueError(
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
             )
+
+        resolved_model = await resolve_tenant_model(
+            tenant_id,
+            target_model,
+            use_case=model_use_case,
+            allow_fallback=allow_model_policy_fallback,
+            require_vision=require_vision_model,
+        )
+        target_model = resolved_model.model
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -2644,6 +2655,9 @@ class LiteLLMService:
         response_metadata: ResponseMetadata | None = None,
         service_tier: str | None = None,
         store: bool | None = None,
+        model_use_case: str = "chat",
+        allow_model_policy_fallback: bool = True,
+        require_vision_model: bool = False,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for all providers.
@@ -2662,6 +2676,18 @@ class LiteLLMService:
         target_model = model or self.default_model
         if not target_model:
             raise ValueError("Model must be specified")
+
+        if tenant_id is None:
+            tenant_id = get_tenant_id()
+
+        resolved_model = await resolve_tenant_model(
+            tenant_id,
+            target_model,
+            use_case=model_use_case,
+            allow_fallback=allow_model_policy_fallback,
+            require_vision=require_vision_model,
+        )
+        target_model = resolved_model.model
 
         # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock)
         # use chat completions: LiteLLM's Responses→chat bridge drops
@@ -2691,10 +2717,11 @@ class LiteLLMService:
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
+                model_use_case=model_use_case,
+                allow_model_policy_fallback=allow_model_policy_fallback,
+                require_vision_model=require_vision_model,
             )
 
-        if tenant_id is None:
-            tenant_id = get_tenant_id()
         await check_tenant_budget(tenant_id, context=context)
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
@@ -2985,6 +3012,7 @@ class LiteLLMService:
         seed: int | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
+        model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
     ) -> list[dict[str, Any]]:
         """
@@ -3034,6 +3062,7 @@ class LiteLLMService:
                         seed=seed,
                         reasoning_effort=reasoning_effort,
                         tenant_id=tenant_id,
+                        model_use_case=model_use_case,
                     )
 
                     # Extract content and usage
@@ -3069,9 +3098,10 @@ class LiteLLMService:
                                 completion_tokens_val = usage["completion_tokens"] or 0
                                 cache_read, cache_creation = _extract_cache_tokens(usage_obj)
                                 non_cached_input = max(0, prompt_tokens_val - cache_read - cache_creation)
+                                used_model = getattr(result, "model", model) or model
                                 try:
                                     cost = compute_cost(
-                                        model_name=model,
+                                        model_name=used_model,
                                         input_tokens=non_cached_input,
                                         output_tokens=completion_tokens_val,
                                         cached_tokens=cache_read,
@@ -3089,7 +3119,7 @@ class LiteLLMService:
                         "content": content,
                         "usage": usage,
                         "cost": cost,
-                        "model": model,
+                        "model": getattr(result, "model", model) or model,
                         "error": None,
                     }
 

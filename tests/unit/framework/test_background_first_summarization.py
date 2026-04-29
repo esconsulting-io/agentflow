@@ -33,6 +33,7 @@ class _FakeLLMService:
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,  # noqa: ARG002
+        model_use_case=None,  # noqa: ARG002
     ):
         prompt = messages[0]["content"]
         self.prompts.append(prompt)

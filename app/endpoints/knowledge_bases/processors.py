@@ -389,6 +389,7 @@ async def generate_kb_description_if_missing(
     description: str | None,
     enable_llm_enrichment: bool,
     saved_files: list[str],
+    tenant_id: str | None = None,
 ) -> str:
     """
     Auto-generate KB description if missing and enrichment is enabled.
@@ -429,6 +430,8 @@ async def generate_kb_description_if_missing(
             model=DEFAULT_ENRICHMENT_LLM_MODEL,
             temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
             stream=False,
+            tenant_id=tenant_id,
+            model_use_case="enrichment",
         )
 
         if completion and hasattr(completion, "choices") and completion.choices:

@@ -14,10 +14,11 @@ import asyncio
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import get_tenant_llm_service
 
 logger = get_logger()
 
@@ -82,14 +83,17 @@ async def list_agents() -> list[dict]:
 @router.get(
     "/models",
     summary="List Available Models",
-    dependencies=[Depends(get_current_user)],
 )
-async def list_available_models() -> list[dict]:
+async def list_available_models(current_user: Auth0User = Depends(get_current_user)) -> list[dict]:
     available_models: list[dict] = []
+    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
 
     for model_str in get_supported_model_ids():
         spec = get_model_spec(model_str)
         if not spec or "/" not in model_str:
+            continue
+        is_allowed = not policy.uses_byo or model_str in policy.allowed_models
+        if policy.uses_byo and not is_allowed:
             continue
 
         model_info: dict = {
@@ -105,8 +109,14 @@ async def list_available_models() -> list[dict]:
                 "supportsReasoning": spec.supported_reasoning_efforts is not None,
             },
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
-            "available": True,
+            "available": is_allowed,
+            "byoAllowed": is_allowed,
         }
+        default_for = sorted(
+            use_case for use_case, default_model in policy.default_models.items() if default_model == model_str
+        )
+        if default_for:
+            model_info["defaultFor"] = default_for
         if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
         if spec.max_tokens is not None:

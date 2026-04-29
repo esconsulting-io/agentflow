@@ -194,6 +194,7 @@ class MetadataExtractor:
                 stream=False,
                 response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
+                model_use_case="enrichment",
             )
 
             if completion and getattr(completion, "choices", None):

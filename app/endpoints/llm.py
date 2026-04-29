@@ -9,7 +9,10 @@ from fastapi.responses import JSONResponse
 import litellm
 from pydantic import BaseModel, Field
 
-from app.endpoints.principal_guards import require_machine_principal, require_user_principal
+from app.endpoints.principal_guards import (
+    require_machine_principal,
+    require_tenant_admin_principal,
+)
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from config.settings import (
@@ -26,12 +29,18 @@ from config.settings import (
 )
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.model_registry import get_model_spec, supports_vision
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    get_supported_byo_model_ids,
+    get_tenant_llm_service,
+)
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
@@ -163,6 +172,12 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
 
     # Extract tenant_name from Auth0 user for multi-tenant API key management
     tenant_id = current_user.tenant_name
+    model = await _resolve_request_model(
+        tenant_id=tenant_id,
+        model=model,
+        requested_model=request.model,
+        use_case="raw_llm",
+    )
 
     # Non-streaming path
     if not request.stream:
@@ -184,6 +199,8 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
+                model_use_case="raw_llm",
+                allow_model_policy_fallback=False,
             )
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -234,7 +251,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     "X-Handler-Total-ms": f"{total_ms:.1f}",
                 },
             )
-        except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
+        except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
             raise
         except Exception as e:
             logger.error(f"LLM non-stream call failed: {e}", exc_info=True)
@@ -268,6 +285,8 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
+                model_use_case="raw_llm",
+                allow_model_policy_fallback=False,
             )
 
             async def normalized_stream():
@@ -348,7 +367,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         finally:
             if not slot_handed_off:
                 release_sse_slot()
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
         raise
     except Exception as e:
         logger.error(f"LLM stream failed: {e}", exc_info=True)
@@ -423,6 +442,12 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
     )
 
     try:
+        model = await _resolve_request_model(
+            tenant_id=current_user.tenant_name,
+            model=model,
+            requested_model=request.model,
+            use_case="recommendation",
+        )
         result = await llm_service.create_chat_completion(
             messages=messages,
             model=model,
@@ -431,8 +456,10 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             max_tokens=max_tokens,
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
+            model_use_case="recommendation",
+            allow_model_policy_fallback=False,
         )
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -512,6 +539,12 @@ Rules:
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": request.partial_prompt}]
 
     try:
+        model = await _resolve_request_model(
+            tenant_id=current_user.tenant_name,
+            model=model,
+            requested_model=request.model,
+            use_case="autocomplete",
+        )
         llm_start = time.perf_counter()
         result = await llm_service.create_chat_completion(
             messages=messages,
@@ -520,6 +553,8 @@ Rules:
             stream=False,
             max_tokens=max_tokens,
             tenant_id=current_user.tenant_name,
+            model_use_case="autocomplete",
+            allow_model_policy_fallback=False,
         )
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -552,7 +587,7 @@ Rules:
 
         return AutocompleteResponse(completion=completion, model=model)
 
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded):
+    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
         raise
     except Exception as e:
         logger.error(f"Autocomplete error: {e}", exc_info=True)
@@ -570,6 +605,11 @@ class SaveLLMConfigRequest(BaseModel):
     provider: str = Field(..., description="LLM provider (openai, anthropic, google, xai)")
     api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
     model_preferences: dict | None = Field(None, description="Model preferences for different use cases")
+    allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
+    default_models: dict[str, str] | None = Field(
+        None,
+        description="Default model mapping by backend use case, e.g. chat/tool/title/enrichment",
+    )
 
 
 class LLMConfigResponse(BaseModel):
@@ -579,7 +619,38 @@ class LLMConfigResponse(BaseModel):
     provider: str
     has_custom_key: bool
     model_preferences: dict | None
+    allowed_models: list[str]
+    default_models: dict[str, str]
+    key_last_four: str | None = None
     is_active: bool
+
+
+class LLMConfigListResponse(BaseModel):
+    mode: str
+    configurations: list[LLMConfigResponse]
+    allowed_models: list[str]
+    default_models: dict[str, str]
+
+
+class LLMKeyModeRequest(BaseModel):
+    mode: str = Field(..., description="Tenant LLM key mode: platform or byo")
+
+
+class LLMKeyModeResponse(BaseModel):
+    mode: str
+
+
+class BYOModelOption(BaseModel):
+    id: str
+    provider: str
+    name: str
+    category: str
+    supports_vision: bool
+
+
+class BYOModelOptionsResponse(BaseModel):
+    models: list[BYOModelOption]
+    use_cases: list[str]
 
 
 class TestAPIKeyRequest(BaseModel):
@@ -587,6 +658,47 @@ class TestAPIKeyRequest(BaseModel):
 
     provider: str = Field(..., description="LLM provider")
     api_key: str = Field(..., description="API key to test")
+
+
+def _configuration_response(config: Any) -> LLMConfigResponse:
+    return LLMConfigResponse(
+        uuid=config.uuid,
+        provider=str(config.provider).strip().lower(),
+        has_custom_key=config.key_source == "tenant",
+        model_preferences=config.model_preferences,
+        allowed_models=list(getattr(config, "allowed_models", None) or []),
+        default_models=dict(getattr(config, "default_models", None) or {}),
+        key_last_four=getattr(config, "key_last_four", None),
+        is_active=config.is_active,
+    )
+
+
+def _sanitize_provider_error(error: Exception) -> str:
+    provider_error = str(error).strip()
+    if not provider_error:
+        return "API key validation failed"
+    lowered = provider_error.lower()
+    if "invalid" in lowered or "unauthorized" in lowered or "authentication" in lowered:
+        return "The provider rejected this API key."
+    if "timeout" in lowered or "timed out" in lowered:
+        return "The provider key test timed out."
+    return "API key validation failed."
+
+
+async def _resolve_request_model(
+    *,
+    tenant_id: str,
+    model: str,
+    requested_model: str | None,
+    use_case: str,
+) -> str:
+    resolved = await get_tenant_llm_service().resolve_model(
+        tenant_id,
+        model,
+        use_case=use_case,
+        allow_fallback=requested_model is None,
+    )
+    return resolved.model
 
 
 @router.post("/config", response_model=LLMConfigResponse)
@@ -608,7 +720,7 @@ async def save_llm_configuration(
     Returns:
         LLMConfigResponse with configuration details
     """
-    require_user_principal(current_user, detail="This endpoint requires a user principal.")
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
@@ -629,6 +741,8 @@ async def save_llm_configuration(
                 api_key=request.api_key,
                 user_id=current_user.auth0_user_id,
                 model_preferences=request.model_preferences,
+                allowed_models=request.allowed_models,
+                default_models=request.default_models,
             )
         elif existing:
             # Update model preferences only (no API key change)
@@ -637,6 +751,8 @@ async def save_llm_configuration(
                 provider=request.provider,
                 model_preferences=request.model_preferences,
                 user_id=current_user.auth0_user_id,
+                allowed_models=request.allowed_models,
+                default_models=request.default_models,
             )
         else:
             # No config exists and no API key provided - can't create without key
@@ -645,21 +761,17 @@ async def save_llm_configuration(
                 detail="Cannot create configuration without API key. Provide api_key to create new configuration.",
             )
 
-        return LLMConfigResponse(
-            uuid=config.uuid,
-            provider=config.provider,
-            has_custom_key=config.key_source == "tenant",
-            model_preferences=config.model_preferences,
-            is_active=config.is_active,
-        )
+        return _configuration_response(config)
     except HTTPException:
         raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Failed to save LLM configuration: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to save configuration") from e
 
 
-@router.get("/config")
+@router.get("/config", response_model=LLMConfigListResponse)
 async def get_llm_configurations(current_user: Auth0User = Depends(get_current_principal)):
     """
     Get all active LLM configurations for the current tenant.
@@ -667,22 +779,18 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
     Returns:
         List of LLM configurations (API keys are not returned, only metadata)
     """
-    require_user_principal(current_user, detail="This endpoint requires a user principal.")
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
-
-        return [
-            {
-                "uuid": c.uuid,
-                "provider": c.provider,
-                "has_custom_key": c.key_source == "tenant",
-                "model_preferences": c.model_preferences,
-                "is_active": c.is_active,
-            }
-            for c in configs
-        ]
+        policy = await tenant_service.get_model_policy(current_user.tenant_name)
+        return LLMConfigListResponse(
+            mode=policy.mode,
+            configurations=[_configuration_response(config) for config in configs],
+            allowed_models=sorted(policy.allowed_models),
+            default_models=policy.default_models,
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -690,8 +798,49 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
         raise HTTPException(status_code=500, detail="Failed to get configurations") from e
 
 
+@router.put("/config/mode", response_model=LLMKeyModeResponse)
+async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User = Depends(get_current_principal)):
+    """Switch the tenant between platform keys and encrypted BYO keys."""
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        mode = await get_tenant_llm_service().set_llm_key_mode(
+            current_user.tenant_name,
+            request.mode.strip().lower(),  # type: ignore[arg-type]
+            updated_by=current_user.auth0_user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return LLMKeyModeResponse(mode=mode)
+
+
+@router.get("/config/model-options", response_model=BYOModelOptionsResponse)
+async def get_llm_model_options(current_user: Auth0User = Depends(get_current_principal)):
+    """Return model ids admins can include in the tenant BYO policy."""
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    from framework.services.tenant_llm_service import DEFAULT_MODELS_BY_USE_CASE
+
+    options: list[BYOModelOption] = []
+    for model_id in get_supported_byo_model_ids():
+        provider = extract_provider(model_id, default="unknown")
+        spec = get_model_spec(model_id)
+        category = "embedding" if "embedding" in model_id else "chat"
+        options.append(
+            BYOModelOption(
+                id=model_id,
+                provider=provider,
+                name=spec.name if spec else model_id.split("/", 1)[-1],
+                category=category,
+                supports_vision=supports_vision(model_id),
+            )
+        )
+    return BYOModelOptionsResponse(
+        models=options,
+        use_cases=sorted(use_case for use_case, default_model in DEFAULT_MODELS_BY_USE_CASE.items() if default_model),
+    )
+
+
 @router.post("/config/test-key")
-async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Depends(get_current_user)):
+async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Depends(get_current_principal)):
     """
     Test if an API key is valid for a specific provider.
 
@@ -704,6 +853,9 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     Returns:
         {"valid": bool, "error": str | None}
     """
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+
+    provider = request.provider.strip().lower()
     # Map provider to a test model
     test_models = {
         "openai": "openai/gpt-5.4-nano",
@@ -712,9 +864,9 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         "xai": "xai/grok-3",
     }
 
-    test_model = test_models.get(request.provider.lower())
+    test_model = test_models.get(provider)
     if not test_model:
-        return {"valid": False, "error": f"Provider '{request.provider}' not supported"}
+        return {"valid": False, "error": f"Provider '{provider}' not supported"}
 
     try:
         # Heal a stale shared httpx — this endpoint bypasses
@@ -732,8 +884,8 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         )
         return {"valid": True, "error": None}
     except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
-        logger.debug(f"API key test failed for {request.provider}: {e}")
-        return {"valid": False, "error": str(e)}
+        logger.debug(f"API key test failed for {provider}: {type(e).__name__}")
+        return {"valid": False, "error": _sanitize_provider_error(e)}
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
@@ -748,7 +900,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     Returns:
         {"success": bool}
     """
-    require_user_principal(current_user, detail="This endpoint requires a user principal.")
+    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:

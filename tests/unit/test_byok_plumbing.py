@@ -293,6 +293,10 @@ class _BudgetSentinel(RuntimeError):
         super().__init__("sentinel")
 
 
+async def _pass_through_resolved_model(_tenant_id, model, **_kwargs):
+    return SimpleNamespace(model=model)
+
+
 class TestAutoResolveTenantId:
     """
     Verify that create_chat_completion and create_response auto-resolve
@@ -352,6 +356,11 @@ class TestAutoResolveTenantId:
                 "framework.llm.litellm_service.check_tenant_budget",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
+            ),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             pytest.raises(_BudgetSentinel) as exc_info,
         ):
@@ -448,6 +457,11 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
             await embedder.embed_documents(["some text"])
@@ -467,6 +481,11 @@ class TestEmbedderErrorPropagation:
                 "framework.services.tenant_llm_service.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
@@ -489,6 +508,11 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
             patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
             pytest.raises(RuntimeError, match="Failed to generate embeddings"),
         ):
@@ -510,6 +534,11 @@ class TestEmbedderErrorPropagation:
                 "framework.services.tenant_llm_service.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
             pytest.raises(RuntimeError, match="Failed to embed query"),
@@ -548,6 +577,11 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'cohere'"),
             ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
             await reranker.rerank("query", docs)
@@ -569,6 +603,11 @@ class TestRerankerErrorPropagation:
                 "framework.services.tenant_llm_service.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
         ):
@@ -611,6 +650,11 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
             await embedder.embed_documents(["test doc"])
@@ -634,6 +678,11 @@ class TestBudgetGating:
                 "framework.services.tenant_llm_service.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
@@ -663,6 +712,11 @@ class TestBudgetGating:
                 "framework.services.tenant_llm_service.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
+            ),
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, return_value=mock_rerank_response),
         ):
