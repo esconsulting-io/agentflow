@@ -58,14 +58,22 @@ def _noop_schedule_memory_creation(
     return None
 
 
-def _build_request(exec_mod, *, stream: bool = False, attachment_ids: list[str] | None = None):
-    return exec_mod.BaseAgentRequest(
-        message="Need earlier context",
-        conversation_id="conv-lock",
-        message_id="msg-lock",
-        stream=stream,
-        attachment_ids=attachment_ids,
-    )
+def _build_request(
+    exec_mod,
+    *,
+    stream: bool = False,
+    attachment_ids: list[str] | None = None,
+    **overrides,
+):
+    request_data = {
+        "message": "Need earlier context",
+        "conversation_id": "conv-lock",
+        "message_id": "msg-lock",
+        "stream": stream,
+        "attachment_ids": attachment_ids,
+    }
+    request_data.update(overrides)
+    return exec_mod.BaseAgentRequest(**request_data)
 
 
 def _patch_common_chat_dependencies(
@@ -75,8 +83,9 @@ def _patch_common_chat_dependencies(
     lock_acquired: bool = True,
     attachment_error: Exception | None = None,
     runtime_kwargs_error: Exception | None = None,
+    fake_agent: _FakeAgent | None = None,
 ):
-    fake_agent = _FakeAgent()
+    fake_agent = fake_agent or _FakeAgent()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
         return {}, fake_agent
@@ -199,6 +208,108 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     assert response == {"events": []}
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_kb_search_filters_to_assigned_kbs_and_applies_retrieval_options(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _CapturingAgent(_FakeAgent):
+        def __init__(self) -> None:
+            super().__init__()
+            self._db_agent_id = "agent-db-id"
+            self.inputs: list[str] = []
+
+        async def run(
+            self,
+            input: str,
+            stream: bool,
+            verbose: bool,
+            call_id: str,
+            conversation_id: str,
+            message_id: str,
+            conversation_history: list[dict],
+            **kwargs,
+        ):
+            self.inputs.append(input)
+            async for event in super().run(
+                input=input,
+                stream=stream,
+                verbose=verbose,
+                call_id=call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                **kwargs,
+            ):
+                yield event
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["allowed-kb"]
+
+    fake_agent = _CapturingAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    search_calls: list[dict] = []
+
+    async def _fake_search_knowledge_bases_by_ids(*, kb_ids, params, limit):
+        search_calls.append({"kb_ids": kb_ids, "params": params, "limit": limit})
+        return {
+            "results": [
+                {
+                    "kb_id": "allowed-kb",
+                    "kb_name": "Allowed KB",
+                    "chunk": {
+                        "id": "chunk-1",
+                        "source_file": "allowed.txt",
+                        "chunk_index": 0,
+                        "content": "Allowed KB context",
+                    },
+                }
+            ],
+            "total_results": 1,
+        }
+
+    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _fake_search_knowledge_bases_by_ids)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(
+            exec_mod,
+            knowledge_bases=["allowed-kb", "denied-kb"],
+            retrieval_options={
+                "search_type": "keyword",
+                "limit": 3,
+                "metadata_filters": {"category": "support"},
+                "neighboring_chunks_count": 2,
+                "keyword_weight": 0.8,
+            },
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    assert len(search_calls) == 1
+    search_call = search_calls[0]
+    assert search_call["kb_ids"] == ["allowed-kb"]
+    assert search_call["limit"] == 3
+
+    params = search_call["params"]
+    assert params.query == "Need earlier context"
+    assert params.top_k == 3
+    assert params.search_type.value == "keyword"
+    assert params.metadata_filters == {"category": "support"}
+    assert params.enable_surrounding_chunks is True
+    assert params.neighboring_chunks_count == 2
+    assert params.alpha == pytest.approx(0.2)
+    assert fake_agent.inputs and '<KB name="Allowed KB"' in fake_agent.inputs[0]
 
 
 @pytest.mark.asyncio

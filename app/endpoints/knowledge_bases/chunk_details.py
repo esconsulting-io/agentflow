@@ -1,9 +1,9 @@
 from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_kb_from_database
+from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.knowledge.search_models import SearchParams
 
 
 @router.get("/{id}/chunks/{chunk_id}")
@@ -15,30 +15,26 @@ async def get_chunk_details(
     kb = await get_kb_from_database(id)
 
     try:
-        params = SearchParams(limit=1)
-        search_results = await kb.search(chunk_id, params=params)
-        if search_results:
-            doc = search_results[0]
-            chunk_details = {
-                "chunk_id": chunk_id,
-                "kb_name": id,
-                "status": "found",
-                "content": doc.content,
-                "metadata": doc.metadata,
-                "source_file": doc.metadata.get("source", "unknown"),
-                "char_count": len(doc.content),
-                "word_count": len(doc.content.split()),
-                "score": doc.metadata.get("score", 0.0),
-            }
-        else:
+        await ensure_kb_connected(kb)
+        doc = await kb.vector_db.fetch_document_by_id(chunk_id)
+        if doc is None:
             chunk_details = {
                 "chunk_id": chunk_id,
                 "kb_name": id,
                 "status": "not_found",
                 "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'",
             }
+        else:
+            chunk_details = document_to_chunk(doc)
+            chunk_details.update(
+                {
+                    "chunk_id": chunk_id,
+                    "kb_name": id,
+                    "status": "found",
+                }
+            )
     except (RuntimeError, OSError) as e:
-        logger.warning(f"Error searching for chunk '{chunk_id}': {e}")
+        logger.warning(f"Error retrieving chunk '{chunk_id}': {e}")
         chunk_details = {
             "chunk_id": chunk_id,
             "kb_name": id,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
 from typing import Any
@@ -34,19 +34,37 @@ class FakeKnowledgeBaseRecord:
     id: str
     name: str
     is_public: bool
+    description: str = "Test KB"
+    config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
+    created_by_user_id: str = "auth0|kb-test-user"
+    created_at: datetime = field(default_factory=lambda: datetime(2025, 1, 1, tzinfo=timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime(2025, 1, 2, tzinfo=timezone.utc))
+    enrichment_completed_at: datetime | None = field(default_factory=lambda: datetime(2025, 1, 3, tzinfo=timezone.utc))
+    chunk_count: int = 3
+    document_count: int = 1
 
 
 class FakeQueryResult:
     def __init__(
-        self, *, records: list[FakeKnowledgeBaseRecord] | None = None, rows: list[tuple[str, str]] | None = None
+        self,
+        *,
+        records: list[FakeKnowledgeBaseRecord] | None = None,
+        rows: list[tuple[str, str]] | None = None,
+        mapping_rows: list[dict[str, Any]] | None = None,
     ):
         self._records = records or []
         self._rows = rows or []
+        self._mapping_rows = mapping_rows
 
     def scalars(self) -> FakeQueryResult:
         return self
 
+    def mappings(self) -> FakeQueryResult:
+        return self
+
     def all(self) -> list[Any]:
+        if self._mapping_rows is not None:
+            return list(self._mapping_rows)
         if self._records:
             return list(self._records)
         return list(self._rows)
@@ -62,15 +80,49 @@ class FakeSession:
         self._records = records
         self._agent_rows = agent_rows
         self.statements: list[str] = []
+        self.params: list[dict[str, Any] | None] = []
 
     async def execute(self, statement, params: dict[str, Any] | None = None) -> FakeQueryResult:
         statement_text = str(statement)
         self.statements.append(statement_text)
+        self.params.append(params)
 
         if "agent_knowledge_bases" in statement_text.lower():
             requested_ids = {str(kb_id) for kb_id in (params or {}).get("kb_ids", [])}
             rows = [row for row in self._agent_rows if row[0] in requested_ids]
             return FakeQueryResult(rows=rows)
+
+        if "from knowledge_bases k" in statement_text.lower():
+            records = list(self._records)
+            if params and params.get("search"):
+                needle = str(params["search"]).strip("%").lower()
+                records = [
+                    record
+                    for record in records
+                    if needle in record.name.lower() or needle in record.description.lower()
+                ]
+            if params:
+                offset = int(params.get("offset") or 0)
+                limit = int(params.get("limit") or len(records))
+                records = records[offset : offset + limit]
+            return FakeQueryResult(
+                mapping_rows=[
+                    {
+                        "id": record.id,
+                        "name": record.name,
+                        "description": record.description,
+                        "config": record.config,
+                        "is_public": record.is_public,
+                        "created_by_user_id": record.created_by_user_id,
+                        "created_at": record.created_at,
+                        "updated_at": record.updated_at,
+                        "enrichment_completed_at": record.enrichment_completed_at,
+                        "chunk_count": record.chunk_count,
+                        "document_count": record.document_count,
+                    }
+                    for record in records
+                ]
+            )
 
         return FakeQueryResult(records=list(self._records))
 
@@ -391,10 +443,38 @@ async def test_list_knowledge_bases_returns_all_kbs_for_authenticated_user(
         assert [item["id"] for item in payload] == expected_ids
         assert [item["agents"] for item in payload] == expected_agents
         assert all("defaults" not in item for item in payload)
+        assert payload[0]["enrichment_completed_at"] == "2025-01-03T00:00:00+00:00"
         assert all(item["file_count"] > 0 for item in payload)
         assert all(item["chunk_count"] > 0 for item in payload)
-        assert kb_catalog["load_calls"] == expected_ids
+        assert kb_catalog["load_calls"] == []
+        assert any("from knowledge_bases k" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
         assert any("agent_knowledge_bases" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_list_knowledge_bases_applies_search_and_pagination(
+    kb_catalog,
+    auth_user: Auth0User,
+):
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(
+                "/api/v1/knowledge-bases",
+                params={"search": "private", "limit": 1, "offset": 0},
+            )
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [item["id"] for item in payload] == ["22222222-2222-2222-2222-222222222222"]
+        assert payload[0]["agents"] == ["Private Agent"]
+        assert any(
+            params and params.get("search") == "%private%" and params.get("limit") == 1 and params.get("offset") == 0
+            for params in kb_catalog["fake_db"].session.params
+        )
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

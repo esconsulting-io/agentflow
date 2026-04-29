@@ -1268,7 +1268,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
 
-    async def fetch_document_by_id(self, doc_id: str) -> Document:
+    async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
@@ -1288,11 +1288,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         doc_id,
                     )
                 if not row:
-                    return None  # type: ignore
+                    return None
                 md = self._parse_row_metadata(row)
                 return Document(id=row["id"], content=row["content"], metadata=md)
-            except Exception:  # noqa: BLE001 — called in loops; one failed fetch shouldn't crash context expansion
-                return None  # type: ignore
+            except Exception as e:  # noqa: BLE001 — preserve lookup miss vs backend failure for callers
+                logger.warning(f"PG fetch_document_by_id failed for doc_id={doc_id}: {e}")
+                raise RuntimeError(f"Error fetching document by ID '{doc_id}'") from e
 
     async def _check_query_dim(self, query_embedding: list[float]) -> None:
         """Raise a typed error if ``query_embedding`` doesn't match the KB's dim.

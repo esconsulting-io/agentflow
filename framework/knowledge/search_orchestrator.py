@@ -309,6 +309,7 @@ class SearchExecutor:
 
         # search_type is already validated/normalized by SearchParams.__post_init__
         validated_search_type = request.search_type
+        is_keyword_only = getattr(validated_search_type, "value", str(validated_search_type)) == "keyword"
 
         # Calculate expanded top_k for better result quality
         expanded_top_k = request.get_expanded_top_k()
@@ -319,52 +320,67 @@ class SearchExecutor:
         max_concurrency = int(get_performance_constant("max_concurrent_searches", 5))
         semaphore = asyncio.Semaphore(max_concurrency)
 
-        # Pre-embed all queries concurrently for caching and deduplication.
-        # We use embed_query (not embed_documents) because asymmetric models
-        # (Cohere, Voyage) use different input_type for queries vs documents.
-        import numpy as np
-
-        async def _safe_embed_query(q: str) -> list[float] | None:
-            try:
-                return await self.kb.embedder.embed_query(q)
-            except Exception as e:  # noqa: BLE001 — pre-embed for dedup; query will be embedded later if needed
-                logger.warning(f"Failed to pre-embed query for deduplication: {e}")
-                return None
-
-        query_embeddings_list = await asyncio.gather(*[_safe_embed_query(q) for q in queries])
-
-        # Build embedding cache and semantically deduplicate queries (cosine > 0.95)
         embedding_cache: dict[str, list[float]] = {}
-        deduplicated_queries: list[str] = []
-        deduplicated_embeddings: list[list[float]] = []
+        deduplicated_queries: list[str]
 
-        for i, query in enumerate(queries):
-            emb = query_embeddings_list[i] if i < len(query_embeddings_list) else None
-            if emb is None:
-                # Could not embed — include anyway, will be embedded in run_single
+        if is_keyword_only:
+            # Keyword search does not need embeddings. Keep only exact normalized
+            # duplicates out of the fan-out set and avoid paying an embedding
+            # call before every lexical-only search.
+            seen_queries: set[str] = set()
+            deduplicated_queries = []
+            for query in queries:
+                normalized_query = " ".join(query.casefold().split())
+                if normalized_query in seen_queries:
+                    continue
+                seen_queries.add(normalized_query)
                 deduplicated_queries.append(query)
-                continue
+        else:
+            # Pre-embed all queries concurrently for caching and deduplication.
+            # We use embed_query (not embed_documents) because asymmetric models
+            # (Cohere, Voyage) use different input_type for queries vs documents.
+            import numpy as np
 
-            embedding_cache[query] = emb
+            async def _safe_embed_query(q: str) -> list[float] | None:
+                try:
+                    return await self.kb.embedder.embed_query(q)
+                except Exception as e:  # noqa: BLE001 — pre-embed for dedup; query will be embedded later if needed
+                    logger.warning(f"Failed to pre-embed query for deduplication: {e}")
+                    return None
 
-            # Check if this query is a near-duplicate of an already-included query
-            is_duplicate = False
-            if deduplicated_embeddings:
-                query_arr = np.array(emb)
-                query_norm = np.linalg.norm(query_arr)
-                if query_norm > 0:
-                    for existing_emb in deduplicated_embeddings:
-                        existing_arr = np.array(existing_emb)
-                        existing_norm = np.linalg.norm(existing_arr)
-                        if existing_norm > 0:
-                            cosine_sim = np.dot(query_arr, existing_arr) / (query_norm * existing_norm)
-                            if cosine_sim > 0.95:
-                                is_duplicate = True
-                                break
+            query_embeddings_list = await asyncio.gather(*[_safe_embed_query(q) for q in queries])
 
-            if not is_duplicate:
-                deduplicated_queries.append(query)
-                deduplicated_embeddings.append(emb)
+            # Build embedding cache and semantically deduplicate queries (cosine > 0.95)
+            deduplicated_queries = []
+            deduplicated_embeddings: list[list[float]] = []
+
+            for i, query in enumerate(queries):
+                emb = query_embeddings_list[i] if i < len(query_embeddings_list) else None
+                if emb is None:
+                    # Could not embed — include anyway, will be embedded in run_single
+                    deduplicated_queries.append(query)
+                    continue
+
+                embedding_cache[query] = emb
+
+                # Check if this query is a near-duplicate of an already-included query
+                is_duplicate = False
+                if deduplicated_embeddings:
+                    query_arr = np.array(emb)
+                    query_norm = np.linalg.norm(query_arr)
+                    if query_norm > 0:
+                        for existing_emb in deduplicated_embeddings:
+                            existing_arr = np.array(existing_emb)
+                            existing_norm = np.linalg.norm(existing_arr)
+                            if existing_norm > 0:
+                                cosine_sim = np.dot(query_arr, existing_arr) / (query_norm * existing_norm)
+                                if cosine_sim > 0.95:
+                                    is_duplicate = True
+                                    break
+
+                if not is_duplicate:
+                    deduplicated_queries.append(query)
+                    deduplicated_embeddings.append(emb)
 
         if len(deduplicated_queries) < len(queries):
             logger.debug(
@@ -377,12 +393,12 @@ class SearchExecutor:
             async with semaphore:
                 # Use cached embedding if available, otherwise embed
                 query_embedding = embedding_cache.get(query)
-                if query_embedding is None:
+                if query_embedding is None and not is_keyword_only:
                     query_embedding = await self.kb.embedder.embed_query(query)
 
                 query_results = await self._execute_single_search(
                     query,
-                    query_embedding,
+                    query_embedding or [],
                     validated_search_type,
                     expanded_top_k,
                     request,
@@ -419,6 +435,9 @@ class SearchExecutor:
         # Return the embedding of the caller's designated primary query (the
         # rewritten query when rewrite fired; otherwise queries[0]). MMR needs
         # the embedding of the intent we want to diversify against.
+        if is_keyword_only:
+            return all_results, None
+
         primary_key = primary_query if primary_query in embedding_cache else (queries[0] if queries else None)
         primary_embedding = embedding_cache.get(primary_key) if primary_key else None
         return all_results, primary_embedding

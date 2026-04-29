@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from framework.knowledge.base import Document
 from framework.knowledge.search_models import SearchParams, SearchType
 
 pytestmark = [pytest.mark.unit]
@@ -123,6 +124,35 @@ async def test_execute_single_search_falls_back_to_120_when_yaml_missing(monkeyp
     )
 
     assert captured_timeouts == [120.0], "Fallback should be the multi-KB-aligned default 120s, not 30s"
+
+
+@pytest.mark.asyncio
+async def test_keyword_execute_searches_skips_embeddings(monkeypatch):
+    """Keyword-only search should stay lexical and never call the embedder."""
+    from framework.knowledge.search_orchestrator import SearchExecutor
+
+    kb = MagicMock()
+    kb.name = "test-kb"
+    kb.default_title_alpha = None
+    kb.default_field_alphas = None
+    kb.embedder.embed_query = AsyncMock(side_effect=AssertionError("keyword search should not embed"))
+    kb.vector_db = _StubVectorDB()
+    kb.vector_db.search = AsyncMock(
+        return_value=[(Document(id="doc", content="content", metadata={"source": "keyword"}), 1.0)]
+    )
+
+    executor = SearchExecutor(kb)
+
+    results, primary_embedding = await executor.execute_searches(
+        ["Billing policy", "  billing   POLICY "],
+        SearchParams(query="Billing policy", search_type="keyword", enable_mmr=True),
+    )
+
+    assert len(results) == 1
+    assert primary_embedding is None
+    kb.embedder.embed_query.assert_not_awaited()
+    kb.vector_db.search.assert_awaited_once()
+    assert kb.vector_db.search.await_args.kwargs["query_embedding"] == []
 
 
 def test_inner_and_outer_layers_share_kb_search_timeout_yaml_key():

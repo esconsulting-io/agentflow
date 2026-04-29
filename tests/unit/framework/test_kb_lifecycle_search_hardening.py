@@ -7,7 +7,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams, SearchResult
+from framework.knowledge.search_models import ProcessedQuery, SearchParams, SearchResponse, SearchResult
 from framework.knowledge.search_orchestrator import ResultProcessor
 
 
@@ -107,6 +107,52 @@ async def test_rerank_false_overrides_configured_reranker():
 
     assert len(docs) == 1
     fake_reranker.rerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._embedder = AsyncMock()
+    kb._embedder.embed_query = AsyncMock(side_effect=AssertionError("keyword search should not embed for MMR"))
+
+    async def _keyword_response(_self, params):
+        return SearchResponse(
+            results=[Document(id="doc", content="content", metadata={"score": 1.0})],
+            total_found=1,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+
+    results = await kb._search_impl("pricing", params=SearchParams(search_type="keyword", enable_mmr=True))
+
+    assert [doc.id for doc in results] == ["doc"]
+    kb._embedder.embed_query.assert_not_awaited()
+
+
+def test_kb_reranker_uses_configured_model(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _FakeReranker:
+        def __init__(self, *, model: str, top_n: int | None = None) -> None:
+            captured["model"] = model
+            captured["top_n"] = top_n
+
+    monkeypatch.setattr("framework.knowledge.rerankers.litellm_reranker.LiteLLMReranker", _FakeReranker)
+
+    kb = KnowledgeBase(
+        name="kb",
+        description="test",
+        source_paths=[],
+        reranker_model="cohere/custom-rerank",
+        reranker_top_n=4,
+        tenant="tenant-a",
+    )
+
+    assert kb.reranker is not None
+    assert captured == {"model": "cohere/custom-rerank", "top_n": 4}
 
 
 def test_metadata_filters_reject_unknown_operator():

@@ -267,7 +267,9 @@ async def update_knowledge_base(
 
         result = {
             "message": f"Knowledge base '{id}' updated successfully",
+            "id": kb.id,
             "name": kb.name,
+            "description": kb.description,
             "updated_fields": updated_fields,
             "configuration": kb.to_dict(),
         }

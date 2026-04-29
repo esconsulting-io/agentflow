@@ -59,13 +59,15 @@ def document_to_chunk(doc: Any) -> dict[str, Any]:
     extras = {
         k: v
         for k, v in chunk_data.items()
-        if k not in {"id", "content", "metadata", "source_file", "chunk_index", "char_count", "word_count"}
+        if k not in {"id", "content", "metadata", "source_file", "chunk_index", "char_count", "word_count", "score"}
     }
+    score = chunk_data.get("score", metadata.get("score"))
 
     return {
         "id": chunk_data.get("id", ""),
         "content": content,
         **extras,
+        "score": score,
         "metadata": metadata,
         "source_file": source_file,
         "chunk_index": int(chunk_index or 0),

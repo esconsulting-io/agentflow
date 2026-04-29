@@ -465,14 +465,10 @@ class KnowledgeBase:
             return None
 
         if self._reranker is None:
-            import os
-
-            from config.settings import DEFAULT_RERANKER_MODEL
             from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
-            model = os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL) or "cohere/rerank-english-v3.0"
             self._reranker = LiteLLMReranker(
-                model=model,
+                model=self.reranker_model,
                 top_n=self.reranker_top_n,
             )
 
@@ -1394,7 +1390,7 @@ class KnowledgeBase:
             response = await orchestrator.search(params)
             final_documents = response.results
 
-            if params.enable_mmr and final_documents:
+            if params.enable_mmr and params.search_type.value != "keyword" and final_documents:
                 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 
                 # Reuse the embedding from the search executor instead of re-embedding

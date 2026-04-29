@@ -67,7 +67,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         pass
 
     @abstractmethod
-    async def fetch_document_by_id(self, doc_id: str) -> Document:
+    async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         """Fetch a Document object from the database by ID."""
         pass
 

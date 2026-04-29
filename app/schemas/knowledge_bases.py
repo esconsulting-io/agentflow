@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import SearchParams, _validate_metadata_filters
 
 
 class KBSearchRequest(BaseModel):
@@ -87,6 +87,12 @@ class KBSearchRequest(BaseModel):
         le=1.0,
         description="Alias for alpha (Agno-compatible)",
     )
+    keyword_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Complement of vector_weight for hybrid search",
+    )
     rrf_k: int | None = Field(default=None, ge=1)
 
     # Freshness
@@ -124,8 +130,8 @@ class KBSearchRequest(BaseModel):
         if self.neighboring_chunks_count > 0:
             self.enable_surrounding_chunks = True
 
-        # alpha and vector_weight are aliases. If both are provided they
-        # must agree; otherwise mirror whichever one was set.
+        # alpha and vector_weight are aliases for the vector contribution.
+        # keyword_weight is the complementary contribution.
         if self.alpha is not None and self.vector_weight is not None:
             if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
                 raise ValueError("alpha and vector_weight must match when both are provided")
@@ -133,6 +139,17 @@ class KBSearchRequest(BaseModel):
             self.vector_weight = float(self.alpha)
         elif self.vector_weight is not None:
             self.alpha = float(self.vector_weight)
+
+        if self.keyword_weight is not None:
+            implied_vector_weight = 1.0 - float(self.keyword_weight)
+            if self.alpha is not None:
+                if abs(float(self.alpha) + float(self.keyword_weight) - 1.0) > 1e-9:
+                    raise ValueError("vector_weight and keyword_weight must sum to 1.0")
+            else:
+                self.alpha = implied_vector_weight
+                self.vector_weight = implied_vector_weight
+        elif self.alpha is not None:
+            self.keyword_weight = 1.0 - float(self.alpha)
 
         return self
 
@@ -158,47 +175,115 @@ class MultiKBSearchRequest(KBSearchRequest):
     )
 
 
-class AgentKBSearchRequest(BaseModel):
-    """Legacy-compatible request model for agent-scoped KB search."""
+class AgentKBSearchRequest(KBSearchRequest):
+    """Agent-scoped KB search uses the same strict contract as tenant-wide search."""
 
-    query: str = Field(min_length=1)
-    limit: int = 10
-    similarity_threshold: float = 0.3
-    search_type: str = "hybrid"
-    enable_query_rewrite: bool | None = None
-    enable_query_expansion: bool = False
-    enable_hyde: bool = False
-    enable_surrounding_chunks: bool = False
-    neighboring_chunks_count: int = 1
-    enable_mmr: bool = False
-    mmr_lambda: float = 0.7
-    metadata_filters: dict[str, Any] | None = None
-    filters_sql: str | None = None
-    alpha: float | None = None
-    rrf_k: int | None = None
-    freshness_boost: float | None = None
-    freshness_half_life_days: float | None = None
-    title_alpha: float | None = None
-    field_alphas: dict[str, float] | None = None
-    rerank: bool | None = None
-    conversation_id: str | None = None
+
+class RetrievalOptions(BaseModel):
+    """Optional per-run retrieval overrides for agent chat requests."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    search_type: Literal["semantic", "keyword", "hybrid"] | None = Field(default=None)
+    limit: int | None = Field(default=None, ge=1, le=100)
+    similarity_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    enable_query_rewrite: bool | None = Field(default=None)
+    enable_query_expansion: bool | None = Field(default=None)
+    enable_hyde: bool | None = Field(default=None)
+    enable_surrounding_chunks: bool | None = Field(default=None)
+    neighboring_chunks_count: int | None = Field(default=None, ge=0, le=10)
+
+    enable_mmr: bool | None = Field(default=None)
+    mmr_lambda: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    metadata_filters: dict[str, Any] | None = Field(default=None)
+    filters_sql: str | None = Field(default=None, max_length=1000)
+
+    alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    vector_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    keyword_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    rrf_k: int | None = Field(default=None, ge=1)
+
+    freshness_boost: bool | None = Field(default=None)
+    freshness_half_life_days: float | None = Field(default=None, ge=1.0)
+
+    title_alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    field_alphas: dict[str, float] | None = Field(default=None)
+    rerank: bool | None = Field(default=None)
 
     @model_validator(mode="after")
-    def _reject_raw_sql_filters(self) -> AgentKBSearchRequest:
+    def _normalize_and_validate(self) -> RetrievalOptions:
         if self.filters_sql:
             if self.filters_sql.strip():
                 raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
             self.filters_sql = None
+
+        if self.neighboring_chunks_count and self.neighboring_chunks_count > 0:
+            self.enable_surrounding_chunks = True
+
+        if self.alpha is not None and self.vector_weight is not None:
+            if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
+                raise ValueError("alpha and vector_weight must match when both are provided")
+        elif self.alpha is not None:
+            self.vector_weight = float(self.alpha)
+        elif self.vector_weight is not None:
+            self.alpha = float(self.vector_weight)
+
+        if self.keyword_weight is not None:
+            implied_vector_weight = 1.0 - float(self.keyword_weight)
+            if self.alpha is not None:
+                if abs(float(self.alpha) + float(self.keyword_weight) - 1.0) > 1e-9:
+                    raise ValueError("vector_weight and keyword_weight must sum to 1.0")
+            else:
+                self.alpha = implied_vector_weight
+                self.vector_weight = implied_vector_weight
+        elif self.alpha is not None:
+            self.keyword_weight = 1.0 - float(self.alpha)
+
+        if self.metadata_filters:
+            _validate_metadata_filters(self.metadata_filters)
+
         return self
 
     def to_search_params(
         self,
         *,
+        query: str,
+        default_top_k: int,
+        default_search_type: str,
+        default_similarity_threshold: float,
+        fallback_enable_query_rewrite: bool,
         conversation_history: list[dict[str, Any]] | None = None,
-        top_k: int | None = None,
     ) -> SearchParams:
-        """Convert an agent-scoped request into the framework's canonical search params."""
-        return _search_params_from_request(self, conversation_history=conversation_history, top_k=top_k)
+        """Convert run-scoped retrieval options into canonical SearchParams."""
+        return SearchParams(
+            query=query,
+            top_k=self.limit if self.limit is not None else default_top_k,
+            search_type=self.search_type or default_search_type,
+            similarity_threshold=(
+                self.similarity_threshold if self.similarity_threshold is not None else default_similarity_threshold
+            ),
+            enable_query_rewrite=(
+                self.enable_query_rewrite if self.enable_query_rewrite is not None else fallback_enable_query_rewrite
+            ),
+            enable_query_expansion=bool(self.enable_query_expansion),
+            enable_hyde=bool(self.enable_hyde),
+            enable_surrounding_chunks=bool(self.enable_surrounding_chunks),
+            neighboring_chunks_count=self.neighboring_chunks_count or 0,
+            enable_mmr=True if self.enable_mmr is None else self.enable_mmr,
+            mmr_lambda=self.mmr_lambda if self.mmr_lambda is not None else get_global_mmr_lambda(0.5),
+            metadata_filters=self.metadata_filters,
+            filters_sql=self.filters_sql,
+            alpha=self.alpha if self.alpha is not None else 0.5,
+            rrf_k=self.rrf_k if self.rrf_k is not None else 60,
+            freshness_boost=self.freshness_boost,
+            freshness_half_life_days=self.freshness_half_life_days,
+            title_alpha=self.title_alpha,
+            field_alphas=self.field_alphas,
+            rerank=self.rerank,
+            conversation_history=conversation_history,
+        )
 
 
 def _search_params_from_request(

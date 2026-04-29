@@ -6,6 +6,8 @@ from typing import Any, cast
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.knowledge_bases import RetrievalOptions
+
 # Import framework components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
@@ -202,6 +204,7 @@ class BaseAgentRequest(BaseModel):
 
     # Knowledge base integration
     knowledge_bases: list[str] | None = None  # List of knowledge base IDs to search
+    retrieval_options: RetrievalOptions | None = None  # Optional per-run KB search tuning
 
     # Skills override (allowlist; narrows agent's effective skill catalog for this run)
     skills: list[str] | None = None

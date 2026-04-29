@@ -1091,25 +1091,56 @@ async def chat_with_agent(
             if effective_auto_retrieval:
                 return None
             try:
+                if not agent._db_agent_id:
+                    logger.warning("Skipping run-scoped KB search because agent has no database id")
+                    return None
+
+                db = await get_database()
+                assigned_kb_ids = set(await db.get_knowledge_bases(agent._db_agent_id))
+                allowed_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id in assigned_kb_ids]
+                denied_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id not in assigned_kb_ids]
+                if denied_kb_ids:
+                    logger.warning(
+                        f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{id}'"
+                    )
+                if not allowed_kb_ids:
+                    return None
+
                 # Rewrite is opt-in: auto-enabling on any existing history
                 # would add an LLM call to every multi-turn KB search.
+                retrieval_options = request.retrieval_options
+                enable_query_rewrite = (
+                    retrieval_options.enable_query_rewrite
+                    if retrieval_options and retrieval_options.enable_query_rewrite is not None
+                    else request.enable_query_rewrite
+                )
                 history_for_rewrite = (
                     await ConversationService.recent_history_for_rewrite(conversation_id)
-                    if request.enable_query_rewrite
+                    if enable_query_rewrite
                     else None
                 )
-                search_params = SearchParams(
-                    query=request.message,
-                    top_k=DEFAULT_RETRIEVAL_TOP_K,
-                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    enable_query_rewrite=request.enable_query_rewrite,
-                    conversation_history=history_for_rewrite,
-                )
+                if retrieval_options:
+                    search_params = retrieval_options.to_search_params(
+                        query=request.message,
+                        default_top_k=DEFAULT_RETRIEVAL_TOP_K,
+                        default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                        default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                        fallback_enable_query_rewrite=request.enable_query_rewrite,
+                        conversation_history=history_for_rewrite,
+                    )
+                else:
+                    search_params = SearchParams(
+                        query=request.message,
+                        top_k=DEFAULT_RETRIEVAL_TOP_K,
+                        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                        enable_query_rewrite=enable_query_rewrite,
+                        conversation_history=history_for_rewrite,
+                    )
                 search_result = await search_knowledge_bases_by_ids(
-                    kb_ids=request.knowledge_bases,
+                    kb_ids=allowed_kb_ids,
                     params=search_params,
-                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    limit=search_params.top_k,
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result

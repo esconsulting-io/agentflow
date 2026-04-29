@@ -12,7 +12,13 @@ def _auth_user(tenant_name: str) -> Auth0User:
 
 class _FakeUpdateKB:
     def __init__(self) -> None:
+        # `id` and `description` are surfaced in the endpoint's response dict
+        # (`app/endpoints/knowledge_bases/update.py:268-275`); the fixture must
+        # carry them or every successful update in this suite trips a 500 with
+        # `AttributeError: ... has no attribute 'id'`.
+        self.id = "kb-id"
         self.name = "Website KB"
+        self.description = "Website knowledge base"
         self.source_config = {"website": {}}
         self.source_type = "website"
         self.source_paths = ["https://example.com"]

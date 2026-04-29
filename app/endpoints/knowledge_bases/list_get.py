@@ -1,16 +1,14 @@
 import asyncio
+from typing import Any
 import uuid as _uuid
 
-from fastapi import Depends, HTTPException, Path  # type: ignore
-import sqlalchemy as sa
+from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, serialize_kb_summary
+from app.endpoints.knowledge_bases.helpers import ensure_kb_connected
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
@@ -39,36 +37,55 @@ async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
 
 
 @router.get("")
-async def list_knowledge_bases(current_user: Auth0User = Depends(get_current_user)):
+async def list_knowledge_bases(
+    current_user: Auth0User = Depends(get_current_user),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None, max_length=255),
+):
     try:
         db = await get_database()
         async with db.async_session_factory() as session:
-            query = sa.select(KnowledgeBaseModel).limit(100)
-            result = await session.execute(query)
-            kb_records = result.scalars().all()
+            where_clause = "WHERE k.is_active = true"
+            params: dict[str, object] = {"limit": limit, "offset": offset}
+            if search:
+                where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
+                params["search"] = f"%{search}%"
+            result = await session.execute(
+                text(
+                    f"""
+                    SELECT
+                        k.id::text AS id,
+                        k.name,
+                        k.description,
+                        k.config,
+                        k.is_public,
+                        k.created_by_user_id,
+                        k.created_at,
+                        k.updated_at,
+                        k.enrichment_completed_at,
+                        COUNT(d.id) AS chunk_count,
+                        COUNT(DISTINCT d.document_id) AS document_count
+                    FROM knowledge_bases k
+                    LEFT JOIN kb_documents d ON d.kb_id = k.id
+                    {where_clause}
+                    GROUP BY
+                        k.id, k.name, k.description, k.config, k.is_public,
+                        k.created_by_user_id, k.created_at, k.updated_at, k.enrichment_completed_at
+                    ORDER BY k.created_at DESC
+                    LIMIT :limit OFFSET :offset
+                    """
+                ),
+                params,
+            )
+            rows = result.mappings().all()
 
-        sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-        async def _summarize(record_id: str) -> dict | None:
-            async with sem:
-                kb = await KnowledgeBase.load_from_database(record_id)
-                if not kb:
-                    return None
-                return await serialize_kb_summary(kb)
-
-        summaries = await asyncio.gather(
-            *(_summarize(r.id) for r in kb_records),
-            return_exceptions=True,
-        )
-        kb_info_list = [s for s in summaries if isinstance(s, dict)]
-        failed = sum(1 for s in summaries if isinstance(s, Exception))
+        kb_info_list = [_serialize_catalog_row(row) for row in rows]
 
         agents_map = await _get_agents_by_kb([info["id"] for info in kb_info_list])
         for info in kb_info_list:
             info["agents"] = agents_map.get(info["id"], [])
 
-        if failed:
-            logger.warning(f"KB listing: {failed} KB(s) failed to load/serialize")
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
         return kb_info_list
     except HTTPException:
@@ -76,6 +93,65 @@ async def list_knowledge_bases(current_user: Auth0User = Depends(get_current_use
     except Exception as e:
         logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Error listing knowledge bases") from e
+
+
+def _serialize_catalog_row(row: Any) -> dict:
+    """Serialize a KB catalog row without constructing a runtime KnowledgeBase."""
+    config = row["config"] if isinstance(row["config"], dict) else {}
+    source_type = config.get("source_type")
+    chunk_count = int(row["chunk_count"] or 0)
+    document_count = int(row["document_count"] or 0)
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "description": row["description"],
+        "tags": config.get("tags") or [],
+        "group": config.get("group"),
+        "icon": config.get("icon"),
+        "icon_variant": config.get("icon_variant"),
+        "icon_color": config.get("icon_color"),
+        "animation_type": config.get("animation_type"),
+        "source_type": source_type,
+        "source_paths": config.get("source_paths") if source_type in {"url", "website"} else [],
+        "vector_db_type": config.get("vector_db_type"),
+        "chunk_size": config.get("chunk_size"),
+        "overlap_percentage": config.get("overlap_percentage"),
+        "chunking_strategy": config.get("chunking_strategy"),
+        "enrichment_schema": config.get("enrichment_schema"),
+        "contextual_model": config.get("contextual_model"),
+        "contextual_mode": config.get("contextual_mode"),
+        "contextual_batch_size": config.get("contextual_batch_size"),
+        "context_max_chars": config.get("context_max_chars"),
+        "multi_vector_fields": config.get("multi_vector_fields"),
+        "default_title_alpha": config.get("default_title_alpha"),
+        "default_field_alphas": config.get("default_field_alphas"),
+        "reranker_model": config.get("reranker_model"),
+        "reranker_top_n": config.get("reranker_top_n"),
+        "query_processor_config": config.get("query_processor_config"),
+        "source_config": config.get("source_config"),
+        "file_count": document_count,
+        "document_count": document_count,
+        "chunk_count": chunk_count,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "enrichment_completed_at": (
+            row["enrichment_completed_at"].isoformat() if row["enrichment_completed_at"] else None
+        ),
+        "is_public": row["is_public"],
+        "created_by_user_id": row["created_by_user_id"],
+        "capabilities": {
+            "search_types": ["semantic", "keyword", "hybrid"],
+            "features": {
+                "reranking": bool(config.get("reranker_model")),
+                "query_expansion": True,
+                "hyde": True,
+                "surrounding_chunks": True,
+                "llm_metadata_enrichment": bool(config.get("enrichment_schema")),
+                "contextual_retrieval": bool(config.get("contextual_model")),
+                "multi_vector": bool(config.get("multi_vector_fields")),
+            },
+        },
+    }
 
 
 @router.get("/{id}")
