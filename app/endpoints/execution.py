@@ -985,13 +985,38 @@ async def chat_with_agent(
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
 
+        allowed_kb_ids: list[str] | None = None
+        if request.knowledge_bases:
+            if not agent._db_agent_id:
+                logger.warning("Run-scoped KB search denied because agent has no database id")
+                raise HTTPException(
+                    status_code=403,
+                    detail="No requested knowledge bases are assigned to this agent.",
+                )
+
+            db = await get_database()
+            assigned_kb_ids = set(await db.get_knowledge_bases(agent._db_agent_id))
+            allowed_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id in assigned_kb_ids]
+            denied_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id not in assigned_kb_ids]
+            if denied_kb_ids:
+                logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{id}'")
+            if not allowed_kb_ids:
+                denied_ids = ", ".join(denied_kb_ids)
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "No requested knowledge bases are assigned to this agent. "
+                        f"Denied knowledge base IDs: {denied_ids}"
+                    ),
+                )
+
         # Per-call allowlist — narrows the catalog rendering.
         if request.skills:
             set_skills(request.skills)
         if request.artifacts:
             set_artifacts(request.artifacts)
-        if request.knowledge_bases:
-            set_knowledge_bases(request.knowledge_bases)
+        if allowed_kb_ids:
+            set_knowledge_bases(allowed_kb_ids)
 
         # Prime per-tenant artifact-type cache so streaming middleware
         # buffers tenant-created XML tags. Defaults stay available on failure.
@@ -1081,7 +1106,7 @@ async def chat_with_agent(
                 return []
 
         async def _search_kb():
-            if not request.knowledge_bases:
+            if not allowed_kb_ids:
                 return None
             effective_auto_retrieval = (
                 request.enable_retrieval
@@ -1091,28 +1116,6 @@ async def chat_with_agent(
             if effective_auto_retrieval:
                 return None
             try:
-                if not agent._db_agent_id:
-                    logger.warning("Skipping run-scoped KB search because agent has no database id")
-                    return None
-
-                db = await get_database()
-                assigned_kb_ids = set(await db.get_knowledge_bases(agent._db_agent_id))
-                allowed_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id in assigned_kb_ids]
-                denied_kb_ids = [kb_id for kb_id in request.knowledge_bases if kb_id not in assigned_kb_ids]
-                if denied_kb_ids:
-                    logger.warning(
-                        f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{id}'"
-                    )
-                if not allowed_kb_ids:
-                    denied_ids = ", ".join(denied_kb_ids)
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(
-                            "No requested knowledge bases are assigned to this agent. "
-                            f"Denied knowledge base IDs: {denied_ids}"
-                        ),
-                    )
-
                 # Rewrite is opt-in: auto-enabling on any existing history
                 # would add an LLM call to every multi-turn KB search.
                 retrieval_options = request.retrieval_options
@@ -1152,6 +1155,12 @@ async def chat_with_agent(
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
             except HTTPException:
+                # Surface user-facing errors verbatim (e.g. the 409 raised by
+                # `raise_if_any_website_requires_refresh` when a website KB
+                # needs a recrawl). Without this re-raise the broad
+                # `except Exception` below would swallow the 409 as a
+                # non-fatal warning and the chat would proceed silently
+                # while the user's KB is stale.
                 raise
             except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
                 logger.warning(f"Knowledge base search failed (non-fatal): {e}")

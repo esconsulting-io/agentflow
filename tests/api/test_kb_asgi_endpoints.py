@@ -456,9 +456,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
 
     init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
-
-    async def _fake_ensure_conversation_exists(**_kwargs):
-        return True, None
+    ensure_conversation_exists = AsyncMock(return_value=(True, None))
 
     async def _fake_fetch_user_profile():
         return {}
@@ -479,7 +477,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         return None
 
     monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
-    monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", ensure_conversation_exists)
     monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -492,6 +490,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
     return {
         "agent": fake_agent,
+        "ensure_conversation_exists": ensure_conversation_exists,
         "init_authenticated_request": init_authenticated_request,
         "release_lock": release_lock,
         "search_knowledge_bases": search_knowledge_bases,
@@ -599,9 +598,11 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
         app.dependency_overrides.pop(get_current_principal, None)
 
 
+@pytest.mark.parametrize("enable_retrieval", [False, True])
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     monkeypatch,
     auth_user: Auth0User,
+    enable_retrieval: bool,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -618,6 +619,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
                     "message_id": "msg-denied-kb",
                     "stream": False,
                     "knowledge_bases": ["denied-kb"],
+                    "enable_retrieval": enable_retrieval,
                     "retrieval_options": {"search_type": "keyword", "limit": 3},
                 },
             )
@@ -626,6 +628,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         assert response.json() == {
             "detail": ("No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb")
         }
+        patched["ensure_conversation_exists"].assert_not_awaited()
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-denied-kb", "msg-denied-kb")
