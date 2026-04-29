@@ -39,12 +39,9 @@ if [ -z "${GITHUB_TOKEN:-}" ]; then
   echo "GITHUB_TOKEN is required." >&2
   exit 2
 fi
-if [ -z "${SYNCLINATOR_AI_GATEWAY_URL:-}" ]; then
-  echo "SYNCLINATOR_AI_GATEWAY_URL is required." >&2
-  exit 2
-fi
-if [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ] && [ -z "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
-  echo "Either SYNCLINATOR_PROVIDER_API_KEY or SYNCLINATOR_CF_AIG_TOKEN is required." >&2
+CHAT_COMPLETIONS_URL="${SYNCLINATOR_CHAT_COMPLETIONS_URL:-}"
+if [ -z "$CHAT_COMPLETIONS_URL" ]; then
+  echo "SYNCLINATOR_CHAT_COMPLETIONS_URL is required." >&2
   exit 2
 fi
 
@@ -57,6 +54,23 @@ trap 'rm -rf "$tmpdir"' EXIT
 commit_exists() {
   git cat-file -e "$1^{commit}" 2>/dev/null
 }
+
+is_cloudflare_gateway_url() {
+  case "$CHAT_COMPLETIONS_URL" in
+    https://gateway.ai.cloudflare.com/*|http://gateway.ai.cloudflare.com/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if is_cloudflare_gateway_url; then
+  if [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ] && [ -z "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
+    echo "Either SYNCLINATOR_PROVIDER_API_KEY or SYNCLINATOR_CF_AIG_TOKEN is required for Cloudflare AI Gateway." >&2
+    exit 2
+  fi
+elif [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+  echo "SYNCLINATOR_PROVIDER_API_KEY is required for direct provider endpoints." >&2
+  exit 2
+fi
 
 if commit_exists "$BASE_SHA"; then
   REVIEW_BASE_SHA="$BASE_SHA"
@@ -241,13 +255,17 @@ jq -n \
   }' > "$tmpdir/gateway-request.json"
 
 headers=(-H "Content-Type: application/json")
-if [ -n "$BYOK_ALIAS" ]; then
-  headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
-elif [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+if is_cloudflare_gateway_url; then
+  if [ -n "$BYOK_ALIAS" ]; then
+    headers+=(-H "cf-aig-byok-alias: ${BYOK_ALIAS}")
+  elif [ -n "${SYNCLINATOR_PROVIDER_API_KEY:-}" ]; then
+    headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
+  fi
+  if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
+    headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
+  fi
+else
   headers+=(-H "Authorization: Bearer ${SYNCLINATOR_PROVIDER_API_KEY}")
-fi
-if [ -n "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
-  headers+=(-H "cf-aig-authorization: Bearer ${SYNCLINATOR_CF_AIG_TOKEN}")
 fi
 
 set +e
@@ -257,20 +275,20 @@ http_status="$(
     --output "$tmpdir/gateway-response.json" \
     "${headers[@]}" \
     --data-binary "@$tmpdir/gateway-request.json" \
-    "$SYNCLINATOR_AI_GATEWAY_URL"
+    "$CHAT_COMPLETIONS_URL"
 )"
 curl_status=$?
 set -e
 
 if [ "$curl_status" -ne 0 ]; then
-  echo "Synclinator AI Gateway request failed before receiving a response." >&2
+  echo "Synclinator chat completions request failed before receiving a response." >&2
   exit "$curl_status"
 fi
 
 case "$http_status" in
   2*) ;;
   *)
-    echo "Synclinator AI Gateway request failed with HTTP ${http_status}." >&2
+    echo "Synclinator chat completions request failed with HTTP ${http_status}." >&2
     if [ -s "$tmpdir/gateway-response.json" ]; then
       jq -r '.error.message? // .message? // .error? // .' "$tmpdir/gateway-response.json" >&2 \
         || cat "$tmpdir/gateway-response.json" >&2
