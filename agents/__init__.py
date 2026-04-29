@@ -6,6 +6,7 @@ from agents.main_agent import MainAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.records_agent import RecordsAgent
 from agents.research_agent import ResearchAgent
+from agents.snowflake_agent import SnowflakeAgent
 from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
 
@@ -17,6 +18,7 @@ _AGENT_IMPLEMENTATIONS = (
     TasksAgent,
     ResearchAgent,
     JediAgent,
+    SnowflakeAgent,
 )
 
 
@@ -47,5 +49,6 @@ __all__ = [
     "TasksAgent",
     "ResearchAgent",
     "JediAgent",
+    "SnowflakeAgent",
     "register_agent_implementations",
 ]
