@@ -601,6 +601,17 @@ class ConversationService:
             min_seq=min_seq,
         )
 
+    @staticmethod
+    async def list_conversation_message_parts(
+        conversation_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ConversationPartData], int]:
+        """List flat user/assistant message parts using database-level pagination."""
+        db = await get_database()
+        return await db.list_conversation_message_parts(conversation_id, limit=limit, offset=offset)
+
     # Turns the rewriter consumes. The fetch pulls all parts for the
     # conversation (ordered seq ASC by the backend) and the slice below
     # takes the most-recent N after filtering out non-user/agent parts.

@@ -49,8 +49,13 @@ async def list_knowledge_bases(
             where_clause = "WHERE k.is_active = true"
             params: dict[str, object] = {"limit": limit, "offset": offset}
             if search:
+                # Escape `\`, `%`, and `_` so user input matches as a literal
+                # substring; otherwise a search for `100%` would ILIKE-match
+                # "100" followed by any string and `a_b` would match any
+                # three-char span starting `a` ending `b`.
+                escaped_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
-                params["search"] = f"%{search}%"
+                params["search"] = f"%{escaped_search}%"
             result = await session.execute(
                 text(
                     f"""

@@ -446,6 +446,25 @@ class Executable(ABC):
             }
         return dict(self._display_metadata_cache)
 
+    def _metadata_with_contract_fields(self, metadata: EventMetadata | None = None) -> EventMetadata:
+        """Attach stable executable identity fields to public event metadata."""
+        base = metadata or EventMetadata()
+        role_value = self.role.value
+        additional_data = dict(base.additional_data or {})
+        additional_data.update(
+            {
+                "role": role_value,
+                "call_type": role_value,
+                "executable_type": role_value,
+                "executable_name": self.name,
+            }
+        )
+        return replace(base, additional_data=additional_data)
+
+    def _event_with_contract_metadata(self, event: Event) -> Event:
+        """Attach this executable's identity contract to one of its own events."""
+        return replace(event, metadata=self._metadata_with_contract_fields(event.metadata))
+
     async def run(
         self,
         input: str,
@@ -534,6 +553,7 @@ class Executable(ABC):
             and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
         ):
             context.metadata = context.metadata.with_content_type("markdown")
+        context.metadata = self._metadata_with_contract_fields(context.metadata)
 
         # Emit START for the root execution regardless of verbose so clients can
         # reliably bind stream lifecycle to a call_id. Nested START events remain
@@ -618,6 +638,8 @@ class Executable(ABC):
 
                 is_nested_call = event.call_id != call_id
                 is_this_call = not is_nested_call
+                if is_this_call:
+                    event = self._event_with_contract_metadata(event)
 
                 is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
 

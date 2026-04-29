@@ -534,6 +534,17 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def list_conversation_message_parts(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ConversationPartData], int]:
+        """List user/assistant text conversation parts and return ``(parts, total)``."""
+        pass
+
+    @abstractmethod
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
         """Get aggregate stats (type counts, total, latest timestamp) in a single query."""
         pass

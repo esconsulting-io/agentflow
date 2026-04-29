@@ -1269,6 +1269,19 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 return 0
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
+        """Look up one document by id.
+
+        Returns `None` for a clean miss; raises `RuntimeError` on backend
+        failure. The chunk-details endpoint
+        (`app/endpoints/knowledge_bases/chunk_details.py`) is the only
+        production caller and explicitly handles both branches — the miss
+        becomes a 404 and the raise becomes a 500. If a future caller
+        wants to swallow backend failures (e.g. `for chunk in batch:`
+        loops where one bad row shouldn't kill the whole pass), it should
+        catch `RuntimeError` at its own boundary rather than reverting
+        this function to silent-return-None semantics, which would hide
+        connectivity issues from the existing 500 path.
+        """
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:

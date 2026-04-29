@@ -254,6 +254,99 @@ def test_get_conversation_returns_404_for_nonexistent():
     assert "not found" in response.json()["detail"]
 
 
+def test_create_conversation_persists_explicit_sdk_handle():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_sdk", title="SDK", agent_id="agent_123")
+    ensure_mock = AsyncMock(return_value=(conv, True))
+
+    with patch.object(conversations.ConversationService, "ensure_conversation", new=ensure_mock):
+        response = client.post(
+            "/conversations",
+            json={
+                "id": "conv_sdk",
+                "agent_id": "agent_123",
+                "title": "SDK",
+                "metadata": {"source": "sdk"},
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is True
+    assert body["conversation"]["id"] == "conv_sdk"
+    ensure_mock.assert_awaited_once()
+    assert ensure_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    assert ensure_mock.await_args.kwargs["conversation_id"] == "conv_sdk"
+    assert ensure_mock.await_args.kwargs["agent_id"] == "agent_123"
+    assert ensure_mock.await_args.kwargs["metadata"] == {"source": "sdk"}
+
+
+def test_list_conversation_messages_returns_flat_user_assistant_page():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    parts = [
+        _make_part(part_id="p_user", part_type="user", seq=0, content="Hi"),
+        _make_part(part_id="p_agent", part_type="agent_text", seq=2, content="Hello"),
+    ]
+    list_mock = AsyncMock(return_value=(parts, 25))
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "list_conversation_message_parts",
+            new=list_mock,
+        ),
+    ):
+        response = client.get("/conversations/conv_1/messages", params={"limit": 10, "offset": 20})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 25
+    assert body["limit"] == 10
+    assert body["offset"] == 20
+    assert [(message["id"], message["role"], message["content"]) for message in body["messages"]] == [
+        ("p_user", "user", "Hi"),
+        ("p_agent", "assistant", "Hello"),
+    ]
+    list_mock.assert_awaited_once_with("conv_1", limit=10, offset=20)
+
+
+def test_add_conversation_message_reserves_seq_and_persists_user_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    part = _make_part(part_id="msg_123", part_type="user", seq=7, content="Manual note")
+    reserve_mock = AsyncMock(return_value=7)
+    add_mock = AsyncMock(return_value=part)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations.ConversationService, "reserve_seq_block", new=reserve_mock),
+        patch.object(conversations.ConversationService, "add_user_message_part", new=add_mock),
+    ):
+        response = client.post(
+            "/conversations/conv_1/messages",
+            json={"role": "user", "content": "Manual note", "message_id": "msg_123"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == "msg_123"
+    assert body["role"] == "user"
+    reserve_mock.assert_awaited_once_with("conv_1", block_size=1)
+    add_mock.assert_awaited_once_with(
+        conversation_id="conv_1",
+        content="Manual note",
+        seq=7,
+        part_id="msg_123",
+        extra_metadata=None,
+    )
+
+
 def test_get_conversation_timeline_returns_correct_structure():
     app = _build_test_app(_test_user)
     client = TestClient(app)

@@ -16,6 +16,46 @@ from framework.knowledge.search_config import get_global_default, get_global_mmr
 from framework.knowledge.search_models import SearchParams, _validate_metadata_filters
 
 
+def _normalize_retrieval_weights(model: Any) -> None:
+    """Apply the shared retrieval-tuning normalizations in place.
+
+    `KBSearchRequest` and `RetrievalOptions` accept the same set of
+    retrieval-tuning fields (`filters_sql`, `neighboring_chunks_count`,
+    `alpha`, `vector_weight`, `keyword_weight`). This helper centralizes
+    the rejection, promotion, mirroring, and complement logic so the two
+    Pydantic models cannot drift.
+    """
+    if model.filters_sql:
+        if model.filters_sql.strip():
+            raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
+        model.filters_sql = None
+
+    # Treat a non-zero neighboring_chunks_count as enabling surrounding chunks.
+    if model.neighboring_chunks_count and model.neighboring_chunks_count > 0:
+        model.enable_surrounding_chunks = True
+
+    # alpha and vector_weight are aliases for the vector contribution.
+    # keyword_weight is the complementary contribution.
+    if model.alpha is not None and model.vector_weight is not None:
+        if abs(float(model.alpha) - float(model.vector_weight)) > 1e-9:
+            raise ValueError("alpha and vector_weight must match when both are provided")
+    elif model.alpha is not None:
+        model.vector_weight = float(model.alpha)
+    elif model.vector_weight is not None:
+        model.alpha = float(model.vector_weight)
+
+    if model.keyword_weight is not None:
+        implied_vector_weight = 1.0 - float(model.keyword_weight)
+        if model.alpha is not None:
+            if abs(float(model.alpha) + float(model.keyword_weight) - 1.0) > 1e-9:
+                raise ValueError("vector_weight and keyword_weight must sum to 1.0")
+        else:
+            model.alpha = implied_vector_weight
+            model.vector_weight = implied_vector_weight
+    elif model.alpha is not None:
+        model.keyword_weight = 1.0 - float(model.alpha)
+
+
 class KBSearchRequest(BaseModel):
     """Request model for knowledge base search (strict validation).
 
@@ -121,36 +161,7 @@ class KBSearchRequest(BaseModel):
             raise ValueError("query cannot be empty")
         self.query = q
 
-        if self.filters_sql:
-            if self.filters_sql.strip():
-                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
-            self.filters_sql = None
-
-        # Treat a non-zero neighboring_chunks_count as enabling surrounding chunks.
-        if self.neighboring_chunks_count > 0:
-            self.enable_surrounding_chunks = True
-
-        # alpha and vector_weight are aliases for the vector contribution.
-        # keyword_weight is the complementary contribution.
-        if self.alpha is not None and self.vector_weight is not None:
-            if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
-                raise ValueError("alpha and vector_weight must match when both are provided")
-        elif self.alpha is not None:
-            self.vector_weight = float(self.alpha)
-        elif self.vector_weight is not None:
-            self.alpha = float(self.vector_weight)
-
-        if self.keyword_weight is not None:
-            implied_vector_weight = 1.0 - float(self.keyword_weight)
-            if self.alpha is not None:
-                if abs(float(self.alpha) + float(self.keyword_weight) - 1.0) > 1e-9:
-                    raise ValueError("vector_weight and keyword_weight must sum to 1.0")
-            else:
-                self.alpha = implied_vector_weight
-                self.vector_weight = implied_vector_weight
-        elif self.alpha is not None:
-            self.keyword_weight = 1.0 - float(self.alpha)
-
+        _normalize_retrieval_weights(self)
         return self
 
     def to_search_params(
@@ -214,32 +225,7 @@ class RetrievalOptions(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_and_validate(self) -> RetrievalOptions:
-        if self.filters_sql:
-            if self.filters_sql.strip():
-                raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
-            self.filters_sql = None
-
-        if self.neighboring_chunks_count and self.neighboring_chunks_count > 0:
-            self.enable_surrounding_chunks = True
-
-        if self.alpha is not None and self.vector_weight is not None:
-            if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
-                raise ValueError("alpha and vector_weight must match when both are provided")
-        elif self.alpha is not None:
-            self.vector_weight = float(self.alpha)
-        elif self.vector_weight is not None:
-            self.alpha = float(self.vector_weight)
-
-        if self.keyword_weight is not None:
-            implied_vector_weight = 1.0 - float(self.keyword_weight)
-            if self.alpha is not None:
-                if abs(float(self.alpha) + float(self.keyword_weight) - 1.0) > 1e-9:
-                    raise ValueError("vector_weight and keyword_weight must sum to 1.0")
-            else:
-                self.alpha = implied_vector_weight
-                self.vector_weight = implied_vector_weight
-        elif self.alpha is not None:
-            self.keyword_weight = 1.0 - float(self.alpha)
+        _normalize_retrieval_weights(self)
 
         if self.metadata_filters:
             _validate_metadata_filters(self.metadata_filters)

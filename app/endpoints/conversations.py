@@ -162,6 +162,53 @@ class ConversationMarkerListResponse(BaseModel):
     offset: int
 
 
+class ConversationCreateRequest(BaseModel):
+    """Request body for explicit conversation creation."""
+
+    id: str | None = None
+    agent_id: str
+    title: str | None = None
+    metadata: dict[str, Any] | None = None
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+
+
+class ConversationCreateResponse(BaseModel):
+    """Response body for explicit conversation creation."""
+
+    conversation: dict[str, Any]
+    created: bool
+
+
+class ConversationMessageCreateRequest(BaseModel):
+    """Request body for appending a manual user message."""
+
+    role: Literal["user"]
+    content: str
+    message_id: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class ConversationMessageResponse(BaseModel):
+    """Flat user/assistant message response."""
+
+    id: str
+    conversation_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    timestamp: str | None = None
+
+
+class ConversationMessageListResponse(BaseModel):
+    """Paginated flat user/assistant message list."""
+
+    messages: list[ConversationMessageResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -267,6 +314,23 @@ def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
     payload = _conversation_metadata_payload(conversation)
     payload["title"] = payload["title"] or "New Conversation"
     return payload
+
+
+def _conversation_part_message_response(part: ConversationPartData) -> ConversationMessageResponse | None:
+    """Project a persisted user/assistant text part into the SDK message shape."""
+    if part.part_type == "user":
+        role: Literal["user", "assistant"] = "user"
+    elif part.part_type == AGENT_TEXT_PART_TYPE:
+        role = "assistant"
+    else:
+        return None
+    return ConversationMessageResponse(
+        id=part.id,
+        conversation_id=part.conversation_id,
+        role=role,
+        content=part.content or "",
+        timestamp=_to_iso(part.started_at),
+    )
 
 
 def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
@@ -559,6 +623,56 @@ router = APIRouter(
 )
 
 
+@router.post("", response_model=ConversationCreateResponse)
+async def create_conversation(
+    payload: ConversationCreateRequest,
+    current_user: Auth0User = Depends(get_current_user),
+) -> ConversationCreateResponse:
+    """Create a conversation row explicitly.
+
+    Chat still lazily creates conversations, but SDKs and integrations need a
+    concrete persisted conversation handle for multi-turn setup and title/state
+    operations before the first message is sent.
+    """
+    metadata = dict(payload.metadata or {})
+    if payload.source:
+        metadata.setdefault("source", payload.source)
+    if payload.source_id:
+        metadata.setdefault("source_id", payload.source_id)
+    if payload.source_metadata:
+        metadata.setdefault("source_metadata", payload.source_metadata)
+
+    try:
+        conversation, created = await ConversationService.ensure_conversation(
+            user_id=current_user.auth0_user_id,
+            conversation_id=payload.id,
+            title=payload.title,
+            agent_id=payload.agent_id,
+            metadata=metadata,
+            source=payload.source,
+            source_id=payload.source_id,
+            source_metadata=payload.source_metadata,
+        )
+        if conversation is None:
+            raise HTTPException(status_code=500, detail="Failed to create conversation")
+        if not created:
+            await require_conversation_access(conversation.id, current_user.auth0_user_id)
+            if conversation.agent_id is not None and conversation.agent_id != payload.agent_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Conversation {conversation.id} belongs to agent {conversation.agent_id}",
+                )
+        return ConversationCreateResponse(
+            conversation=_conversation_metadata_payload(conversation),
+            created=created,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating conversation: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create conversation") from e
+
+
 @router.get("")
 async def list_all_conversations(
     current_user: Auth0User = Depends(get_current_user),
@@ -638,6 +752,69 @@ async def get_conversation(
     except Exception as e:
         logger.error(f"Error retrieving conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation") from e
+
+
+@router.get(
+    "/{conversation_id}/messages",
+    response_model=ConversationMessageListResponse,
+)
+async def list_conversation_messages(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    limit: int = Query(50, ge=1, le=500, description="Number of messages to return"),
+    offset: int = Query(0, ge=0, description="Number of messages to skip"),
+) -> ConversationMessageListResponse:
+    """List flat user/assistant messages for SDK conversation history."""
+    try:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        parts, total = await ConversationService.list_conversation_message_parts(
+            conversation_id,
+            limit=limit,
+            offset=offset,
+        )
+        messages = [message for part in parts if (message := _conversation_part_message_response(part)) is not None]
+        return ConversationMessageListResponse(
+            messages=messages,
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error listing messages for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list conversation messages") from e
+
+
+@router.post(
+    "/{conversation_id}/messages",
+    response_model=ConversationMessageResponse,
+)
+async def add_conversation_message(
+    payload: ConversationMessageCreateRequest,
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ConversationMessageResponse:
+    """Append a manual user message to a conversation."""
+    try:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        part = await ConversationService.add_user_message_part(
+            conversation_id=conversation_id,
+            content=payload.content,
+            seq=seq,
+            part_id=payload.message_id,
+            extra_metadata=payload.metadata,
+        )
+        response = _conversation_part_message_response(part)
+        if response is None:
+            raise HTTPException(status_code=500, detail="Failed to create conversation message")
+        return response
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error adding message for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to add conversation message") from e
 
 
 @router.get("/{conversation_id}/timeline")

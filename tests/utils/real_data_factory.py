@@ -22,6 +22,7 @@ import uuid
 
 from framework import tool
 from framework.agents.agent import Agent
+from framework.database.connection import tenant_context
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -228,15 +229,21 @@ class RealTestDataFactory:
             document_paths.append(file_path)
 
         # Create knowledge base with real documents
+        tenant = os.getenv("TENANT")
         kb = KnowledgeBase(
             name=kb_name,
             description=f"Real test knowledge base created at {datetime.now(timezone.utc)}",
             source_paths=document_paths,
+            tenant=tenant,
             chunk_size=200,
         )
 
         # Initialize the knowledge base
-        await kb.initialize()
+        if tenant:
+            async with tenant_context(tenant):
+                await kb.initialize()
+        else:
+            await kb.initialize()
 
         logger.info(f"Created real knowledge base '{kb_name}' with {len(documents)} documents")
         return kb

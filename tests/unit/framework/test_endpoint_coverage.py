@@ -54,6 +54,18 @@ class TestRemovedFieldsRejected:
                 conversation_history=[{"role": "user", "content": "removed-field"}],
             )
 
+    def test_capability_request_accepts_retrieval_options(self):
+        request = CapabilityRequest(
+            query="refund policy",
+            knowledge_bases=["kb_123"],
+            limit=5,
+            search_type="hybrid",
+        )
+
+        assert request.knowledge_bases == ["kb_123"]
+        assert request.limit == 5
+        assert request.search_type == "hybrid"
+
     def test_sub_agent_request_rejects_removed_reset_conversation_history(self):
         """Sub-agent request no longer accepts reset_conversation_history."""
         with pytest.raises(ValidationError, match="reset_conversation_history"):

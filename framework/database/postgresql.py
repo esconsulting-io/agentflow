@@ -968,6 +968,35 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
+    async def list_conversation_message_parts(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ConversationPartData], int]:
+        """List flat user/assistant message parts with database-level pagination."""
+        message_filter = and_(
+            ConversationPart.conversation_id == conversation_id,
+            ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
+        )
+        try:
+            async with self.async_session_factory() as session:
+                total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
+                stmt = (
+                    select(ConversationPart)
+                    .where(message_filter)
+                    .order_by(ConversationPart.seq, ConversationPart.started_at, ConversationPart.id)
+                    .limit(limit)
+                    .offset(offset)
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation messages for {conversation_id}: {e}")
+            raise
+
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
         """Get aggregate stats for a conversation's parts using lightweight aggregate queries."""
         try:
