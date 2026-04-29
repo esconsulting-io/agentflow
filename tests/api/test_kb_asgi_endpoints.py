@@ -4,18 +4,20 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
 from typing import Any
+from unittest.mock import AsyncMock
 import zipfile
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
+from app.endpoints import execution as execution_endpoints
 from app.endpoints.knowledge_bases import (
     create_from_files as create_from_files_endpoints,
     list_get as list_get_endpoints,
 )
 from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -167,6 +169,33 @@ class FakePgVectorDB:
 
 class FakeSearchOnlyVectorDB:
     pass
+
+
+class FakeChatAgent:
+    name = "ChatKBTestAgent"
+    config_as_json = None
+    _db_agent_id = "agent-db-id"
+
+    def __init__(self) -> None:
+        self.run_calls = 0
+
+    def run(self, **_kwargs):
+        self.run_calls += 1
+
+        async def _empty_generator():
+            if False:
+                yield None
+
+        return _empty_generator()
+
+
+class FakeChatDatabase:
+    def __init__(self, assigned_kb_ids: list[str]) -> None:
+        self.assigned_kb_ids = assigned_kb_ids
+
+    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+        assert agent_id == "agent-db-id"
+        return list(self.assigned_kb_ids)
 
 
 def _build_test_kb(
@@ -421,6 +450,54 @@ def _set_dependency_override(dep, value) -> None:
     app.dependency_overrides[dep] = _override
 
 
+def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]) -> dict[str, Any]:
+    fake_agent = FakeChatAgent()
+    release_lock = AsyncMock(return_value=None)
+    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
+
+    init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
+
+    async def _fake_ensure_conversation_exists(**_kwargs):
+        return True, None
+
+    async def _fake_fetch_user_profile():
+        return {}
+
+    async def _fake_load_prompt_configs(_user_id: str):
+        return {}
+
+    async def _fake_build_blocks(_agent_name: str, tier: str = "session"):  # noqa: ARG001
+        return []
+
+    async def _fake_gather_attachment_contents(_attachment_ids):
+        return []
+
+    async def _fake_get_database():
+        return FakeChatDatabase(assigned_kb_ids)
+
+    async def _fake_refresh_tenant_artifact_types(_tenant_name: str):
+        return None
+
+    monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
+    monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(execution_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(execution_endpoints, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
+    monkeypatch.setattr(execution_endpoints, "refresh_tenant_artifact_types", _fake_refresh_tenant_artifact_types)
+    monkeypatch.setattr(execution_endpoints, "recall_archival", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    return {
+        "agent": fake_agent,
+        "init_authenticated_request": init_authenticated_request,
+        "release_lock": release_lock,
+        "search_knowledge_bases": search_knowledge_bases,
+    }
+
+
 async def test_list_knowledge_bases_returns_all_kbs_for_authenticated_user(
     monkeypatch,
     kb_catalog,
@@ -488,6 +565,72 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
 
     assert response.status_code == 401, response.text
     assert response.json() == {"detail": "Authentication required"}
+
+
+async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
+    monkeypatch,
+    auth_user: Auth0User,
+):
+    init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
+
+    try:
+        _set_dependency_override(get_current_principal, auth_user)
+        monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/agent/test-agent/chat",
+                json={
+                    "message": "Need context",
+                    "conversation_id": "conv-validation",
+                    "message_id": "msg-validation",
+                    "stream": False,
+                    "knowledge_bases": ["kb-1"],
+                    "retrieval_options": {"limit": 3, "reranker_model": "cohere/rerank-v3.5"},
+                },
+            )
+
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in detail)
+        init_authenticated_request.assert_not_awaited()
+    finally:
+        app.dependency_overrides.pop(get_current_principal, None)
+
+
+async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
+    monkeypatch,
+    auth_user: Auth0User,
+):
+    patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
+
+    try:
+        _set_dependency_override(get_current_principal, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/agent/test-agent/chat",
+                json={
+                    "message": "Need denied context",
+                    "conversation_id": "conv-denied-kb",
+                    "message_id": "msg-denied-kb",
+                    "stream": False,
+                    "knowledge_bases": ["denied-kb"],
+                    "retrieval_options": {"search_type": "keyword", "limit": 3},
+                },
+            )
+
+        assert response.status_code == 403, response.text
+        assert response.json() == {
+            "detail": ("No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb")
+        }
+        patched["search_knowledge_bases"].assert_not_awaited()
+        assert patched["agent"].run_calls == 0
+        patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-denied-kb", "msg-denied-kb")
+    finally:
+        app.dependency_overrides.pop(get_current_principal, None)
 
 
 @pytest.mark.parametrize(

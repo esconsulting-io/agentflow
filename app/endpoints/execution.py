@@ -1086,7 +1086,7 @@ async def chat_with_agent(
             effective_auto_retrieval = (
                 request.enable_retrieval
                 if request.enable_retrieval is not None
-                else getattr(agent.config, "enable_retrieval", False)
+                else getattr(getattr(agent, "config", None), "enable_retrieval", False)
             )
             if effective_auto_retrieval:
                 return None
@@ -1104,7 +1104,14 @@ async def chat_with_agent(
                         f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{id}'"
                     )
                 if not allowed_kb_ids:
-                    return None
+                    denied_ids = ", ".join(denied_kb_ids)
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            "No requested knowledge bases are assigned to this agent. "
+                            f"Denied knowledge base IDs: {denied_ids}"
+                        ),
+                    )
 
                 # Rewrite is opt-in: auto-enabling on any existing history
                 # would add an LLM call to every multi-turn KB search.
@@ -1144,6 +1151,8 @@ async def chat_with_agent(
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
+            except HTTPException:
+                raise
             except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
                 logger.warning(f"Knowledge base search failed (non-fatal): {e}")
             return None
