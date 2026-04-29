@@ -5,7 +5,7 @@ Synclinator is the automated PR reviewer configured in `.github/workflows/syncli
 ## Behavior
 
 - Runs manually through `workflow_dispatch` with a required pull request number input.
-- Checks out the trusted base commit, then fetches the PR head as git data for review.
+- Checks out the trusted workflow revision, then fetches the PR base and head as git data for review.
 - Uses `.github/prompts/synclinator.md` as the reviewer prompt.
 - Runs through Bash scripts under `scripts/github/`; no Python code or repo test suite is required for this automation.
 - Reviews the PR diff from the current merge base to the PR head and includes the previous Synclinator comment as

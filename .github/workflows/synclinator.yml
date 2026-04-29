@@ -71,10 +71,10 @@ jobs:
             echo "head_sha=${head_sha}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check out trusted base
+      - name: Check out trusted workflow revision
         uses: actions/checkout@v6
         with:
-          ref: ${{ steps.pr.outputs.base_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
