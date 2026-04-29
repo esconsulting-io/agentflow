@@ -63,6 +63,8 @@ Score guidance:
 - 3: one or more concrete Warning findings that should be fixed before merge.
 - 2: multiple high-confidence Warnings or a serious correctness/security concern that is not quite Critical.
 - 1: any Critical finding.
+- The score must be a JSON number in the inclusive range `1` to `5`. Do not return `0`, values above `5`,
+  percentages, strings such as `"4/5"`, or alternate scales such as `8/10`.
 
 Output requirements:
 

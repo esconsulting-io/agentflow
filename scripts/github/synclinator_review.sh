@@ -241,6 +241,18 @@ contains_nul() {
   [ "$without_nul_size" != "$original_size" ]
 }
 
+write_fallback_review_result() {
+  local summary="$1"
+  jq -n --arg summary "$summary" '{
+    score: 3,
+    summary: $summary,
+    resolved_previous_finding_keys: [],
+    critical: [],
+    warning: [],
+    suggestion: []
+  }'
+}
+
 language_for_path() {
   local path="$1"
   local name
@@ -793,13 +805,29 @@ else
       }
     ' "$tmpdir/review-content.raw" > "$tmpdir/review-content-fenced.json"
     if ! jq . "$tmpdir/review-content-fenced.json" > "$tmpdir/review-result.json" 2>/dev/null; then
-      echo "Synclinator response did not contain valid review JSON." >&2
-      exit 1
+      echo "Synclinator response did not contain valid review JSON; posting a manual-review result." >&2
+      write_fallback_review_result \
+        "Manual review required: Synclinator received a model response that did not contain valid review JSON." \
+        > "$tmpdir/review-result.json"
     fi
   fi
 fi
 
 if ! jq '
+  def source_object:
+    if type == "object" then
+      .
+    else
+      {
+        score: 3,
+        summary: "Manual review required: Synclinator received a model response that was valid JSON but not a review object.",
+        critical: [],
+        warning: [],
+        suggestion: [],
+        resolved_previous_finding_keys: []
+      }
+    end;
+
   def severity_array($key):
     (
       if has($key) then .[$key]
@@ -807,49 +835,101 @@ if ! jq '
       else []
       end
     )
-    | if type == "array" then . else error($key + " must be an array") end;
+    | if type == "array" then . else [] end;
+
+  def score_number:
+    if (.score? | type) == "number" then
+      .score
+    elif (.score? | type) == "string" then
+      .score as $score_text
+      | if ($score_text | test("/")) then
+          try (
+            $score_text
+            | capture("(?<numerator>-?[0-9]+(\\.[0-9]+)?)\\s*/\\s*(?<denominator>[0-9]+(\\.[0-9]+)?)") as $ratio
+            | if (($ratio.denominator | tonumber) == 0) then
+                null
+              else
+                (($ratio.numerator | tonumber) * 5 / ($ratio.denominator | tonumber))
+              end
+          ) catch null
+        elif ($score_text | test("%")) then
+          try (($score_text | capture("(?<score>-?[0-9]+(\\.[0-9]+)?)").score | tonumber) / 20) catch null
+        else
+          try ($score_text | capture("(?<score>-?[0-9]+(\\.[0-9]+)?)").score | tonumber) catch null
+        end
+    else
+      null
+    end;
+
+  def normalized_score:
+    score_number as $score
+    | if $score == null then 3
+      elif $score < 1 then 1
+      elif $score > 5 then 5
+      else $score
+      end;
+
+  def nonempty_string($value; $fallback):
+    if ($value | type) == "string" and (($value | gsub("\\s"; "") | length) > 0) then
+      $value
+    elif ($value | type) == "number" or ($value | type) == "boolean" then
+      ($value | tostring)
+    else
+      $fallback
+    end;
 
   def normalized_confidence($value):
     ($value // "medium" | tostring | ascii_downcase) as $confidence
     | if (["high", "medium", "low"] | index($confidence)) then $confidence else "medium" end;
 
+  def finding_object:
+    if type == "object" then
+      .
+    elif type == "string" and ((gsub("\\s"; "") | length) > 0) then
+      {
+        title: .,
+        impact: "The model returned this finding without structured impact details.",
+        recommendation: "Review the affected change manually.",
+        location: "unknown",
+        evidence: .
+      }
+    else
+      empty
+    end;
+
   def validated_findings($items; $severity):
     $items
     | map(
-        if type != "object" then
-          error($severity + " finding must be an object")
-        elif ((.title? | type) != "string")
-          or ((.impact? | type) != "string")
-          or ((.recommendation? | type) != "string")
-          or ((.location? | type) != "string") then
-          error($severity + " finding must include string title, impact, recommendation, and location")
-        else
-          (.category // "Code Quality/Maintainability" | tostring) as $category
-          | (.location | tostring) as $location
-          | (.title | tostring) as $title
-          | {
-            state_key: (.state_key // ([$severity, $category, $location, $title] | join(" | ")) | tostring),
-            title: .title,
-            impact: .impact,
-            recommendation: .recommendation,
-            location: $location,
-            category: $category,
-            confidence: normalized_confidence(.confidence),
-            blocking: ($severity == "critical"),
-            evidence: (.evidence // "" | tostring)
-          }
-        end
+        finding_object
+        | (nonempty_string(.title // .summary // .issue; "Untitled finding")) as $title
+        | (nonempty_string(.impact // .risk; "The model did not provide impact details.")) as $impact
+        | (nonempty_string(.recommendation // .remediation // .fix; "Review and address this finding manually.")) as $recommendation
+        | (nonempty_string(.location // .file // .path; "unknown")) as $location
+        | (nonempty_string(.category; "Code Quality/Maintainability")) as $category
+        | {
+          state_key: (.state_key // ([$severity, $category, $location, $title] | join(" | ")) | tostring),
+          title: $title,
+          impact: $impact,
+          recommendation: $recommendation,
+          location: $location,
+          category: $category,
+          confidence: normalized_confidence(.confidence),
+          blocking: ($severity == "critical"),
+          evidence: (nonempty_string(.evidence; ""))
+        }
       );
 
+  source_object
+  |
   {
-    score: (.score | tonumber),
+    score: normalized_score,
     summary: (.summary // "" | tostring),
     critical: validated_findings(severity_array("critical"); "critical"),
     warning: validated_findings(severity_array("warning"); "warning"),
     suggestion: validated_findings(severity_array("suggestion"); "suggestion"),
     resolved_previous_finding_keys: (
       .resolved_previous_finding_keys // []
-      | if type == "array" then map(tostring) else error("resolved_previous_finding_keys must be an array") end
+      | if type == "array" then map(tostring) else [] end
     )
   }
   | .suggestion += (.warning | map(select(.confidence == "low") | .blocking = false))
@@ -859,7 +939,6 @@ if ! jq '
     else
       .
     end
-  | if (.score < 1 or .score > 5) then error("score must be between 1 and 5") else . end
 ' "$tmpdir/review-result.json" > "$tmpdir/review-result-normalized.json"; then
   echo "Synclinator response did not match the expected review schema." >&2
   exit 1
