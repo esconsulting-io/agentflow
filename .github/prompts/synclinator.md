@@ -60,12 +60,12 @@ Model score guidance:
 
 The GitHub Action owns the final score and approval decision. Your `score` is a model-proposed merge-confidence score
 that may be lowered by deterministic action gates such as Critical or Warning findings, high-risk files without tests,
-large PR size, possible secrets, truncated review context, or model-response fallback handling.
+large PR size, possible committed credential literals, truncated review context, or model-response fallback handling.
 
 - 5: no findings and low review risk.
 - 4: no Critical or Warning findings; Suggestions only.
 - 3: one or more concrete Warning findings that should be fixed before merge.
-- 2: multiple high-confidence Warnings or a serious correctness/security concern that is not quite Critical.
+- 2: multiple concrete Warnings or a serious correctness/security concern that is not quite Critical.
 - 1: any Critical finding.
 - The score must be a JSON number in the inclusive range `1` to `5`. Do not return `0`, values above `5`,
   percentages, strings such as `"4/5"`, or alternate scales such as `8/10`.

@@ -11,7 +11,7 @@ MAX_REPOSITORY_CONTEXT_CHARS=30000
 MAX_PREVIOUS_COMMENT_CHARS=12000
 
 usage() {
-  echo "Usage: $0 --repo <owner/repo> --pr-number <number> --base-sha <sha> --fallback-base-sha <sha> --head-sha <sha> --prompt-file <path>" >&2
+  echo "Usage: $0 --repo <owner/repo> --pr-number <number> --base-sha <sha> --fallback-base-sha <sha> --head-sha <sha> --prompt-file <path> [--dry-run] [--review-result-file <path>] [--previous-comment-file <path>] [--dry-run-output <path>]" >&2
 }
 
 REPO=""
@@ -20,6 +20,10 @@ BASE_SHA=""
 FALLBACK_BASE_SHA=""
 HEAD_SHA=""
 PROMPT_FILE=""
+DRY_RUN=false
+REVIEW_RESULT_FILE=""
+PREVIOUS_COMMENT_FILE=""
+DRY_RUN_OUTPUT=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -29,6 +33,10 @@ while [ "$#" -gt 0 ]; do
     --fallback-base-sha) FALLBACK_BASE_SHA="$2"; shift 2 ;;
     --head-sha) HEAD_SHA="$2"; shift 2 ;;
     --prompt-file) PROMPT_FILE="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=true; shift ;;
+    --review-result-file) REVIEW_RESULT_FILE="$2"; shift 2 ;;
+    --previous-comment-file) PREVIOUS_COMMENT_FILE="$2"; shift 2 ;;
+    --dry-run-output) DRY_RUN_OUTPUT="$2"; shift 2 ;;
     *) usage; exit 2 ;;
   esac
 done
@@ -38,12 +46,20 @@ if [ -z "$REPO" ] || [ -z "$PR_NUMBER" ] || [ -z "$BASE_SHA" ] || [ -z "$FALLBAC
   exit 2
 fi
 
-if [ -z "${GITHUB_TOKEN:-}" ]; then
+if [ "$DRY_RUN" != "true" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
   echo "GITHUB_TOKEN is required." >&2
   exit 2
 fi
 CHAT_COMPLETIONS_URL="${SYNCLINATOR_CHAT_COMPLETIONS_URL:-}"
-if [ -z "$CHAT_COMPLETIONS_URL" ]; then
+if [ -n "$REVIEW_RESULT_FILE" ] && [ ! -f "$REVIEW_RESULT_FILE" ]; then
+  echo "Review result file does not exist: $REVIEW_RESULT_FILE" >&2
+  exit 2
+fi
+if [ -n "$PREVIOUS_COMMENT_FILE" ] && [ ! -f "$PREVIOUS_COMMENT_FILE" ]; then
+  echo "Previous comment file does not exist: $PREVIOUS_COMMENT_FILE" >&2
+  exit 2
+fi
+if [ -z "$CHAT_COMPLETIONS_URL" ] && [ -z "$REVIEW_RESULT_FILE" ]; then
   echo "SYNCLINATOR_CHAT_COMPLETIONS_URL is required." >&2
   exit 2
 fi
@@ -81,7 +97,9 @@ is_cloudflare_gateway_url() {
   esac
 }
 
-if is_cloudflare_gateway_url; then
+if [ -n "$REVIEW_RESULT_FILE" ]; then
+  :
+elif is_cloudflare_gateway_url; then
   if [ -z "${SYNCLINATOR_PROVIDER_API_KEY:-}" ] && [ -z "${SYNCLINATOR_CF_AIG_TOKEN:-}" ]; then
     echo "Either SYNCLINATOR_PROVIDER_API_KEY or SYNCLINATOR_CF_AIG_TOKEN is required for Cloudflare AI Gateway." >&2
     exit 2
@@ -270,6 +288,29 @@ contains_nul() {
   [ "$without_nul_size" != "$original_size" ]
 }
 
+count_potential_secret_literals() {
+  local input_path="$1"
+  local known_secret_pattern
+  local generic_secret_assignment_pattern
+  local count
+
+  known_secret_pattern='(sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}'
+  known_secret_pattern+='|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}'
+  known_secret_pattern+='|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,}'
+  known_secret_pattern+='|cfut_[A-Za-z0-9_-]{20,}|nvapi-[A-Za-z0-9_-]{20,}'
+  known_secret_pattern+='|-----BEGIN (RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----)'
+  generic_secret_assignment_pattern='(api[_-]?key|secret|token|password|private[_-]?key|access[_-]?key)'
+  generic_secret_assignment_pattern+=".{0,40}(:=|=|:)[[:space:]]*[\"'][A-Za-z0-9_+=:-]{24,}[\"']"
+
+  count="$(
+    grep -E '^\+[^+]' "$input_path" \
+      | grep -Eiv '(example|placeholder|dummy|fake|test|mock|sample|redacted|not[-_ ]?a[-_ ]?secret)' \
+      | grep -Eic "${known_secret_pattern}|${generic_secret_assignment_pattern}" \
+      || true
+  )"
+  printf '%s' "${count:-0}"
+}
+
 write_fallback_review_result() {
   local summary="$1"
   jq -n --arg summary "$summary" '{
@@ -451,7 +492,16 @@ fetch_existing_comment() {
   ' "$tmpdir/comments.jsonl" > "$tmpdir/existing-comment.json"
 }
 
-fetch_existing_comment
+if [ "$DRY_RUN" = "true" ]; then
+  if [ -n "$PREVIOUS_COMMENT_FILE" ]; then
+    jq -n --rawfile body "$PREVIOUS_COMMENT_FILE" '{id: "dry-run", body: $body, user: {type: "Bot"}}' \
+      > "$tmpdir/existing-comment.json"
+  else
+    printf '{}\n' > "$tmpdir/existing-comment.json"
+  fi
+else
+  fetch_existing_comment
+fi
 comment_id="$(jq -r '.id // empty' "$tmpdir/existing-comment.json" 2>/dev/null || true)"
 jq -r '.body // ""' "$tmpdir/existing-comment.json" 2>/dev/null > "$tmpdir/previous-comment.md" || true
 sed '/^<!-- synclinator-state-v1: /d' "$tmpdir/previous-comment.md" > "$tmpdir/previous-comment-visible.md"
@@ -593,12 +643,12 @@ jq -s '.' "$tmpdir/file-manifest.jsonl" > "$tmpdir/file-manifest.json"
 
 git diff --unified=0 --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/diff-zero.patch"
 grep -E '^\+[^+]' "$tmpdir/diff-zero.patch" > "$tmpdir/added-lines.txt" || true
-possible_secret_count="$(grep -Eci '(api[_-]?key|secret|token|password).{0,30}(:=|=|:)' "$tmpdir/added-lines.txt" || true)"
+possible_secret_count="$(count_potential_secret_literals "$tmpdir/added-lines.txt")"
 possible_secret_count="${possible_secret_count:-0}"
 
 git diff --unified=0 --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA" > "$tmpdir/full-diff-zero.patch"
 grep -E '^\+[^+]' "$tmpdir/full-diff-zero.patch" > "$tmpdir/full-added-lines.txt" || true
-full_possible_secret_count="$(grep -Eci '(api[_-]?key|secret|token|password).{0,30}(:=|=|:)' "$tmpdir/full-added-lines.txt" || true)"
+full_possible_secret_count="$(count_potential_secret_literals "$tmpdir/full-added-lines.txt")"
 full_possible_secret_count="${full_possible_secret_count:-0}"
 
 source_file_count="$(jq '[.[] | select(.is_source)] | length' "$tmpdir/file-manifest.json")"
@@ -638,8 +688,8 @@ done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdi
   printf '| Auth/authorization-sensitive files changed in current review | `%s` |\n' "$auth_sensitive_file_count"
   printf '| LLM/provider/budget-sensitive files changed in current review | `%s` |\n' "$llm_sensitive_file_count"
   printf '| API contract files changed in current review | `%s` |\n' "$api_contract_file_count"
-  printf '| Possible secret-looking added lines in full PR | `%s` |\n' "$full_possible_secret_count"
-  printf '| Possible secret-looking added lines in current review | `%s` |\n\n' "$possible_secret_count"
+  printf '| Possible committed credential literals in full PR | `%s` |\n' "$full_possible_secret_count"
+  printf '| Possible committed credential literals in current review | `%s` |\n\n' "$possible_secret_count"
   printf '#### Review Focus\n\n'
   if [ "$changed_lines" -ge 500 ]; then
     printf -- '- Large PR: automatic approval is disabled; prioritize high-confidence risks over style-only feedback.\n'
@@ -664,7 +714,7 @@ done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdi
     printf -- '- One or more migration files do not define `downgrade`; verify that is intentional.\n'
   fi
   if [ "$possible_secret_count" -gt 0 ]; then
-    printf -- '- Secret-looking added lines detected; inspect for committed credentials before merge.\n'
+    printf -- '- Potential committed credential literals detected; inspect before merge.\n'
   fi
   if [ "$auth_sensitive_file_count" -gt 0 ]; then
     printf -- '- Auth or tenant-boundary files changed; inspect access control and tenant isolation carefully.\n'
@@ -804,6 +854,11 @@ fi
 review_integrity="complete"
 if [ "$reuse_previous_result" = "true" ]; then
   jq '.review_result' "$tmpdir/previous-state.json" > "$tmpdir/review-result.json"
+elif [ -n "$REVIEW_RESULT_FILE" ]; then
+  if ! jq . "$REVIEW_RESULT_FILE" > "$tmpdir/review-result.json"; then
+    echo "Review result file does not contain valid JSON: $REVIEW_RESULT_FILE" >&2
+    exit 2
+  fi
 else
   jq -n \
     --rawfile prompt "$PROMPT_FILE" \
@@ -1075,12 +1130,10 @@ if [ "$critical_count" -gt 0 ]; then
   add_score_ceiling 1 "Critical findings are present."
 fi
 if [ "$full_possible_secret_count" -gt 0 ]; then
-  add_score_ceiling 1 "Secret-looking added lines require manual inspection."
+  add_score_ceiling 3 "Potential committed credential literals require manual inspection."
 fi
 if [ "$warning_count" -ge 3 ]; then
   add_score_ceiling 2 "Multiple Warning findings are present."
-elif [ "$high_warning_count" -gt 0 ]; then
-  add_score_ceiling 2 "High-confidence Warning findings are present."
 elif [ "$warning_count" -gt 0 ]; then
   add_score_ceiling 3 "Warning findings are present."
 fi
@@ -1339,7 +1392,14 @@ state_payload="$(base64 < "$tmpdir/next-state.json" | tr -d '\n')"
   cat "$tmpdir/rendered-blocks.md"
 } > "$tmpdir/comment.md"
 
-if [ -n "$comment_id" ]; then
+if [ "$DRY_RUN" = "true" ]; then
+  final_comment_id="${comment_id:-dry-run}"
+  if [ -n "$DRY_RUN_OUTPUT" ]; then
+    cp "$tmpdir/comment.md" "$DRY_RUN_OUTPUT"
+  else
+    cat "$tmpdir/comment.md"
+  fi
+elif [ -n "$comment_id" ]; then
   jq -n --rawfile body "$tmpdir/comment.md" '{body: $body}' > "$tmpdir/comment-payload.json"
   curl --fail --silent --show-error \
     -X PATCH \
@@ -1361,9 +1421,11 @@ else
     "${API_ROOT}/repos/${REPO}/issues/${PR_NUMBER}/comments" > "$tmpdir/comment-response.json"
 fi
 
-final_comment_id="$(jq -r '.id' "$tmpdir/comment-response.json")"
+if [ "$DRY_RUN" != "true" ]; then
+  final_comment_id="$(jq -r '.id' "$tmpdir/comment-response.json")"
+fi
 
-if [ "$auto_approved" = "true" ]; then
+if [ "$auto_approved" = "true" ] && [ "$DRY_RUN" != "true" ]; then
   jq -n '{event: "APPROVE", body: "Synclinator approved this PR automatically."}' > "$tmpdir/approval-payload.json"
   curl --fail --silent --show-error \
     -X POST \
