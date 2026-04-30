@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from functools import cached_property
 import json
+import re
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, cast, overload
@@ -81,6 +82,25 @@ if TYPE_CHECKING:
     from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
+
+_ARTIFACT_MARKER_PATTERN = re.compile(
+    r"\[artifact:"
+    r"(?P<artifact_type>[^:\]]+):"
+    r"(?P<artifact_id>[^:\]]+):"
+    r"(?P<stream_status>in_progress|executing|complete|error):"
+    r"(?P<has_renderable_payload>true|false):"
+    r"(?P<renderable_unit_count>\d+):"
+    r"(?P<renderable_unit_type>[^:\]]+)"
+    r"\]"
+)
+_ARTIFACT_EVENT_TYPE_BY_STATUS = {
+    "in_progress": EventType.ARTIFACT_STARTED,
+    "executing": EventType.ARTIFACT_PROGRESS,
+    "complete": EventType.ARTIFACT_COMPLETED,
+    "error": EventType.ARTIFACT_ERROR,
+}
+DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
+DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
 
 
 def _datetime_payload(value: datetime | None) -> str | None:
@@ -865,7 +885,8 @@ class Agent(PromptMixin, Executable):
             )
 
         content_buffer = ""  # raw LLM output (logging/debugging)
-        processed_buffer = ""  # output after artifact-marker rewriting
+        processed_buffer = ""  # visible output after artifact marker extraction
+        artifact_passthrough_markers: list[str] = []
         tool_calls_buffer = {}
         reasoning_content_buffer = ""
         # Anthropic thinking blocks: replay verbatim next turn to keep
@@ -919,15 +940,14 @@ class Agent(PromptMixin, Executable):
                         artifact_middleware = None
                         processed_content = rescue_output if rescue_output else delta.content
                     if processed_content:  # may be empty while middleware buffers a tag
-                        processed_buffer += processed_content
-                        yield Event.delta(
-                            call_id=context.call_id,
-                            content=processed_content,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=context.metadata,
-                            seq=context.next_seq(),
+                        events, visible_content, artifact_markers = self._processed_content_events(
+                            context,
+                            processed_content,
                         )
+                        processed_buffer += visible_content
+                        artifact_passthrough_markers.extend(artifact_markers)
+                        for processed_event in events:
+                            yield processed_event
                 else:
                     processed_buffer += delta.content
                     yield Event.delta(
@@ -974,15 +994,11 @@ class Agent(PromptMixin, Executable):
         if artifact_middleware:
             final_content = await artifact_middleware.flush()
             if final_content:
-                processed_buffer += final_content
-                yield Event.delta(
-                    call_id=context.call_id,
-                    content=final_content,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                )
+                events, visible_content, artifact_markers = self._processed_content_events(context, final_content)
+                processed_buffer += visible_content
+                artifact_passthrough_markers.extend(artifact_markers)
+                for processed_event in events:
+                    yield processed_event
 
         # Drop incomplete tool calls (fragments without a resolved name).
         tool_calls_list = [
@@ -1009,21 +1025,87 @@ class Agent(PromptMixin, Executable):
 
         await chain.record(response_metadata)
 
-        # Final response uses processed_buffer (with artifact markers) so
-        # database storage and the client see the same content.
+        # Final response uses the visible processed buffer. Artifact lifecycle
+        # markers have already become structured events and should not leak
+        # into stored assistant text or SDK-visible deltas.
+        final_payload: dict[str, Any] = {
+            "final_response": processed_buffer,
+            "tool_calls": tool_calls_list,
+            "reasoning_summary": reasoning_summary,
+            "thinking_blocks": thinking_blocks_buffer or None,
+        }
+        if context.parent_call_id is not None and artifact_passthrough_markers:
+            final_payload["artifact_markers"] = artifact_passthrough_markers
+
         yield Event.delta(
             call_id=context.call_id,
-            content={
-                "final_response": processed_buffer,
-                "tool_calls": tool_calls_list,
-                "reasoning_summary": reasoning_summary,
-                "thinking_blocks": thinking_blocks_buffer or None,
-            },
+            content=final_payload,
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             metadata=context.metadata,
             seq=context.next_seq(),
         )
+
+    def _processed_content_events(
+        self,
+        context: ExecutionContext,
+        processed_content: str,
+    ) -> tuple[list[Event], str, list[str]]:
+        """Split artifact middleware output into visible text and artifact events."""
+        events: list[Event] = []
+        visible_fragments: list[str] = []
+        artifact_markers: list[str] = []
+        cursor = 0
+        for match in _ARTIFACT_MARKER_PATTERN.finditer(processed_content):
+            artifact_markers.append(match.group(0))
+            if match.start() > cursor:
+                visible_text = processed_content[cursor : match.start()]
+                visible_fragments.append(visible_text)
+                events.append(
+                    Event.delta(
+                        call_id=context.call_id,
+                        content=visible_text,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
+                    )
+                )
+
+            stream_status = match.group("stream_status")
+            events.append(
+                Event.artifact(
+                    _ARTIFACT_EVENT_TYPE_BY_STATUS[stream_status],
+                    context.call_id,
+                    artifact_type=match.group("artifact_type"),
+                    artifact_id=match.group("artifact_id"),
+                    stream_status=stream_status,
+                    has_renderable_payload=match.group("has_renderable_payload") == "true",
+                    renderable_unit_count=int(match.group("renderable_unit_count")),
+                    renderable_unit_type=match.group("renderable_unit_type"),
+                    conversation_id=context.conversation_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    seq=context.next_seq(),
+                )
+            )
+            cursor = match.end()
+
+        if cursor < len(processed_content):
+            visible_text = processed_content[cursor:]
+            visible_fragments.append(visible_text)
+            events.append(
+                Event.delta(
+                    call_id=context.call_id,
+                    content=visible_text,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                )
+            )
+
+        return events, "".join(visible_fragments), artifact_markers
 
     def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> None:
         """Accumulate OpenAI-style streaming tool-call deltas into ``tool_calls_buffer``."""
@@ -1110,18 +1192,23 @@ class Agent(PromptMixin, Executable):
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
+        last_durable_checkpoint_at = 0.0
+        last_durable_checkpoint_len = 0
 
         async def _checkpoint_durable_text(
             stream_state: str = "streaming",
             error_info: dict[str, Any] | None = None,
+            *,
+            force: bool = False,
         ) -> None:
-            nonlocal durable_text_part_id, durable_finalized
+            nonlocal durable_text_part_id, durable_finalized, last_durable_checkpoint_at, last_durable_checkpoint_len
             if not durable_stream or not context.conversation_id or context.parent_call_id is not None:
                 return
             if not content_buffer:
                 return
             try:
                 created = False
+                checkpoint_at = time.monotonic()
                 if durable_text_part_id is None:
                     new_part_id = f"seg_{uuid.uuid4().hex[:12]}"
                     await ExecutionService.begin_assistant_message_state(
@@ -1136,7 +1223,19 @@ class Agent(PromptMixin, Executable):
                     )
                     durable_text_part_id = new_part_id
                     created = True
-                if stream_state != "streaming" or not created:
+                    last_durable_checkpoint_at = checkpoint_at
+                    last_durable_checkpoint_len = len(content_buffer)
+
+                should_checkpoint = stream_state != "streaming" or force
+                if not should_checkpoint and not created:
+                    chars_since_checkpoint = len(content_buffer) - last_durable_checkpoint_len
+                    seconds_since_checkpoint = checkpoint_at - last_durable_checkpoint_at
+                    should_checkpoint = (
+                        chars_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_CHARS
+                        or seconds_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS
+                    )
+
+                if should_checkpoint:
                     await ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,
@@ -1144,6 +1243,8 @@ class Agent(PromptMixin, Executable):
                         error_info=error_info,
                         completed_at=content_completed_at,
                     )
+                    last_durable_checkpoint_at = checkpoint_at
+                    last_durable_checkpoint_len = len(content_buffer)
                 context.assistant_message_state_part_id = durable_text_part_id
                 context.assistant_message_state = stream_state
                 durable_finalized = stream_state != "streaming"
@@ -1245,7 +1346,19 @@ class Agent(PromptMixin, Executable):
                         {"error_message": error_message, "error_type": error_type},
                     )
                     raise RuntimeError(f"{error_type}: {error_message}")
+                else:
+                    yield event, None
             normal_chat_done = True
+            # Force a final checkpoint so trailing chars below the coalescing
+            # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)
+            # actually land in the durable row before the next stage runs.
+            # Without this, the gap between "stream finished cleanly" and
+            # `_persist_final_assistant_turn` (which can be many awaits later
+            # in the chat-turn loop) lets a cancellation or process crash
+            # drop those last chars — the in-memory `content_buffer` is
+            # already correct, but durable storage lags behind.
+            if durable_text_part_id and not durable_finalized:
+                await _checkpoint_durable_text(force=True)
         except OperationCancelled:
             if not durable_finalized:
                 await _checkpoint_durable_text(

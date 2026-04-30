@@ -30,8 +30,20 @@ def test_runtime_call_id_rejects_overlong_values():
     assert exc.value.status_code == 422
 
 
-def test_runtime_call_id_trims_valid_client_value():
-    assert _runtime_call_id(SimpleNamespace(call_id=" client-call_1 "), "agent") == "client-call_1"
+def test_runtime_call_id_validates_client_value_but_returns_server_generated():
+    """Client-supplied call_ids are accepted-with-validation but never used as
+    the runtime cancellation handle. This PR locks the cancellation namespace
+    under server control so a malicious client can't collide with another
+    in-flight execution. A valid client value passes shape validation; the
+    returned id is always server-generated with the requested prefix."""
+    result = _runtime_call_id(SimpleNamespace(call_id=" client-call_1 "), "agent")
+    assert result.startswith("agent_")
+    assert result != "client-call_1"
+
+
+def test_runtime_call_id_returns_server_generated_when_client_value_absent():
+    result = _runtime_call_id(SimpleNamespace(call_id=None), "subagent")
+    assert result.startswith("subagent_")
 
 
 @pytest.mark.asyncio

@@ -19,11 +19,64 @@ def _test_user() -> Auth0User:
     )
 
 
-def _build_test_app() -> FastAPI:
+def _test_machine_without_cancellation_scope() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|user_123",
+        email="machine@example.com",
+        tenant_name="tenant-a",
+        name="Machine Client",
+        principal_type="machine",
+        auth0_client_id="client_123",
+        token_scopes=[],
+    )
+
+
+def _test_machine_with_cancellation_scope() -> Auth0User:
+    principal = _test_machine_without_cancellation_scope()
+    return principal.model_copy(update={"token_scopes": ["agentflow:cancellations"]})
+
+
+def _build_test_app(current_user_dependency=_test_user) -> FastAPI:
     app = FastAPI()
     app.include_router(cancellation.router)
-    app.dependency_overrides[cancellation.get_current_user] = _test_user
+    app.dependency_overrides[cancellation.get_current_principal] = current_user_dependency
     return app
+
+
+@pytest.mark.core
+def test_cancel_background_task_rejects_unscoped_machine_principal():
+    app = _build_test_app(_test_machine_without_cancellation_scope)
+    client = TestClient(app)
+
+    response = client.post("/cancel/background-task/tool_call_123")
+
+    assert response.status_code == 403
+    assert "agentflow:cancellations" in response.json()["detail"]
+
+
+@pytest.mark.core
+def test_cancel_background_task_allows_scoped_machine_principal():
+    app = _build_test_app(_test_machine_with_cancellation_scope)
+    client = TestClient(app)
+    job = {
+        "job_id": "tool_call_123",
+        "status": "queued",
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {
+            "operation": "tool_async",
+            "config": {"tool_call_id": "call_123"},
+        },
+    }
+
+    with (
+        patch.object(cancellation, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)),
+        patch.object(cancellation.ExecutionService, "update_execution_part_status", new=AsyncMock()),
+        patch.object(cancellation, "cancel_call", new=AsyncMock()),
+    ):
+        response = client.post("/cancel/background-task/tool_call_123")
+
+    assert response.status_code == 200
 
 
 @pytest.mark.core

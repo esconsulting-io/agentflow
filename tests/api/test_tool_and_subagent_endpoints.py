@@ -200,7 +200,6 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "message": "hi",
             "conversation_id": "c1",
             "message_id": "m1",
-            "call_id": "sdk_subagent_root",
             "stream": False,
             "verbose": True,
         }
@@ -213,8 +212,13 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         data = resp.json()
         assert "events" in data and isinstance(data["events"], list)
         # Should include an END event for the wrapper
-        assert any(e.get("type") == "end" for e in data["events"])
-        assert all(e.get("call_id") == "sdk_subagent_root" for e in data["events"] if e.get("type") != "delta")
+        end_events = [e for e in data["events"] if e.get("type") == "end"]
+        assert end_events, "expected at least one end event"
+        # Runtime call_id is server-generated; events for this run share the
+        # same server-side call_id rather than echoing a client-supplied one.
+        runtime_call_id = end_events[0].get("call_id")
+        assert isinstance(runtime_call_id, str) and runtime_call_id.startswith("subagent_")
+        assert all(e.get("call_id") == runtime_call_id for e in data["events"] if e.get("type") != "delta")
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "c1"
         assert user_parts[0]["part_id"] == "m1"
@@ -758,6 +762,76 @@ async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry)
 
 
 @pytest.mark.asyncio
+async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    def simple_tool(x: int = 1) -> dict:
+        return {"x": x}
+
+    master = Agent(name="MainAgent", description="idempotency duplicate")
+    master.register_tool(Tool(name="simple_tool", description="d", func=simple_tool))
+    agent_id = test_registry.register(master)
+
+    try_lock = AsyncMock(return_value=False)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", try_lock)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
+            json={
+                "arguments": {"x": 7},
+                "conversation_id": "c2",
+                "message_id": "m2",
+                "idempotency_key": "toolrun-c2-m2",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    try_lock.assert_awaited_once_with(
+        tenant_id="test-tenant",
+        conversation_id="c2",
+        message_id="toolrun-c2-m2",
+        ttl_sec=30,
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_run_idempotency_key_releases_after_non_stream_completion(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    def simple_tool(x: int = 1) -> dict:
+        return {"x": x}
+
+    master = Agent(name="MainAgent", description="idempotency release")
+    master.register_tool(Tool(name="simple_tool", description="d", func=simple_tool))
+    agent_id = test_registry.register(master)
+
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    release_lock = AsyncMock(return_value=None)
+    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
+            json={
+                "arguments": {"x": 7},
+                "conversation_id": "c2",
+                "message_id": "m2",
+                "idempotency_key": "toolrun-c2-m2",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    release_lock.assert_awaited_once_with("test-tenant", "c2", "toolrun-c2-m2")
+
+
+@pytest.mark.asyncio
 async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
     from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
     from framework.tools import tool as tool_module
@@ -917,7 +991,6 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             "message": "hello",
             "conversation_id": "c_chat_race",
             "message_id": "m_chat_race",
-            "call_id": "sdk_chat_root",
             "stream": False,
             "verbose": False,
         }
@@ -929,7 +1002,10 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     assert resp.status_code == 200
     data = resp.json()
-    assert any(e.get("type") == "end" and e.get("call_id") == "sdk_chat_root" for e in data.get("events", []))
+    end_events = [e for e in data.get("events", []) if e.get("type") == "end"]
+    assert end_events, "expected at least one end event"
+    # Runtime call_id is server-generated; assert presence + shape, not value.
+    assert isinstance(end_events[0].get("call_id"), str) and end_events[0]["call_id"].startswith("agent_")
     assert create_calls["count"] == 1
     assert access_checks == [("c_chat_race", "auth0|test-user")]
     assert len(user_parts) == 1

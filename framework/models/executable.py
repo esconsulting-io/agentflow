@@ -63,6 +63,12 @@ class EventType(str, Enum):
     QUESTION_ANSWERED = "question_answered"
     QUESTION_TIMEOUT = "question_timeout"
 
+    # Artifact lifecycle events emitted by streaming artifact middleware.
+    ARTIFACT_STARTED = "artifact_started"
+    ARTIFACT_PROGRESS = "artifact_progress"
+    ARTIFACT_COMPLETED = "artifact_completed"
+    ARTIFACT_ERROR = "artifact_error"
+
     REFINEMENT = "refinement"
 
 
@@ -377,6 +383,52 @@ class Event:
             root_call_id,
             {"error_message": error_message, "error_type": error_type},
             (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+            seq=seq,
+        )
+
+    @classmethod
+    def artifact(
+        cls,
+        event_type: EventType,
+        call_id: str,
+        *,
+        artifact_type: str,
+        artifact_id: str,
+        stream_status: str,
+        has_renderable_payload: bool,
+        renderable_unit_count: int,
+        renderable_unit_type: str,
+        conversation_id: str | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        metadata: EventMetadata | None = None,
+        seq: int | None = None,
+    ) -> "Event":
+        """Create a structured artifact lifecycle event."""
+        return cls(
+            event_type,
+            call_id,
+            parent_call_id,
+            root_call_id,
+            {
+                "artifact_type": artifact_type,
+                "artifact_id": artifact_id,
+                "status": stream_status,
+                "stream_status": stream_status,
+                "has_renderable_payload": has_renderable_payload,
+                "renderable_unit_count": renderable_unit_count,
+                "renderable_unit_type": renderable_unit_type,
+                "conversation_id": conversation_id,
+            },
+            (
+                metadata
+                or EventMetadata(
+                    content_type="json",
+                    source_type="artifact",
+                    show_in_timeline=False,
+                    additional_data={"artifact_type": artifact_type, "artifact_id": artifact_id},
+                )
+            ).with_content_type("json"),
             seq=seq,
         )
 

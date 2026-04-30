@@ -302,22 +302,30 @@ def _build_runtime_kwargs(
 
 
 def _runtime_call_id(request: Any, prefix: str) -> str:
-    requested_call_id = getattr(request, "call_id", None)
-    if isinstance(requested_call_id, str) and requested_call_id.strip():
-        call_id = requested_call_id.strip()
-    elif requested_call_id is not None:
-        raise HTTPException(status_code=422, detail="call_id must be a string")
-    else:
-        call_id = build_call_id(prefix)
+    """Generate a server-side runtime call id for cancellation tracking.
 
-    if len(call_id) > _CALL_ID_MAX_LENGTH:
-        raise HTTPException(status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer")
-    if not _CALL_ID_PATTERN.fullmatch(call_id):
-        raise HTTPException(
-            status_code=422,
-            detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
-        )
-    return call_id
+    Client-supplied ``request.call_id`` values are validated for shape but
+    never used as the runtime cancellation handle — they are treated as
+    informational ``client_call_id`` only. This keeps the cancellation
+    namespace under server control so a malicious client cannot collide
+    with another in-flight execution's handle.
+    """
+    requested_call_id = getattr(request, "call_id", None)
+    if requested_call_id is not None:
+        if not isinstance(requested_call_id, str):
+            raise HTTPException(status_code=422, detail="call_id must be a string")
+        normalized = requested_call_id.strip()
+        if normalized:
+            if len(normalized) > _CALL_ID_MAX_LENGTH:
+                raise HTTPException(
+                    status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer"
+                )
+            if not _CALL_ID_PATTERN.fullmatch(normalized):
+                raise HTTPException(
+                    status_code=422,
+                    detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
+                )
+    return build_call_id(prefix)
 
 
 async def _ensure_runtime_call_id_available(call_id: str) -> None:
@@ -695,6 +703,7 @@ async def _start_conversation_run_best_effort(
     agent_id: str,
     stream: bool,
     source: str,
+    client_call_id: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Persist root run + active marker without blocking chat on marker failures."""
     try:
@@ -708,6 +717,7 @@ async def _start_conversation_run_best_effort(
                 "agent_id": agent_id,
                 "stream": stream,
                 "source": source,
+                **({"client_call_id": client_call_id} if client_call_id else {}),
             },
         )
     except Exception as e:  # noqa: BLE001 — status persistence is observational
@@ -728,6 +738,7 @@ async def _start_conversation_run_best_effort(
             value={
                 "run_id": run.id,
                 "root_call_id": root_call_id,
+                **({"client_call_id": client_call_id} if client_call_id else {}),
                 "message_id": message_id,
                 "agent_id": agent_id,
             },
@@ -848,10 +859,18 @@ class _DetachedSseRelay:
 
     _DONE = object()
 
-    def __init__(self, *, max_queue_size: int = 512) -> None:
+    def __init__(
+        self,
+        *,
+        max_queue_size: int = 512,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> None:
         self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=max_queue_size)
         self._subscriber_attached = True
         self._closed = False
+        self._root_call_id = root_call_id
+        self._conversation_id = conversation_id
 
     async def publish(self, event: Any) -> None:
         """Publish an event while the SSE subscriber is still attached."""
@@ -860,7 +879,10 @@ class _DetachedSseRelay:
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
-            self._close()
+            self._close(
+                terminal_event=self._stream_detached_event("subscriber_overrun"),
+                discard_queued=True,
+            )
 
     async def finish(self) -> None:
         """Signal stream completion if the subscriber is still attached."""
@@ -879,11 +901,34 @@ class _DetachedSseRelay:
         finally:
             self._close()
 
-    def _close(self) -> None:
+    def _stream_detached_event(self, reason: str) -> dict[str, Any]:
+        recovery_stream = f"/api/v1/conversations/{self._conversation_id}/stream" if self._conversation_id else None
+        return {
+            "type": "stream_detached",
+            "call_id": self._root_call_id,
+            "root_call_id": self._root_call_id,
+            "content": {
+                "terminal": True,
+                "reason": reason,
+                "conversation_id": self._conversation_id,
+                "recovery_stream": recovery_stream,
+                "message": "Live event delivery detached because the subscriber fell behind.",
+            },
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _close(self, terminal_event: Any | None = None, *, discard_queued: bool = False) -> None:
         self._subscriber_attached = False
         if self._closed:
             return
         self._closed = True
+        if discard_queued:
+            while not self._queue.empty():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    self._queue.get_nowait()
+        if terminal_event is not None:
+            with contextlib.suppress(asyncio.QueueFull):
+                self._queue.put_nowait(terminal_event)
         if self._queue.empty():
             with contextlib.suppress(asyncio.QueueFull):
                 self._queue.put_nowait(self._DONE)
@@ -1057,7 +1102,7 @@ async def chat_with_agent(
                     "Duplicate request: a previous chat submission with this "
                     "conversation_id and message_id is still processing. Wait "
                     "for it to complete or fetch the conversation state via "
-                    "GET /agent/conversations/{conversation_id}."
+                    "GET /api/v1/conversations/{conversation_id}/stream."
                 ),
             )
         _request_lock_key = (conversation_id, message_id)
@@ -1369,6 +1414,7 @@ async def chat_with_agent(
             agent_id=id,
             stream=request.stream,
             source="agent_chat",
+            client_call_id=request.call_id,
         )
         event_generator = agent.run(
             input=agent_input,
@@ -1411,7 +1457,7 @@ async def chat_with_agent(
                 # Consume the agent run in a detached task. The browser's SSE
                 # connection is now only a live subscriber; navigating away
                 # closes the stream without cancelling the underlying run.
-                relay = _DetachedSseRelay()
+                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
 
                 async def _consume_detached_stream():
                     nonlocal _conversation_run_finalized
@@ -1706,17 +1752,24 @@ async def run_tool_directly(
             conversation_id = f"direct_tool:{uuid.uuid4().hex}"
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
 
-        request_lock_acquired = await try_acquire_request_lock(
-            tenant_id=current_user.tenant_name,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            ttl_sec=30,
-        )
-        if not request_lock_acquired:
-            raise HTTPException(
-                status_code=409,
-                detail="Duplicate direct tool request is already in progress",
+        # Idempotency lock is conditional: only client-supplied
+        # ``idempotency_key`` requests get dedup. One-shot direct tool
+        # calls (random ``message_id``) skip the lock — there's nothing
+        # meaningful to dedup against.
+        lock_id = idempotency_key
+        lock_acquired = False
+        if lock_id:
+            lock_acquired = await try_acquire_request_lock(
+                tenant_id=current_user.tenant_name,
+                conversation_id=conversation_id,
+                message_id=lock_id,
+                ttl_sec=DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30,
             )
+            if not lock_acquired:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Duplicate direct tool request: idempotency_key is already processing.",
+                )
 
         # Wrap *everything* between the lock acquisition and the existing
         # streaming/non-streaming try-finally blocks. Without this outer
@@ -1754,8 +1807,9 @@ async def run_tool_directly(
                         # owns it. Suppress release errors so a Redis flap
                         # can't tear down the stream mid-flight or mask the
                         # original tool execution result.
-                        with contextlib.suppress(Exception):
-                            await release_request_lock(current_user.tenant_name, conversation_id, message_id)
+                        if lock_acquired and lock_id:
+                            with contextlib.suppress(Exception):
+                                await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
                         with contextlib.suppress(Exception):
                             release_sse_slot()
 
@@ -1770,8 +1824,8 @@ async def run_tool_directly(
             events = await collect_events_to_json(event_generator)
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
         finally:
-            if not release_handled_by_stream:
-                await release_request_lock(current_user.tenant_name, conversation_id, message_id)
+            if not release_handled_by_stream and lock_acquired and lock_id:
+                await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
 
     except HTTPException:
         if _sse_slot_acquired and not _sse_slot_handed_off:

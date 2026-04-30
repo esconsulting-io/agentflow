@@ -5,6 +5,9 @@ from fastapi import HTTPException, status
 from app.middleware.auth0_middleware import Auth0User
 from config.settings import AGENTFLOW_ADMIN_SCOPES
 
+MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
+MACHINE_CANCELLATIONS_SCOPE = "agentflow:cancellations"
+
 _TENANT_ADMIN_SCOPES = frozenset(
     {
         "admin",
@@ -16,6 +19,12 @@ _TENANT_ADMIN_SCOPES = frozenset(
 )
 
 
+def _machine_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+    scopes = set(current_principal.token_scopes or [])
+    namespace = required_scope.split(":", 1)[0]
+    return required_scope in scopes or f"{namespace}:*" in scopes
+
+
 def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
     if current_principal.principal_type != "machine":
@@ -23,6 +32,23 @@ def require_machine_principal(current_principal: Auth0User, *, detail: str) -> N
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
         )
+
+
+def require_user_or_scoped_machine_principal(
+    current_principal: Auth0User,
+    *,
+    required_scope: str,
+    detail: str,
+) -> None:
+    """Allow normal users, or machine principals with an explicit delegated-user scope."""
+    if current_principal.principal_type == "user":
+        return
+    if current_principal.principal_type == "machine" and _machine_has_scope(current_principal, required_scope):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=detail,
+    )
 
 
 def require_user_principal(current_principal: Auth0User, *, detail: str) -> None:

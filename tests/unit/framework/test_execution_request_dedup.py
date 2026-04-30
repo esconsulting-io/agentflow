@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 from app.middleware.auth0_middleware import Auth0User
@@ -21,6 +22,7 @@ class _FakeAgent:
         self.name = "TestAgent"
         self.config_as_json = None
         self._db_agent_id: str | None = None
+        self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
 
     async def run(
@@ -36,6 +38,7 @@ class _FakeAgent:
     ):
         self.run_kwargs.append(kwargs)
         _ = (input, stream, verbose, call_id, conversation_id, message_id, conversation_history, kwargs)
+        self.call_ids.append(call_id)
         if False:
             yield None
         return
@@ -150,6 +153,7 @@ def _patch_common_chat_dependencies(
     )
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
+    _patch_common_chat_dependencies.last_agent = fake_agent
 
     return try_lock_mock, release_lock_mock
 
@@ -169,6 +173,7 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
         )
 
     assert exc_info.value.status_code == 409
+    assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail
     release_lock_mock.assert_not_awaited()
 
 
@@ -210,6 +215,33 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     assert response == {"events": []}
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_ignores_client_call_id_for_runtime_cancellation_id(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, call_id="client-supplied"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    fake_agent = _patch_common_chat_dependencies.last_agent
+    assert fake_agent.call_ids
+    assert fake_agent.call_ids[0] != "client-supplied"
+    assert fake_agent.call_ids[0].startswith("agent_")
+
+
+def test_base_agent_request_rejects_unbounded_retrieval_options():
+    from app.endpoints import execution as exec_mod
+
+    with pytest.raises(ValidationError):
+        _build_request(exec_mod, retrieval_options={"limit": 5000})
 
 
 @pytest.mark.asyncio
@@ -458,7 +490,11 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
 async def test_detached_relay_detaches_without_blocking_when_queue_fills():
     from app.endpoints import execution as exec_mod
 
-    relay = exec_mod._DetachedSseRelay(max_queue_size=1)
+    relay = exec_mod._DetachedSseRelay(
+        max_queue_size=1,
+        root_call_id="agent-root",
+        conversation_id="conv-lock",
+    )
 
     await relay.publish({"seq": 1})
     await asyncio.wait_for(relay.publish({"seq": 2}), timeout=0.1)
@@ -468,7 +504,21 @@ async def test_detached_relay_detaches_without_blocking_when_queue_fills():
     async for event in relay.stream():
         events.append(event)
 
-    assert events == [{"seq": 1}]
+    assert events == [
+        {
+            "type": "stream_detached",
+            "call_id": "agent-root",
+            "root_call_id": "agent-root",
+            "content": {
+                "terminal": True,
+                "reason": "subscriber_overrun",
+                "conversation_id": "conv-lock",
+                "recovery_stream": "/api/v1/conversations/conv-lock/stream",
+                "message": "Live event delivery detached because the subscriber fell behind.",
+            },
+            "timestamp": events[0]["timestamp"],
+        }
+    ]
 
 
 @pytest.mark.asyncio

@@ -11,10 +11,11 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, require_user_or_scoped_machine_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent import Agent
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -49,11 +50,24 @@ logger = get_logger()
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_STREAM_MARKER_LIMIT = 200
+CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
 
 # Singleton title service (module-level): shared by the conversation-title
 # endpoints below and by the agent-execution handlers that fire-and-forget
 # title generation after the first user message.
 title_service = ConversationTitleService()
+
+
+async def get_conversation_principal(
+    current_principal: Auth0User = Depends(get_current_principal),
+) -> Auth0User:
+    """Authenticate user-owned conversation APIs, including scoped M2M delegated-user calls."""
+    require_user_or_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_CONVERSATIONS_SCOPE,
+        detail="Machine principals require the 'agentflow:conversations' scope for conversation APIs.",
+    )
+    return current_principal
 
 
 class ScheduledWakeupResponse(BaseModel):
@@ -110,6 +124,25 @@ class ConversationMarkReadResponse(BaseModel):
     last_read_at: str
 
 
+class ConversationCreateRequest(BaseModel):
+    """Request body for creating a persisted conversation shell."""
+
+    id: str | None = None
+    agent_id: str
+    title: str | None = None
+    metadata: dict[str, Any] | None = None
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+
+
+class ConversationCreateResponse(BaseModel):
+    """Response body for conversation creation."""
+
+    conversation: dict[str, Any]
+    created: bool
+
+
 class ConversationRunResponse(BaseModel):
     """Response body for a conversation run row."""
 
@@ -161,25 +194,6 @@ class ConversationMarkerListResponse(BaseModel):
     total: int
     limit: int
     offset: int
-
-
-class ConversationCreateRequest(BaseModel):
-    """Request body for explicit conversation creation."""
-
-    id: str | None = None
-    agent_id: str
-    title: str | None = None
-    metadata: dict[str, Any] | None = None
-    source: str | None = None
-    source_id: str | None = None
-    source_metadata: dict[str, Any] | None = None
-
-
-class ConversationCreateResponse(BaseModel):
-    """Response body for explicit conversation creation."""
-
-    conversation: dict[str, Any]
-    created: bool
 
 
 class ConversationMessageCreateRequest(BaseModel):
@@ -293,8 +307,9 @@ def _build_timeline_from_parts(
 
 def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
     """Return the shared conversation metadata shape used by timeline and stream snapshots."""
+    conversation_id = getattr(conversation, "id", None) or getattr(conversation, "conversation_id", None)
     return {
-        "id": conversation.id,
+        "id": conversation_id,
         "title": conversation.title,
         "agent_id": conversation.agent_id,
         "user_id": getattr(conversation, "user_id", None),
@@ -327,12 +342,13 @@ def _conversation_part_message_response(part: ConversationPartData) -> Conversat
         role = "assistant"
     else:
         return None
+    timestamp = part.started_at or part.completed_at
     return ConversationMessageResponse(
         id=part.id,
         conversation_id=part.conversation_id,
         role=role,
         content=part.content or "",
-        timestamp=_to_iso(part.started_at),
+        timestamp=_to_iso(timestamp),
     )
 
 
@@ -567,13 +583,45 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
     }
 
 
+def _conversation_stream_sse_id(conversation_id: str, max_seq: int) -> str:
+    return f"conversation:{conversation_id}:seq:{max_seq}"
+
+
+def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
+    # Use `str.isdecimal()` rather than `str.isdigit()`. `isdigit()` returns
+    # True for Unicode superscripts like "²"/"³" that `int()` cannot parse,
+    # so a malformed cursor would slip past the guard and raise
+    # `ValueError` inside the lazily-evaluated SSE generator — by then the
+    # `StreamingResponse` has already been returned, so the exception
+    # escapes the endpoint's try/except and tears the stream down
+    # mid-flight. `isdecimal()` only matches characters `int()` accepts.
+    if not cursor:
+        return None
+    normalized = cursor.strip()
+    if not normalized:
+        return None
+    if normalized.isdecimal():
+        return int(normalized)
+    if normalized.startswith("seq:"):
+        seq_candidate = normalized.removeprefix("seq:").split(":", 1)[0]
+        return int(seq_candidate) if seq_candidate.isdecimal() else None
+    marker = ":seq:"
+    marker_index = normalized.rfind(marker)
+    if marker_index < 0:
+        return None
+    seq_candidate = normalized[marker_index + len(marker) :].split(":", 1)[0]
+    return int(seq_candidate) if seq_candidate.isdecimal() else None
+
+
 def _conversation_stream_event(event_type: str, conversation_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    max_seq = snapshot["cursor"]["max_seq"]
     return {
+        "event_id": _conversation_stream_sse_id(conversation_id, max_seq),
         "type": event_type,
         "conversation_id": conversation_id,
         "content": snapshot,
         "timestamp": utc_now_naive().isoformat(),
-        "seq": snapshot["cursor"]["max_seq"],
+        "seq": max_seq,
     }
 
 
@@ -583,11 +631,19 @@ async def _conversation_stream_events(
     *,
     poll_interval: float,
     initial_snapshot: dict[str, Any] | None = None,
+    resume_cursor: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Yield initial and changed durable conversation snapshots until idle."""
+    """Yield initial and changed durable conversation snapshots until idle.
+
+    Resume cursors do not trigger partial event replay. This stream is a
+    durable snapshot recovery contract: reconnecting clients send either the
+    browser's ``Last-Event-ID`` or a ``cursor`` query value, and the first event
+    is still the current full snapshot so clients can replace local state.
+    """
     last_fingerprint: str | None = None
     last_probe_fingerprint: str | None = None
     snapshot = initial_snapshot
+    resume_seq = _conversation_stream_cursor_seq(resume_cursor)
 
     while True:
         if snapshot is None:
@@ -603,16 +659,31 @@ async def _conversation_stream_events(
 
         fingerprint = _conversation_snapshot_fingerprint(snapshot)
         if fingerprint != last_fingerprint:
-            yield _conversation_stream_event(
+            event = _conversation_stream_event(
                 "conversation_snapshot" if last_fingerprint is None else "conversation_update",
                 conversation_id,
                 snapshot,
             )
+            if last_fingerprint is None and resume_cursor:
+                event["recovery"] = {
+                    "mode": CONVERSATION_STREAM_RECOVERY_MODE,
+                    "requested_cursor": resume_cursor,
+                    "last_seen_seq": resume_seq,
+                }
+            yield event
             last_fingerprint = fingerprint
         last_probe_fingerprint = probe_fingerprint
 
         if not snapshot["is_active"]:
+            max_seq = snapshot["cursor"]["max_seq"]
+            # Suffix the complete-sentinel id so a reconnecting client's
+            # `Last-Event-ID` can disambiguate it from the
+            # snapshot/update event that fires immediately before it on
+            # the same `max_seq`. The cursor parser still recovers the
+            # numeric `max_seq` via `rfind(":seq:")`, so resume cursors
+            # built from this id continue to work.
             yield {
+                "event_id": _conversation_stream_sse_id(conversation_id, max_seq) + ":complete",
                 "type": "conversation_stream_complete",
                 "conversation_id": conversation_id,
                 "content": {
@@ -620,7 +691,7 @@ async def _conversation_stream_events(
                     "cursor": snapshot["cursor"],
                 },
                 "timestamp": utc_now_naive().isoformat(),
-                "seq": snapshot["cursor"]["max_seq"],
+                "seq": max_seq,
             }
             return
 
@@ -638,7 +709,7 @@ router = APIRouter(
 @router.post("", response_model=ConversationCreateResponse)
 async def create_conversation(
     payload: ConversationCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationCreateResponse:
     """Create a conversation row explicitly.
 
@@ -687,7 +758,7 @@ async def create_conversation(
 
 @router.get("")
 async def list_all_conversations(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
@@ -741,7 +812,7 @@ async def list_all_conversations(
 @router.get("/{conversation_id}")
 async def get_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Get conversation metadata only (no messages or timeline).
 
@@ -770,7 +841,7 @@ async def get_conversation(
 async def get_cached_result(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Retrieve the full cached payload behind a cached tool-result reference."""
     try:
@@ -790,7 +861,7 @@ async def get_cached_result(
 async def get_cached_result_items(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Retrieve just the item list from a cached tool-result reference."""
     try:
@@ -812,7 +883,7 @@ async def get_cached_result_items(
 )
 async def list_conversation_messages(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
     limit: int = Query(50, ge=1, le=500, description="Number of messages to return"),
     offset: int = Query(0, ge=0, description="Number of messages to skip"),
 ) -> ConversationMessageListResponse:
@@ -845,7 +916,7 @@ async def list_conversation_messages(
 async def add_conversation_message(
     payload: ConversationMessageCreateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
     try:
@@ -872,7 +943,7 @@ async def add_conversation_message(
 @router.get("/{conversation_id}/timeline")
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
     Get a canonical UI-ready conversation timeline.
@@ -923,13 +994,18 @@ async def get_conversation_timeline(
 @router.get("/{conversation_id}/stream")
 async def stream_conversation_updates(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
     poll_interval: float = Query(
         CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS,
         ge=0.2,
         le=5.0,
         description="Seconds between durable timeline refresh checks while a run is active",
     ),
+    cursor: str | None = Query(
+        None,
+        description="Optional conversation stream cursor from a prior SSE event id",
+    ),
+    last_event_id: str | None = Header(None, alias="Last-Event-ID"),
 ):
     """Stream durable conversation snapshots for refresh/reconnect recovery.
 
@@ -937,6 +1013,10 @@ async def stream_conversation_updates(
     If a run is still active, subsequent events are emitted whenever the
     persisted conversation state changes. Client disconnect only detaches this
     observer; it must not cancel the backing agent run.
+
+    ``Last-Event-ID`` and ``cursor`` are accepted as reconnect hints. They do
+    not request a partial replay; the recovery behavior is intentionally a full
+    durable snapshot followed by changed snapshots while active.
     """
     try:
         await require_conversation_access(
@@ -956,6 +1036,7 @@ async def stream_conversation_updates(
                 current_user.auth0_user_id,
                 poll_interval=poll_interval,
                 initial_snapshot=initial_snapshot,
+                resume_cursor=cursor or last_event_id,
             )
             return create_sse_response(event_generator, cancel_on_disconnect=False)
         except Exception:
@@ -976,7 +1057,7 @@ async def update_conversation_part_feedback(
     payload: ConversationPartFeedbackRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     part_id: str = Path(..., description="The conversation part ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
     try:
@@ -1027,7 +1108,7 @@ async def update_conversation_part_feedback(
 )
 async def mark_conversation_read(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationMarkReadResponse:
     """Stamp ``last_read_at = now()`` on a conversation owned by the caller.
 
@@ -1054,7 +1135,7 @@ async def mark_conversation_read(
 )
 async def list_conversation_runs(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
     status: str | None = Query(None, description="Optional run status filter"),
     limit: int = Query(50, ge=1, le=100, description="Number of runs to return"),
     offset: int = Query(0, ge=0, description="Number of runs to skip"),
@@ -1095,7 +1176,7 @@ async def list_conversation_runs(
 )
 async def list_conversation_markers(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
     kind: str | None = Query(None, description="Optional marker kind filter"),
     state: str | None = Query("active", description="Optional marker state filter"),
     include_expired: bool = Query(False, description="Include expired markers"),
@@ -1144,7 +1225,7 @@ async def list_conversation_markers(
 @router.get("/{conversation_id}/llm-format")
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
     Get conversation history in the exact format passed to the LLM.
@@ -1241,7 +1322,7 @@ async def list_conversation_scheduled_wakeups(
     ),
     limit: int = Query(50, ge=1, le=200, description="Number of wake-ups to return"),
     offset: int = Query(0, ge=0, description="Number of wake-ups to skip"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> list[ScheduledWakeupResponse]:
     """List scheduled wake-ups for a conversation."""
     await require_conversation_access(
@@ -1264,7 +1345,7 @@ async def list_conversation_scheduled_wakeups(
 async def cancel_conversation_scheduled_wakeup(
     conversation_id: str = Path(..., description="The conversation ID"),
     wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ScheduledWakeupCancelResponse:
     """Cancel a scheduled wake-up for a conversation."""
     await require_conversation_access(
@@ -1338,7 +1419,7 @@ async def cancel_conversation_scheduled_wakeup(
 @router.delete("/{conversation_id}")
 async def delete_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
     Delete a conversation and all associated data.
@@ -1379,7 +1460,7 @@ async def delete_conversation(
 async def update_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     updates: dict[str, Any] | None = None,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
     Update conversation metadata.
@@ -1517,7 +1598,7 @@ agent_conversations_router = APIRouter(
 @agent_conversations_router.get("/{conversation_id}/title")
 async def get_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Get the title for a specific conversation."""
     try:
@@ -1544,7 +1625,7 @@ async def get_conversation_title(
 
 
 @agent_conversations_router.get("/titles")
-async def get_all_conversation_titles(current_user: Auth0User = Depends(get_current_user)):
+async def get_all_conversation_titles(current_user: Auth0User = Depends(get_conversation_principal)):
     """Get all conversation titles (database-backed)."""
     try:
         # Fetch from database
@@ -1569,7 +1650,7 @@ async def list_conversations(
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
     try:
@@ -1599,7 +1680,7 @@ async def list_conversations(
 @agent_conversations_router.get("/{conversation_id}", response_model=FullConversationResponse)
 async def get_full_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Get a full conversation with all messages."""
     try:
@@ -1647,7 +1728,7 @@ async def get_full_conversation(
 async def update_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     title_data: dict[str, str] | None = None,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
     try:
@@ -1681,7 +1762,7 @@ async def update_conversation_title(
 async def generate_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     body: dict[str, Any] | None = None,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Generate (or regenerate) a title for a conversation using a provided seed message.
 

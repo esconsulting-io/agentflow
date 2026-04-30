@@ -272,6 +272,18 @@ class BaseAgentRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
+    @field_validator("call_id")
+    @classmethod
+    def validate_optional_call_id(cls, v: str | None):
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'call_id' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError("'call_id' cannot be empty")
+        return normalized
+
     @field_validator("source", "source_id")
     @classmethod
     def validate_optional_origin_strings(cls, v: str | None, info):

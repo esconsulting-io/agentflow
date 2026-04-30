@@ -17,7 +17,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_user_or_scoped_machine_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
 from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls, is_call_active
 from framework.database.base import is_execution_request_part_type
@@ -33,6 +34,18 @@ router = APIRouter(
     prefix="/cancel",
     tags=["cancellation"],
 )
+
+
+async def get_cancellation_principal(
+    current_principal: Auth0User = Depends(get_current_principal),
+) -> Auth0User:
+    """Authenticate cancellation APIs, including scoped M2M delegated-user calls."""
+    require_user_or_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_CANCELLATIONS_SCOPE,
+        detail="Machine principals require the 'agentflow:cancellations' scope for cancellation APIs.",
+    )
+    return current_principal
 
 
 class CancelConversationMessageRequest(BaseModel):
@@ -164,7 +177,7 @@ async def _mark_active_execution_children_cancelled(root_call_id: str) -> int:
 
 @router.post("/all")
 async def cancel_all_executions(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """
     Cancel all active executions.
@@ -193,7 +206,7 @@ async def cancel_all_executions(
 
 @router.get("/active-calls")
 async def get_active_executions(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """
     Get list of currently active call IDs.
@@ -216,7 +229,7 @@ async def get_active_executions(
 @router.post("/run/{run_id}")
 async def cancel_conversation_run(
     run_id: str = Path(..., description="The server-side conversation run ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """Cancel an active conversation run by run ID."""
     return await _cancel_conversation_run(run_id, current_user)
@@ -225,7 +238,7 @@ async def cancel_conversation_run(
 @router.post("/conversation-message")
 async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """Cancel the newest open run for a conversation/message pair."""
     await require_conversation_access(request.conversation_id, current_user.auth0_user_id)
@@ -255,7 +268,7 @@ async def cancel_conversation_message(
 @router.post("/background-task/{task_id}")
 async def cancel_background_task(
     task_id: str = Path(..., description="The task_id / job_id of the background task to cancel"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """Cancel a queued or running background async task (tool_async / sub_agent_async)."""
     job = await get_status(task_id)
@@ -358,7 +371,7 @@ async def cancel_background_task(
 @router.post("/{call_id}")
 async def cancel_execution(
     call_id: str = Path(..., description="The call ID of the execution to cancel"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """
     Cancel a specific execution by call ID.

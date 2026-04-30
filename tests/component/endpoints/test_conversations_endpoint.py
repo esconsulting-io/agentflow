@@ -32,7 +32,7 @@ pytestmark = [
 def _build_test_app(current_user_dependency):
     app = FastAPI()
     app.include_router(conversations.router)
-    app.dependency_overrides[conversations.get_current_user] = current_user_dependency
+    app.dependency_overrides[conversations.get_current_principal] = current_user_dependency
     return app
 
 
@@ -43,6 +43,23 @@ def _test_user() -> Auth0User:
         tenant_name="tenant-a",
         name="Test User",
     )
+
+
+def _test_machine_without_conversation_scope() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|user_test",
+        email="machine@example.com",
+        tenant_name="tenant-a",
+        name="Machine Client",
+        principal_type="machine",
+        auth0_client_id="client_123",
+        token_scopes=[],
+    )
+
+
+def _test_machine_with_conversation_scope() -> Auth0User:
+    principal = _test_machine_without_conversation_scope()
+    return principal.model_copy(update={"token_scopes": ["agentflow:conversations"]})
 
 
 def _make_conversation(
@@ -196,6 +213,55 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["conversations"][1]["has_active_generation"] is False
 
 
+def test_create_conversation_returns_persisted_shell():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_created", agent_id="agent_1", source="sdk")
+
+    with patch.object(
+        conversations.ConversationService,
+        "ensure_conversation",
+        new=AsyncMock(return_value=(conv, True)),
+    ) as ensure_mock:
+        response = client.post(
+            "/conversations",
+            json={"id": "conv_created", "agent_id": "agent_1", "source": "sdk"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is True
+    assert body["conversation"]["id"] == "conv_created"
+    assert body["conversation"]["source"] == "sdk"
+    ensure_mock.assert_awaited_once()
+    assert ensure_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    assert ensure_mock.await_args.kwargs["agent_id"] == "agent_1"
+
+
+def test_conversation_routes_reject_unscoped_machine_principal():
+    app = _build_test_app(_test_machine_without_conversation_scope)
+    client = TestClient(app)
+
+    response = client.get("/conversations")
+
+    assert response.status_code == 403
+    assert "agentflow:conversations" in response.json()["detail"]
+
+
+def test_conversation_routes_allow_scoped_machine_principal():
+    app = _build_test_app(_test_machine_with_conversation_scope)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations.ConversationService,
+        "list_conversations",
+        new=AsyncMock(return_value=[]),
+    ):
+        response = client.get("/conversations")
+
+    assert response.status_code == 200
+
+
 def test_get_conversation_returns_metadata_only():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -230,6 +296,75 @@ def test_get_conversation_returns_metadata_only():
     assert "updated_at" in body
     assert "created_at" in body
     assert "messages" not in body
+
+
+def test_list_conversation_messages_returns_flat_user_and_assistant_rows():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    visible_parts = [
+        _make_part(part_id="p_user", conversation_id="conv_msgs", part_type="user", seq=0, content="Hi"),
+        _make_part(
+            part_id="p_agent",
+            conversation_id="conv_msgs",
+            part_type="agent_text",
+            seq=1,
+            content="Hello",
+        ),
+    ]
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "list_conversation_message_parts",
+            new=AsyncMock(return_value=(visible_parts, len(visible_parts))),
+        ),
+    ):
+        response = client.get("/conversations/conv_msgs/messages")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert [(message["role"], message["content"]) for message in body["messages"]] == [
+        ("user", "Hi"),
+        ("assistant", "Hello"),
+    ]
+
+
+def test_add_conversation_message_persists_user_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    part = _make_part(
+        part_id="msg_123",
+        conversation_id="conv_msgs",
+        part_type="user",
+        seq=7,
+        content="Hello",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "reserve_seq_block",
+            new=AsyncMock(return_value=7),
+        ) as reserve_mock,
+        patch.object(
+            conversations.ConversationService,
+            "add_user_message_part",
+            new=AsyncMock(return_value=part),
+        ) as add_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_msgs/messages",
+            json={"role": "user", "content": "Hello", "message_id": "msg_123"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == "msg_123"
+    reserve_mock.assert_awaited_once_with("conv_msgs", block_size=1)
+    add_mock.assert_awaited_once()
+    assert add_mock.await_args.kwargs["part_id"] == "msg_123"
 
 
 def test_get_conversation_returns_404_for_nonexistent():
@@ -700,6 +835,43 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
     assert events[-2]["content"]["runs"][0]["status"] == "completed"
 
 
+def test_conversation_stream_cursor_seq_accepts_plain_and_sse_ids():
+    assert conversations._conversation_stream_cursor_seq("12") == 12
+    assert conversations._conversation_stream_cursor_seq("seq:13") == 13
+    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14") == 14
+    assert conversations._conversation_stream_cursor_seq("not-a-cursor") is None
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cursor():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 9},
+    }
+
+    events = [
+        event
+        async for event in conversations._conversation_stream_events(
+            "conv_resume",
+            "auth0|user_test",
+            poll_interval=0,
+            initial_snapshot=snapshot,
+            resume_cursor="conversation:conv_resume:seq:4",
+        )
+    ]
+
+    assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
+    assert events[0]["event_id"] == "conversation:conv_resume:seq:9"
+    assert events[0]["recovery"] == {
+        "mode": "snapshot",
+        "requested_cursor": "conversation:conv_resume:seq:4",
+        "last_seen_seq": 4,
+    }
+    # Complete sentinel suffixes `:complete` so a reconnecting client's
+    # `Last-Event-ID` distinguishes it from the snapshot at the same `seq`.
+    assert events[1]["event_id"] == "conversation:conv_resume:seq:9:complete"
+
+
 @pytest.mark.asyncio
 async def test_conversation_stream_events_detects_feedback_only_updates():
     initial_updated_at = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
@@ -833,11 +1005,18 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
 async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
     create_sse_response_mock = Mock(return_value=response)
+    stream_events_mock = Mock()
     snapshot = {
         "is_active": False,
         "cursor": {"max_seq": 0},
     }
     build_snapshot_mock = AsyncMock(return_value=snapshot)
+
+    async def fake_stream_events():
+        if False:
+            yield {}
+
+    stream_events_mock.return_value = fake_stream_events()
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
@@ -847,16 +1026,26 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
             new=build_snapshot_mock,
         ),
         patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
         patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
     ):
         actual = await conversations.stream_conversation_updates(
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
+            cursor="conversation:conv_stream_route:seq:3",
+            last_event_id="conversation:conv_stream_route:seq:2",
         )
 
     assert actual is response
     build_snapshot_mock.assert_awaited_once_with("conv_stream_route", "auth0|user_test")
+    stream_events_mock.assert_called_once_with(
+        "conv_stream_route",
+        "auth0|user_test",
+        poll_interval=0.5,
+        initial_snapshot=snapshot,
+        resume_cursor="conversation:conv_stream_route:seq:3",
+    )
     create_sse_response_mock.assert_called_once()
     assert create_sse_response_mock.call_args.kwargs["cancel_on_disconnect"] is False
 

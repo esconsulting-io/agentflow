@@ -260,9 +260,37 @@ _SSE_JSON_ENCODER = json.JSONEncoder(
 )
 
 
+def _coerce_sse_id(value: Any) -> str | None:
+    """Return a protocol-safe SSE id value, or None when no id is available."""
+    if value is None:
+        return None
+    event_id = str(value).replace("\x00", "").replace("\r", "").replace("\n", "")
+    return event_id or None
+
+
+def _extract_sse_id(payload: Any) -> str | None:
+    """Resolve the SSE frame id for dict/Event-derived payloads.
+
+    ``event_id`` / ``sse_id`` are explicit protocol fields. ``seq`` is the
+    common event cursor in AgentFlow streams, so it becomes the stable fallback
+    for Event objects after ``event_to_base_dict`` and for plain dict payloads.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for key in ("sse_id", "event_id"):
+        event_id = _coerce_sse_id(payload.get(key))
+        if event_id is not None:
+            return event_id
+    return _coerce_sse_id(payload.get("seq"))
+
+
 def _encode_sse_frame(payload: Any) -> str:
-    """Serialize a payload into a single SSE ``data:`` frame."""
-    return f"data: {_SSE_JSON_ENCODER.encode(payload)}\n\n"
+    """Serialize a payload into an SSE frame with ``id:`` when available."""
+    event_id = _extract_sse_id(payload)
+    data = _SSE_JSON_ENCODER.encode(payload)
+    if event_id is not None:
+        return f"id: {event_id}\ndata: {data}\n\n"
+    return f"data: {data}\n\n"
 
 
 async def try_acquire_sse_slot() -> bool:

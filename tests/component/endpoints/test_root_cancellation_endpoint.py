@@ -23,7 +23,7 @@ def _test_user() -> Auth0User:
 def _build_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(cancellation.router)
-    app.dependency_overrides[cancellation.get_current_user] = _test_user
+    app.dependency_overrides[cancellation.get_current_principal] = _test_user
     return app
 
 

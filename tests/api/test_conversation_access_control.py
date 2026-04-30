@@ -4,7 +4,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import conversations as conversations_endpoints, execution as execution_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -19,10 +19,12 @@ def _auth_override():
         )
 
     app.dependency_overrides[get_current_user] = _mock_user
+    app.dependency_overrides[get_current_principal] = _mock_user
     try:
         yield
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_current_principal, None)
 
 
 async def _unexpected_async_call(*_args, **_kwargs):

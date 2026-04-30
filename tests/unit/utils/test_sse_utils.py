@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from framework.models.executable import Event
 from framework.utils import sse as sse_utils
 
 pytestmark = [pytest.mark.unit]
@@ -64,3 +65,36 @@ async def test_release_sse_slot_allows_next_acquire(monkeypatch):
     sse_utils.release_sse_slot()
 
     assert await sse_utils.try_acquire_sse_slot() is True
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def event_generator():
+        yield Event.start(call_id="call_1", name="Agent", role="agent", input={}, seq=42)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator())
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    assert chunks[0] == "retry: 5000\n\n"
+    assert chunks[1].startswith("id: 42\ndata: ")
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def event_generator():
+        yield {"event_id": "conversation:conv_1:seq:7", "type": "conversation_update", "seq": 7}
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator())
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    assert chunks[1].startswith("id: conversation:conv_1:seq:7\ndata: ")

@@ -32,7 +32,7 @@ def _isolate_history_cache(monkeypatch):
 def _build_test_app(current_user_dependency):
     app = FastAPI()
     app.include_router(conversations.router)
-    app.dependency_overrides[conversations.get_current_user] = current_user_dependency
+    app.dependency_overrides[conversations.get_current_principal] = current_user_dependency
     return app
 
 

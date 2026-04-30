@@ -4,13 +4,14 @@ import pytest
 
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
-from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
-async def test_process_chat_turn_checkpoints_visible_deltas(monkeypatch):
+async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monkeypatch):
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(
         call_id="call_1",
@@ -45,12 +46,89 @@ async def test_process_chat_turn_checkpoints_visible_deltas(monkeypatch):
     assert durable_part_id.startswith("seg_")
     assert result.durable_text_part_id == durable_part_id
     assert begin.await_args.kwargs["content"] == "hel"
+    # Mid-stream coalescing skipped the per-delta checkpoints (5 chars "hello"
+    # is well under DURABLE_TEXT_CHECKPOINT_MIN_CHARS), but on clean
+    # completion `_process_chat_turn` now issues a single force-checkpoint so
+    # the trailing buffered text lands durably before the next stage can be
+    # cancelled. The recorded content should reflect the full final buffer.
     checkpoint.assert_awaited_once()
     assert checkpoint.await_args.kwargs["part_id"] == durable_part_id
     assert checkpoint.await_args.kwargs["content"] == "hello"
     assert checkpoint.await_args.kwargs["stream_state"] == "streaming"
     assert context.assistant_message_state_part_id == durable_part_id
     assert context.assistant_message_state == "streaming"
+
+
+def test_processed_content_events_extracts_artifact_markers_from_visible_text():
+    agent = Agent(name="ArtifactAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+
+    events, visible, markers = agent._processed_content_events(
+        context,
+        "Before [artifact:draft_email:art_123:in_progress:true:2:field] after",
+    )
+
+    assert visible == "Before  after"
+    assert markers == ["[artifact:draft_email:art_123:in_progress:true:2:field]"]
+    assert [event.type for event in events] == [
+        EventType.DELTA,
+        EventType.ARTIFACT_STARTED,
+        EventType.DELTA,
+    ]
+    artifact_event = events[1]
+    assert artifact_event.content == {
+        "artifact_type": "draft_email",
+        "artifact_id": "art_123",
+        "status": "in_progress",
+        "stream_status": "in_progress",
+        "has_renderable_payload": True,
+        "renderable_unit_count": 2,
+        "renderable_unit_type": "field",
+        "conversation_id": "conv_1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(monkeypatch):
+    marker = "[artifact:draft_email:art_123:complete:true:1:field]"
+
+    class _PassthroughArtifactMiddleware:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def process_chunk(self, content: str) -> str:
+            return content
+
+        async def flush(self) -> str:
+            return ""
+
+    agent = Agent(
+        name="ArtifactAgent",
+        llm_service=MockLLMService(responses=[f"Before {marker} after"]),
+    )
+    context = ExecutionContext(
+        call_id="sub_1",
+        parent_call_id="parent_1",
+        root_call_id="root_1",
+        conversation_id="conv_1",
+    )
+    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _PassthroughArtifactMiddleware)
+
+    events = [event async for event in agent.chat(messages=[{"role": "user", "content": "draft"}], context=context)]
+
+    visible_text = "".join(
+        event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
+    )
+    final_payload = next(
+        event.content
+        for event in reversed(events)
+        if event.type == EventType.DELTA and isinstance(event.content, dict) and "tool_calls" in event.content
+    )
+
+    assert visible_text == "Before  after"
+    assert final_payload["final_response"] == "Before  after"
+    assert final_payload["artifact_markers"] == [marker]
+    assert marker not in visible_text
 
 
 @pytest.mark.asyncio

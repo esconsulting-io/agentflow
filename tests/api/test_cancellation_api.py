@@ -13,7 +13,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -51,6 +51,7 @@ def cancellation_harness(monkeypatch):
     }
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
+    previous_principal_override = app.dependency_overrides.get(get_current_principal)
 
     async def _current_user() -> Auth0User:
         return Auth0User(
@@ -141,6 +142,7 @@ def cancellation_harness(monkeypatch):
         return None
 
     app.dependency_overrides[get_current_user] = _current_user
+    app.dependency_overrides[get_current_principal] = _current_user
     monkeypatch.setattr(cancellation_endpoints, "cancel_all_calls", _cancel_all_calls)
     monkeypatch.setattr(cancellation_endpoints, "get_active_calls", _get_active_calls)
     monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
@@ -170,6 +172,10 @@ def cancellation_harness(monkeypatch):
             app.dependency_overrides.pop(get_current_user, None)
         else:
             app.dependency_overrides[get_current_user] = previous_user_override
+        if previous_principal_override is None:
+            app.dependency_overrides.pop(get_current_principal, None)
+        else:
+            app.dependency_overrides[get_current_principal] = previous_principal_override
 
 
 async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellation_harness):
