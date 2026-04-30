@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
 
+from app.endpoints.principal_guards import require_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.database.connection import get_database
@@ -268,6 +269,7 @@ async def get_usage_summary(
     Strictly tenant-scoped: every SQL query filters on ``tenant_name`` and
     the session itself is the per-tenant DB (see :func:`get_database`).
     """
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for usage summaries.")
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)

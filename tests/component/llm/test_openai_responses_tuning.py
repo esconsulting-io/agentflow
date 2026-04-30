@@ -131,7 +131,7 @@ async def test_create_response_forwards_service_tier_and_store():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
@@ -172,7 +172,7 @@ async def test_create_response_omits_service_tier_and_store_when_none():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
@@ -219,7 +219,7 @@ async def test_create_chat_completion_forwards_service_tier():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
@@ -260,7 +260,7 @@ async def test_create_chat_completion_omits_service_tier_when_none():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)

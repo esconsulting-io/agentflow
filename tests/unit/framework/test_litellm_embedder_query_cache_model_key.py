@@ -26,7 +26,7 @@ def _mock_budget():
         return None
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+        "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
         side_effect=_noop,
     ):
         yield
@@ -56,7 +56,7 @@ async def test_query_cache_key_includes_model(_mock_budget, _mock_metrics_client
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.services.tenant_llm_service.resolve_tenant_api_key",
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
             side_effect=_noop_resolve_tenant_api_key,
         ),
     ):
@@ -94,7 +94,7 @@ async def test_model_rotation_misses_cache(_mock_budget, _mock_metrics_client):
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.services.tenant_llm_service.resolve_tenant_api_key",
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
             side_effect=_noop_resolve_tenant_api_key,
         ),
     ):

@@ -302,7 +302,7 @@ class TestAutoResolveTenantId:
     Verify that create_chat_completion and create_response auto-resolve
     tenant_id from the ContextVar when not explicitly provided.
 
-    Strategy: mock check_tenant_budget to raise a sentinel exception that
+    Strategy: mock check_and_reserve_tenant_capacity to raise a sentinel exception that
     captures the tenant_id argument.  This lets us inspect the resolved
     value without needing to mock the entire LLM call chain.
     """
@@ -313,6 +313,18 @@ class TestAutoResolveTenantId:
         yield
         clear_context()
 
+    @pytest.fixture(autouse=True)
+    def _patch_resolve_tenant_model(self):
+        """`create_chat_completion` and `create_response` both run
+        `resolve_tenant_model` before reserving capacity. Patch it to a
+        pass-through so these tests don't hit the tenant DB."""
+        with patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new_callable=AsyncMock,
+            side_effect=_pass_through_resolved_model,
+        ):
+            yield
+
     @staticmethod
     def _budget_spy(tenant_id, context=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
@@ -322,12 +334,13 @@ class TestAutoResolveTenantId:
         from framework.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-4o"
+        svc.default_model = "openai/gpt-5.4-mini"
+        svc.enable_cost_tracking = True
         current_tenant_id.set("ctx-tenant-42")
 
         with (
             patch(
-                "framework.llm.litellm_service.check_tenant_budget",
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -335,7 +348,7 @@ class TestAutoResolveTenantId:
         ):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-4o",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=False,
                 tenant_id=None,
@@ -348,12 +361,13 @@ class TestAutoResolveTenantId:
         from framework.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-4o"
+        svc.default_model = "openai/gpt-5.4-mini"
+        svc.enable_cost_tracking = True
         current_tenant_id.set("ctx-tenant-99")
 
         with (
             patch(
-                "framework.llm.litellm_service.check_tenant_budget",
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -366,7 +380,7 @@ class TestAutoResolveTenantId:
         ):
             await svc.create_response(
                 messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-4o",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=False,
                 tenant_id=None,
@@ -379,12 +393,13 @@ class TestAutoResolveTenantId:
         from framework.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-4o"
+        svc.default_model = "openai/gpt-5.4-mini"
+        svc.enable_cost_tracking = True
         current_tenant_id.set("ctx-should-be-ignored")
 
         with (
             patch(
-                "framework.llm.litellm_service.check_tenant_budget",
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -392,7 +407,7 @@ class TestAutoResolveTenantId:
         ):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-4o",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=False,
                 tenant_id="explicit-tenant",
@@ -405,12 +420,13 @@ class TestAutoResolveTenantId:
         from framework.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-4o"
+        svc.default_model = "openai/gpt-5.4-mini"
+        svc.enable_cost_tracking = True
         # ContextVar is None by default (cleared in fixture)
 
         with (
             patch(
-                "framework.llm.litellm_service.check_tenant_budget",
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -418,7 +434,7 @@ class TestAutoResolveTenantId:
         ):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-4o",
+                model="openai/gpt-5.4-mini",
                 temperature=0.7,
                 stream=False,
                 tenant_id=None,
@@ -449,16 +465,16 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -474,16 +490,16 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -500,16 +516,16 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -527,16 +543,16 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -569,7 +585,7 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -596,7 +612,7 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -623,13 +639,41 @@ class TestRerankerErrorPropagation:
 
 
 class TestBudgetGating:
-    """check_tenant_budget is called and budget-exceeded errors propagate."""
+    """check_and_reserve_tenant_capacity is called and budget-exceeded errors propagate."""
 
     @pytest.fixture(autouse=True)
     def _clear_ctx(self):
         clear_context()
         yield
         clear_context()
+
+    @pytest.fixture(autouse=True)
+    def _patch_resolve_tenant_model(self):
+        """Default tenant-model resolution to identity so the embedder /
+        reranker don't hit the tenant DB during these unit tests.
+
+        The embedder imports `resolve_tenant_model` at module level (so the
+        local reference is captured at import time and source-module patches
+        are invisible to it); the reranker still does an inline import
+        (source patches still work). Patch both sites so either provider is
+        covered. Individual tests can override the relevant site directly."""
+
+        async def _identity(_tenant_id, model, **_kwargs):
+            return SimpleNamespace(model=model)
+
+        with (
+            patch(
+                "framework.services.tenant_llm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_identity,
+            ),
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_identity,
+            ),
+        ):
+            yield
 
     async def test_embed_documents_calls_budget_check(self):
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -642,16 +686,16 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ) as mock_budget,
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -671,16 +715,16 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ) as mock_budget,
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -705,7 +749,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
             ) as mock_budget,
             patch(
@@ -731,7 +775,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -747,7 +791,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -765,7 +809,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_tenant_budget",
+                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),

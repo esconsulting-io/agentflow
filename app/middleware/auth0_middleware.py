@@ -347,6 +347,32 @@ def _extract_token_scopes(claims: dict) -> list[str]:
     return list(dict.fromkeys(scopes))
 
 
+def _extract_agentflow_role_scopes(claims: dict) -> list[str]:
+    # Only read role markers from the AgentFlow-namespaced custom-claims
+    # subdict (`AUTH0_CLAIM_KEY`). Top-level `role`/`roles`/`permissionType`
+    # claims are application-agnostic — in a shared Auth0 tenant another
+    # app can set them, and treating any of those as "AgentFlow admin"
+    # leaks tenant-wide budget/usage admin access cross-app.
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if not isinstance(custom_claims, dict):
+        return []
+    role_values = [
+        custom_claims.get("permissionType"),
+        custom_claims.get("permission_type"),
+        custom_claims.get("role"),
+        custom_claims.get("roles"),
+    ]
+    raw_roles: list[str] = []
+    for value in role_values:
+        if isinstance(value, str):
+            raw_roles.append(value)
+        elif isinstance(value, (list, tuple, set)):
+            raw_roles.extend(item for item in value if isinstance(item, str))
+    if any(role.strip().lower() == "admin" for role in raw_roles):
+        return ["agentflow:admin"]
+    return []
+
+
 def _extract_machine_token_tenant(claims: dict) -> str | None:
     raw_claim_keys = [f"{prefix}tenant" for prefix in _claim_prefixes()]
     raw_claim_keys.append("tenant")
@@ -450,7 +476,12 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     )
 
 
-async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0User:
+async def _build_user_principal(
+    access_token: str,
+    auth0_user_id: str,
+    *,
+    verified_token_scopes: list[str] | None = None,
+) -> Auth0User:
     # Step 2: Check database cache (30 minute TTL)
     cached_user_info = await read_user_cache(auth0_user_id)
 
@@ -523,6 +554,13 @@ async def _build_user_principal(access_token: str, auth0_user_id: str) -> Auth0U
         tenant_name=tenant_name,
         name=name,
         auth0_tenant_id=auth0_tenant_id,
+        token_scopes=list(
+            dict.fromkeys(
+                (verified_token_scopes or [])
+                + _extract_token_scopes(user_info)
+                + _extract_agentflow_role_scopes(user_info)
+            )
+        ),
     )
 
 
@@ -802,7 +840,11 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
 
-    return await _build_user_principal(access_token, auth0_user_id)
+    return await _build_user_principal(
+        access_token,
+        auth0_user_id,
+        verified_token_scopes=_extract_token_scopes(verified_claims) + _extract_agentflow_role_scopes(verified_claims),
+    )
 
 
 async def get_current_principal(
@@ -850,7 +892,11 @@ async def get_current_principal(
     auth0_user_id = str(user_claims.get("sub") or "").strip()
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
-    return await _build_user_principal(access_token, auth0_user_id)
+    return await _build_user_principal(
+        access_token,
+        auth0_user_id,
+        verified_token_scopes=_extract_token_scopes(user_claims) + _extract_agentflow_role_scopes(user_claims),
+    )
 
 
 async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> Auth0User | None:

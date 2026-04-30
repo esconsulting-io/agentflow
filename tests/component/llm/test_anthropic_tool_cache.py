@@ -287,7 +287,7 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
         patch(
             "framework.llm.litellm_service.get_model_context_window",
@@ -362,7 +362,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_tenant_budget", new=AsyncMock()),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
         patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),
     ):

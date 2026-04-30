@@ -16,7 +16,7 @@ import litellm
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseReranker, Document
-from framework.llm.litellm_service import check_tenant_budget
+from framework.llm.litellm_service import check_and_reserve_tenant_capacity
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -82,7 +82,7 @@ class LiteLLMReranker(BaseReranker):
         Returns:
             Reranked documents (top_n best matches)
         """
-        await check_tenant_budget(get_tenant_id())
+        await check_and_reserve_tenant_capacity(get_tenant_id())
 
         if not documents:
             return []

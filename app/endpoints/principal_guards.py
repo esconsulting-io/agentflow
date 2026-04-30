@@ -3,6 +3,7 @@
 from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import Auth0User
+from config.settings import AGENTFLOW_ADMIN_SCOPES
 
 _TENANT_ADMIN_SCOPES = frozenset(
     {
@@ -27,6 +28,17 @@ def require_machine_principal(current_principal: Auth0User, *, detail: str) -> N
 def require_user_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_type != "user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+
+def require_admin_principal(current_principal: Auth0User, *, detail: str = "AgentFlow admin scope required.") -> None:
+    """Fail closed unless the user token carries one of the configured admin scopes."""
+    require_user_principal(current_principal, detail=detail)
+    token_scopes = set(current_principal.token_scopes or [])
+    if not token_scopes.intersection(AGENTFLOW_ADMIN_SCOPES):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,

@@ -216,7 +216,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 # by more than ``single_request_max_cost`` (a check-then-act race with one
 # extra in-flight request is defensible; N-1 extra requests is not).
 #
-# The existing design does ``check_tenant_budget`` → external LLM call →
+# The existing design does ``check_and_reserve_tenant_capacity`` → external LLM call →
 # ``record_tenant_spend``. With N concurrent checks all seeing ``spend < cap``
 # before any recording lands, the total can overshoot by
 # ``(N-1) × per_request_cost``. This test pins the CURRENT (buggy) behaviour
@@ -270,7 +270,7 @@ class TestBudgetEnforcementRace:
 
         async def one_request() -> None:
             # Simulates LLM flow: gate-check, do work, record.
-            await litsvc.check_tenant_budget(tenant_id)
+            await litsvc.check_and_reserve_tenant_capacity(tenant_id)
             await asyncio.sleep(0)  # yield — forces other tasks to check too
             await litsvc.record_tenant_spend(tenant_id, per_request_cost)
 

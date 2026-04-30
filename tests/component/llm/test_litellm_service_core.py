@@ -473,7 +473,7 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
     ``RuntimeError``) — the FastAPI exception handler in ``app/asgi.py``
     maps that exact type to a structured HTTP 429.
     """
-    from framework.llm.litellm_service import TenantBudgetExceeded, check_tenant_budget
+    from framework.llm.litellm_service import TenantBudgetExceeded, check_and_reserve_tenant_capacity
 
     async def _fake_cap(_tenant_id: str) -> float:
         return 100.0
@@ -484,7 +484,7 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
         patch("framework.llm.litellm_service._budget_key", return_value="budget:tenant-123:2026-04"),
         pytest.raises(TenantBudgetExceeded) as excinfo,
     ):
-        await check_tenant_budget("tenant-123")
+        await check_and_reserve_tenant_capacity("tenant-123")
     assert excinfo.value.tenant_id == "tenant-123"
     assert excinfo.value.current_spend == 100.0
     assert excinfo.value.limit == 100.0

@@ -24,6 +24,11 @@ without a migration — other modules (and customer extensions) catch by type.
 - :class:`UserBudgetExceeded` — the authenticated user has exceeded their
   monthly LLM spend cap (per-user override or env fallback), mapped to the
   same HTTP 429 shape.
+- :class:`LLMRateLimitExceeded` — the tenant or user has exceeded a configured
+  shared request-per-minute limit, mapped to HTTP 429.
+- :class:`ModelPricingMissingError` — cost tracking is enabled but the selected
+  chat model is not priced in the registry; callers must add pricing before
+  sending provider traffic.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ from config.settings import (
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LLM_BUDGET_PER_USER,
+    LLM_RATE_LIMIT_RPM_PER_TENANT,
+    LLM_RATE_LIMIT_RPM_PER_USER,
     REDIS_URL,
 )
 from framework.billing.pricing import PRICING_VERSION, compute_cost
@@ -218,10 +225,12 @@ def _emit_anthropic_cache_metric(
 # back to in-memory per-process counter otherwise.
 
 _tenant_spend: dict[str, float] = {}
+_rate_limit_counts: dict[str, tuple[int, float]] = {}
 _budget_redis: Any = None
 _budget_redis_checked = False
 
 _BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
+_RATE_LIMIT_WINDOW_SECONDS = 60
 
 
 def _get_budget_redis() -> Any:
@@ -249,6 +258,16 @@ def _user_budget_key(tenant_id: str, user_id: str) -> str:
     return f"budget:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
+def _rate_limit_key(*, scope: str, tenant_id: str, user_id: str | None = None, now: float | None = None) -> str:
+    # `now is None` (not `now or ...`) so deterministic test callers passing
+    # `now=0.0` or another window-aligned float get pinned to that window
+    # instead of silently falling back to wall clock.
+    current_time = time.time() if now is None else now
+    window = int(current_time // _RATE_LIMIT_WINDOW_SECONDS)
+    user_segment = f":{user_id}" if user_id else ""
+    return f"rate_limit:llm:{scope}:{tenant_id}{user_segment}:{window}"
+
+
 def next_month_reset_utc(now: datetime | None = None) -> datetime:
     """First instant of the next calendar month in UTC — the rollover
     point for ``_budget_key``. Calendar-aligned, not 30-day rolling.
@@ -260,7 +279,7 @@ def next_month_reset_utc(now: datetime | None = None) -> datetime:
 
 
 class TenantBudgetExceeded(RuntimeError):
-    """Raised by :func:`check_tenant_budget` when a tenant hits its monthly cap.
+    """Raised by :func:`check_and_reserve_tenant_capacity` when a tenant hits its monthly cap.
 
     Inherits from :class:`RuntimeError` (not bare :class:`Exception`) so that
     pre-existing call sites that catch ``RuntimeError`` for the over-budget
@@ -326,6 +345,37 @@ class UserBudgetExceeded(RuntimeError):
             f"${current_spend:.2f} of ${limit:.2f} "
             f"(resets {self.period_resets_at.isoformat()})"
         )
+
+
+class LLMRateLimitExceeded(RuntimeError):
+    """Raised when a shared tenant/user request-per-minute limit is exhausted."""
+
+    def __init__(
+        self,
+        *,
+        scope: str,
+        tenant_id: str,
+        user_id: str | None,
+        limit: int,
+        retry_after_seconds: int,
+    ) -> None:
+        self.scope = scope
+        self.tenant_id = tenant_id
+        self.user_id = user_id
+        self.limit = limit
+        self.retry_after_seconds = retry_after_seconds
+        subject = f"user '{user_id}'" if scope == "user" and user_id else f"tenant '{tenant_id}'"
+        super().__init__(
+            f"LLM rate limit exceeded for {subject}: {limit} requests/minute (retry after {retry_after_seconds}s)"
+        )
+
+
+class ModelPricingMissingError(RuntimeError):
+    """Raised when cost-tracked chat traffic targets an unpriced model."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        super().__init__(f"Model {model_name!r} is missing pricing in the AgentFlow model registry")
 
 
 async def _effective_budget_cap(tenant_id: str) -> float:
@@ -490,9 +540,197 @@ async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
         )
 
 
-async def check_tenant_budget(tenant_id: str | None, context: Any | None = None) -> None:
-    # Check-then-act race: concurrent requests can overspend up to
-    # concurrent_requests * max_request_cost before any records spend.
+def _require_model_pricing(model_name: str) -> None:
+    try:
+        compute_cost(model_name=model_name, input_tokens=0, output_tokens=0)
+    except KeyError as exc:
+        raise ModelPricingMissingError(model_name) from exc
+
+
+async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -> tuple[int, int]:
+    current_time = time.time() if now is None else now
+    retry_after = max(1, _RATE_LIMIT_WINDOW_SECONDS - int(current_time % _RATE_LIMIT_WINDOW_SECONDS))
+    r = _get_budget_redis()
+    if r is not None:
+        # The increment and the TTL refresh are tracked separately. If
+        # `incr` succeeds, the counter is committed in Redis — falling
+        # through to the in-memory path on a later `expire`/`ttl` failure
+        # would double-count this request (once in Redis, once locally),
+        # and `_decrement_rate_limit_counter` only rolls back Redis so
+        # the in-memory leak would persist until the window expired.
+        try:
+            count = int(await r.incr(key))
+        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
+            logger.warning(f"Redis LLM rate-limit incr failed, using in-memory fallback: {e}")
+        else:
+            try:
+                if count == 1:
+                    await r.expire(key, _RATE_LIMIT_WINDOW_SECONDS + 5)
+                ttl = int(await r.ttl(key) or retry_after)
+                if ttl > 0:
+                    retry_after = max(1, ttl)
+            except Exception as e:  # noqa: BLE001 - best-effort TTL refresh; counter is already valid
+                logger.warning(f"Redis LLM rate-limit ttl/expire failed (counter still committed): {e}")
+            return count, retry_after
+
+    for stale_key, (_, expires_at) in list(_rate_limit_counts.items()):
+        if expires_at <= current_time:
+            _rate_limit_counts.pop(stale_key, None)
+
+    window_start = current_time - (current_time % _RATE_LIMIT_WINDOW_SECONDS)
+    expires_at = window_start + _RATE_LIMIT_WINDOW_SECONDS
+    count, _ = _rate_limit_counts.get(key, (0, expires_at))
+    count += 1
+    _rate_limit_counts[key] = (count, expires_at)
+    return count, max(1, int(expires_at - current_time))
+
+
+async def _decrement_rate_limit_counter(key: str, *, now: float | None = None) -> None:
+    current_time = time.time() if now is None else now
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            count = int(await r.decr(key))
+            if count <= 0:
+                await r.delete(key)
+            return
+        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
+            logger.warning(f"Redis LLM rate-limit rollback failed, using in-memory fallback: {e}")
+
+    value = _rate_limit_counts.get(key)
+    if value is None:
+        return
+    count, expires_at = value
+    if expires_at <= current_time or count <= 1:
+        _rate_limit_counts.pop(key, None)
+        return
+    _rate_limit_counts[key] = (count - 1, expires_at)
+
+
+async def _reserve_rate_limit_counter(
+    *,
+    key: str,
+    scope: str,
+    tenant_id: str,
+    user_id: str | None,
+    limit: int,
+) -> str:
+    count, retry_after = await _increment_rate_limit_counter(key)
+    if count <= limit:
+        return key
+
+    await _decrement_rate_limit_counter(key)
+    raise LLMRateLimitExceeded(
+        scope=scope,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        limit=limit,
+        retry_after_seconds=retry_after,
+    )
+
+
+async def check_llm_rate_limit(tenant_id: str | None, context: Any | None = None) -> None:
+    """Enforce configured shared request-per-minute limits before provider calls."""
+    if not tenant_id:
+        return
+
+    user_id = _resolve_usage_user_id(context)
+    reserved_keys: list[str] = []
+    try:
+        if user_id and LLM_RATE_LIMIT_RPM_PER_USER > 0:
+            reserved_keys.append(
+                await _reserve_rate_limit_counter(
+                    key=_rate_limit_key(scope="user", tenant_id=tenant_id, user_id=user_id),
+                    scope="user",
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    limit=LLM_RATE_LIMIT_RPM_PER_USER,
+                )
+            )
+
+        if LLM_RATE_LIMIT_RPM_PER_TENANT > 0:
+            reserved_keys.append(
+                await _reserve_rate_limit_counter(
+                    key=_rate_limit_key(scope="tenant", tenant_id=tenant_id),
+                    scope="tenant",
+                    tenant_id=tenant_id,
+                    user_id=None,
+                    limit=LLM_RATE_LIMIT_RPM_PER_TENANT,
+                )
+            )
+    except LLMRateLimitExceeded:
+        for key in reversed(reserved_keys):
+            await _decrement_rate_limit_counter(key)
+        raise
+
+
+async def record_llm_usage_event(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    reasoning_tokens: int = 0,
+    input_cost_usd: float = 0.0,
+    output_cost_usd: float = 0.0,
+    cached_cost_usd: float = 0.0,
+    cache_write_cost_usd: float = 0.0,
+    total_cost_usd: float = 0.0,
+    pricing_version: str = PRICING_VERSION,
+    duration_ms: int | None = None,
+    success: bool,
+    error_type: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    if not tenant_id:
+        return
+    payload = {
+        "tenant_name": tenant_id,
+        "user_id": resolve_usage_user_id(context),
+        "principal_type": request_principal_type.get(),
+        "agent_id": _resolve_usage_agent_id(context),
+        "agent_name": _resolve_usage_agent_name(context),
+        "conversation_id": getattr(context, "conversation_id", None),
+        "call_id": getattr(context, "call_id", None),
+        "provider": extract_provider(model),
+        "model_name": model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_tokens": cached_tokens,
+        "cache_write_tokens": cache_write_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "input_cost_usd": input_cost_usd,
+        "output_cost_usd": output_cost_usd,
+        "cached_cost_usd": cached_cost_usd,
+        "cache_write_cost_usd": cache_write_cost_usd,
+        "total_cost_usd": total_cost_usd,
+        "pricing_version": pricing_version,
+        "duration_ms": duration_ms,
+        "success": success,
+        "error_type": error_type,
+        "metadata": metadata or {},
+    }
+    try:
+        await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
+    except Exception as exc:  # noqa: BLE001 - usage telemetry must not break LLM calls
+        logger.warning(
+            f"Failed to enqueue LLM usage event for tenant={tenant_id} model={model}: {exc}",
+            event="llm_usage.enqueue_failed",
+            data={"tenant": tenant_id, "model": model, "error": str(exc)},
+        )
+
+
+async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any | None = None) -> None:
+    # Budget is a best-effort preflight: final cost is only known after the
+    # provider returns. Shared RPM limits below reduce concurrent bursts, and
+    # spend is recorded immediately after completion for the next preflight.
+    #
+    # Budget checks (read-only) run BEFORE the rate-limit reservation
+    # (counter-mutating), so a budget-exceeded request never consumes the
+    # shared RPM allocation that other in-budget users depend on.
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
@@ -513,6 +751,7 @@ async def check_tenant_budget(tenant_id: str | None, context: Any | None = None)
             limit=cap,
         )
     await check_user_budget(tenant_id, _resolve_usage_user_id(context))
+    await check_llm_rate_limit(tenant_id, context=context)
 
 
 async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
@@ -552,7 +791,7 @@ async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: fl
 async def get_tenant_spend(tenant_id: str | None) -> float:
     """Return the tenant's current-month LLM spend in USD.
 
-    Reads the same monthly key used by :func:`check_tenant_budget` /
+    Reads the same monthly key used by :func:`check_and_reserve_tenant_capacity` /
     :func:`record_tenant_spend` so the value reflects the live budget
     counter — not a re-aggregation of ``llm_usage_events``. The two
     signals can drift slightly (the events table is eventually
@@ -576,8 +815,11 @@ async def get_tenant_spend(tenant_id: str | None) -> float:
     return _tenant_spend.get(key, 0.0)
 
 
-def _resolve_usage_user_id(context: Any | None = None) -> str | None:
+def resolve_usage_user_id(context: Any | None = None) -> str | None:
     return request_user_id.get() or getattr(context, "user_id", None) or get_user_id()
+
+
+_resolve_usage_user_id = resolve_usage_user_id
 
 
 def _resolve_usage_agent_id(context: Any | None = None) -> str | None:
@@ -605,63 +847,7 @@ def _resolve_usage_agent_name(context: Any | None = None) -> str | None:
     return None
 
 
-async def _record_llm_usage_event(
-    *,
-    tenant_id: str | None,
-    context: Any | None,
-    model: str,
-    input_tokens: int,
-    output_tokens: int,
-    cached_tokens: int,
-    cache_write_tokens: int,
-    reasoning_tokens: int = 0,
-    input_cost_usd: float = 0.0,
-    output_cost_usd: float = 0.0,
-    cached_cost_usd: float = 0.0,
-    cache_write_cost_usd: float = 0.0,
-    total_cost_usd: float = 0.0,
-    pricing_version: str = PRICING_VERSION,
-    duration_ms: int | None = None,
-    success: bool,
-    error_type: str | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> None:
-    if not tenant_id:
-        return
-    payload = {
-        "tenant_name": tenant_id,
-        "user_id": _resolve_usage_user_id(context),
-        "principal_type": request_principal_type.get(),
-        "agent_id": _resolve_usage_agent_id(context),
-        "agent_name": _resolve_usage_agent_name(context),
-        "conversation_id": getattr(context, "conversation_id", None),
-        "call_id": getattr(context, "call_id", None),
-        "provider": extract_provider(model),
-        "model_name": model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "cached_tokens": cached_tokens,
-        "cache_write_tokens": cache_write_tokens,
-        "reasoning_tokens": reasoning_tokens,
-        "input_cost_usd": input_cost_usd,
-        "output_cost_usd": output_cost_usd,
-        "cached_cost_usd": cached_cost_usd,
-        "cache_write_cost_usd": cache_write_cost_usd,
-        "total_cost_usd": total_cost_usd,
-        "pricing_version": pricing_version,
-        "duration_ms": duration_ms,
-        "success": success,
-        "error_type": error_type,
-        "metadata": metadata or {},
-    }
-    try:
-        await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
-    except Exception as exc:  # noqa: BLE001 - usage telemetry must not break LLM calls
-        logger.warning(
-            f"Failed to enqueue LLM usage event for tenant={tenant_id} model={model}: {exc}",
-            event="llm_usage.enqueue_failed",
-            data={"tenant": tenant_id, "model": model, "error": str(exc)},
-        )
+_record_llm_usage_event = record_llm_usage_event
 
 
 def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
@@ -1532,6 +1718,13 @@ class LiteLLMService:
                 # subsets of prompt_tokens. Subtracting avoids billing
                 # cached reads at the full input rate.
                 non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+                # `_require_model_pricing` runs preflight before we touch the
+                # provider, but a streaming response can still arrive after
+                # the pricing dict is hot-reloaded or the provider returns a
+                # drifted model name (`gpt-4o` → `gpt-4o-2024-08-06`). At
+                # this point we've already flushed tokens to the client, so
+                # raising would tear down the SSE mid-flight. Skip cost
+                # accounting and log instead.
                 try:
                     breakdown = compute_cost(
                         model_name=model,
@@ -1540,6 +1733,15 @@ class LiteLLMService:
                         cached_tokens=cache_read_tokens,
                         cache_write_tokens=cache_creation_tokens,
                     )
+                except KeyError:
+                    logger.warning(
+                        f"Pricing missing for model '{model}' at post-completion cost computation "
+                        "(preflight passed earlier — likely registry hot-reload or model-name drift); "
+                        "skipping cost accounting for this call.",
+                        event="llm.cost_computation.pricing_missing",
+                        data={"model": model, "tenant_id": tenant_id},
+                    )
+                else:
                     # Roll cached-read and cache-write into input_cost so the
                     # `input_cost + output_cost == total_cost` invariant
                     # downstream dashboards rely on stays intact. All three
@@ -1553,8 +1755,6 @@ class LiteLLMService:
                     cache_write_cost = breakdown["cache_write_cost_usd"]
                     total_cost = breakdown["total_cost_usd"]
                     pricing_version = breakdown["pricing_version"]
-                except KeyError as e:
-                    logger.warning(f"Cost calculation skipped — unknown model {e}")
 
             if total_cost is not None:
                 await record_tenant_spend(tenant_id, total_cost)
@@ -1727,11 +1927,6 @@ class LiteLLMService:
             tenant_id: Optional tenant identifier for API key lookup
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
-        if tenant_id is None:
-            tenant_id = get_tenant_id()
-
-        await check_tenant_budget(tenant_id, context=context)
-
         target_model = model or self.default_model
 
         if not target_model:
@@ -1739,6 +1934,15 @@ class LiteLLMService:
                 "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
             )
 
+        if tenant_id is None:
+            tenant_id = get_tenant_id()
+
+        # Resolve + price BEFORE reserving capacity. If the BYO policy
+        # remaps to an unpriced model (or `resolve_tenant_model` raises),
+        # we'd otherwise increment the shared RPM counter and never
+        # decrement it — a misconfigured tenant could quietly drain the
+        # whole rate-limit window for legitimate callers. Mirrors the
+        # ordering in `create_response`, `embed_documents`, `embed_query`.
         resolved_model = await resolve_tenant_model(
             tenant_id,
             target_model,
@@ -1747,6 +1951,16 @@ class LiteLLMService:
             require_vision=require_vision_model,
         )
         target_model = resolved_model.model
+        # Guard pricing against the *resolved* model — BYO tenant policy
+        # can rewrite the requested model, and the post-call `compute_cost`
+        # below uses `target_model` (the resolved one). Guarding the
+        # original model would let an unpriced BYO remap slip past
+        # preflight and crash the request after the provider call already
+        # spent money.
+        if self.enable_cost_tracking:
+            _require_model_pricing(target_model)
+
+        await check_and_reserve_tenant_capacity(tenant_id, context=context)
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -2034,6 +2248,11 @@ class LiteLLMService:
                     pricing_version = PRICING_VERSION
                     if self.enable_cost_tracking and result:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+                        # Same defense-in-depth as the streaming path above:
+                        # `_require_model_pricing` runs preflight, but a hot
+                        # registry reload or provider model-name drift between
+                        # preflight and post-completion can still raise here.
+                        # Skip cost accounting and log instead of crashing.
                         try:
                             breakdown = compute_cost(
                                 model_name=target_model,
@@ -2042,6 +2261,15 @@ class LiteLLMService:
                                 cached_tokens=cache_read_tokens,
                                 cache_write_tokens=cache_creation_tokens,
                             )
+                        except KeyError:
+                            logger.warning(
+                                f"Pricing missing for model '{target_model}' at post-completion cost computation "
+                                "(preflight passed earlier — likely registry hot-reload or model-name drift); "
+                                "skipping cost accounting for this call.",
+                                event="llm.cost_computation.pricing_missing",
+                                data={"model": target_model, "tenant_id": tenant_id},
+                            )
+                        else:
                             # Roll cached-read and cache-write into input_cost so the
                             # `input_cost + output_cost == total_cost` invariant
                             # downstream dashboards rely on stays intact. All three
@@ -2057,8 +2285,6 @@ class LiteLLMService:
                             cache_write_cost = breakdown["cache_write_cost_usd"]
                             cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
-                        except KeyError as e:
-                            logger.warning(f"Cost calculation skipped — unknown model {e}")
 
                     await record_tenant_spend(tenant_id, cost)
                     await record_user_spend(tenant_id, _resolve_usage_user_id(context), cost)
@@ -2688,6 +2914,17 @@ class LiteLLMService:
             require_vision=require_vision_model,
         )
         target_model = resolved_model.model
+        # Guard pricing for *every* model entering create_response, not
+        # just chainable ones. Non-chainable providers fall through to
+        # create_chat_completion below — that path has its own guard,
+        # so the double-check is a cheap safety net if a future routing
+        # change ever lets a non-chainable model proceed past the
+        # dispatch (e.g. a new Responses-API provider that doesn't
+        # support previous_response_id). Guard the *resolved* model since
+        # BYO tenant policy can remap to a different model with different
+        # pricing, and the downstream `compute_cost` uses the resolved name.
+        if self.enable_cost_tracking:
+            _require_model_pricing(target_model)
 
         # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock)
         # use chat completions: LiteLLM's Responses→chat bridge drops
@@ -2722,7 +2959,7 @@ class LiteLLMService:
                 require_vision_model=require_vision_model,
             )
 
-        await check_tenant_budget(tenant_id, context=context)
+        await check_and_reserve_tenant_capacity(tenant_id, context=context)
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         install_shared_http_client(_litellm_any)
@@ -3092,7 +3329,16 @@ class LiteLLMService:
                                 "total_tokens": getattr(usage_obj, "total_tokens", None),
                             }
 
-                            # Calculate cost
+                            # Calculate cost. ``create_chat_completion`` ran
+                            # ``_require_model_pricing`` against the resolved
+                            # model before the provider call, so the resolved
+                            # model is guaranteed priced here — the only way
+                            # this lookup misses is provider-returned-name
+                            # drift (e.g. ``gpt-4o-2024-08-06`` for a
+                            # ``gpt-4o`` request). Degrade to ``cost = None``
+                            # rather than discarding the successful provider
+                            # response (which has already had its spend
+                            # recorded inside ``create_chat_completion``).
                             if self.enable_cost_tracking:
                                 prompt_tokens_val = usage["prompt_tokens"] or 0
                                 completion_tokens_val = usage["completion_tokens"] or 0
@@ -3108,6 +3354,11 @@ class LiteLLMService:
                                         cache_write_tokens=cache_creation,
                                     )["total_cost_usd"]
                                 except KeyError:
+                                    logger.warning(
+                                        "Batch completion priced provider response under "
+                                        f"unrecognized model name {used_model!r} (requested {model!r}); "
+                                        "returning result with cost=None"
+                                    )
                                     cost = None
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")

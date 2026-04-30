@@ -9,9 +9,8 @@ clears the override; a positive value sets a hard cap. The cache is busted
 on write so the new value is live on the next LLM call, not after the 60s
 TTL.
 
-Both routes are gated by ``get_current_user`` **and** ``require_user_principal``:
-machine tokens shouldn't be able to raise their own tenant's cap by calling
-an internal job API.
+All routes are gated by ``get_current_user`` **and** ``require_admin_principal``:
+only scoped human admins can view tenant-wide spend or mutate tenant/user caps.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from app.endpoints.principal_guards import require_user_principal
+from app.endpoints.principal_guards import require_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.llm.litellm_service import get_user_spend, get_user_spends, next_month_reset_utc
@@ -40,7 +39,7 @@ class BudgetResponse(BaseModel):
     """Admin budget payload.
 
     ``monthly_budget_usd`` is the DB value (``None`` = inherit env
-    fallback); ``effective_monthly_budget_usd`` is what ``check_tenant_budget``
+    fallback); ``effective_monthly_budget_usd`` is what ``check_and_reserve_tenant_capacity``
     actually enforces. The two only differ when the override is unset.
     """
 
@@ -147,7 +146,7 @@ async def get_budget(
     current_user: Auth0User = Depends(get_current_user),
 ) -> BudgetResponse:
     """Return the current per-tenant budget override + effective cap."""
-    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for budget settings.")
     return await _current_budget_payload()
 
 
@@ -164,7 +163,7 @@ async def update_budget(
     tenant's LLM traffic, and if an admin really wants that they can
     lower to the smallest sensible positive value instead.
     """
-    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for budget settings.")
     monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
     await set_tenant_monthly_budget(
         monthly_budget_usd,
@@ -179,7 +178,7 @@ async def list_user_budgets(
     current_user: Auth0User = Depends(get_current_user),
 ) -> UserBudgetListResponse:
     """Return per-user budget caps for requested users or configured users."""
-    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for budget settings.")
     normalized_user_ids = [_normalize_user_id_for_request(value) for value in user_id] if user_id else None
     values = await list_user_monthly_budgets(normalized_user_ids)
     if not values:
@@ -208,7 +207,7 @@ async def update_user_budget(
     current_user: Auth0User = Depends(get_current_user),
 ) -> UserBudgetResponse:
     """Upsert a user's monthly LLM budget override."""
-    require_user_principal(current_user, detail="Admin budget is user-scoped.")
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for budget settings.")
     user_id = _normalize_user_id_for_request(request.user_id)
     monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
     monthly_budget = await set_user_monthly_budget(

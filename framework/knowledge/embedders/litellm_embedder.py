@@ -19,13 +19,27 @@ Advantages over SentenceTransformers:
 """
 
 from collections import OrderedDict
+import time
+from typing import TYPE_CHECKING, Any
 
 import litellm
 
+from framework.billing.pricing import PRICING_VERSION
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
-from framework.llm.litellm_service import check_tenant_budget
+from framework.llm.litellm_service import (
+    ModelPricingMissingError,
+    check_and_reserve_tenant_capacity,
+    record_llm_usage_event,
+    record_tenant_spend,
+    record_user_spend,
+    resolve_usage_user_id,
+)
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+
+if TYPE_CHECKING:
+    from framework.services.tenant_llm_service import ResolvedTenantModel
 
 logger = get_logger()
 
@@ -114,6 +128,129 @@ class LiteLLMEmbedder(BaseEmbedder):
         return bool("cohere" in model_lower or "voyage" in model_lower)
 
     @staticmethod
+    def _usage_int(usage: Any, *keys: str) -> int:
+        for key in keys:
+            value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+            if isinstance(value, bool):
+                return int(value)
+            if isinstance(value, (int, float)):
+                return int(value)
+        return 0
+
+    @staticmethod
+    def _model_cost_candidates(model: str) -> list[str]:
+        candidates = [model, model.lower()]
+        if "/" in model:
+            suffix = model.rsplit("/", 1)[1]
+            candidates.extend([suffix, suffix.lower()])
+        return list(dict.fromkeys(candidates))
+
+    @classmethod
+    def _embedding_input_cost_per_token(cls, model: str) -> float | None:
+        for candidate in cls._model_cost_candidates(model):
+            data = litellm.model_cost.get(candidate, {})
+            for rate_key in ("input_cost_per_token", "input_cost_per_token_batches"):
+                rate = data.get(rate_key)
+                if isinstance(rate, (int, float)) and rate >= 0:
+                    return float(rate)
+        return None
+
+    @classmethod
+    def _require_embedding_pricing(cls, model: str) -> None:
+        if cls._embedding_input_cost_per_token(model) is None:
+            raise ModelPricingMissingError(model)
+
+    async def _record_embedding_usage(
+        self,
+        *,
+        tenant_id: str | None,
+        resolved_model: str,
+        response: Any | None,
+        input_count: int,
+        input_type: str | None,
+        duration_ms: int,
+        success: bool,
+        error_type: str | None = None,
+    ) -> None:
+        """Record spend + emit a usage event. Best-effort: callers wrap in
+        try/except so a transient Redis/DB blip can't discard a successful
+        embedding result.
+
+        Cost and the recorded model name are pinned to ``resolved_model`` so
+        BYO tenant policy remaps are billed against the model the provider
+        actually served, not the one originally requested."""
+        usage = getattr(response, "usage", None) if response is not None else None
+        input_tokens = self._usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
+        rate = self._embedding_input_cost_per_token(resolved_model)
+        cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
+
+        if input_tokens > 0 and rate is None:
+            logger.warning(
+                f"Embedding pricing missing for {resolved_model}; recording usage with zero cost.",
+                event="embedding.pricing_missing",
+                data={"model": resolved_model, "tenant": tenant_id, "input_tokens": input_tokens},
+            )
+
+        await record_tenant_spend(tenant_id, cost)
+        await record_user_spend(tenant_id, resolve_usage_user_id(), cost)
+        await record_llm_usage_event(
+            tenant_id=tenant_id,
+            context=None,
+            model=resolved_model,
+            input_tokens=input_tokens,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            input_cost_usd=cost,
+            total_cost_usd=cost,
+            pricing_version=PRICING_VERSION,
+            duration_ms=duration_ms,
+            success=success,
+            error_type=error_type,
+            metadata={
+                "operation": "embedding",
+                "embedding_input_count": input_count,
+                "input_type": input_type,
+                "dimensions": self.dimensions,
+                "pricing_source": "litellm.model_cost",
+            },
+        )
+
+    async def _safe_record_embedding_usage(
+        self,
+        *,
+        tenant_id: str | None,
+        resolved_model: str,
+        response: Any | None,
+        input_count: int,
+        input_type: str | None,
+        duration_ms: int,
+        success: bool,
+        error_type: str | None = None,
+    ) -> None:
+        """Swallow usage-tracking failures on the success path so a
+        transient spend/Redis error never discards a valid embedding
+        result. The chat-completion path applies the same guard around
+        `record_llm_usage_event`; mirror it here."""
+        try:
+            await self._record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model,
+                response=response,
+                input_count=input_count,
+                input_type=input_type,
+                duration_ms=duration_ms,
+                success=success,
+                error_type=error_type,
+            )
+        except Exception as exc:  # noqa: BLE001 — usage tracking is best-effort; never break the embedding return path
+            logger.warning(
+                f"Embedding usage recording failed (non-fatal): {exc}",
+                event="embedding.usage_recording_failed",
+                data={"model": resolved_model, "tenant": tenant_id},
+            )
+
+    @staticmethod
     def _default_dimension(model: str) -> int:
         """Return the known embedding dimension for a model, or a safe default.
 
@@ -167,23 +304,38 @@ class LiteLLMEmbedder(BaseEmbedder):
         Returns:
             List of embedding vectors
         """
-        await check_tenant_budget(get_tenant_id())
-
         if not documents:
             return []
 
         try:
+            tenant_id = get_tenant_id()
+            # Resolve the BYO-policy model once per request — `_embed_batch`
+            # consumes the result so an N-batch fan-out doesn't replay the
+            # tenant lookup N times. Keeps batches in lockstep with whatever
+            # model the policy actually picks. Resolve *before* the pricing
+            # guard so a BYO remap to an unpriced model is rejected at
+            # preflight (the post-call cost recorder uses the resolved name).
+            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+            # Reserve budget + RPM capacity once per logical request, not per
+            # provider batch. Per-batch reservation would consume one shared
+            # rate-limit slot per chunk, so a single ``embed_documents`` call
+            # that splits into N batches would burn N RPM tokens and trip the
+            # tenant cap ~N× sooner than the chat-completion path. The chat
+            # path also gates once at the top of the request — mirror it here.
+            self._require_embedding_pricing(resolved_model.model)
+            await check_and_reserve_tenant_capacity(tenant_id)
+
             # Split into batches to avoid API payload limits
             batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
 
             if len(batches) == 1:
-                return await self._embed_batch(batches[0])
+                return await self._embed_batch(batches[0], tenant_id=tenant_id, resolved_model=resolved_model)
 
             # Multiple batches — run concurrently with bounded parallelism
             from framework.knowledge.internals.concurrency import semaphore_gather
 
             batch_results = await semaphore_gather(
-                *[self._embed_batch(b) for b in batches],
+                *[self._embed_batch(b, tenant_id=tenant_id, resolved_model=resolved_model) for b in batches],
                 max_concurrent=5,
             )
 
@@ -202,12 +354,20 @@ class LiteLLMEmbedder(BaseEmbedder):
             logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
 
-    async def _embed_batch(self, documents: list[str]) -> list[list[float]]:
-        """Embed a single batch of documents."""
-        from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+    async def _embed_batch(
+        self,
+        documents: list[str],
+        *,
+        tenant_id: str | None,
+        resolved_model: "ResolvedTenantModel",
+    ) -> list[list[float]]:
+        """Embed a single batch of documents.
 
-        tenant_id = get_tenant_id()
-        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+        Budget + rate-limit reservation and tenant-model resolution are
+        performed by the caller (``embed_documents``) once per logical
+        request, so that an N-batch call doesn't consume N rate-limit slots
+        or fan out N redundant model-resolution lookups.
+        """
 
         kwargs = {
             "model": resolved_model.model,
@@ -229,7 +389,30 @@ class LiteLLMEmbedder(BaseEmbedder):
         if tenant_api_key:
             kwargs["api_key"] = tenant_api_key
 
-        response = await litellm.aembedding(**kwargs)
+        request_start = time.perf_counter()
+        try:
+            response = await litellm.aembedding(**kwargs)
+        except Exception as exc:
+            await self._safe_record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model.model,
+                response=None,
+                input_count=len(documents),
+                input_type=kwargs.get("input_type"),
+                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                success=False,
+                error_type=type(exc).__name__,
+            )
+            raise
+        await self._safe_record_embedding_usage(
+            tenant_id=tenant_id,
+            resolved_model=resolved_model.model,
+            response=response,
+            input_count=len(documents),
+            input_type=kwargs.get("input_type"),
+            duration_ms=int((time.perf_counter() - request_start) * 1000),
+            success=True,
+        )
         return [item["embedding"] for item in response.data]
 
     async def embed_query(self, query: str) -> list[float]:
@@ -247,15 +430,16 @@ class LiteLLMEmbedder(BaseEmbedder):
         Returns:
             Embedding vector
         """
-        await check_tenant_budget(get_tenant_id())
-
         if not query or not query.strip():
             return []
 
         try:
-            from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
-
             tenant_id = get_tenant_id()
+            # Resolve first so the cache key reflects the actual model the
+            # request will hit (BYO policy can rewrite `self.model` to a
+            # different effective model). Cache hits skip the rest of the
+            # request — including budget reservation, since no provider
+            # spend will occur.
             resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
             cache_key = (resolved_model.model, query)
             cached = self._query_cache.get(cache_key)
@@ -264,6 +448,13 @@ class LiteLLMEmbedder(BaseEmbedder):
                 self._emit_cache_metric(hit=True)
                 return list(cached)
             self._emit_cache_metric(hit=False)
+
+            # Cache miss — gate pricing + budget once before touching the
+            # provider. Pricing is checked against the resolved model so a
+            # BYO remap to an unpriced model is rejected here, not after the
+            # provider call. Mirrors `embed_documents`.
+            self._require_embedding_pricing(resolved_model.model)
+            await check_and_reserve_tenant_capacity(tenant_id)
 
             kwargs = {
                 "model": resolved_model.model,
@@ -285,7 +476,30 @@ class LiteLLMEmbedder(BaseEmbedder):
             if tenant_api_key:
                 kwargs["api_key"] = tenant_api_key
 
-            response = await litellm.aembedding(**kwargs)
+            request_start = time.perf_counter()
+            try:
+                response = await litellm.aembedding(**kwargs)
+            except Exception as exc:
+                await self._safe_record_embedding_usage(
+                    tenant_id=tenant_id,
+                    resolved_model=resolved_model.model,
+                    response=None,
+                    input_count=1,
+                    input_type=kwargs.get("input_type"),
+                    duration_ms=int((time.perf_counter() - request_start) * 1000),
+                    success=False,
+                    error_type=type(exc).__name__,
+                )
+                raise
+            await self._safe_record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model.model,
+                response=response,
+                input_count=1,
+                input_type=kwargs.get("input_type"),
+                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                success=True,
+            )
             embedding = response.data[0]["embedding"]
 
             # Store in LRU cache keyed by (model, query)

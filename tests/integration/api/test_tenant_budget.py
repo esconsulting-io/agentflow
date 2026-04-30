@@ -2,7 +2,7 @@
 
 Exercises the admin budget API (``GET/PUT /api/v1/admin/budget``) and the
 enforcement path that reads the same per-tenant cap
-(:func:`framework.llm.litellm_service.check_tenant_budget`). Runs against
+(:func:`framework.llm.litellm_service.check_and_reserve_tenant_capacity`). Runs against
 a real tenant Postgres — skipped when ``DATABASE_URL`` is unset.
 
 Coverage:
@@ -43,7 +43,7 @@ from framework.llm.litellm_service import (
     UserBudgetExceeded,
     _budget_key,
     _user_budget_key,
-    check_tenant_budget,
+    check_and_reserve_tenant_capacity,
     record_tenant_spend,
     record_user_spend,
 )
@@ -142,6 +142,23 @@ def authed_client():
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
+        token_scopes=["agentflow:admin"],
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture
+def non_admin_client():
+    """AsyncClient authenticated as a non-admin user principal."""
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|viewer",
+        email="viewer@example.com",
+        tenant_name=TENANT,
+        principal_type="user",
+        token_scopes=[],
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
@@ -234,6 +251,20 @@ async def test_put_machine_principal_is_403(machine_client):
     assert resp.status_code == 403, resp.text
 
 
+async def test_non_admin_user_is_403(non_admin_client):
+    async with non_admin_client as client:
+        get_resp = await client.get("/api/v1/admin/budget")
+        put_resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 50.0})
+        user_resp = await client.put(
+            "/api/v1/admin/budget/users",
+            json={"user_id": "auth0|alice", "monthly_budget_usd": 12.0},
+        )
+
+    assert get_resp.status_code == 403, get_resp.text
+    assert put_resp.status_code == 403, put_resp.text
+    assert user_resp.status_code == 403, user_resp.text
+
+
 async def test_list_user_budgets_returns_requested_users_with_defaults(authed_client):
     await set_user_monthly_budget("auth0|alice", 25.0, updated_by="auth0|admin")
     async with authed_client as client:
@@ -318,7 +349,7 @@ async def test_enforcement_raises_tenant_budget_exceeded():
     await record_tenant_spend(TENANT, 5.0)
 
     with pytest.raises(TenantBudgetExceeded) as exc_info:
-        await check_tenant_budget(TENANT)
+        await check_and_reserve_tenant_capacity(TENANT)
 
     exc = exc_info.value
     assert exc.tenant_id == TENANT
@@ -341,7 +372,7 @@ async def test_enforcement_raises_user_budget_exceeded():
     token = request_user_id.set("auth0|alice")
     try:
         with pytest.raises(UserBudgetExceeded) as exc_info:
-            await check_tenant_budget(TENANT)
+            await check_and_reserve_tenant_capacity(TENANT)
     finally:
         request_user_id.reset(token)
 
@@ -359,7 +390,7 @@ async def test_enforcement_uses_context_user_id_when_request_user_contextvar_mis
     await record_user_spend(TENANT, "auth0|alice", 3.0)
 
     with pytest.raises(UserBudgetExceeded) as exc_info:
-        await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+        await check_and_reserve_tenant_capacity(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
 
     assert exc_info.value.user_id == "auth0|alice"
     assert exc_info.value.limit == pytest.approx(3.0)
@@ -373,7 +404,7 @@ async def test_tenant_budget_context_mismatch_enforces_configured_cap():
     set_current_tenant(OTHER_TENANT)
     try:
         with pytest.raises(TenantBudgetExceeded) as exc_info:
-            await check_tenant_budget(TENANT)
+            await check_and_reserve_tenant_capacity(TENANT)
     finally:
         set_current_tenant(TENANT)
 
@@ -391,7 +422,7 @@ async def test_user_budget_context_mismatch_enforces_configured_cap():
     set_current_tenant(OTHER_TENANT)
     try:
         with pytest.raises(UserBudgetExceeded) as exc_info:
-            await check_tenant_budget(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
+            await check_and_reserve_tenant_capacity(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
     finally:
         set_current_tenant(TENANT)
 
@@ -405,7 +436,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
 
     We invoke the exception handler directly by raising inside a test
     route override — the admin budget endpoints don't call
-    ``check_tenant_budget`` themselves, so piggybacking on them wouldn't
+    ``check_and_reserve_tenant_capacity`` themselves, so piggybacking on them wouldn't
     exercise the handler.
     """
     from fastapi import APIRouter
@@ -414,7 +445,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
 
     @probe.get("/_test/budget-probe")
     async def _probe() -> dict[str, str]:  # pragma: no cover — purpose is to raise
-        await check_tenant_budget(TENANT)
+        await check_and_reserve_tenant_capacity(TENANT)
         return {"ok": "true"}
 
     app.include_router(probe)
@@ -449,7 +480,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
 
 
 async def test_put_busts_cache_so_new_cap_is_live_immediately():
-    """After a PUT, the very next :func:`check_tenant_budget` must use the new cap."""
+    """After a PUT, the very next :func:`check_and_reserve_tenant_capacity` must use the new cap."""
     await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
     # Prime the cache with the current value.
     assert await get_tenant_monthly_budget() == pytest.approx(100.0)
@@ -458,10 +489,10 @@ async def test_put_busts_cache_so_new_cap_is_live_immediately():
     await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
     await record_tenant_spend(TENANT, 5.0)
 
-    # If the cache wasn't busted, check_tenant_budget would still see $100
+    # If the cache wasn't busted, check_and_reserve_tenant_capacity would still see $100
     # and let the call through. It should see $5 and raise.
     with pytest.raises(TenantBudgetExceeded):
-        await check_tenant_budget(TENANT)
+        await check_and_reserve_tenant_capacity(TENANT)
 
 
 # ---------------------------------------------------------------------------

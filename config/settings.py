@@ -115,9 +115,27 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 # effective value so ops can confirm it's wired correctly.
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
 
+# Shared, cross-replica request-per-minute limits for outbound LLM calls. A
+# value <= 0 disables that limiter; the local semaphore above still provides
+# per-process backpressure.
+LLM_RATE_LIMIT_RPM_PER_TENANT = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_TENANT", "0"))
+LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
+
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
+
+# Scopes/permissions accepted for tenant-wide admin usage and budget routes.
+AGENTFLOW_ADMIN_SCOPES = tuple(
+    scope
+    for raw in os.getenv(
+        "AGENTFLOW_ADMIN_SCOPES",
+        "agentflow:admin admin:agentflow admin:usage usage:admin admin:budget budget:admin",
+    )
+    .replace(",", " ")
+    .split()
+    if (scope := raw.strip())
+)
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
@@ -305,6 +323,8 @@ __all__ = [
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
+    "LLM_RATE_LIMIT_RPM_PER_TENANT",
+    "LLM_RATE_LIMIT_RPM_PER_USER",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",
@@ -367,6 +387,7 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Main agent name
     "MAIN_AGENT_NAME",
+    "AGENTFLOW_ADMIN_SCOPES",
     # Settings instance
     "settings",
 ]

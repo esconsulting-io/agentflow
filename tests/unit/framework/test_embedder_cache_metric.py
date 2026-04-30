@@ -29,10 +29,10 @@ def _mock_metrics_client():
 @pytest.fixture()
 def _mock_budget():
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.check_tenant_budget",
+        "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
         new=MagicMock(return_value=None),
     ) as m:
-        # check_tenant_budget is async — wrap the return to be awaitable.
+        # check_and_reserve_tenant_capacity is async — wrap the return to be awaitable.
         async def _noop(_tenant_id):
             return None
 

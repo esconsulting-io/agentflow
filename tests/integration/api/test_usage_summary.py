@@ -125,11 +125,34 @@ def authed_client():
         auth0_user_id="auth0|test",
         email="admin@example.com",
         tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture
+def non_admin_client():
+    """Client with a non-admin user override."""
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|viewer",
+        email="viewer@example.com",
+        tenant_name=TENANT,
+        token_scopes=[],
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_usage_summary_rejects_non_admin_users(non_admin_client):
+    async with non_admin_client as client:
+        resp = await client.get("/api/v1/admin/usage/summary")
+
+    assert resp.status_code == 403, resp.text
 
 
 async def _insert_event(

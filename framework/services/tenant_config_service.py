@@ -6,7 +6,7 @@ the per-tenant LLM spend cap that overrides :data:`config.settings.LLM_BUDGET_PE
 
 Reads go through a short-TTL in-process cache because the effective cap
 is resolved on every LLM call (see
-:func:`framework.llm.litellm_service.check_tenant_budget`) — a DB round
+:func:`framework.llm.litellm_service.check_and_reserve_tenant_capacity`) — a DB round
 trip per call is too expensive. Writes bust the cache entry for the
 tenant they touched so admin edits are visible on the next call, not
 after the TTL expires.

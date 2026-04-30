@@ -52,7 +52,7 @@ from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.tracing_middleware import TracingMiddleware
-from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
@@ -233,6 +233,37 @@ async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded
             "period_resets_at": reset_iso,
         },
         headers={"Retry-After": str(retry_after_seconds)},
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(LLMRateLimitExceeded)
+async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExceeded):
+    """Map configured shared tenant/user RPM exhaustion to HTTP 429."""
+    logger.warning(
+        f"LLM rate limit exceeded: scope={exc.scope} tenant={exc.tenant_id} user={exc.user_id} limit={exc.limit}/min",
+        event="llm_rate_limit.exceeded",
+        data={
+            "scope": exc.scope,
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "limit_per_minute": exc.limit,
+            "retry_after_seconds": exc.retry_after_seconds,
+            "path": request.url.path,
+        },
+    )
+    response = JSONResponse(
+        status_code=429,
+        content={
+            "error": "llm_rate_limit_exceeded",
+            "message": f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
+            "scope": exc.scope,
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "limit_per_minute": exc.limit,
+            "retry_after_seconds": exc.retry_after_seconds,
+        },
+        headers={"Retry-After": str(exc.retry_after_seconds)},
     )
     return _attach_cors_headers(request, response)
 
