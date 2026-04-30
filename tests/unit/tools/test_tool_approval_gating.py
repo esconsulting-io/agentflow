@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from framework.decorators import tool
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
@@ -16,14 +16,21 @@ pytestmark = [
 ]
 
 
-@tool(require_approval=True)
-async def _approval_calc(a: int, b: int) -> int:
-    return a + b
+def _approval_calc_tool() -> Tool:
+    async def approval_calc(a: int, b: int) -> int:
+        return a + b
+
+    return Tool(
+        name="approval_calc",
+        description="approval calc",
+        func=approval_calc,
+        approval_config=ApprovalConfig(enabled=True, timeout_seconds=30),
+    )
 
 
 @pytest.mark.asyncio
 async def test_tool_emits_approval_required_and_waits():
-    t: Tool = _approval_calc.get()
+    t = _approval_calc_tool()
     ExecutionContext(call_id="t-approval", stream=False, verbose=False)
 
     # Start tool execution and find the APPROVAL_REQUIRED event.
@@ -53,8 +60,6 @@ async def test_tool_emits_approval_required_and_waits():
     mgr = get_approval_manager()
     # Fallback to internal futures if test path used
     if hasattr(mgr, "response_futures") and req_id in getattr(mgr, "response_futures", {}):
-        from framework.models.approval_models import ApprovalStatus
-
         await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future
@@ -76,8 +81,39 @@ async def test_tool_emits_approval_required_and_waits():
 
 
 @pytest.mark.asyncio
+async def test_approval_modified_arguments_are_validated_and_executed():
+    t = _approval_calc_tool()
+    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+
+    approval_event = None
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+
+    assert approval_event is not None
+    req_id = approval_event.content.get("id")
+    assert req_id is not None
+
+    mgr = get_approval_manager()
+    await mgr.respond_to_approval(
+        req_id,
+        status=ApprovalStatus.APPROVED,
+        approver_id="tester",
+        modified_arguments={"a": 10, "b": 5},
+    )
+
+    events = [approval_event]
+    async for ev in agen:
+        events.append(ev)
+
+    result_delta = next(e for e in events if e.type == EventType.DELTA)
+    assert result_delta.content == 15
+
+
+@pytest.mark.asyncio
 async def test_tool_emits_denial_reason_and_preserves_error_details():
-    t: Tool = _approval_calc.get()
+    t = _approval_calc_tool()
     agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
 
     approval_event = None
@@ -89,8 +125,6 @@ async def test_tool_emits_denial_reason_and_preserves_error_details():
     assert approval_event is not None
     req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
     assert req_id is not None
-
-    from framework.models.approval_models import ApprovalStatus
 
     mgr = get_approval_manager()
     denial_reason = "User declined execution"
@@ -122,7 +156,7 @@ async def test_tool_emits_denial_reason_and_preserves_error_details():
 
 @pytest.mark.asyncio
 async def test_tool_emits_approval_timeout_before_error():
-    t: Tool = _approval_calc.get()
+    t = _approval_calc_tool()
     agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
 
     approval_event = None
@@ -134,8 +168,6 @@ async def test_tool_emits_approval_timeout_before_error():
     assert approval_event is not None
     req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
     assert req_id is not None
-
-    from framework.models.approval_models import ApprovalStatus
 
     mgr = get_approval_manager()
     await mgr.respond_to_approval(

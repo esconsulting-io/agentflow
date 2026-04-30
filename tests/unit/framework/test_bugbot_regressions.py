@@ -10,7 +10,9 @@ from framework.agents.agent import _stringify_user_input_for_capabilities
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
+from framework.registry import TenantToolState
 from framework.services import question_manager as question_manager_module
+from framework.tools.tool import Tool
 
 pytestmark = [
     pytest.mark.unit,
@@ -123,6 +125,25 @@ def test_get_display_metadata_returns_copy():
     assert third["label"] == "display-metadata-probe"
 
 
+def test_tenant_tool_state_requires_active_assignment_for_user_tools():
+    state = TenantToolState()
+    user_tool = Tool(name="user_tool", description="user", func=lambda: "ok")
+    state._user_tools[user_tool.name] = user_tool
+
+    assert state.get_tools_for_agent("MainAgent", code_tools={}) == []
+
+    state._tool_target_agents[user_tool.name].add("MainAgent")
+    assert state.get_tools_for_agent("MainAgent", code_tools={}) == [user_tool]
+
+
+def test_tenant_tool_state_explicit_inactive_assignment_hides_code_tool():
+    state = TenantToolState()
+    code_tool = Tool(name="code_tool", description="code", func=lambda: "ok")
+    state._disabled_tool_target_agents[code_tool.name].add("MainAgent")
+
+    assert state.get_tools_for_agent("MainAgent", code_tools={code_tool.name: code_tool}) == []
+
+
 @pytest.mark.asyncio
 async def test_register_tool_continues_after_target_assignment_failure(monkeypatch: pytest.MonkeyPatch):
     import importlib
@@ -130,7 +151,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     import sys
     import types
 
-    from framework.services.tool_service import ToolService
+    from framework.services.tool_service import ToolData, ToolService
     import framework.tools.tool as tool_module
 
     endpoints_package = types.ModuleType("app.endpoints")
@@ -214,7 +235,14 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     monkeypatch.setattr(
         ToolService,
         "create_tool",
-        AsyncMock(return_value=SimpleNamespace(id="tool_123")),
+        AsyncMock(
+            return_value=ToolData(
+                id="tool_123",
+                name="hello_tool",
+                description="hello tool",
+                function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+            )
+        ),
     )
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(

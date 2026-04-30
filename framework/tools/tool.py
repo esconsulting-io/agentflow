@@ -9,6 +9,7 @@ import ast
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 import contextlib
+import copy
 from dataclasses import replace
 from functools import cached_property
 import inspect
@@ -467,14 +468,8 @@ class Tool(Executable):
         }
 
     def get_tool_definition(self) -> dict[str, Any]:
-        """Return the cached OpenAI function-calling definition.
-
-        Callers MUST treat the returned structure as immutable. It is shared
-        across every LLM call that lists this tool, so mutation would poison
-        the cache. LiteLLM and ToolManager both honour this contract, which is
-        why we skip the per-turn deepcopy.
-        """
-        return self._tool_definition
+        """Return a defensive copy of the OpenAI function-calling definition."""
+        return copy.deepcopy(self._tool_definition)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
@@ -492,7 +487,7 @@ class Tool(Executable):
 
     async def run(
         self,
-        input: str,
+        input: str | dict[str, Any],
         stream: bool = True,
         verbose: bool = False,
         call_id: str | None = None,
@@ -775,7 +770,7 @@ class Tool(Executable):
         try:
             tree = ast.parse(code)
             for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                     return node.name
             raise ValueError("No function definition found in code")
         except Exception as e:
@@ -785,7 +780,7 @@ class Tool(Executable):
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
 
-    def _parse_and_validate_input(self, input: str) -> dict[str, Any]:
+    def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
         """Parse input and validate against schema."""
         args = parse_tool_input_to_args(
             tool_name=self.name,
@@ -853,7 +848,12 @@ class Tool(Executable):
                 "id": approval_request.id,
                 "tool_id": getattr(self, "id", None),
                 "tool_name": self.name,
-                "arguments": validated_args,
+                # Snapshot the args at the moment the approval was requested.
+                # If reviewers modify them, the post-approval branch below
+                # mutates `validated_args` in place via `clear()` + `update()`;
+                # any consumer that retained this Event would otherwise see
+                # the modified values instead of what was actually presented.
+                "arguments": dict(validated_args),
                 "timeout": timeout,
                 "conversation_id": context.conversation_id,
                 "call_id": context.call_id,
@@ -951,6 +951,14 @@ class Tool(Executable):
                 details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
             )
         else:
+            if response.modified_arguments is not None:
+                updated_args = dict(response.modified_arguments)
+                updated_args.pop("blocking", None)
+                if self._has_params:
+                    updated_args = self.validate_parameters(updated_args)
+                validated_args.clear()
+                validated_args.update(updated_args)
+
             # Approved / bypassed
             with contextlib.suppress(Exception):
                 yield Event(
@@ -963,6 +971,7 @@ class Tool(Executable):
                         "tool_name": self.name,
                         "approver": getattr(response, "approver", "System"),
                         "auto_approved": getattr(response, "auto_approved", False),
+                        "modified_arguments": response.modified_arguments,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),

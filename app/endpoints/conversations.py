@@ -40,6 +40,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.timeline_service import TimelineBuilder
+from framework.tools.result_cache import get_result_cache
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
@@ -763,6 +764,46 @@ async def get_conversation(
     except Exception as e:
         logger.error(f"Error retrieving conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation") from e
+
+
+@router.get("/{conversation_id}/cached-results/{cache_id}")
+async def get_cached_result(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    cache_id: str = Path(..., description="The cached result ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Retrieve the full cached payload behind a cached tool-result reference."""
+    try:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        data = await get_result_cache().get(conversation_id, cache_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Cached result not found")
+        return {"id": cache_id, "conversation_id": conversation_id, "data": data}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving cached result {cache_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to retrieve cached result") from e
+
+
+@router.get("/{conversation_id}/cached-results/{cache_id}/items")
+async def get_cached_result_items(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    cache_id: str = Path(..., description="The cached result ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Retrieve just the item list from a cached tool-result reference."""
+    try:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        items = await get_result_cache().get_items(conversation_id, cache_id)
+        if items is None:
+            raise HTTPException(status_code=404, detail="Cached result items not found")
+        return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving cached result items {cache_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to retrieve cached result items") from e
 
 
 @router.get(

@@ -300,7 +300,11 @@ async def cache_large_result(
 
     threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
     try:
-        if threshold != ALWAYS_CACHE:
+        if threshold > ALWAYS_CACHE:
+            # Serialize inline (not via asyncio.to_thread): handing the live result
+            # dict to a worker thread risks ``RuntimeError: dictionary changed size
+            # during iteration`` if any concurrent task mutates it during serialization.
+            # Bounded by CACHE_THRESHOLD-class sizes — the loop block is acceptable.
             serialized = json.dumps(result, default=str)
             if len(serialized) < threshold:
                 return None

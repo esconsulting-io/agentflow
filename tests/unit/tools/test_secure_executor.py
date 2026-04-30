@@ -1,0 +1,142 @@
+import pytest
+
+from framework.tools.secure_executor import SecureExecutor
+from framework.tools.tool import Tool
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_secure_function_code_supports_async_def():
+    tool = Tool(
+        name="async_secure_tool",
+        description="async secure",
+        function_code="async def async_secure_tool(x: int) -> dict:\n    return {'value': x + 1}\n",
+        secure_execution=True,
+        args_schema={
+            "type": "object",
+            "properties": {"x": {"type": "integer"}},
+            "required": ["x"],
+        },
+    )
+
+    result = await tool._execute_securely({"x": 2}, None)  # type: ignore[arg-type]
+
+    assert result == {"value": 3}
+
+
+def test_restricted_executor_blocks_non_allowlisted_imports():
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "def blocked() -> str:\n    import os\n    return os.getcwd()\n",
+        "blocked",
+        (),
+        {},
+    )
+
+    assert result.success is False
+    assert "not allowed" in (result.error or "")
+
+
+def test_restricted_executor_blocks_inspect_frame_escape():
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def blocked() -> str:",
+                "    import inspect",
+                "    return str(inspect.currentframe() is not None)",
+            ]
+        ),
+        "blocked",
+        (),
+        {},
+    )
+
+    assert result.success is False
+    assert "not allowed" in (result.error or "")
+
+
+def test_restricted_executor_blocks_asyncio_subprocess_escape():
+    """`asyncio` exposes `create_subprocess_exec` / `create_subprocess_shell`
+    which bypass the sandbox by spawning OS processes. RestrictedPython
+    doesn't filter these via `safer_getattr` (no leading underscore), so
+    the module must not appear in `_ALLOWED_IMPORTS` or
+    `restricted_globals`."""
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def blocked() -> str:",
+                "    import asyncio",
+                "    return str(asyncio.create_subprocess_exec)",
+            ]
+        ),
+        "blocked",
+        (),
+        {},
+    )
+
+    assert result.success is False
+    assert "not allowed" in (result.error or "")
+
+
+def test_restricted_executor_allows_json_and_math_imports():
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def allowed() -> dict:",
+                "    import json",
+                "    import math",
+                "    return json.loads('{\"x\": 4}') | {'root': math.sqrt(9)}",
+            ]
+        ),
+        "allowed",
+        (),
+        {},
+    )
+
+    assert result.success is True
+    assert result.result == {"x": 4, "root": 3.0}
+
+
+def test_restricted_executor_runs_sync_function_with_async_def_in_docstring():
+    """A sync function whose docstring or string literal contains ``async def``
+    must not be misclassified as an async tool. The naive substring check
+    ``"async def " in code`` would flag this and reject it with a misleading
+    "requires WASM sandbox" error."""
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def documented(x: int) -> dict:",
+                '    """Example: ``async def doit(): ...`` is async-style.',
+                "    Sync wrappers should still run on RestrictedPython.",
+                '    """',
+                "    note = 'mentions async def in a string'",
+                "    return {'value': x + 1, 'note': note}",
+            ]
+        ),
+        "documented",
+        (5,),
+        {},
+    )
+
+    assert result.success is True
+    assert result.result == {"value": 6, "note": "mentions async def in a string"}
+
+
+def test_async_detection_uses_ast_not_substring():
+    """The AST-based detector must distinguish real async definitions from
+    string-literal occurrences of ``async def``."""
+    sync_with_mention = "\n".join(
+        [
+            "def sync_tool() -> str:",
+            '    return "async def is just a string here"',
+        ]
+    )
+    real_async = "async def real() -> int:\n    return 1\n"
+
+    assert SecureExecutor._code_defines_async_function(sync_with_mention) is False
+    assert SecureExecutor._code_defines_async_function(real_async) is True

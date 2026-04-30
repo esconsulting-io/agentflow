@@ -147,6 +147,7 @@ class ApprovalManager:
         status: ApprovalStatus,
         approver_id: str,
         reason: str | None = None,
+        modified_arguments: dict[str, Any] | None = None,
     ) -> bool:
         """Respond to an approval request."""
         request = await self.get_approval_request(request_id)
@@ -173,6 +174,7 @@ class ApprovalManager:
             status=status,
             approver=approver_id,
             reason=reason,
+            modified_arguments=modified_arguments if status == ApprovalStatus.APPROVED else None,
         )
         await self._resolve_request(request, response)
         logger.info(f"Approval {request_id} {status.value} by {approver_id}")
@@ -416,6 +418,7 @@ class ApprovalManager:
             "status": response.status.value,
             "approver": response.approver,
             "reason": response.reason,
+            "modified_arguments": response.modified_arguments,
             "responded_at": response_timestamp_iso,
             "response_time_seconds": response.response_time_seconds,
             "auto_approved": response.auto_approved,

@@ -9,6 +9,7 @@ from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.clean_validation import _inline_local_refs, parse_tool_input_to_args
+from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
 from framework.tools.tool import Tool
 
 
@@ -45,6 +46,57 @@ async def test_openai_schema_dict_is_converted_and_validated():
     assert isinstance(err.content.get("error_info"), dict)
 
 
+@pytest.mark.asyncio
+async def test_openai_schema_ignores_extra_arguments():
+    schema = {
+        "type": "object",
+        "properties": {"x": {"type": "integer"}},
+        "required": ["x"],
+    }
+
+    def echo_x(x: int) -> int:
+        return x
+
+    tool = Tool(name=f"strict_{uuid.uuid4().hex}", description="strict", func=echo_x, args_schema=schema)
+    events = []
+    async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
+        events.append(event)
+
+    assert not any(e.type == EventType.ERROR for e in events)
+    assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+
+
+@pytest.mark.asyncio
+async def test_signature_schema_ignores_extra_arguments():
+    def echo_x(x: int) -> int:
+        return x
+
+    tool = Tool(name=f"signature_extra_{uuid.uuid4().hex}", description="signature extra", func=echo_x)
+    events = []
+    async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
+        events.append(event)
+
+    assert not any(e.type == EventType.ERROR for e in events)
+    assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+
+
+@pytest.mark.asyncio
+async def test_schema_parameter_round_trips_to_function_kwarg():
+    seen: dict[str, str] = {}
+
+    def schema_tool(schema: str) -> str:
+        seen["schema"] = schema
+        return schema
+
+    tool = Tool(name=f"schema_tool_{uuid.uuid4().hex}", description="schema", func=schema_tool)
+    events = []
+    async for event in tool.run(input={"schema": "public-name"}, stream=False, verbose=False):
+        events.append(event)
+
+    assert seen["schema"] == "public-name"
+    assert not any(e.type == EventType.ERROR for e in events)
+
+
 def test_parse_tool_input_invalid_json_raises_tool_validation_error():
     with pytest.raises(ToolValidationError):
         parse_tool_input_to_args(tool_name="t", raw_input="{not-json")
@@ -55,6 +107,31 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
 
     assert set(ask_question_module.ask_question.target_agent) == set(ask_question_module._QUESTION_AGENT_NAMES)
     assert "JediAgent" not in ask_question_module.ask_question.target_agent
+
+
+@pytest.mark.asyncio
+async def test_always_cache_skips_threshold_serialization(monkeypatch):
+    async def _store(conversation_id, data, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
+        return "cr_test"
+
+    class _Cache:
+        store = staticmethod(_store)
+
+    tool_name = f"always_cache_{uuid.uuid4().hex}"
+    register_cached_tool(
+        tool_name=tool_name,
+        summarizer=lambda result: {"count": len(result["items"])},
+        cache_threshold=ALWAYS_CACHE,
+    )
+    monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
+
+    def _explode(*args, **kwargs):  # noqa: ARG001
+        raise AssertionError("json.dumps should not be called before ALWAYS_CACHE storage")
+
+    monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _explode)
+
+    cached = await cache_large_result({"items": [1, 2, 3]}, tool_name, "conv-1")
+    assert cached == {"cache_id": "cr_test", "tool_name": tool_name, "summary": {"count": 3}}
 
 
 @pytest.mark.asyncio

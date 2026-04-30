@@ -1,3 +1,4 @@
+import asyncio
 import types
 from unittest.mock import AsyncMock
 
@@ -32,6 +33,9 @@ class InMemoryAgentRegistry:
 
     async def get_agent_by_id(self, agent_id: str, _use_cache: bool = True) -> Agent | None:
         return self._agents.get(agent_id)
+
+    async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
+        _ = (agent_id, global_invalidation)
 
 
 @pytest.fixture
@@ -608,6 +612,108 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
 
 
 @pytest.mark.asyncio
+async def test_tool_run_generates_ids_when_omitted(test_registry):
+    from framework.tools.tool import Tool
+
+    def simple_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct generated ids")
+    master.register_tool(Tool(name="generated_id_tool", description="d", func=simple_tool))
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/generated_id_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["conversation_id"].startswith("direct_tool:")
+    assert data["message_id"].startswith("msg_")
+
+
+@pytest.mark.asyncio
+async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    master = Agent(name="MainAgent", description="direct dedup")
+    master.register_tool(Tool(name="dedup_tool", description="d", func=lambda: {"ok": True}))
+    agent_id = test_registry.register(master)
+
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=False))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/dedup_tool/run",
+            json={"arguments": {}, "stream": False, "idempotency_key": "idem-1"},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_honors_agent_approval_override(test_registry, monkeypatch):
+    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.tools import tool as tool_module
+    from framework.tools.tool import Tool
+
+    class _FakeApprovalManager:
+        config: ApprovalConfig | None = None
+
+        async def register_pending_request(self, request, config):
+            self.config = config
+            future = asyncio.get_running_loop().create_future()
+            future.set_result(
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.DENIED,
+                    approver="tester",
+                    reason="blocked",
+                )
+            )
+            return future
+
+    fake_manager = _FakeApprovalManager()
+    monkeypatch.setattr(tool_module, "get_approval_manager", lambda: fake_manager)
+
+    executed = False
+
+    def gated_tool() -> dict:
+        nonlocal executed
+        executed = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct approval override")
+    master.register_tool(Tool(name="gated_tool", description="d", func=gated_tool))
+    master.tool_manager.set_approval_override(
+        "gated_tool",
+        ApprovalConfig(enabled=True, timeout_seconds=30),
+    )
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/gated_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    events = resp.json()["events"]
+    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert any(event.get("type") == "approval_required" for event in events)
+    assert any(event.get("type") == "approval_denied" for event in events)
+    assert not executed
+
+
+@pytest.mark.asyncio
 async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry):
     from framework.context.tool_context import get_agent_id
     from framework.tools.tool import Tool
@@ -649,6 +755,73 @@ async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry)
 
     assert resp.status_code == 200
     assert seen["agent_id"] == "db-sub-agent"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
+    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.tools import tool as tool_module
+    from framework.tools.tool import Tool
+
+    class _FakeApprovalManager:
+        config: ApprovalConfig | None = None
+
+        async def register_pending_request(self, request, config):
+            self.config = config
+            future = asyncio.get_running_loop().create_future()
+            future.set_result(
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.DENIED,
+                    approver="tester",
+                    reason="blocked",
+                )
+            )
+            return future
+
+    fake_manager = _FakeApprovalManager()
+    monkeypatch.setattr(tool_module, "get_approval_manager", lambda: fake_manager)
+
+    executed = False
+
+    def gated_sub_agent_tool() -> dict:
+        nonlocal executed
+        executed = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="parent")
+    sub = MinimalSubAgent()
+    sub_tool = Tool(name="gated_sub_agent_tool", description="d", func=gated_sub_agent_tool)
+    sub.register_tool(sub_tool)
+    sub.tool_manager.set_approval_override(
+        sub_tool.name,
+        ApprovalConfig(enabled=True, timeout_seconds=30),
+    )
+    master.register_sub_agent(sub)
+    master.register_sub_agent_id(sub.id)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/{sub_tool.id}/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    events = resp.json()["events"]
+    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert any(event.get("type") == "approval_required" for event in events)
+    assert any(event.get("type") == "approval_denied" for event in events)
+    assert not executed
 
 
 @pytest.mark.asyncio

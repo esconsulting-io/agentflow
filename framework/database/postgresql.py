@@ -2101,10 +2101,21 @@ class PostgreSQLDatabase(DatabaseInterface):
     # ==========================================================================
 
     async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
-        """Assign a tool to an agent in the agent_tools junction table."""
+        """Assign a tool to an agent in the agent_tools junction table.
+
+        Acquires the same transaction-scoped advisory lock that
+        ``ToolService.delete_tool`` uses. Without it, a concurrent
+        unregister could pass its `count_active_assignments == 0` check
+        between this insert and its cascade `UPDATE agent_tools`,
+        silently wiping the row this insert just created.
+        """
 
         try:
             async with self.async_session_factory() as session:
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": f"tool:{tool_name}"},
+                )
                 # Serialize config to JSON string for asyncpg
                 config_json = json.dumps(config or {})
                 await session.execute(
@@ -2123,6 +2134,27 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to assign tool '{tool_name}' to agent {agent_id}: {e}")
+            raise
+
+    async def unassign_tool_from_agent(self, agent_id: str, tool_name: str) -> bool:
+        """Deactivate a tool assignment, creating an explicit inactive row when needed."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text("""
+                        INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
+                        VALUES (:agent_id, :tool_name, '{}'::jsonb, false)
+                        ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                            is_active = false,
+                            updated_at = CURRENT_TIMESTAMP
+                    """),
+                    {"agent_id": agent_id, "tool_name": tool_name},
+                )
+                await session.commit()
+                logger.debug(f"Unassigned tool '{tool_name}' from agent {agent_id}")
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to unassign tool '{tool_name}' from agent {agent_id}: {e}")
             raise
 
     async def get_agent_tool_names(self, agent_id: str) -> list[str]:

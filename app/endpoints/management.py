@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
+import copy
 from pathlib import Path as FilesystemPath
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.shared import (
     AgentConfigResponse,
@@ -27,12 +30,14 @@ from app.endpoints.shared import (
     ToolInfo,
     ToolPersistenceRequest,
     ToolRegistrationRequest,
+    ToolUpdateRequest,
     config_to_dict,
     get_agent_by_id,
     get_agent_registry,
     get_sub_agent_by_id,
     logger,
 )
+from app.endpoints.tool_permissions import require_tool_scope
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
 from framework.database.connection import get_database
@@ -174,32 +179,62 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
 
 def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides."""
-    effective = agent.tool_manager.get_effective_approval_config(tool.name)
+    approval_getter = getattr(agent.tool_manager, "get_effective_approval_config", None)
+    effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
     get_examples = getattr(tool, "get_examples", None)
     examples = get_examples() if callable(get_examples) else []
     if not isinstance(examples, list):
         examples = []
+    version = int(getattr(tool, "version", getattr(tool, "revision", 1)) or 1)
+    updated_at = getattr(tool, "updated_at", None)
+    # ``input_schema_openai`` returns the cached ``_openai_parameters_schema``
+    # nested in ``_tool_definition`` (shared via ``ToolManager._tools_cache``).
+    # Deepcopy at the API boundary so a downstream mutation of ``parameters``
+    # cannot corrupt the tool's cached schema.
+    raw_parameters = getattr(tool, "input_schema_openai", None) or {}
     return ToolInfo(
         id=tool.id,
         name=tool.name,
-        label=tool.label,
-        description=tool.description or "",
-        parameters=tool.input_schema_openai,
-        group=tool.group,
+        label=getattr(tool, "label", None),
+        description=getattr(tool, "description", None) or "",
+        parameters=copy.deepcopy(raw_parameters),
+        group=getattr(tool, "group", None),
         # SubAgent now initializes ``self.tags = []`` at __init__, but keep
         # the ``or []`` coercion as defense-in-depth — ToolInfo.tags is a
         # required list and Pydantic rejects None, so any future refactor
         # that lets None through would 500 without this guard.
         tags=getattr(tool, "tags", None) or [],
-        icon=tool.icon,
-        icon_variant=tool.icon_variant,
-        icon_color=tool.icon_color,
-        animation_type=tool.animation_type,
+        icon=getattr(tool, "icon", None),
+        icon_variant=getattr(tool, "icon_variant", None),
+        icon_color=getattr(tool, "icon_color", None),
+        animation_type=getattr(tool, "animation_type", None),
         examples=examples,
         requires_approval=bool(effective and effective.enabled),
         agent_id=agent_id,
         agent_name=agent.name,
+        revision=version,
+        version=version,
+        updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
     )
+
+
+def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> None:
+    """Reject edits to system tools or user tools owned by a different user."""
+    if tool_data.is_system_tool:
+        raise HTTPException(status_code=403, detail="System tools cannot be modified through this endpoint")
+    owner = getattr(tool_data, "created_by_user_id", None)
+    if owner and owner != current_user.auth0_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
+
+
+async def _get_persisted_tool_for_runtime_tool(runtime_tool):
+    """Resolve the persisted tools row for a runtime tool by ID, then name."""
+    from framework.services.tool_service import ToolService
+
+    persisted = await ToolService.get_tool(runtime_tool.id)
+    if persisted is None:
+        persisted = await ToolService.get_tool_by_name(runtime_tool.name)
+    return persisted
 
 
 async def _apply_agent_config_updates(
@@ -407,8 +442,14 @@ class ToolApprovalUpdate(BaseModel):
 
 
 @router.put("/{id}/tools/{tool_identifier}/approval")
-async def update_tool_approval(id: str, tool_identifier: str, update: ToolApprovalUpdate):
+async def update_tool_approval(
+    id: str,
+    tool_identifier: str,
+    update: ToolApprovalUpdate,
+    current_user: Auth0User = Depends(get_current_user),
+):
     try:
+        require_tool_scope(current_user, "tools:approve-config")
         agent = await get_agent_by_id(id)
         tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
@@ -465,31 +506,60 @@ async def register_tool(
     Tool will be saved to database and survive server restarts.
     """
     try:
-        from framework.models.approval_models import ApprovalConfig
-        from framework.services.tool_service import ToolService
-        from framework.tools.tool import Tool
+        require_tool_scope(current_user, "tools:write")
+        from framework.services.tool_service import ToolService, tool_runtime_from_data
+        from framework.tools.secure_executor import SecureExecutor
 
-        # Create tool in database first (with persistence)
-        tool_data = await ToolService.create_tool(
-            agent_id=id,
-            user_id=current_user.auth0_user_id,
-            name=request.name,
-            description=request.description,
-            function_code=request.function_code,
-            tags=request.tags,
-            group=request.group,
-            icon=request.icon,
-            icon_type=request.icon_type,
-            icon_color=request.icon_color,
-            icon_variant=request.icon_variant,
-            args_schema=request.args_schema,
-            param_descriptions=request.param_descriptions,
-            secure_execution=request.secure_execution,
-            execution_timeout=request.execution_timeout,
-            llm_usage=request.llm_usage,
-            credentials=request.credentials,
-            require_approval=request.require_approval,
-        )
+        # Async `function_code` only runs under the WASM sandbox; the
+        # RestrictedPython fallback returns a cryptic "requires WASM sandbox"
+        # error at first invocation. Reject at registration time so the
+        # operator sees the environment mismatch immediately, not on the
+        # first user request.
+        if request.function_code and SecureExecutor._code_defines_async_function(request.function_code):
+            executor = SecureExecutor()
+            if not executor._use_wasm:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Async function_code tools require the WASM sandbox, which is not "
+                        "available in this environment. Either install `wasm_exec` and "
+                        "restart the server, or rewrite the tool as a synchronous function."
+                    ),
+                )
+
+        # Create tool in database first (with persistence). The ``tools.name``
+        # column has a unique index (``idx_tools_name_unique``), so duplicate
+        # names raise ``IntegrityError`` at commit time. Surface that as a
+        # 409 instead of letting the generic 500 handler eat it — callers
+        # need to know the conflict is on the name, not a server failure.
+        try:
+            tool_data = await ToolService.create_tool(
+                agent_id=id,
+                user_id=current_user.auth0_user_id,
+                name=request.name,
+                description=request.description,
+                function_code=request.function_code,
+                parameters=request.parameters,
+                tags=request.tags,
+                group=request.group,
+                icon=request.icon,
+                icon_type=request.icon_type,
+                icon_color=request.icon_color,
+                icon_variant=request.icon_variant,
+                animation_type=request.animation_type,
+                args_schema=request.args_schema,
+                param_descriptions=request.param_descriptions,
+                secure_execution=request.secure_execution,
+                execution_timeout=request.execution_timeout,
+                llm_usage=request.llm_usage,
+                credentials=request.credentials,
+                require_approval=request.require_approval,
+            )
+        except IntegrityError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"A tool named '{request.name}' already exists in this tenant",
+            ) from exc
 
         # Assign tool to agent via junction table (required for DB persistence)
         db = await get_database()
@@ -498,32 +568,9 @@ async def register_tool(
         # Now register tool instance with agent for runtime use
         agent = await get_agent_by_id(id)
 
-        approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
-        tool_kwargs = {}
-        if request.args_schema is not None:
-            tool_kwargs["args_schema"] = request.args_schema
-        if request.param_descriptions is not None:
-            tool_kwargs["param_descriptions"] = request.param_descriptions
-        if request.execution_timeout is not None:
-            tool_kwargs["execution_timeout"] = request.execution_timeout
-
-        tool = Tool(
-            name=request.name,
-            description=request.description,
-            function_code=request.function_code,
-            tags=request.tags,
-            group=request.group,
-            icon=request.icon,
-            icon_type=request.icon_type,
-            icon_color=request.icon_color,
-            icon_variant=request.icon_variant,
-            secure_execution=request.secure_execution,
-            approval_config=approval_cfg,
-            **tool_kwargs,
-        )
-        # Keep runtime tool ID aligned with the persisted DB tool_id so
-        # /tools/{tool_id} and deletion by tool_id work deterministically.
-        tool._id = tool_data.id
+        # Build runtime Tool from the persisted row so all create paths
+        # (this endpoint + tenant lazy-load) produce identical instances.
+        tool = tool_runtime_from_data(tool_data)
 
         # Register with agent (runtime)
         agent.register_tool(tool)
@@ -539,11 +586,7 @@ async def register_tool(
             target_agents = []
             for target_id, result in zip(request.target_agent_ids, agent_results, strict=True):
                 if isinstance(result, Exception):
-                    logger.warning(
-                        "Failed to load target agent '%s' during tool registration: %s",
-                        target_id,
-                        result,
-                    )
+                    logger.warning(f"Failed to load target agent '{target_id}' during tool registration: {result}")
                 elif result and result is not agent:
                     target_agents.append((target_id, result))
             for target_id, target_agent in target_agents:
@@ -555,12 +598,7 @@ async def register_tool(
                     ):
                         target_agent.register_tool(tool)
                 except (RuntimeError, OSError) as e:
-                    logger.warning(
-                        "Failed to register tool '%s' with target agent '%s': %s",
-                        request.name,
-                        target_id,
-                        e,
-                    )
+                    logger.warning(f"Failed to register tool '{request.name}' with target agent '{target_id}': {e}")
 
         if request.target_sub_agent_id:
             # Attach to a specific sub-agent under this agent
@@ -579,6 +617,7 @@ async def register_tool(
             "tool_id": tool.id,
             "persisted_tool_id": tool_data.id,
             "persisted": True,
+            "tool": _build_tool_info(tool, agent, id).model_dump(mode="json"),
         }
     except HTTPException:
         raise
@@ -598,7 +637,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
         tree = ast.parse(code_str)
         func = None
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 func = node
                 break
         if not func:
@@ -830,6 +869,98 @@ async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., descripti
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
+@router.patch("/{id}/tools/{tool_identifier}", response_model=ToolInfo)
+async def update_tool(
+    request: ToolUpdateRequest,
+    id: str = Path(..., description="The agent ID"),
+    tool_identifier: str = Path(..., description="The tool ID or name"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Update a persistent user-created tool and increment its revision."""
+    try:
+        require_tool_scope(current_user, "tools:write")
+
+        from framework.services.tool_service import ToolService, tool_runtime_from_data
+
+        agent = await get_agent_by_id(id)
+        runtime_tool = _get_tool_by_identifier(agent, tool_identifier)
+        if not runtime_tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+
+        persisted = await _get_persisted_tool_for_runtime_tool(runtime_tool)
+        if persisted is None:
+            raise HTTPException(status_code=404, detail=f"Persistent tool '{tool_identifier}' not found")
+        _require_can_mutate_persisted_tool(persisted, current_user)
+
+        update_data = request.model_dump(exclude_unset=True)
+        expected_revision = update_data.pop("expected_revision", None)
+        # Capture presence before popping — "field not in payload" and
+        # "field explicitly set to null" are different intents. Without this
+        # distinction, `{"description": null}` (clear-the-description) gets
+        # rejected as an empty update.
+        description_provided = "description" in update_data
+        function_code_provided = "function_code" in update_data
+        description = update_data.pop("description", None)
+        function_code = update_data.pop("function_code", None)
+
+        config_keys = {
+            "parameters",
+            "tags",
+            "group",
+            "icon",
+            "icon_type",
+            "icon_color",
+            "icon_variant",
+            "animation_type",
+            "args_schema",
+            "param_descriptions",
+            "secure_execution",
+            "execution_timeout",
+            "require_approval",
+            "llm_usage",
+            "credentials",
+        }
+        configuration_patch = {key: update_data[key] for key in config_keys if key in update_data}
+        if not description_provided and not function_code_provided and not configuration_patch:
+            raise HTTPException(status_code=422, detail="No supported tool update fields were provided")
+
+        try:
+            from framework.services.tool_service import _UNSET
+
+            updated_tool_data = await ToolService.update_tool(
+                persisted.id,
+                # Pass `_UNSET` for fields not in the payload so the SQL UPDATE
+                # skips them; pass the actual value (including explicit `None`)
+                # so the column is overwritten — including being cleared.
+                description=description if description_provided else _UNSET,
+                function_code=function_code if function_code_provided else _UNSET,
+                configuration_patch=configuration_patch,
+                expected_version=expected_revision,
+            )
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+
+        if updated_tool_data is None:
+            raise HTTPException(status_code=404, detail=f"Persistent tool '{tool_identifier}' not found")
+
+        updated_tool = tool_runtime_from_data(updated_tool_data)
+        agent.tool_manager.remove_tool(runtime_tool.name)
+        agent.register_tool(updated_tool)
+
+        tool_registry.invalidate_tenant_state()
+        with contextlib.suppress(Exception):
+            await get_agent_registry().invalidate_cache(id)
+
+        return _build_tool_info(updated_tool, agent, id)
+    except HTTPException:
+        raise
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
+    except Exception as e:
+        logger.error(f"Error updating tool: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal error") from e
+
+
 # -----------------------------------------------------------------------------
 # Tool Persistence (Optional - writes a decorated tool file)
 # -----------------------------------------------------------------------------
@@ -839,9 +970,11 @@ async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., descripti
 async def persist_tool(
     request: ToolPersistenceRequest,
     id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     try:
+        require_tool_scope(current_user, "tools:write")
         if not _is_non_production_environment():
             raise HTTPException(
                 status_code=403,
@@ -880,22 +1013,53 @@ async def persist_tool(
 async def unregister_tool(
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Unregister a tool from an agent."""
     try:
+        require_tool_scope(current_user, "tools:write")
         agent = await get_agent_by_id(id)
 
         # Get the tool first to find its name for removal
         tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+        if tool_registry.is_capability_tool(tool.name):
+            raise HTTPException(status_code=403, detail="Capability tools are controlled by agent configuration")
 
-        # Remove tool from agent using its name (internal storage key)
+        persisted = await _get_persisted_tool_for_runtime_tool(tool)
+        if persisted is not None and not persisted.is_system_tool:
+            _require_can_mutate_persisted_tool(persisted, current_user)
+
+        db = await get_database()
+        await db.unassign_tool_from_agent(id, tool.name)
+        # The user-visible operation is "remove this tool from this agent".
+        # Drop it from the runtime tool manager *before* the opportunistic
+        # global-row cleanup so a transient `delete_tool` failure (DB blip,
+        # advisory-lock contention) doesn't leave the agent's runtime in a
+        # state that disagrees with the now-committed unassignment.
         success = agent.tool_manager.remove_tool(tool.name)
+        if persisted is not None and not persisted.is_system_tool:
+            from framework.services.tool_service import ToolService
+
+            if await ToolService.count_active_assignments(tool.name) == 0:
+                # Best-effort: an orphaned persisted row with zero assignments
+                # is a low-risk cleanup target; failure here doesn't undo the
+                # user-visible unassignment, just logs and moves on.
+                try:
+                    await ToolService.delete_tool(persisted.id)
+                except Exception as cleanup_error:  # noqa: BLE001
+                    logger.warning(
+                        f"Tool '{tool.name}' fully unassigned but persisted-row "
+                        f"delete failed; leaving as orphan for later cleanup: "
+                        f"{cleanup_error}"
+                    )
 
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
             tool_registry.invalidate_tenant_state()
+            with contextlib.suppress(Exception):
+                await get_agent_registry().invalidate_cache(id)
             return MessageResponse(message=f"Tool '{tool.name}' unregistered successfully from agent '{id}'")
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")

@@ -6,6 +6,7 @@ Provides comprehensive approval management with better error handling.
 """
 
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
@@ -37,6 +38,10 @@ class ApprovalResponseRequest(BaseModel):
 
     status: ApprovalStatus = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
+    modified_arguments: dict[str, Any] | None = Field(
+        None,
+        description="Optional approved replacement arguments for this tool call",
+    )
 
 
 class BulkApprovalRequest(BaseModel):
@@ -216,6 +221,7 @@ async def respond_to_approval(
             status=response_data.status,
             approver_id=current_user.auth0_user_id,
             reason=response_data.reason,
+            modified_arguments=response_data.modified_arguments,
         )
 
         if not success:

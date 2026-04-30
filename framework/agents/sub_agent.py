@@ -15,6 +15,7 @@ Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 
 import asyncio
 from collections.abc import AsyncIterator
+import copy
 from functools import cached_property
 import json
 from typing import Any
@@ -163,8 +164,9 @@ class SubAgent(Agent):
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
         return get_parameter_schema_clean(self.args_schema)
 
-    def get_tool_definition(self) -> dict[str, Any]:
-        """Return OpenAI function calling format. API verified: openai v1.x"""
+    @cached_property
+    def _tool_definition(self) -> dict[str, Any]:
+        """Cached OpenAI function calling format. API verified: openai v1.x."""
         return {
             "type": "function",
             "function": {
@@ -173,6 +175,10 @@ class SubAgent(Agent):
                 "parameters": self.input_schema_openai,
             },
         }
+
+    def get_tool_definition(self) -> dict[str, Any]:
+        """Return a defensive copy of the OpenAI function-calling definition."""
+        return copy.deepcopy(self._tool_definition)
 
     @staticmethod
     def _extract_message_from_tool_input(input_text: str) -> str:

@@ -4,6 +4,7 @@ Tool service for managing persistent user-created tools.
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 from typing import Any
 import uuid
 
@@ -14,6 +15,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+
+# Sentinel for `update_tool` field arguments so callers can distinguish
+# "field not provided" (skip the SQL SET clause) from "field explicitly
+# set to None" (write `NULL` to the column to clear it). `None` alone
+# can't carry that distinction.
+_UNSET: Any = object()
 
 
 @dataclass
@@ -44,6 +51,50 @@ class ToolData:
             self.updated_at = utc_now_naive()
 
 
+def tool_runtime_from_data(tool_data: "ToolData"):
+    """Build a runtime Tool from a persisted ToolData row.
+
+    Single source of truth for translating persistence -> runtime so the
+    /tools API and tenant lazy-load both produce identical Tool instances,
+    including version/updated_at metadata used by tool info responses.
+    """
+    from framework.models.approval_models import ApprovalConfig
+    from framework.tools.tool import Tool
+
+    config = tool_data.configuration or {}
+    approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
+    # Conditionally include `execution_timeout` only when the persisted config
+    # carries a non-None value. Passing `execution_timeout=None` overrides
+    # `Tool.__init__`'s 10.0 default, then `float(self.execution_timeout)` in
+    # `_execute_with_retry` crashes with TypeError on every call.
+    tool_kwargs: dict[str, Any] = {
+        "name": tool_data.name,
+        "description": tool_data.description,
+        "function_code": tool_data.function_code,
+        "tags": config.get("tags", []),
+        "group": config.get("group"),
+        "icon": config.get("icon"),
+        "icon_type": config.get("icon_type"),
+        "icon_color": config.get("icon_color"),
+        "icon_variant": config.get("icon_variant"),
+        "animation_type": config.get("animation_type"),
+        "secure_execution": config.get("secure_execution", True),
+        "llm_usage": config.get("llm_usage"),
+        "credentials": config.get("credentials"),
+        "approval_config": approval_cfg,
+        "args_schema": config.get("args_schema"),
+        "param_descriptions": config.get("param_descriptions"),
+    }
+    timeout_override = config.get("execution_timeout")
+    if timeout_override is not None:
+        tool_kwargs["execution_timeout"] = timeout_override
+    tool = Tool(**tool_kwargs)
+    tool._id = tool_data.id
+    tool.version = int((tool_data.metadata or {}).get("version") or 1)
+    tool.updated_at = tool_data.updated_at
+    return tool
+
+
 class ToolService:
     """Service for managing tools (database-per-tenant provides isolation)."""
 
@@ -54,6 +105,7 @@ class ToolService:
         name: str,
         description: str | None,
         function_code: str,
+        parameters: dict[str, Any] | None = None,
         tags: list[str] | None = None,
         group: str | None = None,
         icon: str | None = None,
@@ -90,6 +142,7 @@ class ToolService:
             "llm_usage": llm_usage,
             "credentials": credentials,
             "require_approval": require_approval,
+            "parameters": parameters or {},
         }
 
         # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
@@ -106,7 +159,7 @@ class ToolService:
             created_at=now,
             updated_at=now,
             is_active=True,
-            metadata={"ui_created": True, "created_via": "api", "created_for_agent": agent_id},
+            metadata={"ui_created": True, "created_via": "api", "created_for_agent": agent_id, "version": 1},
         )
 
         # Save to database
@@ -167,6 +220,17 @@ class ToolService:
             return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
+    async def get_tool_by_name(name: str) -> ToolData | None:
+        """Get an active tool by name."""
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT * FROM tools WHERE name = :name AND is_active = true"),
+                {"name": name},
+            )
+            row = result.fetchone()
+            return ToolService._row_to_tool_data(row) if row else None
+
+    @staticmethod
     async def list_tools(
         include_system: bool = True,
         *,
@@ -198,34 +262,86 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def update_tool(tool_id: str, updates: dict[str, Any]) -> ToolData | None:
-        """Update a tool (database isolation ensures tenant ownership)."""
+    async def update_tool(
+        tool_id: str,
+        *,
+        description: Any = _UNSET,
+        function_code: Any = _UNSET,
+        configuration_patch: dict[str, Any] | None = None,
+        metadata_patch: dict[str, Any] | None = None,
+        expected_version: int | None = None,
+    ) -> ToolData | None:
+        """Update whitelisted user-tool fields and increment metadata version."""
         tool = await ToolService.get_tool(tool_id)
         if not tool:
             return None
         if tool.is_system_tool:
             raise PermissionError("Cannot edit system tools")
 
-        set_parts = [f"{k} = :{k}" for k in updates if k not in ["tool_id", "created_at", "is_system_tool"]]
-        if not set_parts:
-            return tool
+        current_metadata = dict(tool.metadata or {})
+        current_version = int(current_metadata.get("version") or 1)
+        if expected_version is not None and expected_version != current_version:
+            raise RuntimeError(f"Tool version conflict: expected {expected_version}, found {current_version}")
 
-        params = {
-            **{k: v for k, v in updates.items() if k not in ["tool_id", "created_at", "is_system_tool"]},
+        updated_metadata = {**current_metadata, **(metadata_patch or {}), "version": current_version + 1}
+        updated_configuration = {**(tool.configuration or {}), **(configuration_patch or {})}
+        set_parts = [
+            "configuration = CAST(:configuration AS jsonb)",
+            "extra_metadata = CAST(:metadata AS jsonb)",
+            "updated_at = :updated_at",
+        ]
+        params: dict[str, Any] = {
             "tool_id": tool_id,
             "updated_at": utc_now_naive(),
+            "configuration": json.dumps(updated_configuration),
+            "metadata": json.dumps(updated_metadata),
         }
-        set_parts.append("updated_at = :updated_at")
+        # `is _UNSET` (not `is not None`) so an explicit `None` clears the
+        # column. The endpoint only passes `_UNSET` when the field was absent
+        # from the PATCH payload, so a `{"description": null}` request now
+        # actually writes `description = NULL` to the row.
+        if description is not _UNSET:
+            set_parts.append("description = :description")
+            params["description"] = description
+        if function_code is not _UNSET:
+            set_parts.append("function_code = :function_code")
+            params["function_code"] = function_code
+
+        # Re-assert the version inside the UPDATE so concurrent writers
+        # can't both pass the application-level check at line 233 and
+        # double-write. The application check stays as a fast-fail
+        # without an extra round-trip on the common (single-writer)
+        # path; this WHERE clause guarantees atomicity when two writers
+        # race. `rowcount == 0` then surfaces the lost-update as a
+        # version conflict to the caller.
+        where_parts = ["id = :tool_id"]
+        if expected_version is not None:
+            where_parts.append("COALESCE((extra_metadata->>'version')::int, 1) = :expected_version")
+            params["expected_version"] = expected_version
 
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE id = :tool_id"), params)
+            result = await session.execute(
+                sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),
+                params,
+            )
+            if expected_version is not None and result.rowcount == 0:
+                await session.rollback()
+                raise RuntimeError(f"Tool version conflict: expected {expected_version}, lost concurrent update")
             await session.commit()
         logger.info(f"Updated tool '{tool.name}'")
         return await ToolService.get_tool(tool_id)
 
     @staticmethod
     async def delete_tool(tool_id: str) -> bool:
-        """Delete a tool (database isolation ensures tenant ownership)."""
+        """Delete a tool (database isolation ensures tenant ownership).
+
+        Acquires a transaction-scoped advisory lock keyed on the tool name
+        so a concurrent ``assign_tool_to_agent`` against the same tool can't
+        slip a fresh ``agent_tools`` row in between this operation's count
+        check (the caller's `count_active_assignments`) and the cascade
+        below — which would otherwise wipe the brand-new assignment. The
+        sister lock in ``assign_tool_to_agent`` keys off the same string.
+        """
         tool = await ToolService.get_tool(tool_id)
         if not tool:
             return False
@@ -233,10 +349,50 @@ class ToolService:
             raise PermissionError("Cannot delete system tools")
 
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(sa.text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
+            await session.execute(
+                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"tool:{tool.name}"},
+            )
+            # Re-check active assignments under the lock; if a concurrent
+            # assign committed before we acquired it, abort the delete and
+            # surface the change to the caller.
+            active = await session.execute(
+                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_name = :tool_name AND is_active = true"),
+                {"tool_name": tool.name},
+            )
+            if int(active.scalar() or 0) > 0:
+                await session.commit()
+                logger.info(f"Skipped deleting tool '{tool.name}': active assignments exist")
+                return False
+            await session.execute(
+                sa.text("""
+                    UPDATE tools
+                    SET is_active = false, updated_at = :updated_at
+                    WHERE id = :tool_id AND is_system_tool = false
+                """),
+                {"tool_id": tool_id, "updated_at": utc_now_naive()},
+            )
+            await session.execute(
+                sa.text("""
+                    UPDATE agent_tools
+                    SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                    WHERE tool_name = :tool_name
+                """),
+                {"tool_name": tool.name},
+            )
             await session.commit()
-        logger.info(f"Deleted tool '{tool.name}'")
+        logger.info(f"Soft-deleted tool '{tool.name}'")
         return True
+
+    @staticmethod
+    async def count_active_assignments(tool_name: str) -> int:
+        """Count active agent assignments for a tool name."""
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_name = :tool_name AND is_active = true"),
+                {"tool_name": tool_name},
+            )
+            return int(result.scalar() or 0)
 
     @staticmethod
     def _row_to_tool_data(row) -> ToolData:

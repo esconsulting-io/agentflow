@@ -15,6 +15,8 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry  # Fix: Import instance, not class
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
 
 # Mark all tests in this module as unit tests
@@ -88,6 +90,22 @@ class TestToolDecorator:
 
         events = asyncio.run(test_run())
         assert len(events) > 0
+
+    def test_duplicate_decorator_name_with_different_function_raises(self, isolated_service_registry):  # noqa: ARG002
+        """Duplicate decorator names must not silently keep stale behavior."""
+        unique_name = "duplicate_decorator_conflict"
+
+        @tool(name=unique_name)
+        async def first_tool(value: int):
+            return value
+
+        with pytest.raises(ValueError, match="Duplicate @tool registration"):
+
+            @tool(name=unique_name)
+            async def second_tool(value: int):
+                return value + 1
+
+        assert tool_registry.get_tool(unique_name) is first_tool.get()
 
     def test_tool_with_complex_types(self, isolated_service_registry):  # noqa: ARG002
         """Test tool with complex parameter types."""
@@ -198,6 +216,64 @@ class TestGlobalToolRegistry:
 
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
+
+    def test_tool_manager_duplicate_name_rejects_without_partial_id_insert(self):
+        manager = ToolManager(agent_name="TestAgent")
+        first = Tool(name="same_name", description="first", func=lambda: "first")
+        second = Tool(name="same_name", description="second", func=lambda: "second")
+
+        manager.register_tool(first)
+
+        with pytest.raises(ValueError, match="Duplicate tool name"):
+            manager.register_tool(second)
+
+        assert manager.get_tool("same_name") is first
+        assert manager.get_tool_by_id(first.id) is first
+        assert manager.get_tool_by_id(second.id) is None
+
+    def test_tool_definition_calls_return_defensive_copies(self):
+        manager = ToolManager(agent_name="CopyAgent")
+        instance = Tool(name="copy_tool", description="copy", func=lambda x: x)
+        manager.register_tool(instance)
+
+        first = manager.get_openai_tools()
+        first[0]["function"]["parameters"]["properties"]["mutated"] = {"type": "string"}
+        first.append({"type": "function", "function": {"name": "poisoned"}})
+
+        second = manager.get_openai_tools()
+        assert len(second) == 1
+        assert "mutated" not in second[0]["function"]["parameters"]["properties"]
+
+    def test_api_dict_parameters_are_defensive_copies(self):
+        """``list_tools(format='api')`` must not expose the cached schema by
+        reference: a downstream mutation of ``parameters`` would otherwise
+        corrupt the tool's cached ``_openai_parameters_schema``.
+        """
+        manager = ToolManager(agent_name="ApiCopyAgent")
+        instance = Tool(name="api_copy_tool", description="copy", func=lambda x: x)
+        manager.register_tool(instance)
+
+        first = manager.list_tools(format="api")
+        first[0]["parameters"]["properties"]["mutated"] = {"type": "string"}
+
+        second = manager.list_tools(format="api")
+        assert "mutated" not in second[0]["parameters"]["properties"]
+        # And the underlying cached schema is intact.
+        assert "mutated" not in instance.input_schema_openai["properties"]
+
+    def test_internal_format_input_schema_is_defensive_copy(self):
+        """``list_tools(format='internal')`` must not expose the cached schema
+        by reference for the same reason as ``format='api'``."""
+        manager = ToolManager(agent_name="InternalCopyAgent")
+        instance = Tool(name="internal_copy_tool", description="copy", func=lambda x: x)
+        manager.register_tool(instance)
+
+        first = manager.list_tools(format="internal")
+        first[0]["input_schema_openai"]["properties"]["mutated"] = {"type": "string"}
+
+        second = manager.list_tools(format="internal")
+        assert "mutated" not in second[0]["input_schema_openai"]["properties"]
+        assert "mutated" not in instance.input_schema_openai["properties"]
 
     def test_tool_retrieval_from_registry(self, isolated_service_registry):  # noqa: ARG002
         """Test retrieving tools from global registry."""

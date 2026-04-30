@@ -254,6 +254,29 @@ async def test_respond_to_approval_approves_request(
 
 
 @pytest.mark.asyncio
+async def test_respond_to_approval_accepts_modified_arguments(
+    api_client: AsyncClient,
+    approval_manager: ApprovalManager,
+):
+    request = await _build_request(tool_name="delete_file")
+    task = await _open_pending_request(approval_manager, request)
+
+    response = await api_client.post(
+        f"/api/v1/approvals/{request.id}/respond",
+        json={
+            "status": "approved",
+            "reason": "Approved with edits",
+            "modified_arguments": {"path": "/safe/path.txt"},
+        },
+    )
+    assert response.status_code == 200
+
+    result = await task
+    assert result.status == ApprovalStatus.APPROVED
+    assert result.modified_arguments == {"path": "/safe/path.txt"}
+
+
+@pytest.mark.asyncio
 async def test_bulk_respond_to_approvals_approves_multiple_requests(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,

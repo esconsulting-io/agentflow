@@ -8,12 +8,11 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 import contextlib
 from datetime import datetime, timezone
-import json
 import re
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 
@@ -1633,10 +1632,18 @@ async def run_tool_directly(
     request: ToolCallRequest,
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
+    idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
+    # Defense-in-depth: if anything between ``try_acquire_sse_slot`` and the
+    # successful hand-off to ``create_sse_response`` raises, we must release
+    # the SSE slot in the outer except clauses. The SSE layer itself releases
+    # on stream end / client disconnect, but it can only do that once the
+    # generator has been wrapped in a ``StreamingResponse``.
+    _sse_slot_acquired = False
+    _sse_slot_handed_off = False
     try:
         _set_request_tool_context(
             current_user=current_user,
@@ -1659,8 +1666,8 @@ async def run_tool_directly(
             # Not a valid UUID - try looking up by name
             tool = agent.tool_manager.get_tool(tool_id)
 
-        # If tool not found on main agent and looking up by name, search sub-agents
-        if not tool and not is_uuid:
+        # If tool not found on main agent, search sub-agents by the same identifier.
+        if not tool:
             sub_agent_ids = agent.list_sub_agent_ids()
             sub_agents = await asyncio.gather(
                 *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
@@ -1672,7 +1679,10 @@ async def run_tool_directly(
                     continue
                 if not sub_agent:
                     continue
-                tool = sub_agent.tool_manager.get_tool(tool_id)
+                if is_uuid:
+                    tool = sub_agent.tool_manager.get_tool_by_id(tool_id)
+                else:
+                    tool = sub_agent.tool_manager.get_tool(tool_id)
                 if tool:
                     tool_owner = sub_agent
                     logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
@@ -1685,30 +1695,91 @@ async def run_tool_directly(
         # leak into the tool's execution context.
         set_agent_id(tool_owner._db_agent_id)
 
-        conversation_id, message_id = extract_client_ids(request)
+        idempotency_key = request.idempotency_key or (
+            idempotency_key_header.strip() if idempotency_key_header else None
+        )
+        if request.conversation_id:
+            conversation_id = request.conversation_id
+        elif idempotency_key:
+            conversation_id = f"direct_tool:{id}:{tool_id}"
+        else:
+            conversation_id = f"direct_tool:{uuid.uuid4().hex}"
+        message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
 
-        event_generator = tool.run(
-            input=json.dumps(request.arguments),
+        request_lock_acquired = await try_acquire_request_lock(
+            tenant_id=current_user.tenant_name,
             conversation_id=conversation_id,
             message_id=message_id,
-            stream=request.stream,
+            ttl_sec=30,
         )
+        if not request_lock_acquired:
+            raise HTTPException(
+                status_code=409,
+                detail="Duplicate direct tool request is already in progress",
+            )
 
-        if request.stream:
-            if not await try_acquire_sse_slot():
-                raise HTTPException(status_code=503, detail="Server at streaming capacity")
-            try:
-                return create_sse_response(event_generator)
-            except Exception:
-                release_sse_slot()
-                raise
+        # Wrap *everything* between the lock acquisition and the existing
+        # streaming/non-streaming try-finally blocks. Without this outer
+        # try/finally, an exception in `run_kwargs` construction or
+        # `tool.run()` would skip release and leak the lock for `ttl_sec`.
+        # The streaming path takes ownership via `release_handled_by_stream`
+        # so the generator's own finally (which releases on stream end or
+        # client disconnect) doesn't double-release.
+        release_handled_by_stream = False
+        try:
+            run_kwargs: dict[str, Any] = {
+                "input": request.arguments,
+                "conversation_id": conversation_id,
+                "message_id": message_id,
+                "stream": request.stream,
+            }
+            if tool_owner.tool_manager.has_approval_override(tool.name):
+                run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
 
-        events = await collect_events_to_json(event_generator)
-        return {"events": events}
+            event_generator = tool.run(**run_kwargs)
+
+            if request.stream:
+                if not await try_acquire_sse_slot():
+                    raise HTTPException(status_code=503, detail="Server at streaming capacity")
+                _sse_slot_acquired = True
+
+                async def _release_after_stream():
+                    try:
+                        async for event in event_generator:
+                            yield event
+                    finally:
+                        # Once we hand the SSE slot off to the generator
+                        # (`_sse_slot_handed_off=True` below), the slot has to
+                        # be released *here* — the outer `except` no longer
+                        # owns it. Suppress release errors so a Redis flap
+                        # can't tear down the stream mid-flight or mask the
+                        # original tool execution result.
+                        with contextlib.suppress(Exception):
+                            await release_request_lock(current_user.tenant_name, conversation_id, message_id)
+                        with contextlib.suppress(Exception):
+                            release_sse_slot()
+
+                response = create_sse_response(_release_after_stream())
+                # Slot ownership now belongs to the SSE generator's finally;
+                # ``_sse_slot_handed_off`` suppresses the outer except's
+                # release so we don't double-release.
+                _sse_slot_handed_off = True
+                release_handled_by_stream = True
+                return response
+
+            events = await collect_events_to_json(event_generator)
+            return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+        finally:
+            if not release_handled_by_stream:
+                await release_request_lock(current_user.tenant_name, conversation_id, message_id)
 
     except HTTPException:
+        if _sse_slot_acquired and not _sse_slot_handed_off:
+            release_sse_slot()
         raise
     except Exception as e:
+        if _sse_slot_acquired and not _sse_slot_handed_off:
+            release_sse_slot()
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -74,12 +75,17 @@ class ToolManager:
         return getattr(entry, "approval_config", None)
 
     def _tool_to_api_dict(self, tool: Executable, *, include_role: bool) -> dict[str, Any]:
+        # Deepcopy the cached schema before exposing it to API consumers so a
+        # downstream mutation of ``parameters`` cannot corrupt the tool's
+        # cached ``_openai_parameters_schema`` (shared via ``_tool_definition``
+        # and ``self._tools_cache``).
+        raw_parameters = getattr(tool, "input_schema_openai", None) or {}
         result: dict[str, Any] = {
             "id": getattr(tool, "id", None),
             "name": tool.name,
             "label": tool.label,
             "description": tool.description or "",
-            "parameters": getattr(tool, "input_schema_openai", None) or {},
+            "parameters": copy.deepcopy(raw_parameters),
             "group": getattr(tool, "group", None),
             # SubAgent now initializes ``self.tags = []`` at __init__, so a
             # future refactor that misses that guarantee would be the only
@@ -115,19 +121,24 @@ class ToolManager:
         if not tool_id:
             raise ValueError(f"Executable '{tool_name}' must expose a non-empty 'id' attribute")
 
-        # Invalidate cached definitions.
-        self._tools_cache = None
-
-        # Store by ID (primary storage)
-        self._tools_by_id[tool_id] = tool_instance
-
-        # Store by name (secondary index). Do not allow silent overwrites.
         existing = self._tools_by_name.get(tool_name)
         if existing is not None and getattr(existing, "id", None) != tool_id:
             raise ValueError(
                 f"Duplicate tool name '{tool_name}' for agent '{self.agent_name}'. "
                 f"Existing ID: {getattr(existing, 'id', None)}, new ID: {tool_id}"
             )
+        existing_by_id = self._tools_by_id.get(tool_id)
+        if existing_by_id is not None and existing_by_id.name != tool_name:
+            raise ValueError(
+                f"Duplicate tool ID '{tool_id}' for agent '{self.agent_name}'. "
+                f"Existing name: {existing_by_id.name}, new name: {tool_name}"
+            )
+
+        # Invalidate cached definitions only after validation succeeds.
+        self._tools_cache = None
+
+        # Store by ID (primary storage) and name (secondary index).
+        self._tools_by_id[tool_id] = tool_instance
         self._tools_by_name[tool_name] = tool_instance
 
         # Only log at debug level - batch summary logged elsewhere
@@ -215,15 +226,23 @@ class ToolManager:
         """Return a deterministic order for LLM-facing definitions."""
         return sorted(tools, key=lambda tool: (tool.name, getattr(tool, "id", "")))
 
+    @staticmethod
+    def _tool_definition_for_cache(tool: Executable) -> dict[str, Any]:
+        """Return the tool's canonical definition; callers deepcopy before exposing it."""
+        definition = getattr(tool, "_tool_definition", None)
+        if isinstance(definition, dict):
+            return definition
+        return tool.get_tool_definition()
+
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API (cached)."""
         if self._tools_cache is not None:
-            return self._tools_cache
+            return copy.deepcopy(self._tools_cache)
         logger.debug(f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available")
         self._tools_cache = [
-            tool.get_tool_definition() for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
+            self._tool_definition_for_cache(tool) for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
         ]
-        return self._tools_cache
+        return copy.deepcopy(self._tools_cache)
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """
@@ -273,7 +292,8 @@ class ToolManager:
                     "name": tool.name,
                     "label": tool.label,
                     "description": tool.description,
-                    "input_schema_openai": getattr(tool, "input_schema_openai", None),
+                    # Deepcopy the cached schema; see ``_tool_to_api_dict``.
+                    "input_schema_openai": copy.deepcopy(getattr(tool, "input_schema_openai", None)),
                     "callable_type": tool.role,
                     # Defense in depth — see _tool_to_api_dict for rationale.
                     "tags": getattr(tool, "tags", None) or [],

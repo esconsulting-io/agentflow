@@ -5,6 +5,7 @@ This module provides sandboxed code execution for user-defined tools using
 WASM (preferred) or RestrictedPython (fallback).
 """
 
+import ast
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -16,8 +17,6 @@ import statistics
 import sys
 import time
 from typing import Any
-
-from wasm_exec import WasmExecutor
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -52,6 +51,24 @@ except ImportError:  # pragma: no cover
     pd = None  # type: ignore[assignment]
 
 logger = get_logger()
+
+try:
+    from wasm_exec import WasmExecutor
+except ImportError:  # pragma: no cover
+    WasmExecutor = None  # type: ignore[assignment]
+
+# `asyncio` is intentionally excluded — exposing it would let user tool code
+# call `asyncio.create_subprocess_exec` / `asyncio.create_subprocess_shell`
+# and bypass the sandbox to spawn arbitrary OS processes. RestrictedPython's
+# `safer_getattr` doesn't block these names because they don't start with `_`.
+# Async user-tool dispatch lives in `framework.tools.tool` (which uses the
+# real running loop), not here.
+_ALLOWED_IMPORTS: dict[str, Any] = {
+    "json": json,
+    "math": math,
+    "statistics": statistics,
+    "datetime": sys.modules["datetime"],
+}
 
 
 @dataclass
@@ -93,6 +110,8 @@ class SecureExecutor:
             return
         # Try WASM first
         try:
+            if WasmExecutor is None:
+                raise ImportError("wasm_exec is not installed")
             self._executor = WasmExecutor()
             self._use_wasm = True
             logger.info("WASM executor initialized successfully")
@@ -117,25 +136,42 @@ class SecureExecutor:
         start_time = time.monotonic()
 
         try:
-            # Prepare secure execution code
-            execution_code = self._prepare_execution_code(code, function_name, args, kwargs)
-
+            has_async_def = self._code_defines_async_function(code)
             if self._use_wasm and self._executor:
                 # Execute in WASM sandbox
-                result = self._executor.exec(execution_code)
-                execution_time = time.monotonic() - start_time
+                try:
+                    execution_code = self._prepare_execution_code(
+                        code,
+                        function_name,
+                        args,
+                        kwargs,
+                        support_awaitable=True,
+                    )
+                    result = self._executor.exec(execution_code)
+                    execution_time = time.monotonic() - start_time
 
+                    return SecureExecutionResult(
+                        success=True,
+                        result=self._parse_result(result),
+                        output=str(result),
+                        execution_time=execution_time,
+                    )
+                except Exception as e:  # noqa: BLE001 - WASM fallback should preserve tool availability
+                    if self.mode == "wasm" or has_async_def or not self._has_restricted_python():
+                        raise
+                    logger.debug(f"WASM execution failed, falling back to RestrictedPython: {e}")
+
+            # Execute with RestrictedPython
+            if has_async_def:
                 return SecureExecutionResult(
-                    success=True,
-                    result=self._parse_result(result),
-                    output=str(result),
-                    execution_time=execution_time,
+                    success=False,
+                    error="Async function_code requires the WASM sandbox",
+                    execution_time=time.monotonic() - start_time,
                 )
-            else:
-                # Execute with RestrictedPython
-                return self._execute_with_restricted_python(execution_code, start_time)
+            execution_code = self._prepare_execution_code(code, function_name, args, kwargs, support_awaitable=False)
+            return self._execute_with_restricted_python(execution_code, start_time)
 
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ImportError, ValueError, TypeError, RuntimeError) as e:
             execution_time = time.monotonic() - start_time
             return SecureExecutionResult(
                 success=False,
@@ -147,7 +183,37 @@ class SecureExecutor:
         """Check if RestrictedPython is available."""
         return compile_restricted is not None
 
-    def _prepare_execution_code(self, code: str, function_name: str, args: tuple, kwargs: dict) -> str:
+    @staticmethod
+    def _code_defines_async_function(code: str) -> bool:
+        """Return True when any top-level definition in ``code`` is async.
+
+        Substring matches like ``"async def " in code`` produce false positives
+        for sync functions whose docstrings, comments, or string literals
+        mention ``async def``. We parse the module and look for top-level
+        ``ast.AsyncFunctionDef`` nodes — covering both the target function and
+        any async helpers it might await. Nested async closures are ignored
+        because they cannot be the entrypoint, and the sync target can run
+        under RestrictedPython regardless of unreachable inner definitions.
+
+        A SyntaxError means there's no usable definition either way; returning
+        False routes to the existing path so the underlying syntax error
+        surfaces from the actual sandbox rather than being masked here.
+        """
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return False
+        return any(isinstance(node, ast.AsyncFunctionDef) for node in tree.body)
+
+    def _prepare_execution_code(
+        self,
+        code: str,
+        function_name: str,
+        args: tuple,
+        kwargs: dict,
+        *,
+        support_awaitable: bool,
+    ) -> str:
         """Prepare code for secure execution."""
         # Convert arguments to JSON-serializable format
         try:
@@ -165,9 +231,21 @@ class SecureExecutor:
         execution_code = code + "\n\n"
         execution_code += "# Execute function securely\n"
         execution_code += "import json\n"
+        if support_awaitable:
+            execution_code += "def resolve_awaitable(value):\n"
+            execution_code += "    if not hasattr(value, '__await__'):\n"
+            execution_code += "        return value\n"
+            execution_code += "    iterator = value.__await__()\n"
+            execution_code += "    try:\n"
+            execution_code += "        next(iterator)\n"
+            execution_code += "    except StopIteration as stop:\n"
+            execution_code += "        return stop.value\n"
+            execution_code += "    raise RuntimeError('Secure async tools cannot await external operations')\n"
         execution_code += f"args = json.loads({args_json!r})\n"
         execution_code += f"kwargs = json.loads({kwargs_json!r})\n"
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
+        if support_awaitable:
+            execution_code += "result = resolve_awaitable(result)\n"
         execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
 
         return execution_code
@@ -207,16 +285,15 @@ class SecureExecutor:
                 execution_time=time.monotonic() - start_time,
             )
 
-        if np is None or pd is None:
-            return SecureExecutionResult(
-                success=False,
-                error="numpy/pandas are required for RestrictedPython execution but are not installed",
-                execution_time=time.monotonic() - start_time,
-            )
+        def _allowlisted_import(name: str, _globals=None, _locals=None, _fromlist=(), level: int = 0):
+            root_name = name.split(".", 1)[0]
+            if level != 0 or root_name not in _ALLOWED_IMPORTS:
+                raise ImportError(f"Import of '{name}' is not allowed in secure tool execution")
+            return _ALLOWED_IMPORTS[root_name]
 
-        # Create safe builtins with import enabled
+        # Create safe builtins with allowlisted imports.
         safe_builtins_with_import = safe_builtins.copy()
-        safe_builtins_with_import["__import__"] = __import__
+        safe_builtins_with_import["__import__"] = _allowlisted_import
         safe_builtins_with_import["hasattr"] = hasattr
         # Common safe builtins used in analysis code
         safe_builtins_with_import["len"] = len
@@ -256,17 +333,28 @@ class SecureExecutor:
             "_unpack_sequence_": guarded_unpack_sequence,
             "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
             "_write_": lambda x: x,
-            # Pre-import safe modules
-            "pandas": pd,
-            "pd": pd,
-            "numpy": np,
-            "np": np,
+            # Pre-imported safe modules. Tools that only need stdlib (json,
+            # math, statistics, datetime) run without numpy/pandas installed;
+            # see the conditional injects below.
             "json": json,
             "math": math,
             "statistics": statistics,
             "datetime": datetime,
             "timedelta": timedelta,
+            # `asyncio` deliberately not surfaced — see the comment on
+            # `_ALLOWED_IMPORTS` above for the subprocess-escape rationale.
         }
+        # numpy/pandas are convenience injects for analysis-style tool code.
+        # We only bind the names when the modules are actually importable —
+        # otherwise the tool would see `pd = None` and confusingly hit
+        # `AttributeError: 'NoneType' has no attribute 'DataFrame'`.
+        # Tools that don't reference these names work fine without them.
+        if np is not None:
+            restricted_globals["numpy"] = np
+            restricted_globals["np"] = np
+        if pd is not None:
+            restricted_globals["pandas"] = pd
+            restricted_globals["pd"] = pd
 
         # Capture output
         old_stdout = sys.stdout

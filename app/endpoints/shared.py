@@ -180,6 +180,9 @@ class ToolInfo(BaseModel):
     requires_approval: bool | None = None
     agent_id: str | None = None
     agent_name: str | None = None
+    revision: int = 1
+    version: int = 1
+    updated_at: str | None = None
 
 
 class BaseAgentRequest(BaseModel):
@@ -324,14 +327,17 @@ class ToolCallRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     arguments: dict[str, Any]
-    conversation_id: str
-    message_id: str
+    conversation_id: str | None = None
+    message_id: str | None = None
+    idempotency_key: str | None = None
     stream: bool = True
 
-    @field_validator("conversation_id", "message_id")
+    @field_validator("conversation_id", "message_id", "idempotency_key")
     @classmethod
-    def validate_required_ids(cls, v: str, info):
-        """Reject empty/whitespace-only IDs for direct tool execution."""
+    def validate_optional_ids(cls, v: str | None, info):
+        """Reject empty/whitespace-only IDs while allowing direct one-shot calls."""
+        if v is None:
+            return None
         if not isinstance(v, str):
             raise ValueError(f"'{info.field_name}' must be a string")
         normalized = v.strip()
@@ -395,6 +401,7 @@ class ToolRegistrationRequest(BaseModel):
     icon_type: str | None = None
     icon_color: str | None = None
     icon_variant: str | None = None
+    animation_type: str | None = None
     require_approval: bool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None
@@ -409,6 +416,31 @@ class ToolRegistrationRequest(BaseModel):
     llm_usage: dict[str, Any] | None = None
     # Optional client credentials toggles/config
     credentials: dict[str, Any] | None = None
+
+
+class ToolUpdateRequest(BaseModel):
+    """Request model for updating persistent user-created tools."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    function_code: str | None = None
+    parameters: dict[str, Any] | None = None
+    tags: list[str] | None = None
+    group: str | None = None
+    icon: str | None = None
+    icon_type: str | None = None
+    icon_color: str | None = None
+    icon_variant: str | None = None
+    animation_type: str | None = None
+    args_schema: dict[str, Any] | None = None
+    param_descriptions: dict[str, str] | None = None
+    secure_execution: bool | None = None
+    execution_timeout: float | None = None
+    require_approval: bool | None = None
+    llm_usage: dict[str, Any] | None = None
+    credentials: dict[str, Any] | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
 
 
 class ToolGenerationRequest(BaseModel):

@@ -62,10 +62,7 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
             merged = {**target, **overrides}
             return _inline_local_refs(merged, defs, ref_stack + (def_name,))
 
-        logger.warning(
-            "Unresolved local JSON schema ref '#/$defs/%s'; falling back to object schema.",
-            def_name,
-        )
+        logger.warning(f"Unresolved local JSON schema ref '#/$defs/{def_name}'; falling back to object schema.")
         overrides = {k: v for k, v in node.items() if k != "$ref"}
         fallback: dict[str, Any] = {"type": "object"}
         if overrides:
@@ -261,7 +258,8 @@ def create_model_from_signature(
     if not fields:
         return None
 
-    # Create model class with strict config; reject extra fields consistently.
+    # LLM tool calls often include harmless hallucinated keys. Keep validation
+    # strict for declared fields, but drop extras before invoking the function.
     model_name = f"{func_name}Parameters"
     has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
 
@@ -296,7 +294,7 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
     try:
         # Simple validation - no auto-conversion
         validated_model = param_model(**args)
-        return validated_model.model_dump()
+        return validated_model.model_dump(by_alias=True)
 
     except ValidationError as e:
         # Create structured error message for LLM recovery
@@ -378,7 +376,7 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
         OpenAI-compatible schema dict
     """
     try:
-        schema = param_model.model_json_schema()
+        schema = param_model.model_json_schema(by_alias=True)
         defs = schema.get("$defs") or {}
 
         # Clean up the schema for OpenAI

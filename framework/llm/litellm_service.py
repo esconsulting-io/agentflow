@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 from datetime import datetime, timezone
 import os
 import sys
@@ -2595,11 +2596,11 @@ class LiteLLMService:
                         "type": "function",
                         "name": func["name"],
                         "description": func.get("description", ""),
-                        "parameters": func.get("parameters", {}),
+                        "parameters": copy.deepcopy(func.get("parameters", {})),
                     }
                 )
             else:
-                converted.append(tool)
+                converted.append(copy.deepcopy(tool))
 
         # key not in cache ⇒ genuine insert. If we're only refreshing a stale
         # entry (same id, different object), the size is already correct.

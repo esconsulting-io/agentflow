@@ -30,6 +30,17 @@ from framework.tools.tool import Tool
 logger = get_logger()
 
 
+def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
+    """Return a stable implementation key for duplicate-registration checks."""
+    func = getattr(tool, "func", None)
+    if func is not None:
+        return ("func", f"{getattr(func, '__module__', '')}.{getattr(func, '__qualname__', '')}")
+    function_code = getattr(tool, "function_code", None)
+    if isinstance(function_code, str) and function_code.strip():
+        return ("code", function_code.strip())
+    return None
+
+
 class TenantToolState:
     """
     Per-tenant tool-agent assignments and user-created tools.
@@ -41,31 +52,40 @@ class TenantToolState:
 
     def __init__(self):
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
+        self._disabled_tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
         self._load_lock = asyncio.Lock()
 
     async def _load_active_tool_assignments(self, db: Any) -> int:
-        """Load active tool-agent assignments from the tenant DB into memory."""
+        """Load tool-agent assignments from the tenant DB into memory.
+
+        Loads both active and inactive rows so that explicitly-disabled
+        assignments can be distinguished from unassigned tools at lookup
+        time. Inactive rows go into ``_disabled_tool_target_agents``.
+        """
         from sqlalchemy import text
 
         async with db.async_session_factory() as session:
             result = await session.execute(
                 text("""
-                    SELECT at.tool_name, a.name as agent_name
+                    SELECT at.tool_name, at.is_active, a.name as agent_name
                     FROM agent_tools at
                     JOIN agents a ON at.agent_id = a.id
                     LEFT JOIN tools t ON t.name = at.tool_name
-                    WHERE at.is_active = true
-                      AND a.is_active = true
+                    WHERE a.is_active = true
                       AND (t.name IS NULL OR t.is_active = true)
                 """)
             )
             assignments = result.fetchall()
 
         self._tool_target_agents.clear()
+        self._disabled_tool_target_agents.clear()
         for row in assignments:
-            self._tool_target_agents[row.tool_name].add(row.agent_name)
+            if row.is_active:
+                self._tool_target_agents[row.tool_name].add(row.agent_name)
+            else:
+                self._disabled_tool_target_agents[row.tool_name].add(row.agent_name)
 
         return len(assignments)
 
@@ -80,7 +100,7 @@ class TenantToolState:
             from framework.database.connection import get_database
 
             db = await get_database()
-            if not db or not hasattr(db, "async_session_factory"):
+            if not db or not hasattr(db, "async_session_factory") or db.async_session_factory is None:
                 logger.warning("Database not available for loading tenant tool state")
                 self._loaded = True
                 return
@@ -94,37 +114,14 @@ class TenantToolState:
 
             # Load user-created tools from tools table
             try:
-                from framework.models.approval_models import ApprovalConfig
-                from framework.services.tool_service import ToolService
+                from framework.services.tool_service import ToolService, tool_runtime_from_data
 
                 user_tools = await ToolService.list_tools(include_system=False)
 
                 if user_tools:
                     for tool_data in user_tools:
                         try:
-                            config = tool_data.configuration or {}
-                            approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
-
-                            tool = Tool(
-                                name=tool_data.name,
-                                description=tool_data.description,
-                                function_code=tool_data.function_code,
-                                tags=config.get("tags", []),
-                                group=config.get("group"),
-                                icon=config.get("icon"),
-                                icon_type=config.get("icon_type"),
-                                icon_color=config.get("icon_color"),
-                                icon_variant=config.get("icon_variant"),
-                                animation_type=config.get("animation_type"),
-                                secure_execution=config.get("secure_execution", True),
-                                execution_timeout=config.get("execution_timeout"),
-                                llm_usage=config.get("llm_usage"),
-                                credentials=config.get("credentials"),
-                                approval_config=approval_cfg,
-                                args_schema=config.get("args_schema"),
-                                param_descriptions=config.get("param_descriptions"),
-                            )
-
+                            tool = tool_runtime_from_data(tool_data)
                             self._user_tools[tool.name] = tool
                         except (ValueError, TypeError, RuntimeError) as e:
                             logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
@@ -372,16 +369,20 @@ class TenantToolState:
 
         # Add code tools based on merged decorator + tenant DB assignments
         for tool_name, tool in code_tools.items():
+            if agent_name in self._disabled_tool_target_agents.get(tool_name, set()):
+                continue
             tenant_targets = self._tool_target_agents.get(tool_name, set())
             decorator_targets = (global_targets or {}).get(tool_name, set())
             target_agents = tenant_targets | decorator_targets
             if not target_agents or agent_name in target_agents:
                 available_tools.append(tool)
 
-        # Add user-created tools that are assigned to this agent
+        # Add user-created tools only when actively assigned to this agent.
         for tool_name, tool in self._user_tools.items():
+            if agent_name in self._disabled_tool_target_agents.get(tool_name, set()):
+                continue
             target_agents = self._tool_target_agents.get(tool_name, set())
-            if not target_agents or agent_name in target_agents:
+            if agent_name in target_agents:
                 available_tools.append(tool)
 
         return available_tools
@@ -402,6 +403,7 @@ class TenantToolState:
         """Mark state as stale so it reloads on next access."""
         self._loaded = False
         self._tool_target_agents.clear()
+        self._disabled_tool_target_agents.clear()
         self._user_tools.clear()
 
 
@@ -455,9 +457,15 @@ class GlobalToolRegistry:
         with self._lock:
             tool_name = tool.name
 
-            # Check if tool already exists
             if tool_name in self._tools_by_name:
                 existing_tool = self._tools_by_name[tool_name]
+                existing_key = _tool_implementation_key(existing_tool)
+                new_key = _tool_implementation_key(tool)
+                if existing_key != new_key or (existing_key is None and existing_tool.id != tool.id):
+                    raise ValueError(
+                        f"Conflicting tool registration for '{tool_name}'. "
+                        f"Existing implementation={existing_key}, new implementation={new_key}"
+                    )
                 logger.debug(
                     f"Tool '{tool_name}' already registered, returning existing instance (ID: {existing_tool.id})"
                 )
@@ -467,6 +475,14 @@ class GlobalToolRegistry:
                     self._tool_target_agents[tool_name].update(target_agents)
 
                 return existing_tool
+
+            if tool.id in self._tools_by_id:
+                existing_by_id = self._tools_by_id[tool.id]
+                if existing_by_id.name != tool_name:
+                    raise ValueError(
+                        f"Conflicting tool ID registration for '{tool.id}'. "
+                        f"Existing name={existing_by_id.name}, new name={tool_name}"
+                    )
 
             # Register new tool
             self._tools_by_name[tool_name] = tool

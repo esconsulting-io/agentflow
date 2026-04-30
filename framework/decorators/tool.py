@@ -30,6 +30,7 @@ Usage:
 """
 
 from collections.abc import Callable
+import functools
 import inspect
 import re
 from typing import (
@@ -202,12 +203,14 @@ class DecoratedToolFunction(Generic[P, R]):
         self.target_agent = target_agent
         self.retry_config = retry_config
 
-        # Preserve function metadata
-        self.__name__ = func.__name__
-        self.__doc__ = func.__doc__
-        self.__annotations__ = getattr(func, "__annotations__", {})
-        self.__module__ = getattr(func, "__module__", None)
-        self.__qualname__ = getattr(func, "__qualname__", None)
+        # `updated=()` skips the default `self.__dict__.update(func.__dict__)`
+        # step, which would bypass `__setattr__` and inject any prior-decorator
+        # attributes from the wrapped function straight into our `__dict__` —
+        # potentially shadowing `func` / `tool_instance` / `_OWN_ATTRS`. Only
+        # the standard `WRAPPER_ASSIGNMENTS` (name/qualname/doc/etc.) are
+        # copied, which is what we actually want from `update_wrapper`.
+        functools.update_wrapper(self, func, updated=())
+        self.__signature__ = inspect.signature(func)
 
         # Store tool reference for easy access
         self._tool = tool_instance

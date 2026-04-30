@@ -208,6 +208,7 @@ class TestTenantToolState:
 
         assert tool_state._loaded is False
         assert len(tool_state._tool_target_agents) == 0
+        assert len(tool_state._disabled_tool_target_agents) == 0
         assert len(tool_state._user_tools) == 0
 
     @pytest.mark.asyncio
@@ -216,7 +217,7 @@ class TestTenantToolState:
 
         class _Rows:
             def fetchall(self):
-                return [SimpleNamespace(tool_name="tool_x", agent_name="AgentB")]
+                return [SimpleNamespace(tool_name="tool_x", agent_name="AgentB", is_active=True)]
 
         class _Session:
             async def __aenter__(self):
