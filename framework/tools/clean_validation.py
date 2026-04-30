@@ -226,46 +226,23 @@ def create_model_from_signature(
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
 
-        # Get type annotation (default to Any if not specified)
         param_type = type_hints.get(param_name, Any)
-
-        # Create field with description
         description = param_descriptions.get(param_name, f"Parameter {param_name}")
 
-        # Handle schema field name conflict with BaseModel.schema attribute
-        field_name = param_name
-        if param_name == "schema":
-            # Use alias to avoid conflict with BaseModel.schema
-            field_name = "schema_param"
-            field_kwargs = {"alias": "schema"}
+        if param.default is param.empty:
+            fields[param_name] = (param_type, Field(description=description))
         else:
-            field_kwargs = {}
+            fields[param_name] = (param_type, Field(default=param.default, description=description))
 
-        if param.default == param.empty:
-            # Required parameter
-            fields[field_name] = (
-                param_type,
-                Field(description=description, **field_kwargs),
-            )
-        else:
-            # Optional parameter with default
-            fields[field_name] = (
-                param_type,
-                Field(default=param.default, description=description, **field_kwargs),
-            )
-
-    # If no fields, return None
     if not fields:
         return None
 
-    # LLM tool calls often include harmless hallucinated keys. Keep validation
-    # strict for declared fields, but drop extras before invoking the function.
-    model_name = f"{func_name}Parameters"
-    has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=has_aliases)
+    # `extra="ignore"` drops unknown args silently. Pydantic emits a UserWarning
+    # at class creation when a field shadows a parent attribute (e.g. `schema`
+    # shadows `BaseModel.schema()`); that's cosmetic — instance access resolves
+    # to the field, not the deprecated method — so we let it pass through.
     try:
-        return create_model(model_name, __config__=model_config, **fields)
+        return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to create model for {func_name}: {e}")
         return None
@@ -292,7 +269,6 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
         ToolValidationError: If validation fails
     """
     try:
-        # Simple validation - no auto-conversion
         validated_model = param_model(**args)
         return validated_model.model_dump(by_alias=True)
 
