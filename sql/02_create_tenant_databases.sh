@@ -7,7 +7,7 @@
 
 set -e
 
-# Tenant databases to create (space-separated)
+# Tenant databases to create (comma or whitespace separated)
 # Preferred env var: TENANT_NAMES
 # Legacy compatibility: TENANT_DATABASES
 TENANT_NAMES="${TENANT_NAMES:-${TENANT_DATABASES:-}}"
@@ -19,7 +19,14 @@ if [ -z "$TENANT_NAMES" ]; then
     exit 0
 fi
 
-for tenant in $TENANT_NAMES; do
+TENANT_NAMES_NORMALIZED="$(printf '%s' "$TENANT_NAMES" | tr ',' ' ')"
+
+for tenant in $TENANT_NAMES_NORMALIZED; do
+    if [[ ! "$tenant" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]]; then
+        echo "Invalid tenant database name: $tenant"
+        exit 1
+    fi
+
     echo "Creating database: $tenant"
     
     # Check if database exists, create if not

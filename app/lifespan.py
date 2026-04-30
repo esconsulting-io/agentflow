@@ -214,10 +214,11 @@ def _get_all_tenant_names() -> set[str]:
     """Discover all tenants this process should service.
 
     Unions:
-    - TENANT_NAMES env var (comma-separated, authoritative for worker replicas)
+    - TENANT_NAMES env var (comma or whitespace separated, authoritative for worker replicas)
     - Tenants initialized from HTTP traffic in this process
     - Default tenant from DATABASE_URL / TENANT env var
     """
+    import re
     from urllib.parse import urlparse
 
     from framework.database.connection import get_initialized_tenants
@@ -226,7 +227,7 @@ def _get_all_tenant_names() -> set[str]:
 
     env_tenants = os.getenv("TENANT_NAMES", "")
     if env_tenants:
-        for t in env_tenants.split(","):
+        for t in re.split(r"[\s,]+", env_tenants):
             t = t.strip()
             if t:
                 names.add(t)

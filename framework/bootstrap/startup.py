@@ -12,6 +12,7 @@ Startup is split into two phases:
 """
 
 import os
+import re
 
 from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
@@ -38,7 +39,8 @@ class Application:
         self.main_agent = None
         self.llm_service = None
         self._initialized = False
-        self._startup_tenant = None  # Track which tenant was used at startup
+        self._startup_tenant: str | None = None
+        self._startup_tenants: list[str] = []  # Track tenants pre-warmed at startup
 
     async def startup(self) -> None:
         """
@@ -90,22 +92,41 @@ class Application:
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
 
         # ===== Phase 2: Tenant-specific pre-warming (optional) =====
-        # Pre-warming ONLY happens when the TENANT env var is explicitly set.
-        # In production, tenant context comes from Auth0 middleware per-request.
+        # Pre-warming happens when PREWARM_TENANTS or TENANT is explicitly set.
+        # Auth still chooses tenant context per request, but production can now
+        # remove the first-request bootstrap penalty for known tenants.
 
-        tenant_name = os.getenv("TENANT")
+        tenant_names = self._startup_tenant_names()
 
-        if tenant_name:
-            await self._prewarm_tenant(tenant_name)
+        if tenant_names:
+            for tenant_name in tenant_names:
+                await self._prewarm_tenant(tenant_name)
         else:
             logger.info(
-                "No TENANT configured — skipping pre-warming. "
+                "No PREWARM_TENANTS or TENANT configured — skipping pre-warming. "
                 "Agents, tools, and KBs will load lazily per-tenant on first request."
             )
 
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
+
+    @staticmethod
+    def _startup_tenant_names() -> list[str]:
+        """Return startup tenants from PREWARM_TENANTS, then TENANT.
+
+        PREWARM_TENANTS accepts comma or whitespace separators so it matches
+        TENANT_NAMES and the Docker/Postgres init scripts.
+        """
+        raw = os.getenv("PREWARM_TENANTS") or os.getenv("TENANT") or ""
+        names: list[str] = []
+        seen: set[str] = set()
+        for part in re.split(r"[\s,]+", raw):
+            tenant_name = part.strip()
+            if tenant_name and tenant_name not in seen:
+                names.append(tenant_name)
+                seen.add(tenant_name)
+        return names
 
     async def _prewarm_tenant(self, tenant_name: str) -> None:
         """Pre-warm caches for a specific tenant. Non-fatal — failures are logged.
@@ -117,6 +138,7 @@ class Application:
         background loop that asserts a clean baseline between iterations.
         """
         self._startup_tenant = tenant_name
+        self._startup_tenants.append(tenant_name)
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:

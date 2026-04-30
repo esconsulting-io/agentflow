@@ -29,13 +29,29 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 
+def _allow_missing_database_url() -> bool:
+    """Return true only for explicit health/docs-only bootstraps."""
+    return os.getenv("AGENTFLOW_ALLOW_NO_DATABASE", "").lower() in {"1", "true", "yes", "on"}
+
+
+def _database_url_or_fail(stage: str) -> str | None:
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        return database_url
+    if _allow_missing_database_url():
+        logger.warning("DATABASE_URL not set, skipping %s because AGENTFLOW_ALLOW_NO_DATABASE=true", stage)
+        return None
+    logger.error(
+        "DATABASE_URL is required for %s. Set AGENTFLOW_ALLOW_NO_DATABASE=true only for health/docs-only mode.", stage
+    )
+    raise RuntimeError("DATABASE_URL is required")
+
+
 def run_migrations():
     """Run database migrations using Alembic."""
     try:
-        # Check if DATABASE_URL is set
-        database_url = os.getenv("DATABASE_URL")
+        database_url = _database_url_or_fail("migrations")
         if not database_url:
-            logger.warning("DATABASE_URL not set, skipping migrations")
             return True
 
         # Check if we should skip migrations
@@ -78,9 +94,8 @@ def run_code_sync() -> bool:
             logger.info("Skipping post-migration code sync (SKIP_SEEDING/SKIP_CODE_SYNC=true)")
             return True
 
-        database_url = os.getenv("DATABASE_URL")
+        database_url = _database_url_or_fail("post-migration code sync")
         if not database_url:
-            logger.warning("DATABASE_URL not set, skipping post-migration code sync")
             return True
 
         # Derive tenant from DATABASE_URL so sync targets the DB just migrated.
@@ -113,9 +128,8 @@ def run_code_sync() -> bool:
 async def verify_database():
     """Verify database connection and schema."""
     try:
-        database_url = os.getenv("DATABASE_URL")
+        database_url = _database_url_or_fail("database verification")
         if not database_url:
-            logger.info("DATABASE_URL not set, skipping verification")
             return True
 
         # Skip verification if disabled

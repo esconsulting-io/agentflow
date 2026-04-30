@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell monitor health debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -15,7 +15,7 @@ RED := \033[0;31m
 NC := \033[0m
 
 # Variables
-DOCKER_COMPOSE := docker-compose
+DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "docker compose"; elif command -v docker-compose >/dev/null 2>&1; then echo "docker-compose"; else echo "docker compose"; fi)
 SCRIPT_DIR := ./docker
 DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
 UV := uv
@@ -23,12 +23,14 @@ UV_RUN := $(UV) run --locked
 UV_SYNC := $(UV) sync --locked
 PYTHON_BIN := $(UV_RUN) python
 ALEMBIC_CMD := $(UV_RUN) alembic
+DOCTOR_BASE_URL ?= http://localhost:8001
 
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Commands$(NC)\n"
 	@echo -e "$(YELLOW)Quick Start:$(NC)"
 	@echo -e "  make sync           - Create or update the local uv environment"
-	@echo -e "  make dev            - Start development containers"
+	@echo -e "  make dev-db         - Start development containers with Postgres"
+	@echo -e "  make doctor         - Check local env, Docker, and probes"
 	@echo -e "  make test-quick     - Run quick tests locally in the uv environment"
 	@echo ""
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
@@ -58,9 +60,9 @@ dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
 
-prod-full: ## Start production with database (proxy requires nginx/ config)
+prod-full: ## Start production with bundled database
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
-	@$(SCRIPT_DIR)/docker-start.sh start --with-db
+	@$(SCRIPT_DIR)/docker-start.sh start
 
 stop: ## Stop all services
 	@echo -e "$(YELLOW)Stopping all services...$(NC)"
@@ -150,9 +152,9 @@ db-migrate: ## Run database migrations (main database)
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
 	@$(PYTHON_BIN) scripts/db_migrate.py
 
-db-migrate-all: ## Run migrations on main and all tenant databases
-	@echo -e "$(BLUE)Running migrations on all databases...$(NC)"
-	@bash scripts/migrate_all_databases.sh
+db-migrate-all: ## Run tenant-aware migrations for configured tenant databases
+	@echo -e "$(BLUE)Running tenant-aware migrations...$(NC)"
+	@$(PYTHON_BIN) scripts/migrate_tenants.py
 
 db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
@@ -258,8 +260,13 @@ monitor: ## Monitor resource usage
 
 health: ## Check service health
 	@echo -e "$(BLUE)Checking service health...$(NC)"
-	@curl -s -f http://localhost:8000/ > /dev/null && echo -e "$(GREEN)✅ Production (8000): Healthy$(NC)" || echo -e "$(RED)❌ Production (8000): Unhealthy$(NC)"
-	@curl -s -f http://localhost:8001/ > /dev/null && echo -e "$(GREEN)✅ Development (8001): Healthy$(NC)" || echo -e "$(YELLOW)⚠️  Development (8001): Not running$(NC)"
+	@curl -s -f http://localhost:8000/health > /dev/null && echo -e "$(GREEN)✅ Production (8000): Live$(NC)" || echo -e "$(YELLOW)⚠️  Production (8000): Not running$(NC)"
+	@curl -s -f http://localhost:8000/ready > /dev/null && echo -e "$(GREEN)✅ Production (8000): Ready$(NC)" || echo -e "$(YELLOW)⚠️  Production (8000): Not ready$(NC)"
+	@curl -s -f http://localhost:8001/health > /dev/null && echo -e "$(GREEN)✅ Development (8001): Live$(NC)" || echo -e "$(YELLOW)⚠️  Development (8001): Not running$(NC)"
+	@curl -s -f http://localhost:8001/ready > /dev/null && echo -e "$(GREEN)✅ Development (8001): Ready$(NC)" || echo -e "$(YELLOW)⚠️  Development (8001): Not ready$(NC)"
+
+doctor: ## Diagnose local deployment prerequisites and probes
+	@$(PYTHON_BIN) scripts/doctor.py --base-url "$(DOCTOR_BASE_URL)"
 
 debug: ## Show debug information
 	@echo -e "$(BLUE)Debug Information:$(NC)"
@@ -315,9 +322,8 @@ quick-dev: ## Quick development setup (build + start dev)
 deploy: ## Production deployment workflow
 	@echo -e "$(BLUE)Production deployment workflow...$(NC)"
 	@$(MAKE) build
+	@$(MAKE) db-migrate-all
 	@$(MAKE) start
-	@$(MAKE) db-migrate
-	@$(MAKE) sync-code
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 
@@ -326,6 +332,7 @@ urls: ## Show application URLs
 	@echo -e "$(BLUE)AgentFlow URLs:$(NC)"
 	@echo -e "Production:   $(GREEN)http://localhost:8000$(NC)"
 	@echo -e "Development:  $(GREEN)http://localhost:8001$(NC)"
-	@echo -e "PostgreSQL:   $(GREEN)postgresql://agentflow:agentflow123@localhost:5432/agentflow$(NC)"
+	@echo -e "PostgreSQL:   $(GREEN)postgresql://postgres:postgres@localhost:5432/agentflow$(NC)"
 	@echo -e "Redis:        $(GREEN)redis://localhost:6379$(NC)"
-	@echo -e "Health Check: $(GREEN)curl http://localhost:8000/$(NC)"
+	@echo -e "Liveness:     $(GREEN)curl http://localhost:8000/health$(NC)"
+	@echo -e "Readiness:    $(GREEN)curl http://localhost:8000/ready$(NC)"

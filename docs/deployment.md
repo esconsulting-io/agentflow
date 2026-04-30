@@ -1,0 +1,141 @@
+# AgentFlow Deployment Guide
+
+This guide is the go-forward path for running AgentFlow locally, in Docker,
+and in ECS. There is no `agentflow db upgrade` CLI in this backend repo; use
+the Make targets and scripts below.
+
+## Local Full Stack
+
+1. Install Python 3.11, `uv`, and Docker.
+2. Create env:
+
+   ```bash
+   cp .env.sample .env
+   ```
+
+3. Set these required Docker Compose values in `.env`:
+
+   ```bash
+   OPENAI_API_KEY=sk-proj-...
+   DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
+   DEV_AUTH_BYPASS=true
+   DEV_TENANT_NAME=agentflow
+   DEV_USER_ID=local-dev
+   TENANT=agentflow
+   TENANT_NAMES=agentflow
+   PREWARM_TENANTS=agentflow
+   ```
+
+4. Start Postgres, Redis, and the hot-reload API:
+
+   ```bash
+   make dev-db
+   make db-migrate-docker
+   make health
+   make doctor
+   ```
+
+   `make doctor` probes `http://localhost:8001` by default because the dev
+   container publishes the API on that port. Override with
+   `DOCTOR_BASE_URL=http://localhost:8000 make doctor` for the production
+   container or a host-run server.
+
+5. Use these probes:
+
+   ```bash
+   curl http://localhost:8001/health  # liveness
+   curl http://localhost:8001/ready   # readiness, requires DB
+   open http://localhost:8001/docs
+   ```
+
+## Health/Docs-Only Mode
+
+Use this only to inspect imports, `/health`, or OpenAPI without a database.
+It is not an agent runtime.
+
+```bash
+uv sync --locked
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
+```
+
+Do not run migrations or deployment jobs in this mode. Migration commands fail
+when `DATABASE_URL` is missing unless `AGENTFLOW_ALLOW_NO_DATABASE=true` is set.
+
+## Docker vs Host Database URLs
+
+Use the container hostname from inside Docker Compose:
+
+```text
+postgresql://postgres:postgres@postgres:5432/agentflow
+```
+
+Use localhost for host-run scripts:
+
+```text
+postgresql://postgres:postgres@localhost:5432/agentflow
+```
+
+If your `.env` contains the Docker URL, prefer Docker commands such as
+`make db-migrate-docker`. If you run Python scripts directly from your laptop,
+override the URL for that command:
+
+```bash
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python scripts/db_migrate.py
+```
+
+## Production Deployments
+
+The deployment contract is:
+
+1. Build the new image.
+2. Register the migration task definition with the new image and env.
+3. Run tenant-aware migrations for the new image.
+4. Deploy ECS services.
+5. Smoke-test `/health`, `/ready`, and a versioned API route.
+
+The GitHub workflow at `.github/workflows/deploy.yaml` follows that order.
+This keeps new code from rolling out against an old schema.
+
+## Environment Matrix
+
+| Variable | Required | Scope | Notes |
+|---|---:|---|---|
+| `DATABASE_URL` | Yes | API, migrations | Required for readiness and all tenant-backed routes. |
+| `AGENTFLOW_ALLOW_NO_DATABASE` | No | API, scripts | Set `true` only for health/docs-only mode. |
+| `OPENAI_API_KEY` | Usually | API | Required for OpenAI-backed LLM calls unless tenant BYOK supplies a key. |
+| `REDIS_URL` | Recommended | API | Enables shared LLM/cache behavior. Compose default is `redis://redis:6379`. |
+| `TENANT` | Local/single tenant | API, scripts | Default tenant for local dev and single-tenant jobs. |
+| `TENANT_NAMES` | Multi-tenant | workers, migrations | Comma or whitespace separated tenant DB names. |
+| `PREWARM_TENANTS` | Recommended | API | Comma or whitespace separated tenants to bootstrap at startup. |
+| `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
+| `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `AUTH0_ISSUER` | Production | API | User JWT verification. |
+| `AUTH0_M2M_AUDIENCE`, `AUTH0_M2M_ISSUER`, `AUTH0_M2M_REQUIRED_SCOPE` | M2M | API | Machine-token verification overrides. |
+| `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+
+## Auth Modes
+
+Local development can use:
+
+```bash
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+DEV_USER_ID=local-dev
+```
+
+Production user calls use Auth0 bearer tokens. Internal machine-to-machine
+calls use Auth0 M2M tokens plus the configured scope, and may pass the target
+tenant/user context through the existing internal headers.
+
+## Canonical Commands
+
+```bash
+uv sync --locked
+uv run ruff check . --fix && uv run ruff format .
+uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python scripts/db_migrate.py
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow TENANT=agentflow uv run python scripts/migrate_tenants.py
+make doctor
+```
+
+`scripts/migrate_all_databases.sh` remains only as a wrapper around
+`scripts/migrate_tenants.py`.

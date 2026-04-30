@@ -17,7 +17,8 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="$PROJECT_DIR/.env"
-ENV_EXAMPLE="$PROJECT_DIR/.env.example"
+ENV_EXAMPLE="$PROJECT_DIR/.env.sample"
+COMPOSE_CMD=()
 
 # Agent Configuration
 export MAIN_AGENT_NAME="MainAgent"
@@ -57,9 +58,13 @@ check_prerequisites() {
         exit 1
     fi
 
-    # Check Docker Compose
-    if ! command -v docker-compose &> /dev/null; then
-        print_error "Docker Compose is not installed. Please install Docker Compose first."
+    # Check Docker Compose v2 first, then legacy docker-compose.
+    if docker compose version &> /dev/null; then
+        COMPOSE_CMD=(docker compose)
+    elif command -v docker-compose &> /dev/null; then
+        COMPOSE_CMD=(docker-compose)
+    else
+        print_error "Docker Compose is not installed. Please install Docker Desktop or the compose plugin first."
         exit 1
     fi
 
@@ -89,16 +94,25 @@ OPENAI_API_KEY=your_openai_api_key_here
 LOG_LEVEL=INFO
 PORT=8000
 
-# Database Settings (optional)
+# Database Settings (Docker-local defaults)
+DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
+AGENTFLOW_ALLOW_NO_DATABASE=false
 POSTGRES_DB=agentflow
-POSTGRES_USER=agentflow
-POSTGRES_PASSWORD=agentflow123
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres
+TENANT=agentflow
+TENANT_NAMES=agentflow
+PREWARM_TENANTS=agentflow
 
 # Redis Settings
 REDIS_HOST=redis
 REDIS_PORT=6379
 
 # Security Settings
+ENVIRONMENT=development
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+DEV_USER_ID=local-dev
 SECRET_KEY=$(openssl rand -hex 32)
 
 # Performance Settings
@@ -115,15 +129,16 @@ EOF
 
 check_openai_key() {
     if [[ -f "$ENV_FILE" ]]; then
-        if grep -q "your_openai_api_key_here" "$ENV_FILE"; then
+        # Three "not configured" shapes are all rejected:
+        #   - missing entirely (no uncommented `OPENAI_API_KEY=` line — common
+        #     when `.env.sample` ships the key commented out and the user
+        #     copies the file unchanged)
+        #   - placeholder values (`your_openai_api_key_here`, `xxx`)
+        #   - empty value, empty quoted value, trailing whitespace
+        if ! grep -Eq "^[[:space:]]*OPENAI_API_KEY=" "$ENV_FILE" \
+            || grep -Eq "^[[:space:]]*OPENAI_API_KEY=[\"']?(your_openai_api_key_here|xxx)?[\"']?[[:space:]]*$" "$ENV_FILE"; then
             print_error "Please edit $ENV_FILE and set your OPENAI_API_KEY"
             print_info "You can get an API key from: https://platform.openai.com/api-keys"
-            exit 1
-        fi
-
-        # Check if key is set but empty
-        if grep -q "OPENAI_API_KEY=$" "$ENV_FILE"; then
-            print_error "OPENAI_API_KEY is empty in $ENV_FILE"
             exit 1
         fi
 
@@ -145,28 +160,32 @@ show_usage() {
     echo "  help            Show this help message"
     echo ""
     echo "Options:"
-    echo "  --with-db       Include PostgreSQL database"
+    echo "  --with-db       Include PostgreSQL database for development"
+    echo "  --without-db    Do not start the bundled PostgreSQL database"
     echo "  --with-proxy    Include Nginx reverse proxy"
     echo "  --detach        Run in background (default for start)"
     echo "  --follow        Follow logs (for logs command)"
     echo ""
     echo "Examples:"
-    echo "  $0 start                    # Start production environment"
+    echo "  $0 start                    # Start production environment with database"
     echo "  $0 dev                      # Start development environment"
-    echo "  $0 start --with-db          # Start with database"
+    echo "  $0 start --without-db       # Start with an external database"
     echo "  $0 logs --follow            # Follow application logs"
     echo "  $0 clean                    # Clean up everything"
 }
 
 start_production() {
-    local profiles=""
+    local profiles="--profile database"
+    local services="agentflow redis postgres"
     local extra_args="$1"
 
     print_info "Starting AgentFlow in production mode..."
+    print_info "Including PostgreSQL database"
 
-    if [[ "$extra_args" == *"--with-db"* ]]; then
-        profiles="$profiles --profile database"
-        print_info "Including PostgreSQL database"
+    if [[ "$extra_args" == *"--without-db"* ]]; then
+        profiles=""
+        services="agentflow redis"
+        print_info "Using external database configuration"
     fi
 
     if [[ "$extra_args" == *"--with-proxy"* ]]; then
@@ -175,14 +194,15 @@ start_production() {
     fi
 
     cd "$PROJECT_DIR"
-    docker-compose $profiles up -d agentflow redis
+    "${COMPOSE_CMD[@]}" $profiles up -d $services
 
     print_success "AgentFlow started successfully!"
     print_info "Application URL: http://localhost:8000"
-    print_info "Health check: curl http://localhost:8000/"
+    print_info "Liveness: curl http://localhost:8000/health"
+    print_info "Readiness: curl http://localhost:8000/ready"
 
-    if [[ "$extra_args" == *"--with-db"* ]]; then
-        print_info "Database URL: postgresql://agentflow:agentflow123@localhost:5432/agentflow"
+    if [[ "$extra_args" != *"--without-db"* ]]; then
+        print_info "Database URL: postgresql://postgres:postgres@localhost:5432/agentflow"
     fi
 }
 
@@ -200,10 +220,12 @@ start_development() {
     fi
 
     cd "$PROJECT_DIR"
-    docker-compose $profiles up -d $services
+    "${COMPOSE_CMD[@]}" $profiles up -d $services
 
     print_success "AgentFlow development environment started!"
     print_info "Development URL: http://localhost:8001"
+    print_info "Liveness: curl http://localhost:8001/health"
+    print_info "Readiness: curl http://localhost:8001/ready"
     print_info "Hot reload enabled - code changes will automatically restart the server"
 }
 
@@ -211,7 +233,7 @@ stop_services() {
     print_info "Stopping all AgentFlow services..."
 
     cd "$PROJECT_DIR"
-    docker-compose down
+    "${COMPOSE_CMD[@]}" down
 
     print_success "All services stopped"
 }
@@ -223,10 +245,10 @@ show_logs() {
 
     if [[ "$extra_args" == *"--follow"* ]]; then
         print_info "Following application logs (Press Ctrl+C to exit)..."
-        docker-compose logs -f agentflow agentflow-dev
+        "${COMPOSE_CMD[@]}" logs -f agentflow agentflow-dev
     else
         print_info "Showing recent application logs..."
-        docker-compose logs --tail=50 agentflow agentflow-dev
+        "${COMPOSE_CMD[@]}" logs --tail=50 agentflow agentflow-dev
     fi
 }
 
@@ -234,26 +256,36 @@ show_status() {
     print_info "AgentFlow service status:"
 
     cd "$PROJECT_DIR"
-    docker-compose ps
+    "${COMPOSE_CMD[@]}" ps
 
     echo ""
     print_info "Health checks:"
 
     # Check if production service is running
-    if docker-compose ps | grep -q "agentflow-server.*Up"; then
-        if curl -s -f http://localhost:8000/ > /dev/null 2>&1; then
-            print_success "Production service (port 8000): Healthy"
+    if "${COMPOSE_CMD[@]}" ps | grep -q "agentflow-server.*Up"; then
+        if curl -s -f http://localhost:8000/health > /dev/null 2>&1; then
+            print_success "Production service (port 8000): Live"
         else
-            print_warning "Production service (port 8000): Unhealthy"
+            print_warning "Production service (port 8000): Not live"
+        fi
+        if curl -s -f http://localhost:8000/ready > /dev/null 2>&1; then
+            print_success "Production service (port 8000): Ready"
+        else
+            print_warning "Production service (port 8000): Not ready"
         fi
     fi
 
     # Check if dev service is running
-    if docker-compose ps | grep -q "agentflow-dev.*Up"; then
-        if curl -s -f http://localhost:8001/ > /dev/null 2>&1; then
-            print_success "Development service (port 8001): Healthy"
+    if "${COMPOSE_CMD[@]}" ps | grep -q "agentflow-dev.*Up"; then
+        if curl -s -f http://localhost:8001/health > /dev/null 2>&1; then
+            print_success "Development service (port 8001): Live"
         else
-            print_warning "Development service (port 8001): Unhealthy"
+            print_warning "Development service (port 8001): Not live"
+        fi
+        if curl -s -f http://localhost:8001/ready > /dev/null 2>&1; then
+            print_success "Development service (port 8001): Ready"
+        else
+            print_warning "Development service (port 8001): Not ready"
         fi
     fi
 }
@@ -262,7 +294,7 @@ build_images() {
     print_info "Building Docker images..."
 
     cd "$PROJECT_DIR"
-    docker-compose build --no-cache
+    "${COMPOSE_CMD[@]}" build --no-cache
 
     print_success "Docker images built successfully"
 }
@@ -275,7 +307,7 @@ clean_up() {
         print_info "Cleaning up AgentFlow environment..."
 
         cd "$PROJECT_DIR"
-        docker-compose down -v --remove-orphans
+        "${COMPOSE_CMD[@]}" down -v --remove-orphans
         docker system prune -f
 
         print_success "Cleanup completed"
@@ -306,12 +338,15 @@ main() {
             start_development "$EXTRA_ARGS"
             ;;
         "stop")
+            check_prerequisites
             stop_services
             ;;
         "logs")
+            check_prerequisites
             show_logs "$EXTRA_ARGS"
             ;;
         "status")
+            check_prerequisites
             show_status
             ;;
         "build")
@@ -319,6 +354,7 @@ main() {
             build_images
             ;;
         "clean")
+            check_prerequisites
             clean_up
             ;;
         "help"|"--help"|"-h")

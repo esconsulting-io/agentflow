@@ -14,18 +14,18 @@ in the next section.
 ```bash
 uv sync --locked                   # install dependencies
 cp .env.sample .env                # set OPENAI_API_KEY for LLM-backed calls
-uv run python -m uvicorn main:app --reload --port 8000
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
 ```
 
 Smoke-test the running server:
 
 ```bash
-curl http://localhost:8000/health  # {"status": "healthy", ...}
+curl http://localhost:8000/health  # liveness: {"status": "healthy", ...}
 open http://localhost:8000/docs    # OpenAPI explorer
 ```
 
-Leaving `DATABASE_URL` unset may still let `/health` and `/docs` load, but
-tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
+Leaving `DATABASE_URL` unset is only for explicit health/docs-only mode.
+Tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
 PostgreSQL, migrations, and authentication or explicit local dev bypass.
 
 ## Quick start (full — PostgreSQL + Redis via Docker)
@@ -34,10 +34,20 @@ Use this for agent chat, conversations, artifacts, and multi-tenant work.
 Requires Docker.
 
 ```bash
-cp .env.sample .env                # set OPENAI_API_KEY, DATABASE_URL, DEV_AUTH_BYPASS=true
+cp .env.sample .env
+# Edit .env:
+# OPENAI_API_KEY=sk-proj-...
+# DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
+# DEV_AUTH_BYPASS=true
+# DEV_TENANT_NAME=agentflow
+# DEV_USER_ID=local-dev
+# TENANT=agentflow
+# TENANT_NAMES=agentflow
+# PREWARM_TENANTS=agentflow
 make dev-db                        # starts dev api + postgres + redis
 make db-migrate-docker             # apply Alembic migrations
 make health                        # confirm http://localhost:8001 is up
+make doctor                        # diagnoses http://localhost:8001 by default
 ```
 
 `make dev-db` uses `docker/docker-start.sh dev --with-db` under the hood.
@@ -82,7 +92,7 @@ uv run bash scripts/run_ci_tests.sh
 
 # Migrations (Alembic)
 make db-migrate                    # main database
-bash scripts/migrate_all_databases.sh   # main + all tenant databases
+uv run python scripts/migrate_tenants.py # tenant-aware deployment runner; needs DATABASE_URL or AURORA_*
 uv run alembic heads               # detect migration conflicts
 
 # Dependency management
@@ -128,6 +138,10 @@ uv run python scripts/inspect_agent.py MainAgent
   commands, key files, large-file refactor candidates (same file via symlink).
 - [`docs/architecture.md`](docs/architecture.md) — request lifecycle,
   module boundaries, multi-tenancy, streaming durability.
+- [`docs/deployment.md`](docs/deployment.md) — local, Docker, and ECS
+  deployment runbooks, env matrix, auth modes, readiness checks.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) — common startup,
+  migration, auth, and streaming failures.
 - [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
 - [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy

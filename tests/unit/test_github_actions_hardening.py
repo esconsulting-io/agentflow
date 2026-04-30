@@ -116,3 +116,21 @@ def test_deploy_workflow_uses_only_oidc_and_read_permissions() -> None:
         "contents": "read",
         "id-token": "write",
     }
+
+
+def test_deploy_migrations_are_pinned_to_registered_new_image_revision() -> None:
+    workflow = _workflow("deploy.yaml")
+    jobs = workflow["jobs"]
+
+    register_job = jobs["register-migration-task-def"]
+    migrate_job = jobs["run-migrations"]
+
+    assert register_job["outputs"]["revision_arn"] == "${{ steps.register-task-def.outputs.revision_arn }}"
+    assert "register-migration-task-def" in migrate_job["needs"]
+    assert "needs.register-migration-task-def.result == 'success'" in migrate_job["if"]
+
+    run_task_script = next(
+        step["run"] for step in migrate_job["steps"] if step.get("name") == "Run migration Fargate task"
+    )
+    assert 'MIGRATION_TASK_DEF="${{ needs.register-migration-task-def.outputs.revision_arn }}"' in run_task_script
+    assert '--task-definition "$MIGRATION_TASK_DEF"' in run_task_script

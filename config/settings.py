@@ -299,15 +299,20 @@ class Settings(BaseSettings):
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
 
-# Create settings instance — fall back to defaults if validation fails
+NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
+
+# Create settings instance. Non-production keeps the best-effort fallback so
+# local tooling can still import the app while a developer repairs env vars.
+# Production must fail loudly instead of booting with partial defaults.
 try:
     settings = Settings()  # type: ignore
     logger.info("Settings loaded successfully")
 except (ValueError, TypeError, OSError) as e:
     logger.critical(f"Failed to load settings: {e}")
+    raw_environment = os.getenv("ENVIRONMENT", "dev").lower()
+    if raw_environment not in NON_PRODUCTION_ENVIRONMENTS:
+        raise
     settings = Settings.model_construct()  # type: ignore
-
-NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
 if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in NON_PRODUCTION_ENVIRONMENTS:

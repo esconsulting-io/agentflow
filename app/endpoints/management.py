@@ -296,30 +296,6 @@ async def get_agent_info(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@router.get("/", response_model=list[AgentInfo])
-async def list_agents(current_user: Auth0User = Depends(get_current_user)):
-    """List all registered agents."""
-    try:
-        registry = get_agent_registry()
-        agent_configs = await registry.list_active_agents(include_system_agents=True)
-        loaded_agents = await asyncio.gather(
-            *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
-            return_exceptions=True,
-        )
-        agents_info = [
-            _build_agent_info(agent, cfg.id)
-            for cfg, agent in zip(agent_configs, loaded_agents, strict=False)
-            if not isinstance(agent, Exception) and agent is not None
-        ]
-        logger.info(f"Returning {len(agents_info)} agents via /agents endpoint")
-        return agents_info
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing agents: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
-
-
 @router.delete("/{id}")
 async def remove_agent(id: str = Path(..., description="The agent ID")):
     """

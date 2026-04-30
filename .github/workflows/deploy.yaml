@@ -252,10 +252,12 @@ jobs:
           docker push $REGISTRY/$IMAGE_TAG
           docker push $REGISTRY/$IMAGE_TAG_LATEST
 
-  # Deploy API service + scheduled wake worker service to ECS
+  # Deploy API service + scheduled wake worker service to ECS after the
+  # tenant-aware migration task has succeeded for the new image.
   deploy:
     name: Deploy ${{ matrix.service.name }} to ECS
-    needs: [determine-context, build-and-push-image]
+    needs: [determine-context, build-and-push-image, run-migrations]
+    if: ${{ needs.run-migrations.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -417,7 +419,7 @@ jobs:
           DEPLOY_URL="${{ needs.determine-context.outputs.deploy_url }}"
           echo "Running smoke tests against $DEPLOY_URL"
 
-          # Health check — verify the service is responding
+          # Liveness check — verify the service is responding
           HTTP_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/health" || echo "000")
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "::error::Health check failed: $DEPLOY_URL/health returned HTTP $HTTP_STATUS"
@@ -425,7 +427,7 @@ jobs:
           fi
           echo "Health check passed (HTTP $HTTP_STATUS)"
 
-          # Verify response body is valid JSON with expected fields
+          # Verify liveness response body is valid JSON with expected fields
           HEALTH_BODY=$(curl -s --max-time 10 "$DEPLOY_URL/health")
           HEALTH_STATUS=$(echo "$HEALTH_BODY" | jq -r '.status // empty')
           if [ "$HEALTH_STATUS" != "healthy" ] && [ "$HEALTH_STATUS" != "degraded" ]; then
@@ -438,8 +440,16 @@ jobs:
           fi
           echo "Status: $HEALTH_STATUS"
 
+          # Readiness check — verify the service can reach tenant storage
+          READY_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/ready" || echo "000")
+          if [ "$READY_STATUS" != "200" ]; then
+            echo "::error::Readiness check failed: $DEPLOY_URL/ready returned HTTP $READY_STATUS"
+            exit 1
+          fi
+          echo "Readiness check passed (HTTP $READY_STATUS)"
+
           # Artifact types endpoint — verify API routing works
-          TYPES_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/artifacts/types" || echo "000")
+          TYPES_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$DEPLOY_URL/api/v1/artifacts/types" || echo "000")
           if [ "$TYPES_STATUS" != "200" ]; then
             echo "::warning::Artifact types endpoint returned HTTP $TYPES_STATUS (may require auth)"
           else
@@ -490,6 +500,8 @@ jobs:
     needs: [determine-context, build-and-push-image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      revision_arn: ${{ steps.register-task-def.outputs.revision_arn }}
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
       url: ${{ needs.determine-context.outputs.deploy_url }}
@@ -558,6 +570,7 @@ jobs:
           environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
 
       - name: Register new task definition revision
+        id: register-task-def
         env:
           MIGRATION_TASK_DEF: ${{ needs.determine-context.outputs.migration_task_def }}
           RENDERED_TASK_DEF: ${{ steps.render-task-def.outputs.task-definition }}
@@ -573,25 +586,20 @@ jobs:
           fi
 
           echo "Registered: $REVISION_ARN"
+          echo "revision_arn=$REVISION_ARN" >> "$GITHUB_OUTPUT"
           echo "## Migration Task Definition Registered" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- Family: \`$MIGRATION_TASK_DEF\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Revision: \`$REVISION_ARN\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # Run tenant-aware database migrations after ECS services are deployed.
+  # Run tenant-aware database migrations before ECS services are deployed.
   #
-  # `register-migration-task-def` is in `needs:` for log ordering only — this
-  # job has no functional dependency on the new revision because it injects
-  # every env it needs via `--overrides`. We deliberately do NOT gate on
-  # `register-migration-task-def.result == 'success'`: a transient register
-  # failure (IAM hiccup, ECS API throttle, jq schema drift) would otherwise
-  # silently skip migrations and leave the deployed app code running against
-  # an un-migrated schema. The benefit of the new revision is purely for
-  # *other* callers (onboarding's lambda) — losing it here is acceptable.
+  # The registration job is required: the migration task must run the newly
+  # built image before ECS services are updated to that same image.
   run-migrations:
     name: Run Tenant Migrations
-    needs: [determine-context, build-and-push-image, deploy, register-migration-task-def]
-    if: ${{ always() && needs.deploy.result == 'success' }}
+    needs: [determine-context, build-and-push-image, register-migration-task-def]
+    if: ${{ needs.build-and-push-image.result == 'success' && needs.register-migration-task-def.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -655,9 +663,14 @@ jobs:
           MIGRATION_SUBNETS: ${{ vars.MIGRATION_SUBNETS || 'subnet-0ff5b72aaae5bab64,subnet-0a1b9904' }}
         run: |
           CLUSTER="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
-          MIGRATION_TASK_DEF="${{ needs.determine-context.outputs.migration_task_def }}"
+          MIGRATION_TASK_DEF="${{ needs.register-migration-task-def.outputs.revision_arn }}"
           MIGRATION_CONTAINER="${{ needs.determine-context.outputs.migration_container }}"
           MIGRATION_SG_NAME="${{ needs.determine-context.outputs.migration_security_group }}"
+
+          if [ -z "$MIGRATION_TASK_DEF" ]; then
+            echo "::error::Migration task definition revision output is empty"
+            exit 1
+          fi
 
           SECURITY_GROUP=$(aws ec2 describe-security-groups \
             --filters Name=group-name,Values="$MIGRATION_SG_NAME" \
