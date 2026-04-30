@@ -194,16 +194,23 @@ def test_list_all_conversations_returns_paginated_results():
         _make_conversation(conversation_id="conv_1", title="First", has_active_generation=True),
         _make_conversation(conversation_id="conv_2", title=None),
     ]
-    with patch.object(
-        conversations.ConversationService,
-        "list_conversations",
-        new=AsyncMock(return_value=convs),
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=convs),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=42),
+        ),
     ):
         response = client.get("/conversations", params={"limit": 10, "offset": 0})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["total"] == 2
+    assert body["total"] == 42
     assert body["limit"] == 10
     assert body["offset"] == 0
     assert len(body["conversations"]) == 2
@@ -211,6 +218,57 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["conversations"][1]["title"] == "New Conversation"
     assert body["conversations"][0]["has_active_generation"] is True
     assert body["conversations"][1]["has_active_generation"] is False
+
+
+def test_search_conversations_rejects_blank_query():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "search_conversations", new=AsyncMock()) as mock_search:
+        response = client.get("/conversations/search", params={"q": "   "})
+
+    assert response.status_code == 400
+    assert "blank" in response.json()["detail"]
+    mock_search.assert_not_awaited()
+
+
+def test_search_conversations_returns_normalized_query():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_search", title="Search hit")
+
+    with patch.object(
+        conversations.ConversationService,
+        "search_conversations",
+        new=AsyncMock(return_value=[conv]),
+    ) as mock_search:
+        response = client.get("/conversations/search", params={"q": "  renewal  ", "limit": 5})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query"] == "renewal"
+    assert body["total"] == 1
+    mock_search.assert_awaited_once_with("renewal", limit=5, user_id="auth0|user_test")
+
+
+def test_cached_result_routes_remain_available():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    result_cache = Mock()
+    result_cache.get = AsyncMock(return_value={"items": [1, 2]})
+    result_cache.get_items = AsyncMock(return_value=[1, 2])
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations, "get_result_cache", return_value=result_cache),
+    ):
+        full_response = client.get("/conversations/conv_1/cached-results/cr_123")
+        items_response = client.get("/conversations/conv_1/cached-results/cr_123/items")
+
+    assert full_response.status_code == 200
+    assert full_response.json()["data"] == {"items": [1, 2]}
+    assert items_response.status_code == 200
+    assert items_response.json()["items"] == [1, 2]
 
 
 def test_create_conversation_returns_persisted_shell():
@@ -252,10 +310,17 @@ def test_conversation_routes_allow_scoped_machine_principal():
     app = _build_test_app(_test_machine_with_conversation_scope)
     client = TestClient(app)
 
-    with patch.object(
-        conversations.ConversationService,
-        "list_conversations",
-        new=AsyncMock(return_value=[]),
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=0),
+        ),
     ):
         response = client.get("/conversations")
 

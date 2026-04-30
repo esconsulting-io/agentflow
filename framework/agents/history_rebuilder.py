@@ -65,13 +65,19 @@ _history_cache = SharedCache(
 )
 
 
-def _cache_key(conversation_id: str) -> str:
+def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
     """Namespace the cache key by tenant so a shared Redis instance can't
     leak snapshots across tenants (defense in depth — conversation IDs
     are globally unique today, but this future-proofs the isolation).
+
+    Historical user messages include localized datetime reminders, so the
+    timezone is part of the cache identity. Otherwise a user opening the same
+    conversation from another timezone within the TTL can receive stale local
+    timestamps from the previous viewer's cached rebuild.
     """
     tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}"
+    tz = (user_timezone or "UTC").strip() or "UTC"
+    return f"{tenant}:{conversation_id}:tz:{tz}"
 
 
 def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
@@ -136,7 +142,7 @@ async def rebuild(
     use_cache = parent_call_id is None and min_seq is None
 
     if use_cache:
-        cache_key = _cache_key(conversation_id)
+        cache_key = _cache_key(conversation_id, user_timezone)
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
@@ -176,7 +182,13 @@ async def rebuild(
                     )
                     history, seq_map = rebuilder.run()
                     if use_cache and history:
-                        await _write_cache_snapshot(conversation_id, merged_parts, history, seq_map)
+                        await _write_cache_snapshot(
+                            conversation_id,
+                            merged_parts,
+                            history,
+                            seq_map,
+                            user_timezone=user_timezone,
+                        )
                     if include_seq_map:
                         return history, seq_map
                     return history
@@ -194,7 +206,7 @@ async def rebuild(
     history, seq_map = rebuilder.run()
 
     if use_cache and history:
-        await _write_cache_snapshot(conversation_id, all_parts, history, seq_map)
+        await _write_cache_snapshot(conversation_id, all_parts, history, seq_map, user_timezone=user_timezone)
 
     if include_seq_map:
         return history, seq_map
@@ -227,6 +239,8 @@ async def _write_cache_snapshot(
     all_parts: list[Any],
     history: list[dict[str, Any]],
     seq_map: list[int | None],
+    *,
+    user_timezone: str | None = None,
 ) -> None:
     """Persist raw parts + rebuilt history under the conversation cache key.
 
@@ -248,7 +262,7 @@ async def _write_cache_snapshot(
     }
     if all(isinstance(p, ConversationPartData) for p in all_parts):
         snapshot["parts"] = [p.model_dump(mode="json") for p in all_parts]
-    await _history_cache.set(_cache_key(conversation_id), snapshot)
+    await _history_cache.set(_cache_key(conversation_id, user_timezone), snapshot)
 
 
 # ---------------------------------------------------------------------------

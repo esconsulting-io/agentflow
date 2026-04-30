@@ -224,6 +224,42 @@ class ConversationMessageListResponse(BaseModel):
     offset: int
 
 
+class ConversationSummary(BaseModel):
+    """Summary of a conversation for list responses."""
+
+    id: str
+    title: str | None
+    agent_id: str | None
+    created_at: str
+    updated_at: str
+    is_active: bool
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+    last_read_at: str | None = None
+    has_active_generation: bool = False
+    message_count: int | None = None
+
+
+class ConversationListResponse(BaseModel):
+    """Response for listing conversations."""
+
+    conversations: list[ConversationSummary]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool | None = None
+
+
+class ConversationSearchResponse(BaseModel):
+    """Response body for searching conversation chat history."""
+
+    conversations: list[ConversationSummary]
+    total: int
+    limit: int
+    query: str
+
+
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -322,6 +358,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "source_metadata": getattr(conversation, "source_metadata", None),
         "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
+        "message_count": getattr(conversation, "message_count", None),
     }
 
 
@@ -756,7 +793,7 @@ async def create_conversation(
         raise HTTPException(status_code=500, detail="Failed to create conversation") from e
 
 
-@router.get("")
+@router.get("", response_model=ConversationListResponse)
 async def list_all_conversations(
     current_user: Auth0User = Depends(get_conversation_principal),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
@@ -766,7 +803,7 @@ async def list_all_conversations(
     source_ref_id: str | None = Query(None, description="Filter by source_ref.playbookUuid in metadata"),
     source: str | None = Query(None, description="Filter by metadata.source (e.g. 'playground', 'sidebar')"),
     exclude_source: str | None = Query(None, description="Exclude conversations with this metadata.source"),
-):
+) -> ConversationListResponse:
     """
     List all conversations with pagination (tenant-scoped).
 
@@ -786,27 +823,65 @@ async def list_all_conversations(
                 detail="source_ref_id is required when all_users=true",
             )
         user_filter = None if all_users else current_user.auth0_user_id
-        conversations = await ConversationService.list_conversations(
-            user_id=user_filter,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id,
-            source_ref_id=source_ref_id,
-            source=source,
-            exclude_source=exclude_source,
+        conversations, total = await asyncio.gather(
+            ConversationService.list_conversations(
+                user_id=user_filter,
+                limit=limit,
+                offset=offset,
+                agent_id=agent_id,
+                source_ref_id=source_ref_id,
+                source=source,
+                exclude_source=exclude_source,
+            ),
+            ConversationService.count_conversations(
+                user_id=user_filter,
+                agent_id=agent_id,
+                source_ref_id=source_ref_id,
+                source=source,
+                exclude_source=exclude_source,
+            ),
         )
 
-        return {
-            "conversations": [_conversation_summary_payload(conv) for conv in conversations],
-            "total": len(conversations),
-            "limit": limit,
-            "offset": offset,
-        }
+        return ConversationListResponse(
+            conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error listing conversations: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to list conversations") from e
+
+
+@router.get("/search", response_model=ConversationSearchResponse)
+async def search_conversations(
+    q: str = Query(..., min_length=1, description="Search text for titles and visible user/assistant messages"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+    limit: int = Query(20, ge=1, le=100, description="Maximum number of conversations to return"),
+) -> ConversationSearchResponse:
+    """Search the current user's conversation titles and flat chat history."""
+    try:
+        normalized_query = q.strip()
+        if not normalized_query:
+            raise HTTPException(status_code=400, detail="Search query cannot be blank")
+        conversations = await ConversationService.search_conversations(
+            normalized_query,
+            limit=limit,
+            user_id=current_user.auth0_user_id,
+        )
+        return ConversationSearchResponse(
+            conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
+            total=len(conversations),
+            limit=limit,
+            query=normalized_query,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error searching conversations: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to search conversations") from e
 
 
 @router.get("/{conversation_id}")
@@ -1524,31 +1599,6 @@ async def update_conversation(
 # ---------------------------------------------------------------------------
 
 
-class ConversationSummary(BaseModel):
-    """Summary of a conversation for list responses."""
-
-    id: str
-    title: str | None
-    agent_id: str | None
-    created_at: str
-    updated_at: str
-    is_active: bool
-    source: str | None = None
-    source_id: str | None = None
-    source_metadata: dict[str, Any] | None = None
-    last_read_at: str | None = None
-    has_active_generation: bool = False
-
-
-class ConversationListResponse(BaseModel):
-    """Response for listing conversations."""
-
-    conversations: list[ConversationSummary]
-    total: int
-    limit: int
-    offset: int
-
-
 class MessageSummary(BaseModel):
     """Summary of a message in a conversation."""
 
@@ -1579,6 +1629,7 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
         source_metadata=getattr(conv, "source_metadata", None),
         last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
         has_active_generation=bool(getattr(conv, "has_active_generation", False)),
+        message_count=getattr(conv, "message_count", None),
     )
 
 
@@ -1650,25 +1701,46 @@ async def list_conversations(
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    include_total: bool = Query(False, description="Return an exact total count"),
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
     try:
+        # When the caller asks for an exact total we issue a separate COUNT
+        # and only need `limit` rows; without one we over-fetch by 1 to
+        # detect more pages without a second query. The two paths derive
+        # `has_more` differently — under `include_total`, `len > limit` is
+        # impossible (we only fetched `limit`), so it would always evaluate
+        # to False and the field would be meaningless.
+        fetch_limit = limit if include_total else limit + 1
         conversations = await ConversationService.list_conversations(
             user_id=current_user.auth0_user_id,
-            limit=limit,
+            limit=fetch_limit,
             offset=offset,
             agent_id=agent_id,
         )
+        sentinel_has_more = len(conversations) > limit
+        conversations = conversations[:limit]
+
+        total = None
+        if include_total:
+            total = await ConversationService.count_conversations(
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_id,
+            )
+            has_more = (offset + limit) < total
+        else:
+            has_more = sentinel_has_more
 
         # Convert to response format
         conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
 
         return ConversationListResponse(
             conversations=conversation_summaries,
-            total=len(conversation_summaries),
+            total=total if total is not None else len(conversation_summaries),
             limit=limit,
             offset=offset,
+            has_more=has_more,
         )
     except HTTPException:
         raise

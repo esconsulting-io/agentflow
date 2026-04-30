@@ -82,7 +82,7 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
 
     assert len(history) == 2
     # Cache should now contain a snapshot for this tenant+conversation.
-    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
+    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:UTC")
     assert isinstance(cached, dict)
     assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
     assert cached["max_seq"] == 2
@@ -184,7 +184,27 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
         # Switch to Tenant B, same conversation_id → must NOT hit tenant A's cache
         tenant["current"] = "tenant-b"
         hist_b = await history_rebuilder.rebuild("conv-1")
-        assert hist_b[0]["content"] == "tenant-b message"
+    assert hist_b[0]["content"] == "tenant-b message"
+
+
+@pytest.mark.asyncio
+async def test_cache_keys_are_timezone_scoped(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [_part(1, "user", "hello")]
+
+    get_parts = AsyncMock(return_value=parts)
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=get_parts,
+    ):
+        await history_rebuilder.rebuild("conv-1", user_timezone="America/New_York")
+        await history_rebuilder.rebuild("conv-1", user_timezone="Europe/London")
+
+    cached_ny = await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:America/New_York")
+    cached_london = await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:Europe/London")
+    assert isinstance(cached_ny, dict)
+    assert isinstance(cached_london, dict)
 
 
 @pytest.mark.asyncio
@@ -487,7 +507,7 @@ async def test_current_cache_format_without_parts_falls_back_to_full_requery(mon
 
     # Manually write an old-format entry (no "parts" key)
     await history_rebuilder._history_cache.set(
-        "tenant-a:conv-1",
+        "tenant-a:conv-1:tz:UTC",
         {
             "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
             "history": [{"role": "user", "content": "stale"}],
@@ -530,7 +550,7 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     await history_rebuilder._history_cache.set(
-        "tenant-a:conv-1",
+        "tenant-a:conv-1:tz:UTC",
         {
             "history": [
                 {"role": "user", "content": "What is 2+2?"},
@@ -576,7 +596,7 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
     assert len(result) == 2
     assert result[1]["role"] == MessageRole.ASSISTANT
     assert result[1]["content"] == "Four."
-    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
+    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:UTC")
     assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
 
 
@@ -592,7 +612,7 @@ async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
 
     # Corrupt entry: "parts" has a dict missing required fields
     await history_rebuilder._history_cache.set(
-        "tenant-a:conv-1",
+        "tenant-a:conv-1:tz:UTC",
         {
             "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
             "history": [{"role": "user", "content": "old"}],

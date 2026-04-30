@@ -11,10 +11,19 @@ contains them.
 
 import math
 import re
+from typing import NamedTuple
 
 _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 _MIN_TOKEN_LEN = 3
 _PHRASE_BONUS = 1.0
+
+
+class ArchivalMemoryMatch(NamedTuple):
+    """One matched archival-memory line with its relevance score."""
+
+    content: str
+    score: float
+    line_number: int
 
 
 def _stem(token: str) -> str:
@@ -38,7 +47,7 @@ def _tokenize(text: str) -> list[str]:
     return [_stem(t) for t in raw if len(t) >= _MIN_TOKEN_LEN]
 
 
-def search_archival_memory(content: str, query: str, max_results: int = 10) -> list[str]:
+def search_archival_memory_scored(content: str, query: str, max_results: int = 10) -> list[ArchivalMemoryMatch]:
     """Return archival memory lines matching the query, ranked by relevance.
 
     If query is empty, returns all lines (supports "view all" mode).
@@ -48,7 +57,12 @@ def search_archival_memory(content: str, query: str, max_results: int = 10) -> l
         return []
 
     if not query.strip():
-        return lines
+        # "View all" mode — the docstring promises every line, and
+        # `recall_archival` (LLM memory tool) relies on this contract to
+        # enumerate the full archive when the agent passes an empty query.
+        # Don't apply `max_results` here; that cap is intended only as a
+        # relevance-rank truncator for non-empty queries below.
+        return [ArchivalMemoryMatch(content=line, score=1.0, line_number=idx + 1) for idx, line in enumerate(lines)]
 
     query_lower = query.lower()
     query_tokens = set(_tokenize(query_lower))
@@ -70,4 +84,11 @@ def search_archival_memory(content: str, query: str, max_results: int = 10) -> l
             scored.append((score, idx, line))
 
     scored.sort(key=lambda x: (-x[0], x[1]))
-    return [line for _, _, line in scored[:max_results]]
+    return [
+        ArchivalMemoryMatch(content=line, score=score, line_number=idx + 1) for score, idx, line in scored[:max_results]
+    ]
+
+
+def search_archival_memory(content: str, query: str, max_results: int = 10) -> list[str]:
+    """Return matching archival memory lines without scores."""
+    return [match.content for match in search_archival_memory_scored(content, query, max_results)]

@@ -159,9 +159,14 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
 
-    # Background task runs on its own; wait for it.
-    for _ in range(20):
-        if llm.prompts:
+    # Background task runs on its own; wait for both the LLM prompt AND
+    # the subsequent checkpoint write to land. The previous loop only
+    # waited for `llm.prompts` to populate, but `compare_and_set` is
+    # awaited *after* the LLM call returns — under CI contention the
+    # store assertion below would race the event loop and intermittently
+    # see an empty dict.
+    for _ in range(40):
+        if llm.prompts and "conv_cold_bg" in store:
             break
         await asyncio.sleep(0.05)
     assert len(llm.prompts) == 1

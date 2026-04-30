@@ -1344,6 +1344,7 @@ class Agent(PromptMixin, Executable):
                     await _checkpoint_durable_text(
                         "failed_partial",
                         {"error_message": error_message, "error_type": error_type},
+                        force=True,
                     )
                     raise RuntimeError(f"{error_type}: {error_message}")
                 else:
@@ -1364,6 +1365,7 @@ class Agent(PromptMixin, Executable):
                 await _checkpoint_durable_text(
                     "cancelled_partial",
                     {"error_message": "Operation cancelled by user request", "error_type": "OperationCancelled"},
+                    force=True,
                 )
             raise
         except Exception as exc:
@@ -1371,6 +1373,7 @@ class Agent(PromptMixin, Executable):
                 await _checkpoint_durable_text(
                     "failed_partial",
                     {"error_message": str(exc), "error_type": type(exc).__name__},
+                    force=True,
                 )
             raise
         finally:
@@ -1378,6 +1381,7 @@ class Agent(PromptMixin, Executable):
                 await _checkpoint_durable_text(
                     "cancelled_partial",
                     {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
+                    force=True,
                 )
 
         yield (

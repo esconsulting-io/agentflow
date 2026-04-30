@@ -41,8 +41,13 @@ def _test_user() -> Auth0User:
 def _make_block(block_type: str = "core", content: str = "- likes Python") -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
+        id=f"mem_{block_type}",
+        subject_type="user",
+        subject_id="auth0|user_test",
+        owner_user_id="auth0|user_test",
         block_type=block_type,
         content=content,
+        created_at=now,
         updated_at=now,
     )
 
@@ -50,10 +55,7 @@ def _make_block(block_type: str = "core", content: str = "- likes Python") -> Si
 def test_list_memory_blocks_returns_empty_list_for_new_user():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    mock_db = AsyncMock()
-    mock_db.list_memory_blocks = AsyncMock(return_value=[])
-
-    with patch.object(memory, "get_database", new=AsyncMock(return_value=mock_db)):
+    with patch.object(memory, "list_memory_blocks_service", new=AsyncMock(return_value=[])):
         response = client.get("/memory/blocks")
 
     assert response.status_code == 200
@@ -63,12 +65,11 @@ def test_list_memory_blocks_returns_empty_list_for_new_user():
 def test_list_memory_blocks_returns_core_and_archival():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    mock_db = AsyncMock()
-    mock_db.list_memory_blocks = AsyncMock(
-        return_value=[_make_block("core", "- core fact"), _make_block("archival", "- archival fact")],
-    )
-
-    with patch.object(memory, "get_database", new=AsyncMock(return_value=mock_db)):
+    with patch.object(
+        memory,
+        "list_memory_blocks_service",
+        new=AsyncMock(return_value=[_make_block("core", "- core fact"), _make_block("archival", "- archival fact")]),
+    ):
         response = client.get("/memory/blocks")
 
     assert response.status_code == 200
@@ -100,4 +101,5 @@ def test_get_memory_block_returns_content():
     payload = response.json()
     assert payload["block_type"] == "core"
     assert payload["content"] == "- remembered fact"
+    assert payload["scope"] == "user"
     assert "updated_at" in payload

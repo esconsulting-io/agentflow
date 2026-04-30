@@ -13,15 +13,15 @@ they don't need to know the storage encoding:
 ``owner_user_id`` always equals ``user_id`` — it's about ownership/auth, not
 scope.
 
-Writer contract:
-- ``update_memory_block`` is last-write-wins. Retained for
-  ``PUT /memory/blocks/{block_type}`` where the caller explicitly wants
-  last-write semantics (admin UI "save" buttons).
+- ``update_memory_block`` is last-write-wins and should only be used by
+  internal callers that already own the merge decision.
 - ``update_memory_block_with_cas`` is optimistic compare-and-set with no
-  retry. Used by the ``update_memory`` tool path so two concurrent tool
-  calls (e.g. two browser tabs) cannot silently clobber each other. Raises
-  ``MemoryBlockConflict`` on conflict so the caller surfaces it to the
-  LLM as a retry/refresh signal.
+  retry. Used by tool paths so two concurrent calls cannot silently clobber
+  each other. Raises ``MemoryBlockConflict`` on conflict so the caller
+  surfaces it to the LLM as a retry/refresh signal.
+- ``update_memory_block_with_expected`` is explicit compare-and-set for API
+  and SDK clients: callers pass the ``updated_at`` they read; ``None`` means
+  create-only.
 - ``cas_update_memory_blocks_atomic`` is compare-and-set on row presence +
   ``updated_at`` across multiple ``MemoryUpdate`` entries (any mix of
   scopes and block_types) in one transaction. Used by sleep-time so it
@@ -32,13 +32,14 @@ Writer contract:
 Content is **full replace per block**, never a patch.
 """
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
 from framework.database.base import MemoryBlockData
 from framework.database.connection import get_database
-from framework.memory.recall import search_archival_memory
+from framework.memory.recall import search_archival_memory, search_archival_memory_scored
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 
 BLOCK_SIZE_LIMITS = {"core": 4000, "archival": 8000}
@@ -84,6 +85,19 @@ class MemoryBlockConflict(RuntimeError):
     write. The caller should re-read the current block and merge
     rather than retrying blindly.
     """
+
+
+@dataclass(kw_only=True)
+class MemoryRecallResult:
+    """Structured archival-memory recall match."""
+
+    content: str
+    score: float
+    block_type: str
+    scope: Scope
+    agent_id: str | None
+    line_number: int
+    updated_at: datetime
 
 
 def _scope_to_subject(user_id: str, scope: Scope, agent_id: str | None) -> tuple[str, str]:
@@ -195,6 +209,61 @@ async def update_memory_block_with_cas(
     return result
 
 
+async def update_memory_block_with_expected(
+    user_id: str,
+    content: str,
+    block_type: str = "core",
+    *,
+    expected_updated_at: datetime | None = None,
+    scope: Scope = "user",
+    agent_id: str | None = None,
+) -> MemoryBlockData:
+    """CAS upsert using an explicit caller-supplied ``updated_at`` expectation.
+
+    ``expected_updated_at=None`` means "create this block only if it does not
+    already exist." A datetime means "replace only if the existing row still
+    has exactly that timestamp."
+    """
+    _validate_block_content(content, block_type)
+    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
+    db = await get_database()
+    result = await db.upsert_memory_block(
+        user_id,
+        subject_type,
+        subject_id,
+        block_type,
+        content,
+        expected_updated_at=expected_updated_at,
+        check_cas=True,
+    )
+    if result is None:
+        scope_label = f"{scope}:{agent_id}" if scope == "agent" else scope
+        raise MemoryBlockConflict(f"memory block {block_type!r} ({scope_label}) was modified concurrently")
+    if block_type == "core":
+        invalidate_user_prompt_block_cache()
+    return result
+
+
+async def list_memory_blocks(
+    user_id: str,
+    *,
+    scope: Scope | Literal["all"] = "user",
+    agent_id: str | None = None,
+) -> list[MemoryBlockData]:
+    """List memory blocks visible under a user, agent, or all owned scopes."""
+    if scope != "agent" and agent_id is not None:
+        raise ValueError("agent_id is only valid with scope='agent'")
+    db = await get_database()
+    if scope == "user":
+        return await db.list_memory_blocks(user_id, subject_type="user", subject_id=user_id)
+    if scope == "agent":
+        _, subject_id = _scope_to_subject(user_id, "agent", agent_id)
+        return await db.list_memory_blocks(user_id, subject_type="agent", subject_id=subject_id)
+    if scope == "all":
+        return await db.list_memory_blocks(user_id)
+    raise ValueError(f"unknown scope {scope!r}; expected 'user', 'agent', or 'all'")
+
+
 async def cas_update_memory_blocks_atomic(
     user_id: str,
     updates: list[MemoryUpdate],
@@ -256,3 +325,47 @@ async def recall_archival(
         return None
     combined = "\n".join(part for part in (user_content, agent_content) if part)
     return search_archival_memory(combined, query)
+
+
+async def recall_archival_entries(
+    user_id: str,
+    query: str,
+    *,
+    agent_id: str | None = None,
+    limit: int = 10,
+) -> list[MemoryRecallResult]:
+    """Structured archival recall across user scope plus optional agent scope."""
+    blocks: list[tuple[Scope, str | None, MemoryBlockData]] = []
+    if agent_id:
+        user_block, agent_block = await asyncio.gather(
+            get_memory_block(user_id, "archival"),
+            get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id),
+        )
+    else:
+        user_block = await get_memory_block(user_id, "archival")
+        agent_block = None
+
+    if user_block and user_block.content:
+        blocks.append(("user", None, user_block))
+    if agent_id and agent_block and agent_block.content:
+        blocks.append(("agent", agent_id, agent_block))
+    if not blocks:
+        return []
+
+    results: list[MemoryRecallResult] = []
+    for scope, scoped_agent_id, block in blocks:
+        for match in search_archival_memory_scored(block.content, query, max_results=limit):
+            results.append(
+                MemoryRecallResult(
+                    content=match.content,
+                    score=match.score,
+                    block_type=block.block_type,
+                    scope=scope,
+                    agent_id=scoped_agent_id,
+                    line_number=match.line_number,
+                    updated_at=block.updated_at,
+                )
+            )
+
+    results.sort(key=lambda result: (-result.score, 0 if result.scope == "user" else 1, result.line_number))
+    return results[:limit]

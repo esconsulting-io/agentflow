@@ -191,6 +191,24 @@ class ConversationService:
         )
 
     @staticmethod
+    async def count_conversations(
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
+    ) -> int:
+        """Count conversations matching list_conversations filters."""
+        db = await get_database()
+        return await db.count_conversations(
+            user_id=user_id,
+            agent_id=agent_id,
+            source_ref_id=source_ref_id,
+            source=source,
+            exclude_source=exclude_source,
+        )
+
+    @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         from framework.tools.result_cache import get_result_cache

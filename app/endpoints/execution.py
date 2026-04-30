@@ -250,23 +250,17 @@ async def _reserve_seq_and_persist_user_message(
     initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
     if conversation_id and message_id:
-        try:
-            await _persist_user_message(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                content=content,
-                seq=initial_seq,
-                log_label=log_label,
-                enrichment_data=enrichment_data,
-                turn_input=turn_input,
-                attachment_ids=attachment_ids,
-            )
-            initial_seq += 1
-        except Exception:  # noqa: BLE001 — logged by _persist_user_message; agent proceeds
-            logger.warning(
-                f"User message persist failed (agent continues) conversation_id={conversation_id} "
-                f"message_id={message_id} attachment_ids={attachment_ids}"
-            )
+        await _persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=content,
+            seq=initial_seq,
+            log_label=log_label,
+            enrichment_data=enrichment_data,
+            turn_input=turn_input,
+            attachment_ids=attachment_ids,
+        )
+        initial_seq += 1
 
     return initial_seq
 
@@ -954,6 +948,7 @@ async def _consume_detached_chat_stream(
     conversation_id: str,
     user_id: str | None,
     tenant_name: str,
+    agent_id: str | None,
     root_call_id: str,
     request_lock_acquired: bool,
     request_lock_key: tuple[str, str] | None,
@@ -1017,6 +1012,13 @@ async def _consume_detached_chat_stream(
                         )
                     except Exception as e:  # noqa: BLE001 — background cleanup should not mask finalization
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
+                if final_status == "completed" and user_id:
+                    schedule_memory_creation(
+                        conversation_id,
+                        user_id,
+                        tenant_name,
+                        agent_id=agent_id,
+                    )
         finally:
             await relay.finish()
 
@@ -1447,13 +1449,6 @@ async def chat_with_agent(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
                     )
-                schedule_memory_creation(
-                    conversation_id,
-                    current_user.auth0_user_id,
-                    current_user.tenant_name,
-                    agent_id=agent._db_agent_id,
-                )
-
                 # Consume the agent run in a detached task. The browser's SSE
                 # connection is now only a live subscriber; navigating away
                 # closes the stream without cancelling the underlying run.
@@ -1468,6 +1463,7 @@ async def chat_with_agent(
                         conversation_id=conversation_id,
                         user_id=current_user.auth0_user_id,
                         tenant_name=current_user.tenant_name,
+                        agent_id=agent._db_agent_id,
                         root_call_id=runtime_call_id,
                         request_lock_acquired=_request_lock_acquired,
                         request_lock_key=_request_lock_key,
@@ -1513,12 +1509,17 @@ async def chat_with_agent(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
                 )
-            schedule_memory_creation(
-                conversation_id,
-                current_user.auth0_user_id,
-                current_user.tenant_name,
-                agent_id=agent._db_agent_id,
-            )
+            # Mirror the detached streaming path: only schedule sleep-time
+            # memory processing on a successful run. Failed/errored runs
+            # leave the memory tier untouched so a partial or broken turn
+            # doesn't seed misleading recollections.
+            if final_status == "completed":
+                schedule_memory_creation(
+                    conversation_id,
+                    current_user.auth0_user_id,
+                    current_user.tenant_name,
+                    agent_id=agent._db_agent_id,
+                )
             # Non-stream path: LLM work is done; release the dedup lock now
             # so fast-follow retries aren't blocked by a TTL with nothing to protect.
             if _request_lock_acquired and _request_lock_key is not None:
@@ -1993,7 +1994,7 @@ async def compress_conversation_history(
 ):
     """Compress (summarize) conversation history on-demand and stream the result.
 
-    Loads full conversation from DB, applies memory management (system +
+    Loads full conversation from DB, applies chat-history compaction (system +
     persisted summary + recent N), persists the compact checkpoint to
     conversation metadata, and streams progress as SSE. The full
     conversation_parts timeline is left untouched.
@@ -2047,7 +2048,7 @@ async def compress_conversation_history(
 
             yield Event.delta(
                 call_id=call_id,
-                content="Applying memory management...",
+                content="Applying chat-history compaction...",
                 seq=ctx.next_seq(),
             )
 

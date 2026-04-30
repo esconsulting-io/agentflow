@@ -44,6 +44,7 @@ def _conversation_row(conversation_id: str) -> SimpleNamespace:
 async def test_list_conversation_data_with_run_flags_marks_busy_rows():
     db = _make_db()
     db._conversation_ids_with_active_agent_run = AsyncMock(return_value={"conv_busy"})
+    db._conversation_message_counts = AsyncMock(return_value={"conv_busy": 3, "conv_idle": 0})
 
     result = await db._list_conversation_data_with_run_flags(
         session=AsyncMock(),
@@ -52,4 +53,6 @@ async def test_list_conversation_data_with_run_flags_marks_busy_rows():
 
     assert [conv.id for conv in result] == ["conv_busy", "conv_idle"]
     assert result[0].has_active_generation is True
+    assert result[0].message_count == 3
     assert result[1].has_active_generation is False
+    assert result[1].message_count == 0

@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -533,14 +533,17 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
     release_lock_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(exec_mod, "_finish_conversation_run_best_effort", finish_run_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
-    relay = exec_mod._DetachedSseRelay()
+    relay = exec_mod._DetachedSseRelay(conversation_id="conv-lock", root_call_id="agent-root")
     await exec_mod._consume_detached_chat_stream(
         event_generator=_event_generator(),
         relay=relay,
         conversation_id="conv-lock",
         user_id="test-user",
         tenant_name="syncly",
+        agent_id="agent-1",
         root_call_id="agent-root",
         request_lock_acquired=True,
         request_lock_key=("conv-lock", "msg-lock"),
@@ -557,6 +560,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         error_info=None,
     )
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    schedule_memory_mock.assert_called_once_with("conv-lock", "test-user", "syncly", agent_id="agent-1")
 
 
 @pytest.mark.asyncio

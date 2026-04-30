@@ -87,3 +87,18 @@ async def test_list_conversations_source_ref_filter_checks_promoted_and_legacy_m
     assert "playbook_uuid" in sql
     assert "conversations.extra_metadata" in sql
     assert "playbook_123" in sql
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_filters_to_visible_flat_messages() -> None:
+    db = _make_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations("renewal", user_id="auth0|user_test")
+
+    sql = _compile_sql(session.statement)
+    assert "conversation_parts.parent_call_id IS NULL" in sql
+    assert "conversation_parts.extra_metadata->>'ui_hidden'" in sql
+    assert "conversation_parts.extra_metadata->>'hidden'" in sql
+    assert "conversation_parts.extra_metadata->>'injected'" in sql

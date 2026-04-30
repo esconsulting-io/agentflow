@@ -30,32 +30,32 @@ def _make_block(
 # --- _scope_to_subject ----------------------------------------------------
 
 
-def test_scope_to_subject_user():
+async def test_scope_to_subject_user():
     assert memory_service._scope_to_subject("u1", "user", None) == ("user", "u1")
 
 
-def test_scope_to_subject_user_with_agent_id_raises():
+async def test_scope_to_subject_user_with_agent_id_raises():
     """A stray ``agent_id`` on user-scope is a footgun (caller probably meant
     scope='agent') — fail loud instead of silently dropping it."""
     with pytest.raises(ValueError, match="agent_id is only valid with scope='agent'"):
         memory_service._scope_to_subject("u1", "user", "agent-x")
 
 
-def test_scope_to_subject_agent():
+async def test_scope_to_subject_agent():
     assert memory_service._scope_to_subject("u1", "agent", "agent-x") == ("agent", "u1:agent-x")
 
 
-def test_scope_to_subject_agent_requires_agent_id():
+async def test_scope_to_subject_agent_requires_agent_id():
     with pytest.raises(ValueError, match="agent_id"):
         memory_service._scope_to_subject("u1", "agent", None)
 
 
-def test_scope_to_subject_agent_rejects_empty_agent_id():
+async def test_scope_to_subject_agent_rejects_empty_agent_id():
     with pytest.raises(ValueError, match="agent_id"):
         memory_service._scope_to_subject("u1", "agent", "")
 
 
-def test_scope_to_subject_unknown_scope():
+async def test_scope_to_subject_unknown_scope():
     with pytest.raises(ValueError, match="unknown scope"):
         memory_service._scope_to_subject("u1", "session", None)
 
@@ -341,7 +341,7 @@ async def test_cas_update_validates_each_update_content():
     mock_db.cas_update_memory_blocks_atomic.assert_not_called()
 
 
-def test_memory_update_agent_scope_requires_agent_id():
+async def test_memory_update_agent_scope_requires_agent_id():
     """``MemoryUpdate`` validates at construction so the error fires before any
     DB call — callers can't accidentally build a half-formed agent-scope write
     that would silently fall through to user-scope or surface late."""
@@ -349,7 +349,7 @@ def test_memory_update_agent_scope_requires_agent_id():
         MemoryUpdate(block_type="core", content="ok", scope="agent")
 
 
-def test_memory_update_user_scope_rejects_agent_id():
+async def test_memory_update_user_scope_rejects_agent_id():
     """A stray ``agent_id`` on user-scope is the silent footgun this validates
     against — a caller who meant ``scope='agent'`` but forgot the scope kwarg
     would otherwise drop the ``agent_id`` and write to user-scope."""

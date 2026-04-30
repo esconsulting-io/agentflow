@@ -108,6 +108,7 @@ class ConversationData(BaseModel):
     updated_at: datetime
     is_active: bool = True
     has_active_generation: bool = False
+    message_count: int | None = None
 
 
 class ConversationRunData(BaseModel):
@@ -390,6 +391,18 @@ class DatabaseInterface(ABC):
         exclude_source: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
+        pass
+
+    @abstractmethod
+    async def count_conversations(
+        self,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
+    ) -> int:
+        """Count conversations matching the same filters as list_conversations."""
         pass
 
     @abstractmethod

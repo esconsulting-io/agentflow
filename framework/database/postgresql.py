@@ -149,6 +149,51 @@ class PostgreSQLDatabase(DatabaseInterface):
             if hasattr(db_obj, column):
                 setattr(db_obj, column, value)
 
+    def _conversation_list_filters(
+        self,
+        *,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
+    ) -> list[Any]:
+        """Shared filters for list/count conversation queries."""
+        filters: list[Any] = [Conversation.is_active]
+
+        if user_id:
+            filters.append(
+                or_(
+                    Conversation.user_id == user_id,
+                    Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
+                )
+            )
+
+        if agent_id:
+            filters.append(Conversation.agent_id == agent_id)
+
+        source_expr = func.coalesce(
+            Conversation.source,
+            Conversation.extra_metadata["source"].as_string(),
+        )
+
+        if source_ref_id:
+            filters.append(
+                or_(
+                    Conversation.source_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
+                    Conversation.source_metadata["playbook_uuid"].as_string() == source_ref_id,
+                    Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
+                )
+            )
+
+        if source:
+            filters.append(source_expr == source)
+
+        if exclude_source:
+            filters.append(or_(source_expr.is_(None), source_expr != exclude_source))
+
+        return filters
+
     # Conversation operations
     async def create_conversation(self, conversation: ConversationData) -> ConversationData:
         """Create a new conversation."""
@@ -324,38 +369,15 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(Conversation.is_active)
-
-                if user_id:
-                    stmt = stmt.where(
-                        or_(
-                            Conversation.user_id == user_id,
-                            Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
-                        )
+                stmt = select(Conversation).where(
+                    *self._conversation_list_filters(
+                        user_id=user_id,
+                        agent_id=agent_id,
+                        source_ref_id=source_ref_id,
+                        source=source,
+                        exclude_source=exclude_source,
                     )
-
-                if agent_id:
-                    stmt = stmt.where(Conversation.agent_id == agent_id)
-
-                source_expr = func.coalesce(
-                    Conversation.source,
-                    Conversation.extra_metadata["source"].as_string(),
                 )
-
-                if source_ref_id:
-                    stmt = stmt.where(
-                        or_(
-                            Conversation.source_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
-                            Conversation.source_metadata["playbook_uuid"].as_string() == source_ref_id,
-                            Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
-                        )
-                    )
-
-                if source:
-                    stmt = stmt.where(source_expr == source)
-
-                if exclude_source:
-                    stmt = stmt.where(or_(source_expr.is_(None), source_expr != exclude_source))
 
                 stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)
@@ -368,6 +390,35 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to list conversations: {e}")
+            raise
+
+    async def count_conversations(
+        self,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        source_ref_id: str | None = None,
+        source: str | None = None,
+        exclude_source: str | None = None,
+    ) -> int:
+        """Count conversations matching list_conversations filters."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(func.count())
+                    .select_from(Conversation)
+                    .where(
+                        *self._conversation_list_filters(
+                            user_id=user_id,
+                            agent_id=agent_id,
+                            source_ref_id=source_ref_id,
+                            source=source,
+                            exclude_source=exclude_source,
+                        )
+                    )
+                )
+                return int((await session.scalar(stmt)) or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count conversations: {e}")
             raise
 
     async def delete_conversation(self, conversation_id: str) -> bool:
@@ -979,9 +1030,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             ConversationPart.conversation_id == conversation_id,
             ConversationPart.parent_call_id.is_(None),
             ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-            text("COALESCE(extra_metadata->>'ui_hidden', 'false') <> 'true'"),
-            text("COALESCE(extra_metadata->>'hidden', 'false') <> 'true'"),
-            text("COALESCE(extra_metadata->>'injected', 'false') <> 'true'"),
+            text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),
+            text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
+            text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
         )
         try:
             async with self.async_session_factory() as session:
@@ -2728,13 +2779,19 @@ class PostgreSQLDatabase(DatabaseInterface):
                 escaped_tokens = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in tokens]
                 token_conditions = [
                     or_(
-                        Conversation.title.ilike(f"%{t}%"),
+                        Conversation.title.ilike(f"%{t}%", escape="\\"),
                         exists(
                             select(ConversationPart.conversation_id).where(
                                 and_(
                                     ConversationPart.conversation_id == Conversation.id,
+                                    ConversationPart.parent_call_id.is_(None),
                                     ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-                                    ConversationPart.content.ilike(f"%{t}%"),
+                                    text(
+                                        "COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"
+                                    ),
+                                    text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
+                                    text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
+                                    ConversationPart.content.ilike(f"%{t}%", escape="\\"),
                                 )
                             )
                         ),
@@ -2743,11 +2800,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                 ]
 
                 conditions = [
-                    Conversation.is_active.is_(True),
+                    *self._conversation_list_filters(user_id=normalized_user_id),
                     *token_conditions,
                 ]
-                if normalized_user_id:
-                    conditions.append(Conversation.user_id == normalized_user_id)
 
                 matching_ids = select(Conversation.id).where(and_(*conditions)).distinct()
 
@@ -2764,6 +2819,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return await self._list_conversation_data_with_run_flags(
                     session,
                     conversations,
+                    include_message_counts=False,
                 )
 
         except SQLAlchemyError as e:
@@ -3061,17 +3117,45 @@ class PostgreSQLDatabase(DatabaseInterface):
         result = await session.execute(stmt)
         return {row[0] for row in result.all()}
 
+    async def _conversation_message_counts(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+    ) -> dict[str, int]:
+        """Visible flat user/assistant message counts for a page of conversations."""
+        if not conversation_ids:
+            return {}
+        message_filter = and_(
+            ConversationPart.conversation_id.in_(conversation_ids),
+            ConversationPart.parent_call_id.is_(None),
+            ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
+            text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),
+            text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
+            text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
+        )
+        stmt = (
+            select(ConversationPart.conversation_id, func.count().label("count"))
+            .where(message_filter)
+            .group_by(ConversationPart.conversation_id)
+        )
+        result = await session.execute(stmt)
+        return {str(conversation_id): int(count) for conversation_id, count in result.all()}
+
     async def _list_conversation_data_with_run_flags(
         self,
         session: AsyncSession,
         conversations: list[Conversation],
+        *,
+        include_message_counts: bool = True,
     ) -> list[ConversationData]:
         conv_ids = [c.id for c in conversations]
         busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
+        message_counts = await self._conversation_message_counts(session, conv_ids) if include_message_counts else {}
         return [
             self._conversation_to_data(
                 conv,
                 has_active_generation=(conv.id in busy_ids),
+                message_count=message_counts.get(conv.id, 0) if include_message_counts else None,
             )
             for conv in conversations
         ]
@@ -3082,6 +3166,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         db_conversation: Conversation,
         *,
         has_active_generation: bool = False,
+        message_count: int | None = None,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
@@ -3098,6 +3183,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
             has_active_generation=has_active_generation,
+            message_count=message_count,
         )
 
     def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData:
@@ -3305,6 +3391,10 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 await session.commit()
                 return self._memory_block_to_data(row)
+        except IntegrityError:
+            if check_cas and expected_updated_at is None:
+                return None
+            raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
             raise
@@ -3365,17 +3455,26 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 await session.commit()
                 return [self._memory_block_to_data(row) for row in rows]
+        except IntegrityError:
+            return None
         except SQLAlchemyError as e:
             logger.error(f"Failed to atomically upsert memory blocks for {owner_user_id}: {e}")
             raise
 
-    async def list_memory_blocks(self, owner_user_id: str, subject_type: str | None = None) -> list[MemoryBlockData]:
-        """List all memory blocks for a user, optionally filtered by subject_type."""
+    async def list_memory_blocks(
+        self,
+        owner_user_id: str,
+        subject_type: str | None = None,
+        subject_id: str | None = None,
+    ) -> list[MemoryBlockData]:
+        """List memory blocks for a user, optionally filtered by subject scope."""
         try:
             async with self.async_session_factory() as session:
                 stmt = select(MemoryBlock).where(MemoryBlock.owner_user_id == owner_user_id)
                 if subject_type:
                     stmt = stmt.where(MemoryBlock.subject_type == subject_type)
+                if subject_id:
+                    stmt = stmt.where(MemoryBlock.subject_id == subject_id)
                 result = await session.execute(stmt)
                 return [self._memory_block_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
