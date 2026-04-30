@@ -4,7 +4,8 @@ Synclinator is the automated PR reviewer configured in `.github/workflows/syncli
 
 ## Behavior
 
-- Runs manually through `workflow_dispatch` with a required pull request number input.
+- Runs on PR open, reopen, synchronize, and ready-for-review events through `pull_request_target`; it can also run
+  manually through `workflow_dispatch` with a required pull request number input.
 - Checks out the trusted workflow revision, then fetches the PR base and head as git data for review.
 - Uses `.github/prompts/synclinator.md` as the reviewer prompt.
 - Runs through Bash scripts under `scripts/github/`; no Python code or repo test suite is required for this automation.
@@ -24,12 +25,16 @@ Synclinator is the automated PR reviewer configured in `.github/workflows/syncli
 - Renders the PR comment with a compact score/findings table, severity icons, horizontal section dividers,
   collapsible severity sections, inline file/line locations, and best-effort impacted-code snippets with fenced-code
   languages inferred from each file path.
-- Fails closed when the model response cannot be normalized into the expected review schema.
+- Falls back to a score-3 manual-review result when the model response cannot be normalized into the expected review
+  schema.
 - Downgrades low-confidence Warning output to Suggestion so speculative findings do not prevent automatic approval.
+- Treats the model score as a proposal, then applies deterministic score ceilings for Critical findings, possible
+  secrets, high-confidence or repeated Warnings, model-response fallback handling, large PRs, elevated-risk files
+  without tests, and truncated review context.
 - Fails the workflow when Critical findings are present, which blocks merging when required checks are enforced.
 - Does not fail the workflow for Warning findings, but also does not auto-approve while warnings exist.
 - Auto-approves only when all of these are true:
-  - score is at least 4.0 out of 5
+  - final deterministic score is at least 4.0 out of 5
   - Critical finding count is zero
   - Warning finding count is zero
   - full-PR non-test, non-markdown changed line count is below 500
@@ -100,7 +105,33 @@ recommendation, and an inline location. Category, confidence, and blocking metad
 and are not shown in the rendered finding block.
 
 The visible review comment keeps the top table to only two rows: score and finding counts. Detailed review metadata is
-collapsed so the main review stays readable on GitHub.
+collapsed so the main review stays readable on GitHub. The score row includes the approval decision so large or risky
+PRs can clearly say that manual approval is required without adding more top-level table rows.
+
+## Scoring
+
+Synclinator separates the model-proposed score from the final deterministic score. The model proposes a 1-5 score based
+on the review findings, then the action applies these ceilings:
+
+| Condition | Final score ceiling |
+|---|---:|
+| Critical findings, or possible secret-looking added lines | 1 |
+| High-confidence Warning findings, or three or more Warnings | 2 |
+| Any Warning finding | 3 |
+| Model response required fallback normalization | 3 |
+| Full PR has 500 or more non-test, non-markdown changed lines | 3 |
+| Elevated-risk files changed without test files in the full PR | 3 |
+| Review context was truncated | 3 |
+
+Final approval is separate from the score. The comment shows one of:
+
+- `Auto-approved`
+- `Manual approval required`
+- `Manual approval required (500+ reviewable lines)`
+- `Blocked by Critical findings`
+
+Elevated-risk files are currently files classified as `Security/Auth/Authorization`, `Data/Migrations/Persistence`, or
+`API Contracts` in the deterministic manifest.
 
 ## Subsequent Commit Handling
 

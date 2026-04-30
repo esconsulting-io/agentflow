@@ -219,6 +219,27 @@ while IFS=$'\t' read -r added deleted raw_path; do
   changed_lines=$((changed_lines + added + deleted))
 done < <(git diff --numstat --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA")
 
+full_source_file_count=0
+full_test_file_count=0
+full_elevated_risk_file_count=0
+while IFS=$'\t' read -r _added _deleted raw_path; do
+  [ -z "${raw_path:-}" ] && continue
+  path="$(display_path_from_numstat_path "$raw_path")"
+  category="$(classify_path "$path")"
+
+  if is_source_path "$path"; then
+    full_source_file_count=$((full_source_file_count + 1))
+  fi
+  if is_test_path "$path"; then
+    full_test_file_count=$((full_test_file_count + 1))
+  fi
+  case "$category" in
+    "Security/Auth/Authorization"|"Data/Migrations/Persistence"|"API Contracts")
+      full_elevated_risk_file_count=$((full_elevated_risk_file_count + 1))
+      ;;
+  esac
+done < <(git diff --numstat --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA")
+
 truncate_file() {
   local path="$1"
   local limit="$2"
@@ -230,6 +251,14 @@ truncate_file() {
     head -c "$limit" "$path"
     printf '\n\n[truncated %s characters]\n' "$((size - limit))"
   fi
+}
+
+file_size_exceeds() {
+  local path="$1"
+  local limit="$2"
+  local size
+  size="$(wc -c < "$path" | tr -d ' ')"
+  [ "$size" -gt "$limit" ]
 }
 
 contains_nul() {
@@ -501,7 +530,17 @@ done < <(git diff --numstat --find-renames "$REVIEW_START_SHA" "$HEAD_SHA")
 git diff --name-status --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/name-status.txt"
 git diff --numstat --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/numstat.txt"
 git diff --unified=80 --find-renames "$REVIEW_START_SHA" "$HEAD_SHA" > "$tmpdir/diff.patch"
+if file_size_exceeds "$tmpdir/diff.patch" "$MAX_DIFF_CHARS"; then
+  diff_truncated=true
+else
+  diff_truncated=false
+fi
 truncate_file "$tmpdir/diff.patch" "$MAX_DIFF_CHARS" > "$tmpdir/diff-truncated.patch"
+if file_size_exceeds "$tmpdir/previous-comment-visible.md" "$MAX_PREVIOUS_COMMENT_CHARS"; then
+  previous_comment_truncated=true
+else
+  previous_comment_truncated=false
+fi
 truncate_file "$tmpdir/previous-comment-visible.md" "$MAX_PREVIOUS_COMMENT_CHARS" > "$tmpdir/previous-comment-truncated.md"
 
 : > "$tmpdir/file-manifest.jsonl"
@@ -557,6 +596,11 @@ grep -E '^\+[^+]' "$tmpdir/diff-zero.patch" > "$tmpdir/added-lines.txt" || true
 possible_secret_count="$(grep -Eci '(api[_-]?key|secret|token|password).{0,30}(:=|=|:)' "$tmpdir/added-lines.txt" || true)"
 possible_secret_count="${possible_secret_count:-0}"
 
+git diff --unified=0 --find-renames "$REVIEW_BASE_SHA" "$HEAD_SHA" > "$tmpdir/full-diff-zero.patch"
+grep -E '^\+[^+]' "$tmpdir/full-diff-zero.patch" > "$tmpdir/full-added-lines.txt" || true
+full_possible_secret_count="$(grep -Eci '(api[_-]?key|secret|token|password).{0,30}(:=|=|:)' "$tmpdir/full-added-lines.txt" || true)"
+full_possible_secret_count="${full_possible_secret_count:-0}"
+
 source_file_count="$(jq '[.[] | select(.is_source)] | length' "$tmpdir/file-manifest.json")"
 test_file_count="$(jq '[.[] | select(.is_test)] | length' "$tmpdir/file-manifest.json")"
 markdown_file_count="$(jq '[.[] | select(.is_markdown)] | length' "$tmpdir/file-manifest.json")"
@@ -582,6 +626,9 @@ done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdi
   printf '| Review mode | `%s` |\n' "$review_mode"
   printf '| Full PR reviewable changed lines | `%s` |\n' "$changed_lines"
   printf '| Current review changed lines | `%s` |\n' "$review_changed_lines"
+  printf '| Full PR source files changed | `%s` |\n' "$full_source_file_count"
+  printf '| Full PR test files changed | `%s` |\n' "$full_test_file_count"
+  printf '| Full PR elevated-risk files changed | `%s` |\n' "$full_elevated_risk_file_count"
   printf '| Source files changed in current review | `%s` |\n' "$source_file_count"
   printf '| Test files changed in current review | `%s` |\n' "$test_file_count"
   printf '| Markdown files changed in current review | `%s` |\n' "$markdown_file_count"
@@ -591,10 +638,14 @@ done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdi
   printf '| Auth/authorization-sensitive files changed in current review | `%s` |\n' "$auth_sensitive_file_count"
   printf '| LLM/provider/budget-sensitive files changed in current review | `%s` |\n' "$llm_sensitive_file_count"
   printf '| API contract files changed in current review | `%s` |\n' "$api_contract_file_count"
+  printf '| Possible secret-looking added lines in full PR | `%s` |\n' "$full_possible_secret_count"
   printf '| Possible secret-looking added lines in current review | `%s` |\n\n' "$possible_secret_count"
   printf '#### Review Focus\n\n'
   if [ "$changed_lines" -ge 500 ]; then
     printf -- '- Large PR: automatic approval is disabled; prioritize high-confidence risks over style-only feedback.\n'
+  fi
+  if [ "$full_elevated_risk_file_count" -gt 0 ] && [ "$full_test_file_count" -eq 0 ]; then
+    printf -- '- Elevated-risk files changed without test files in the full PR; manual review is required.\n'
   fi
   if [ "$review_mode" = "incremental" ]; then
     printf -- '- Incremental review: inspect only the new commit range while preserving unresolved prior Critical and Warning findings.\n'
@@ -656,6 +707,7 @@ done < <(jq -r '.[] | select(.path | startswith("migrations/")) | .path' "$tmpdi
 
 : > "$tmpdir/file-context.md"
 remaining="$MAX_FILE_CONTEXT_CHARS"
+file_context_truncated=false
 while IFS= read -r path; do
   [ -z "$path" ] && continue
   is_markdown_path "$path" && continue
@@ -669,6 +721,9 @@ while IFS= read -r path; do
   if contains_nul "$blob_path"; then
     continue
   fi
+  if file_size_exceeds "$blob_path" "$MAX_FILE_CONTEXT_PER_FILE_CHARS"; then
+    file_context_truncated=true
+  fi
   snippet_path="$tmpdir/snippet"
   {
     printf '\n\n### %s\n```text\n' "$path"
@@ -677,6 +732,7 @@ while IFS= read -r path; do
   } > "$snippet_path"
   snippet_size="$(wc -c < "$snippet_path" | tr -d ' ')"
   if [ "$snippet_size" -gt "$remaining" ]; then
+    file_context_truncated=true
     head -c "$remaining" "$snippet_path" >> "$tmpdir/file-context.md"
     remaining=0
   else
@@ -701,7 +757,23 @@ done
   git ls-tree -r --name-only "$HEAD_SHA"
   printf '\n```\n'
 } >> "$tmpdir/repository-context.md"
+if file_size_exceeds "$tmpdir/repository-context.md" "$MAX_REPOSITORY_CONTEXT_CHARS"; then
+  repository_context_truncated=true
+else
+  repository_context_truncated=false
+fi
 truncate_file "$tmpdir/repository-context.md" "$MAX_REPOSITORY_CONTEXT_CHARS" > "$tmpdir/repository-context-truncated.md"
+if [ "$diff_truncated" = "true" ] || [ "$file_context_truncated" = "true" ]; then
+  model_context_truncated=true
+else
+  model_context_truncated=false
+fi
+if [ "$model_context_truncated" = "true" ]; then
+  {
+    printf '\n#### Context Completeness\n\n'
+    printf -- '- Review context was truncated; manual review is required because Synclinator did not inspect the full context.\n'
+  } >> "$tmpdir/review-manifest.md"
+fi
 
 {
   printf 'Repository: %s\n' "$REPO"
@@ -729,6 +801,7 @@ truncate_file "$tmpdir/repository-context.md" "$MAX_REPOSITORY_CONTEXT_CHARS" > 
   cat "$tmpdir/diff-truncated.patch"
 } > "$tmpdir/review-context.md"
 
+review_integrity="complete"
 if [ "$reuse_previous_result" = "true" ]; then
   jq '.review_result' "$tmpdir/previous-state.json" > "$tmpdir/review-result.json"
 else
@@ -806,11 +879,20 @@ else
     ' "$tmpdir/review-content.raw" > "$tmpdir/review-content-fenced.json"
     if ! jq . "$tmpdir/review-content-fenced.json" > "$tmpdir/review-result.json" 2>/dev/null; then
       echo "Synclinator response did not contain valid review JSON; posting a manual-review result." >&2
+      review_integrity="invalid_json"
       write_fallback_review_result \
         "Manual review required: Synclinator received a model response that did not contain valid review JSON." \
         > "$tmpdir/review-result.json"
     fi
   fi
+fi
+
+if ! jq -e 'type == "object"' "$tmpdir/review-result.json" >/dev/null; then
+  echo "Synclinator response was valid JSON but not a review object; posting a manual-review result." >&2
+  review_integrity="invalid_shape"
+  write_fallback_review_result \
+    "Manual review required: Synclinator received a model response that was valid JSON but not a review object." \
+    > "$tmpdir/review-result.json"
 fi
 
 if ! jq '
@@ -971,20 +1053,76 @@ if [ "$reuse_previous_result" != "true" ]; then
   mv "$tmpdir/review-result-carried.json" "$tmpdir/review-result.json"
 fi
 
-score="$(jq -r '.score' "$tmpdir/review-result.json")"
+model_score="$(jq -r '.score' "$tmpdir/review-result.json")"
+score="$model_score"
 critical_count="$(jq '.critical | length' "$tmpdir/review-result.json")"
 warning_count="$(jq '.warning | length' "$tmpdir/review-result.json")"
 suggestion_count="$(jq '.suggestion | length' "$tmpdir/review-result.json")"
+high_warning_count="$(jq '[.warning[]? | select(.confidence == "high")] | length' "$tmpdir/review-result.json")"
 
-if [ "$critical_count" -gt 0 ] && awk "BEGIN { exit !($score > 1.0) }"; then
-  jq '.score = 1.0' "$tmpdir/review-result.json" > "$tmpdir/review-result-scored.json"
-  mv "$tmpdir/review-result-scored.json" "$tmpdir/review-result.json"
-  score="1.0"
-elif [ "$warning_count" -gt 0 ] && awk "BEGIN { exit !($score > 3.0) }"; then
-  jq '.score = 3.0' "$tmpdir/review-result.json" > "$tmpdir/review-result-scored.json"
-  mv "$tmpdir/review-result-scored.json" "$tmpdir/review-result.json"
-  score="3.0"
+score_ceiling=5
+: > "$tmpdir/score-reasons.txt"
+add_score_ceiling() {
+  local ceiling="$1"
+  local reason="$2"
+  if [ "$ceiling" -lt "$score_ceiling" ]; then
+    score_ceiling="$ceiling"
+  fi
+  printf '%s\n' "$reason" >> "$tmpdir/score-reasons.txt"
+}
+
+if [ "$critical_count" -gt 0 ]; then
+  add_score_ceiling 1 "Critical findings are present."
 fi
+if [ "$full_possible_secret_count" -gt 0 ]; then
+  add_score_ceiling 1 "Secret-looking added lines require manual inspection."
+fi
+if [ "$warning_count" -ge 3 ]; then
+  add_score_ceiling 2 "Multiple Warning findings are present."
+elif [ "$high_warning_count" -gt 0 ]; then
+  add_score_ceiling 2 "High-confidence Warning findings are present."
+elif [ "$warning_count" -gt 0 ]; then
+  add_score_ceiling 3 "Warning findings are present."
+fi
+if [ "$review_integrity" != "complete" ]; then
+  add_score_ceiling 3 "The model response required fallback normalization."
+fi
+if [ "$changed_lines" -ge 500 ]; then
+  add_score_ceiling 3 "The full PR exceeds the 500-line automatic approval limit."
+fi
+if [ "$full_elevated_risk_file_count" -gt 0 ] && [ "$full_test_file_count" -eq 0 ]; then
+  add_score_ceiling 3 "Elevated-risk files changed without test files in the full PR."
+fi
+if [ "$model_context_truncated" = "true" ]; then
+  add_score_ceiling 3 "The model review context was truncated."
+fi
+
+if awk "BEGIN { exit !($score > $score_ceiling) }"; then
+  score="$score_ceiling"
+fi
+
+jq \
+  --argjson score "$score" \
+  --argjson model_score "$model_score" \
+  --argjson score_ceiling "$score_ceiling" \
+  --argjson high_warning_count "$high_warning_count" \
+  --arg review_integrity "$review_integrity" \
+  --argjson model_context_truncated "$model_context_truncated" \
+  --argjson diff_truncated "$diff_truncated" \
+  --argjson file_context_truncated "$file_context_truncated" \
+  --argjson repository_context_truncated "$repository_context_truncated" \
+  --argjson previous_comment_truncated "$previous_comment_truncated" \
+  --rawfile score_reasons "$tmpdir/score-reasons.txt" \
+  '
+  .score = $score
+  | .model_score = $model_score
+  | .score_ceiling = $score_ceiling
+  | .high_warning_count = $high_warning_count
+  | .review_integrity = $review_integrity
+  | .model_context_truncated = $model_context_truncated
+  | .score_reasons = ($score_reasons | split("\n") | map(select(length > 0)))
+  ' "$tmpdir/review-result.json" > "$tmpdir/review-result-scored.json"
+mv "$tmpdir/review-result-scored.json" "$tmpdir/review-result.json"
 
 while IFS= read -r finding_ref; do
   severity="$(jq -r '.severity' <<< "$finding_ref")"
@@ -1082,6 +1220,15 @@ if awk "BEGIN { exit !($score >= 4.0) }" \
   && [ "$warning_count" -eq 0 ]; then
   auto_approved=true
 fi
+if [ "$critical_count" -gt 0 ]; then
+  approval_decision="Blocked by Critical findings"
+elif [ "$auto_approved" = "true" ]; then
+  approval_decision="Auto-approved"
+elif [ "$changed_lines" -ge 500 ]; then
+  approval_decision="Manual approval required (500+ reviewable lines)"
+else
+  approval_decision="Manual approval required"
+fi
 
 jq -n \
   --arg repository "$REPO" \
@@ -1094,6 +1241,16 @@ jq -n \
   --argjson total_reviewable_changed_lines "$changed_lines" \
   --argjson current_reviewable_changed_lines "$review_changed_lines" \
   --argjson auto_approved "$auto_approved" \
+  --arg approval_decision "$approval_decision" \
+  --argjson model_score "$model_score" \
+  --argjson score_ceiling "$score_ceiling" \
+  --argjson high_warning_count "$high_warning_count" \
+  --argjson full_elevated_risk_file_count "$full_elevated_risk_file_count" \
+  --argjson full_test_file_count "$full_test_file_count" \
+  --argjson full_possible_secret_count "$full_possible_secret_count" \
+  --arg review_integrity "$review_integrity" \
+  --argjson model_context_truncated "$model_context_truncated" \
+  --rawfile score_reasons "$tmpdir/score-reasons.txt" \
   --slurpfile review_result "$tmpdir/review-result.json" \
   '
   ($review_result[0]) as $review
@@ -1109,10 +1266,24 @@ jq -n \
       total_reviewable_changed_lines: $total_reviewable_changed_lines,
       current_reviewable_changed_lines: $current_reviewable_changed_lines,
       score: $review.score,
+      model_score: $model_score,
+      score_ceiling: $score_ceiling,
       critical_count: ($review.critical | length),
       warning_count: ($review.warning | length),
+      high_warning_count: $high_warning_count,
       suggestion_count: ($review.suggestion | length),
       auto_approved: $auto_approved,
+      approval_decision: $approval_decision,
+      full_elevated_risk_file_count: $full_elevated_risk_file_count,
+      full_test_file_count: $full_test_file_count,
+      full_possible_secret_count: $full_possible_secret_count,
+      review_integrity: $review_integrity,
+      model_context_truncated: $model_context_truncated,
+      diff_truncated: $diff_truncated,
+      file_context_truncated: $file_context_truncated,
+      repository_context_truncated: $repository_context_truncated,
+      previous_comment_truncated: $previous_comment_truncated,
+      score_reasons: ($score_reasons | split("\n") | map(select(length > 0))),
       resolved_previous_finding_keys: ($review.resolved_previous_finding_keys // []),
       review_result: $review,
       open_findings: (
@@ -1129,14 +1300,27 @@ state_payload="$(base64 < "$tmpdir/next-state.json" | tr -d '\n')"
   printf '## Synclinator Review\n\n'
   printf '| Field | Result |\n'
   printf '|---|---|\n'
-  printf '| Score | `%.1f/5` |\n' "$score"
+  printf '| Score | `%.1f/5` - %s |\n' "$score" "$approval_decision"
   printf '| Findings | 🚨 Critical: `%s`; ⚠️ Warning: `%s`; 💡 Suggestion: `%s` |\n\n' \
     "$critical_count" "$warning_count" "$suggestion_count"
   printf '<details>\n'
   printf '<summary><strong>Review metadata</strong></summary>\n\n'
   printf '%s `%s`\n' '- **Repository:**' "$REPO"
   printf '%s `#%s`\n' '- **Pull request:**' "$PR_NUMBER"
+  printf '%s `%s`\n' '- **Approval decision:**' "$approval_decision"
+  printf '%s `%.1f/5`\n' '- **Model-proposed score:**' "$model_score"
+  printf '%s `%s`\n' '- **Deterministic score ceiling:**' "$score_ceiling"
   printf '%s `%s`\n' '- **Review mode:**' "$review_mode"
+  printf '%s `%s`\n' '- **Review integrity:**' "$review_integrity"
+  printf '%s `%s`\n' '- **Model context truncated:**' "$model_context_truncated"
+  printf '%s `%s`\n' '- **Diff truncated:**' "$diff_truncated"
+  printf '%s `%s`\n' '- **Changed-file context truncated:**' "$file_context_truncated"
+  printf '%s `%s`\n' '- **Repository context truncated:**' "$repository_context_truncated"
+  printf '%s `%s`\n' '- **Previous comment truncated:**' "$previous_comment_truncated"
+  if [ -s "$tmpdir/score-reasons.txt" ]; then
+    printf '%s\n' '- **Deterministic score reasons:**'
+    sed 's/^/  - /' "$tmpdir/score-reasons.txt"
+  fi
   printf '%s\n' '- **Ranges:**'
   printf '%s `%s..%s`\n' '  - Full PR:' "$REVIEW_BASE_SHA" "$HEAD_SHA"
   printf '%s `%s..%s`\n' '  - Current review:' "$REVIEW_START_SHA" "$HEAD_SHA"
@@ -1195,6 +1379,8 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf 'warning_count=%s\n' "$warning_count"
     printf 'suggestion_count=%s\n' "$suggestion_count"
     printf 'score=%.1f\n' "$score"
+    printf 'model_score=%.1f\n' "$model_score"
+    printf 'approval_decision=%s\n' "$approval_decision"
     printf 'reviewable_changed_lines=%s\n' "$changed_lines"
     printf 'current_review_changed_lines=%s\n' "$review_changed_lines"
     printf 'review_mode=%s\n' "$review_mode"

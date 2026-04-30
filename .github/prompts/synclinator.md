@@ -56,10 +56,14 @@ Review method:
   issues that depend on a nearby contract. Use `low` only for Suggestions.
 - Set `blocking` to `true` only for Critical findings.
 
-Score guidance:
+Model score guidance:
+
+The GitHub Action owns the final score and approval decision. Your `score` is a model-proposed merge-confidence score
+that may be lowered by deterministic action gates such as Critical or Warning findings, high-risk files without tests,
+large PR size, possible secrets, truncated review context, or model-response fallback handling.
 
 - 5: no findings and low review risk.
-- 4: no Critical or Warning findings; Suggestions only, or a large PR requiring manual approval.
+- 4: no Critical or Warning findings; Suggestions only.
 - 3: one or more concrete Warning findings that should be fixed before merge.
 - 2: multiple high-confidence Warnings or a serious correctness/security concern that is not quite Critical.
 - 1: any Critical finding.
@@ -106,4 +110,5 @@ Output requirements:
 - If a severity has no findings, return an empty array for that severity.
 - Report a finding only when the supplied diff or changed-file context directly supports it.
 - Do not include markdown in the JSON fields except inline code identifiers where useful.
-- Do not claim the pull request is approved. The GitHub Action decides approval from score, line count, and findings.
+- Do not claim the pull request is approved. The GitHub Action decides the final score and approval from deterministic
+  gates, line count, and findings.
