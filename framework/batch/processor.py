@@ -8,8 +8,14 @@ Handles background processing of batch jobs submitted via the API.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 import contextlib
+import hashlib
+import hmac
+import json
 from typing import Any
+
+import aiohttp
 
 from framework.batch.job_store import (
     get_status,
@@ -17,12 +23,18 @@ from framework.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
+    refresh_processing_lease,
     save_results,
 )
 from framework.batch.models import CompletionRequest
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database
+from framework.knowledge.sources.url_safety import (
+    PublicNetworkResolver,
+    UnsafeUrlError,
+    assert_url_fetch_allowed,
+)
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole
@@ -34,6 +46,98 @@ from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
+BATCH_COMPLETION_CHUNK_SIZE = 100
+# Hard cap on how long a single batch chunk may run before we abort the
+# job. The lease-recovery sweep at `recover_stale_batch_jobs` requeues
+# jobs whose `processing_lease_at` exceeds 1800s, but that only frees
+# the database row — the worker thread is still awaiting the hung
+# `execute_operation` call. Bounding the per-chunk wait here unblocks
+# the worker so it can pick up other queued jobs while the recovery
+# sweep handles the requeue. 1800s aligns with the stale-lease window.
+BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
+WEBHOOK_TIMEOUT_SECONDS = 10.0
+_WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def _chunked(items: list[Any], size: int) -> Iterator[list[Any]]:
+    for index in range(0, len(items), size):
+        yield items[index : index + size]
+
+
+async def _deliver_batch_webhook(
+    *,
+    job_id: str,
+    request: CompletionRequest,
+    status: str,
+    tenant_id: str | None,
+) -> None:
+    if not request.webhook_url:
+        return
+    try:
+        webhook_url = await assert_url_fetch_allowed(request.webhook_url)
+    except UnsafeUrlError as exc:
+        logger.error(
+            "Batch webhook URL rejected",
+            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        return
+
+    job = await get_status(job_id)
+    payload = {
+        "id": job_id,
+        "status": status,
+        "progress": {
+            "processed": job.get("processed_items") if job else None,
+            "total": job.get("total_items") if job else None,
+        },
+        "error": job.get("error") if job else None,
+        "metadata": {"operation": request.operation, "tenant_id": tenant_id},
+    }
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    headers = {"Content-Type": "application/json", "User-Agent": "AgentFlow-Batch-Webhook"}
+    if request.webhook_secret:
+        digest = hmac.new(request.webhook_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        headers["X-AgentFlow-Signature"] = f"sha256={digest}"
+
+    # Resolver/connector/session are hoisted outside the retry loop so we
+    # don't allocate a fresh DNS resolver, TCP connector, and HTTP session
+    # per attempt. aiohttp marks user-supplied resolvers as
+    # `_resolver_owner = False` and won't close them when the connector
+    # closes, so we own that lifecycle explicitly via `try/finally`.
+    resolver = PublicNetworkResolver()
+    try:
+        connector = aiohttp.TCPConnector(resolver=resolver)
+        timeout = aiohttp.ClientTimeout(total=WEBHOOK_TIMEOUT_SECONDS)
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            for attempt in range(3):
+                try:
+                    async with session.post(
+                        webhook_url,
+                        data=body,
+                        headers=headers,
+                        allow_redirects=False,
+                    ) as response:
+                        if response.status in _WEBHOOK_REDIRECT_STATUSES:
+                            # Redirects to follow-on hosts bypass our SSRF
+                            # guard, so we surface them as a non-retryable
+                            # configuration error — retrying just hits the
+                            # same redirect 302 -> 302 -> 302.
+                            logger.error(
+                                "Batch webhook redirect rejected",
+                                extra={"job_id": job_id, "status": response.status},
+                            )
+                            return
+                        response.raise_for_status()
+                        return
+                except Exception as exc:  # noqa: BLE001 - webhook delivery is best-effort and retried
+                    logger.warning(
+                        "Batch webhook delivery failed",
+                        extra={"job_id": job_id, "attempt": attempt + 1, "error": str(exc)},
+                    )
+                    if attempt < 2:
+                        await asyncio.sleep(2**attempt)
+    finally:
+        await resolver.close()
 
 
 async def process_batch_job(
@@ -68,49 +172,96 @@ async def process_batch_job(
     try:
         request = CompletionRequest.model_validate(request_payload)
         config = request.to_config()
-        results = await execute_operation(
-            config,
-            tenant_id=tenant_id,
-            cancellation_token=cancellation_token,
-        )
+        original_items = list(config.items)
+        max_concurrent = request.max_concurrent or 10
+        chunk_size = max(BATCH_COMPLETION_CHUNK_SIZE, max_concurrent)
+        total_items = 0
+        successful_items = 0
+        for base_index, item_chunk in enumerate(_chunked(original_items, chunk_size)):
+            if cancellation_token.is_set():
+                raise OperationCancelled("batch")
+            offset = base_index * chunk_size
+            config.items = item_chunk
+            results = await asyncio.wait_for(
+                execute_operation(
+                    config,
+                    tenant_id=tenant_id,
+                    max_concurrent=max_concurrent,
+                    cancellation_token=cancellation_token,
+                ),
+                timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
+            )
+            chunk_formatted = [
+                {
+                    "index": offset + record["index"],
+                    "success": record["success"],
+                    "result": record["result"],
+                    "error": record["error"],
+                }
+                for record in results
+            ]
+            total_items += len(chunk_formatted)
+            successful_items += sum(1 for record in chunk_formatted if record["success"])
+            await save_results(job_id, chunk_formatted)
+            await refresh_processing_lease(job_id)
 
-        # Format results for storage
-        formatted = [
-            {
-                "index": record["index"],
-                "success": record["success"],
-                "result": record["result"],
-                "error": record["error"],
-            }
-            for record in results
-        ]
-
-        await save_results(job_id, formatted)
         completed = await mark_completed(job_id)
         if not completed:
             current = await get_status(job_id)
-            if current and current.get("status") == "cancelled":
+            current_status = current.get("status") if current else None
+            if current_status == "cancelled":
                 logger.info(
                     "Batch job completed work but remains cancelled by user request",
                     extra={"job_id": job_id, "tenant_id": tenant_id},
                 )
-                return
+            else:
+                # `mark_completed` only returns False when the row has
+                # already moved off `processing` (cancellation, manual
+                # status change, or row deletion). Firing the
+                # "completed" webhook in that state would lie to the
+                # caller — log the anomaly and skip the webhook.
+                logger.warning(
+                    "Skipping completed webhook because mark_completed did not advance the job",
+                    extra={
+                        "job_id": job_id,
+                        "tenant_id": tenant_id,
+                        "current_status": current_status,
+                    },
+                )
+            return
+        await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
 
         logger.info(
             f"Batch job {job_id} completed successfully",
             extra={
                 "job_id": job_id,
                 "tenant_id": tenant_id,
-                "total_items": len(formatted),
-                "successful_items": sum(1 for r in formatted if r["success"]),
+                "total_items": total_items,
+                "successful_items": successful_items,
             },
         )
     except OperationCancelled:
         await mark_cancelled(job_id, "Operation cancelled by user request")
+        with contextlib.suppress(Exception):
+            request = CompletionRequest.model_validate(request_payload)
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
         logger.info(
             f"Batch job {job_id} cancelled",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
+    except asyncio.TimeoutError:
+        # `str(asyncio.TimeoutError())` is the empty string, so falling through
+        # to the broad handler below would persist a blank `error` column —
+        # operators couldn't tell a hung chunk from any other failure.
+        timeout_message = f"Batch chunk timed out after {BATCH_CHUNK_TIMEOUT_SECONDS}s"
+        logger.error(
+            timeout_message,
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
+        await mark_failed(job_id, timeout_message)
+        with contextlib.suppress(Exception):
+            request = CompletionRequest.model_validate(request_payload)
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     except Exception as exc:
         logger.error(
             f"Batch job {job_id} failed: {exc}",
@@ -122,6 +273,9 @@ async def process_batch_job(
             },
         )
         await mark_failed(job_id, str(exc))
+        with contextlib.suppress(Exception):
+            request = CompletionRequest.model_validate(request_payload)
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     finally:
         await deregister_call(batch_call_id)
 

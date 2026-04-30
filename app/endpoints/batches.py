@@ -9,12 +9,26 @@ import csv
 import io
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
 
 from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.batch.job_store import get_results, get_status, mark_cancelled
-from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
+from framework.batch.job_store import (
+    count_results,
+    delete_job,
+    get_results,
+    get_status,
+    list_jobs,
+    mark_cancelled,
+    parse_metadata_dict,
+)
+from framework.batch.models import (
+    CompletionRequest,
+    JobListResponse,
+    JobResultsResponse,
+    JobStatusResponse,
+    OperationJobResponse,
+)
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 
@@ -33,30 +47,23 @@ def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
         raise HTTPException(status_code=404, detail="Job not found")
 
 
-@router.post("", response_model=OperationJobResponse)
-async def create_batch(
-    request: CompletionRequest,
-    background_tasks: BackgroundTasks,
-    current_user: Auth0User = Depends(get_current_user),
-) -> OperationJobResponse:
-    """Submit a batch job for processing."""
-    return await submit_async_operation(request, background_tasks, current_user)
+def _public_metadata(metadata: object) -> dict[str, object] | None:
+    metadata_dict = parse_metadata_dict(metadata)
+    if metadata_dict is None:
+        return None
+
+    public = dict(metadata_dict)
+    public.pop("processing_lease_at", None)
+    public.pop("webhook_secret", None)
+    config = public.get("config")
+    if isinstance(config, dict):
+        public_config = dict(config)
+        public_config.pop("webhook_secret", None)
+        public["config"] = public_config
+    return public
 
 
-@router.get("/{batch_id}", response_model=JobStatusResponse)
-async def get_batch_status(
-    batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
-) -> JobStatusResponse:
-    """Get batch job status."""
-    job = await get_status(batch_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    _require_batch_owner(job, current_user)
-
-    metadata = job.get("metadata")
-    metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
-
+def _to_status_response(job: dict) -> JobStatusResponse:
     return JobStatusResponse(
         id=job["id"],
         status=job["status"],
@@ -70,8 +77,92 @@ async def get_batch_status(
         started_at=job["started_at"].isoformat() if job.get("started_at") else None,
         completed_at=job["completed_at"].isoformat() if job.get("completed_at") else None,
         error=job.get("error"),
-        metadata=metadata_dict,
+        metadata=_public_metadata(job.get("metadata")),
     )
+
+
+def _csv_cell(value: object) -> object:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True)
+    return value
+
+
+def _records_to_csv(results: list[dict[str, object]]) -> str:
+    if not results:
+        return ""
+    fieldnames = sorted({key for row in results for key in row})
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for row in results:
+        writer.writerow({key: _csv_cell(value) for key, value in row.items()})
+    return buffer.getvalue()
+
+
+@router.post("", response_model=OperationJobResponse)
+async def create_batch(
+    request: CompletionRequest,
+    background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> OperationJobResponse:
+    """Submit a batch job for processing."""
+    return await submit_async_operation(request, background_tasks, current_user, idempotency_key=idempotency_key)
+
+
+@router.get("", response_model=JobListResponse)
+async def list_batches(
+    status: str | None = None,
+    operation: str | None = None,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
+    current_user: Auth0User = Depends(get_current_user),
+) -> JobListResponse:
+    """List batch jobs owned by the authenticated user."""
+    # `CompletionRequest.normalize_operation` rewrites `"classify"` → `"label"`
+    # before persistence, so jobs land in the store under the canonical name.
+    # The filter must apply the same normalization or `?operation=classify`
+    # would query `metadata->>'operation' = 'classify'` and match nothing.
+    normalized_operation = "label" if operation == "classify" else operation
+    jobs, total = await list_jobs(
+        user_id=current_user.auth0_user_id,
+        tenant_id=current_user.tenant_name,
+        status=status,
+        operation=normalized_operation,
+        offset=offset,
+        limit=limit,
+    )
+    # Cursor advances by the actual rows returned, not the requested limit:
+    # concurrent deletions can produce a short page even when more rows exist
+    # past the count, and bumping by `limit` would skip the gap. The extra
+    # `len(jobs) > 0` guard handles the racier corner case where the COUNT
+    # query saw more rows than the paginated query returned (e.g. a delete
+    # landed in between the two reads); without it `cursor == offset` and
+    # `next_offset == offset` traps clients in an infinite paging loop.
+    cursor = offset + len(jobs)
+    next_offset = cursor if cursor < total and len(jobs) > 0 else None
+    return JobListResponse(
+        jobs=[_to_status_response(job) for job in jobs],
+        total=total,
+        offset=offset,
+        limit=limit,
+        has_more=next_offset is not None,
+        next_offset=next_offset,
+    )
+
+
+@router.get("/{batch_id}", response_model=JobStatusResponse)
+async def get_batch_status(
+    batch_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> JobStatusResponse:
+    """Get batch job status."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
+
+    return _to_status_response(job)
 
 
 @router.get(
@@ -91,20 +182,22 @@ async def get_batch_status(
 async def get_batch_output(
     batch_id: str,
     format: str = Query("json", json_schema_extra={"enum": BATCH_OUTPUT_FORMATS}),
-    offset: int = 0,
-    limit: int = 1000,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=1000, ge=1, le=MAX_RESULTS_LIMIT),
     current_user: Auth0User = Depends(get_current_user),
 ) -> JobResultsResponse | Response:
     """Get batch job results."""
-    if limit > MAX_RESULTS_LIMIT:
-        limit = MAX_RESULTS_LIMIT
-
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
     results = await get_results(batch_id, offset=offset, limit=limit)
+    total = await count_results(batch_id)
+    # See `list_batches` — same `len(results) > 0` guard handles the rare
+    # COUNT-vs-page race that would otherwise loop the client.
+    cursor = offset + len(results)
+    next_offset = cursor if cursor < total and len(results) > 0 else None
 
     if format == "json":
         return JobResultsResponse(
@@ -112,6 +205,9 @@ async def get_batch_output(
             status=job["status"],
             offset=offset,
             limit=limit,
+            total=total,
+            has_more=next_offset is not None,
+            next_offset=next_offset,
             results=results,
         )
 
@@ -120,15 +216,7 @@ async def get_batch_output(
         return Response(content=lines, media_type="application/x-ndjson")
 
     if format == "csv":
-        if not results:
-            csv_data = ""
-        else:
-            buffer = io.StringIO()
-            writer = csv.DictWriter(buffer, fieldnames=list(results[0].keys()))
-            writer.writeheader()
-            writer.writerows(results)
-            csv_data = buffer.getvalue()
-        return Response(content=csv_data, media_type="text/csv")
+        return Response(content=_records_to_csv(results), media_type="text/csv")
 
     raise HTTPException(status_code=400, detail="Unsupported format")
 
@@ -168,8 +256,7 @@ async def cancel_batch(
         user_id=current_user.auth0_user_id,
     )
 
-    metadata = job.get("metadata")
-    metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
+    metadata_dict = parse_metadata_dict(job.get("metadata"))
     tool_call_id = None
     if isinstance(metadata_dict, dict):
         config = metadata_dict.get("config")
@@ -201,3 +288,21 @@ async def cancel_batch(
         "status": "cancelled",
         "message": "Batch cancellation requested",
     }
+
+
+@router.delete("/{batch_id}", status_code=204)
+async def delete_batch(
+    batch_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> Response:
+    """Delete a completed batch job and its stored results."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
+    if str(job.get("status") or "") in {"queued", "processing"}:
+        raise HTTPException(status_code=409, detail="Cancel the batch before deleting it")
+    deleted = await delete_job(batch_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return Response(status_code=204)

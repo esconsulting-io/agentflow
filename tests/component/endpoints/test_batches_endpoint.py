@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 import pytest
 
 from app.endpoints import batches
 from app.middleware.auth0_middleware import Auth0User
+from framework.batch.models import CompletionRequest, OperationJobResponse
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -83,3 +84,177 @@ async def test_get_batch_status_allows_owner():
 
     assert response.id == "batch-1"
     assert response.created_by_user_id == "auth0|owner"
+
+
+@pytest.mark.asyncio
+async def test_get_batch_status_redacts_internal_and_secret_metadata():
+    job = _job("auth0|owner")
+    job["metadata"] = {
+        "operation": "label",
+        "processing_lease_at": "2026-04-25T00:00:00+00:00",
+        "config": {
+            "webhook_url": "https://example.com/webhooks/agentflow/batches",
+            "webhook_secret": "whsec_private",
+        },
+    }
+
+    with patch.object(batches, "get_status", new=AsyncMock(return_value=job)):
+        response = await batches.get_batch_status("batch-1", current_user=_user())
+
+    assert response.metadata == {
+        "operation": "label",
+        "config": {"webhook_url": "https://example.com/webhooks/agentflow/batches"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_batch_forwards_idempotency_key():
+    request = CompletionRequest(items=[{"content": "hello"}])
+    submit_async_operation = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
+    background_tasks = BackgroundTasks()
+
+    with patch.object(batches, "submit_async_operation", new=submit_async_operation):
+        response = await batches.create_batch(
+            request,
+            background_tasks,
+            idempotency_key="idem-123",
+            current_user=_user(),
+        )
+
+    assert response.id == "batch-1"
+    submit_async_operation.assert_awaited_once_with(
+        request,
+        background_tasks,
+        _user(),
+        idempotency_key="idem-123",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_batch_output_includes_pagination_metadata():
+    results = [
+        {"index": 2, "success": True, "result": {"label": "Support"}},
+        {"index": 3, "success": True, "result": {"label": "Sales"}},
+    ]
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_results", new=AsyncMock(return_value=results)) as get_results,
+        patch.object(batches, "count_results", new=AsyncMock(return_value=5)),
+    ):
+        response = await batches.get_batch_output(
+            "batch-1",
+            format="json",
+            offset=2,
+            limit=2,
+            current_user=_user(),
+        )
+
+    get_results.assert_awaited_once_with("batch-1", offset=2, limit=2)
+    assert response.results == results
+    assert response.total == 5
+    assert response.has_more is True
+    assert response.next_offset == 4
+
+
+@pytest.mark.asyncio
+async def test_get_batch_output_advances_cursor_by_actual_page_size():
+    """Concurrent deletions can produce a short page even when more rows exist.
+
+    The cursor must advance by `len(results)`, not by the requested `limit`,
+    or the next request would skip the gap left by the missing rows.
+    """
+    results = [{"index": 0, "success": True, "result": {"label": "Support"}}]
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_results", new=AsyncMock(return_value=results)),
+        patch.object(batches, "count_results", new=AsyncMock(return_value=10)),
+    ):
+        response = await batches.get_batch_output(
+            "batch-1",
+            format="json",
+            offset=0,
+            limit=5,
+            current_user=_user(),
+        )
+
+    assert response.has_more is True
+    assert response.next_offset == 1
+
+
+@pytest.mark.asyncio
+async def test_list_batches_filters_to_current_user_and_paginates():
+    list_jobs = AsyncMock(return_value=([_job("auth0|owner")], 3))
+
+    with patch.object(batches, "list_jobs", new=list_jobs):
+        response = await batches.list_batches(
+            status="completed",
+            operation="classify",
+            offset=1,
+            limit=1,
+            current_user=_user(),
+        )
+
+    # The endpoint normalizes "classify" → "label" before filtering so the
+    # query matches what `CompletionRequest.normalize_operation` writes at
+    # submission time. The test caller passes the alias, but the mock sees
+    # the canonical name.
+    list_jobs.assert_awaited_once_with(
+        user_id="auth0|owner",
+        tenant_id="tenant-a",
+        status="completed",
+        operation="label",
+        offset=1,
+        limit=1,
+    )
+    assert [job.id for job in response.jobs] == ["batch-1"]
+    assert response.total == 3
+    assert response.has_more is True
+    assert response.next_offset == 2
+
+
+@pytest.mark.asyncio
+async def test_list_batches_advances_cursor_by_actual_page_size():
+    """Short page from concurrent deletes must not create a cursor gap."""
+    list_jobs = AsyncMock(return_value=([_job("auth0|owner")], 7))
+
+    with patch.object(batches, "list_jobs", new=list_jobs):
+        response = await batches.list_batches(
+            offset=0,
+            limit=4,
+            current_user=_user(),
+        )
+
+    assert response.has_more is True
+    assert response.next_offset == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_batch_deletes_terminal_owner_job():
+    delete_job = AsyncMock(return_value=True)
+
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "delete_job", new=delete_job),
+    ):
+        response = await batches.delete_batch("batch-1", current_user=_user())
+
+    delete_job.assert_awaited_once_with("batch-1")
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_delete_batch_rejects_active_job_without_deleting():
+    job = _job("auth0|owner")
+    job["status"] = "processing"
+    delete_job = AsyncMock(return_value=True)
+
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "delete_job", new=delete_job),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.delete_batch("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Cancel the batch before deleting it"
+    delete_job.assert_not_awaited()

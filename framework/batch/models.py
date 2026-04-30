@@ -4,24 +4,38 @@ Batch processing models.
 Shared Pydantic models for batch operation requests and job management.
 """
 
+import ipaddress
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_AGENT_LLM_TEMPERATURE, DEFAULT_AGENT_MAX_TOKENS
+from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
+from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem
 
-_MULTI_LABEL_SCHEMA = strict_json_schema(
-    "multi_label_classification",
-    {"labels": {"type": "array", "items": {"type": "string"}}, "confidence": {"type": "number"}},
-    ["labels", "confidence"],
-)
-_SINGLE_LABEL_SCHEMA = strict_json_schema(
-    "single_label_classification",
-    {"label": {"type": "string"}, "confidence": {"type": "number"}},
-    ["label", "confidence"],
-)
+
+def build_classification_response_format(categories: list[str] | None, *, multi_label: bool) -> dict[str, Any]:
+    """Build a strict response_format for classification outputs."""
+    if multi_label:
+        item: dict[str, Any] = {"type": "string"}
+        if categories:
+            item["enum"] = categories
+        return strict_json_schema(
+            "multi_label_classification",
+            {"labels": {"type": "array", "items": item}, "confidence": {"type": "number"}},
+            ["labels", "confidence"],
+        )
+
+    label: dict[str, Any] = {"type": "string"}
+    if categories:
+        label["enum"] = categories
+    return strict_json_schema(
+        "single_label_classification",
+        {"label": label, "confidence": {"type": "number"}},
+        ["label", "confidence"],
+    )
 
 
 def build_classification_prompt(categories_str: str, *, multi_label: bool) -> str:
@@ -40,6 +54,20 @@ def build_classification_prompt(categories_str: str, *, multi_label: bool) -> st
         "Return a json object with 'label' (must be one of the exact category names) "
         "and 'confidence' (0-1)."
     )
+
+
+def _enrichment_field_schema(field, runtime_categories: dict[str, list[str]] | None) -> dict[str, Any]:
+    """Translate one ``EnrichmentField`` into a JSON Schema property.
+
+    Thin adapter over `framework.knowledge.enrichment.processor._field_json_schema`
+    — that module owns the canonical type-branch logic. The only difference
+    is the input shape: the processor takes the per-field category list
+    pre-resolved, this caller has the full ``{field_name: [...]}`` dict
+    from the batch payload, so we resolve the lookup here and delegate.
+    """
+    from framework.knowledge.enrichment.processor import _field_json_schema
+
+    return _field_json_schema(field, (runtime_categories or {}).get(field.name))
 
 
 class OperationItemModel(BaseModel):
@@ -81,6 +109,7 @@ class CompletionRequest(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
     # Classification-specific fields (baked-in prompts when provided)
     categories: list[str] | None = Field(
@@ -98,6 +127,15 @@ class CompletionRequest(BaseModel):
         default=None, description="Instructions for extraction. Triggers baked-in prompts."
     )
 
+    # Enrichment-specific fields
+    fields: list[dict[str, Any]] | None = Field(default=None, description="Field definitions for enrichment.")
+    runtime_categories: dict[str, list[str]] | None = None
+    include_context: bool | None = None
+
+    # Async batch completion callback
+    webhook_url: str | None = Field(default=None, description="Optional URL called when an async batch finishes.")
+    webhook_secret: str | None = Field(default=None, description="Optional HMAC secret for webhook signatures.")
+
     @field_validator("items")
     @classmethod
     def ensure_items(cls, value: list[OperationItemModel]) -> list[OperationItemModel]:
@@ -105,40 +143,140 @@ class CompletionRequest(BaseModel):
             raise ValueError("items must not be empty")
         return value
 
+    @field_validator("operation")
+    @classmethod
+    def normalize_operation(cls, value: str | None) -> str | None:
+        if value == "classify":
+            return "label"
+        return value
+
+    @field_validator("webhook_url")
+    @classmethod
+    def validate_webhook_url(cls, value: str | None) -> str | None:
+        """Reject webhook URLs whose host is an IP literal pointing at non-public space.
+
+        Hostname-based URLs are checked again at delivery time
+        (`assert_url_fetch_allowed`) which performs DNS resolution and
+        re-applies the same `is_public_ip` predicate.
+        """
+        if value is None:
+            return None
+        try:
+            parsed = parse_http_url(value)
+        except UnsafeUrlError as exc:
+            raise ValueError(str(exc)) from exc
+        hostname = parsed.hostname or ""
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            return parsed.geturl()
+        if not is_public_ip(hostname):
+            raise ValueError("webhook_url host must be public")
+        return parsed.geturl()
+
     def _build_baked_prompts(self) -> tuple[str | None, str | None, dict[str, Any] | None]:
         """Build system prompt, user template, and response format from baked-in logic."""
         system_prompt = self.system_prompt
         user_template = self.user_prompt_template
         response_format = self.response_format
 
-        # Classification with categories
-        if self.categories and not system_prompt:
-            categories_str = ", ".join(self.categories)
-            system_prompt = build_classification_prompt(categories_str, multi_label=self.multi_label)
-            if not response_format:
-                response_format = _MULTI_LABEL_SCHEMA if self.multi_label else _SINGLE_LABEL_SCHEMA
+        # Classification: triggers either when an explicit category list is
+        # given (typed batch API) or when the caller signals
+        # `operation="label"` (the sync `/completions/label` endpoint, which
+        # also accepts free-form labels with no `categories`).
+        # Each default below is applied independently rather than gated on
+        # `not system_prompt`. A custom `system_prompt` shouldn't quietly
+        # drop the JSON `response_format` default — losing the structured
+        # output guarantee silently was the bug behind the previous gating.
+        is_label_operation = self.operation == "label"
+        if (self.categories or is_label_operation) and not self.template:
+            if not system_prompt:
+                if self.categories:
+                    categories_str = ", ".join(self.categories)
+                    system_prompt = build_classification_prompt(categories_str, multi_label=self.multi_label)
+                else:
+                    # `operation="label"` without `categories`: free-form classifier.
+                    system_prompt = (
+                        "You are a classification assistant. Analyze the provided content and return a label. "
+                        "Return a json object with 'label' and 'confidence' keys."
+                    )
             if not user_template:
                 user_template = "Classify this content:\n\n{content}"
+            if not response_format:
+                response_format = (
+                    build_classification_response_format(self.categories, multi_label=self.multi_label)
+                    if self.categories
+                    else {"type": "json_object"}
+                )
 
-        # Summarization with instructions
-        if self.summary_instructions and not system_prompt:
-            system_prompt = "You are a concise summarization assistant."
+        # Summarization with instructions. Each default below is applied
+        # independently rather than gated on `not system_prompt`. A custom
+        # `system_prompt` shouldn't silently drop the `user_template` default
+        # that injects the caller's `summary_instructions` into the prompt —
+        # same gating bug the label/extraction/enrichment blocks had.
+        if self.summary_instructions and not self.template:
+            if not system_prompt:
+                system_prompt = "You are a concise summarization assistant."
             if not user_template:
                 user_template = (
                     f"{{content}}\n\nInstructions:\n{self.summary_instructions}\n"
                     "Return the summary as short paragraphs."
                 )
 
-        # Extraction with instructions
-        if self.extraction_instructions and not system_prompt:
-            system_prompt = (
-                "You are a precise information extraction assistant. "
-                "Return only valid JSON that matches the requested format."
-            )
+        # Extraction with instructions. Each default below is applied
+        # independently rather than gated on `not system_prompt`. A custom
+        # `system_prompt` shouldn't quietly drop the JSON `response_format`
+        # default — same gating bug the label and enrichment blocks had.
+        if self.extraction_instructions and not self.template:
+            if not system_prompt:
+                system_prompt = (
+                    "You are a precise information extraction assistant. "
+                    "Return only valid JSON that matches the requested format."
+                )
             if not user_template:
                 user_template = f"{{content}}\n\nFollow these instructions:\n{self.extraction_instructions}"
             if not response_format:
                 response_format = {"type": "json_object"}
+
+        # Enrichment with field definitions. Each default below is applied
+        # independently rather than gated on `not system_prompt`. A custom
+        # `system_prompt` shouldn't quietly drop the strict JSON schema
+        # `response_format` default — same gating bug the label block had.
+        if self.fields and not self.template:
+            schema = EnrichmentSchema.from_dict(
+                {
+                    "fields": self.fields,
+                    "model": self.model or DEFAULT_AGENT_LLM_MODEL,
+                    "temperature": (
+                        self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
+                    ),
+                    "max_tokens": min(self.max_tokens or DEFAULT_AGENT_MAX_TOKENS, 4096),
+                    "include_context": bool(self.include_context),
+                }
+            )
+            if not system_prompt:
+                system_prompt = "You are a metadata extraction assistant. Return ONLY JSON matching the schema."
+            if not user_template:
+                field_instructions = []
+                for field in schema.fields:
+                    parts = [f"- {field.name} ({field.type.value})"]
+                    if field.prompt:
+                        parts.append(f": {field.prompt}")
+                    if field.type == EnrichmentType.CATEGORY:
+                        categories = (self.runtime_categories or {}).get(field.name) or field.categories or []
+                        if categories:
+                            parts.append(f" [choose from: {', '.join(categories)}]")
+                        if field.category_mode == CategoryMode.MULTI:
+                            parts.append(" (multi-select)")
+                    field_instructions.append("".join(parts))
+                context_hint = "\nRelevant metadata is available in the prompt fields." if self.include_context else ""
+                user_template = "{content}\n\nFields to extract:\n" + "\n".join(field_instructions) + context_hint
+            if not response_format:
+                response_format = strict_json_schema(
+                    "enrichment_extraction",
+                    {field.name: _enrichment_field_schema(field, self.runtime_categories) for field in schema.fields},
+                    [field.name for field in schema.fields],
+                )
 
         return system_prompt, user_template, response_format
 
@@ -161,7 +299,16 @@ class CompletionRequest(BaseModel):
         return [item.serialized() for item in self.items]
 
     def serialized_config(self) -> dict[str, Any]:
-        """Subset saved alongside the job for debugging."""
+        """Subset saved alongside the job for debugging.
+
+        ``webhook_secret`` is included intentionally — the batch worker
+        reads it back through ``_attach_request_payload`` to reconstruct
+        the request and sign the outgoing webhook with HMAC. The secret
+        must never reach API clients: every read path that returns
+        ``metadata`` to a client goes through ``_public_metadata`` in
+        ``app/endpoints/batches.py``, which redacts ``webhook_secret``
+        from both the top-level metadata and the nested ``config`` dict.
+        """
         return self.model_dump(exclude={"items"})
 
 
@@ -186,6 +333,9 @@ class JobResultsResponse(BaseModel):
     status: str = Field(..., description="Job status")
     offset: int = Field(..., description="Result offset for pagination")
     limit: int = Field(..., description="Maximum results returned")
+    total: int = Field(..., description="Total results available")
+    has_more: bool = Field(..., description="Whether more results are available after this page")
+    next_offset: int | None = Field(None, description="Offset to request the next page")
     results: list[dict[str, Any]] = Field(..., description="Job results")
 
 
@@ -197,11 +347,24 @@ class OperationJobResponse(BaseModel):
     total_items: int = Field(..., description="Total number of items to process")
 
 
+class JobListResponse(BaseModel):
+    """Response model for listing batch jobs."""
+
+    jobs: list[JobStatusResponse]
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+    next_offset: int | None = None
+
+
 __all__ = [
     "CompletionRequest",
     "JobStatusResponse",
+    "JobListResponse",
     "JobResultsResponse",
     "OperationJobResponse",
     "OperationItemModel",
+    "build_classification_response_format",
     "build_classification_prompt",
 ]

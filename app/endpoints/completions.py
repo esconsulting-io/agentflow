@@ -2,18 +2,18 @@
 """
 LLM completion endpoints
 
-Provides synchronous completion endpoints under /api/completions/.
-For async/batch processing, use /api/batches.
+Provides synchronous completion endpoints under /api/v1/completions/.
+For async/batch processing, use /api/v1/batches.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
+import sqlalchemy.exc as sa_exc
 
 # Import chat-related models and functions from llm.py
 from app.endpoints.llm import (
@@ -31,15 +31,12 @@ from config.settings import (
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
 )
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key
 from framework.batch.models import (
     CompletionRequest,
     OperationItemModel,
     OperationJobResponse,
-    build_classification_prompt,
 )
-from framework.batch.processor import process_batch_job
-from framework.knowledge.enrichment import EnrichmentSchema
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 
@@ -83,7 +80,11 @@ async def _execute_sync_request(
         )
 
     config = request.to_config()
-    results = await execute_operation(config, tenant_id=_tenant_id(current_user))
+    results = await execute_operation(
+        config,
+        tenant_id=_tenant_id(current_user),
+        max_concurrent=request.max_concurrent or 10,
+    )
 
     return OperationRunResponse(results=results, model=config.model or DEFAULT_AGENT_LLM_MODEL)
 
@@ -92,26 +93,54 @@ async def _submit_async_request(
     request: CompletionRequest,
     background_tasks: BackgroundTasks,
     current_user: Auth0User,
+    idempotency_key: str | None = None,
 ) -> OperationJobResponse:
+    del background_tasks
+    tenant = _tenant_id(current_user)
+    user_id = _user_id(current_user)
+    if idempotency_key:
+        existing = await find_job_by_idempotency_key(
+            user_id=user_id,
+            tenant_id=tenant,
+            idempotency_key=idempotency_key,
+        )
+        if existing:
+            return OperationJobResponse(
+                id=existing["id"],
+                status=existing["status"],
+                total_items=existing["total_items"],
+            )
+
     job_id = str(uuid.uuid4())
     items_serialized = request.serialized_items()
-    tenant = _tenant_id(current_user)
     metadata = JobMetadata(
         operation=request.operation,
         config=request.serialized_config(),
         tenant_id=tenant,
+        idempotency_key=idempotency_key,
     )
 
-    await create_job(
-        job_id=job_id,
-        user_id=_user_id(current_user),
-        items=items_serialized,
-        metadata=metadata,
-    )
-
-    payload_dict = request.model_dump()
-
-    background_tasks.add_task(process_batch_job, job_id, payload_dict, tenant, _user_id(current_user))
+    try:
+        await create_job(
+            job_id=job_id,
+            user_id=user_id,
+            items=items_serialized,
+            metadata=metadata,
+        )
+    except sa_exc.IntegrityError:
+        if idempotency_key:
+            existing = await find_job_by_idempotency_key(
+                user_id=user_id,
+                tenant_id=tenant,
+                idempotency_key=idempotency_key,
+            )
+            if existing:
+                return OperationJobResponse(
+                    id=existing["id"],
+                    status=existing["status"],
+                    total_items=existing["total_items"],
+                )
+        raise
 
     return OperationJobResponse(id=job_id, total_items=len(request.items))
 
@@ -139,38 +168,30 @@ class LabelRequest(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
 
 def _label_request_to_operation(request: LabelRequest) -> CompletionRequest:
-    # Use explicit prompts if provided, otherwise use baked-in defaults
-    system_prompt = request.system_prompt
-    user_prompt_template = request.user_prompt_template
-    response_format = request.response_format or {"type": "json_object"}
+    """Forward `LabelRequest` fields to `CompletionRequest`.
 
-    # Build default prompts if not overridden
-    if not request.template and not system_prompt:
-        if request.categories:
-            categories_str = ", ".join(request.categories)
-            system_prompt = build_classification_prompt(categories_str, multi_label=request.multi_label)
-        else:
-            system_prompt = (
-                "You are a classification assistant. Analyze the provided content and return a label. "
-                "Return a json object with 'label' and 'confidence' keys."
-            )
-
-    if not request.template and not user_prompt_template:
-        user_prompt_template = "Classify this content:\n\n{content}"
-
+    The classification prompt + response_format defaults live in
+    `CompletionRequest._build_baked_prompts` so the sync `/completions/label`
+    endpoint and the batch API path can't drift on guard conditions or
+    fallback wording. Explicit overrides on the request still win.
+    """
     return CompletionRequest(
         operation="label",
         items=request.items,
+        categories=request.categories,
+        multi_label=request.multi_label,
         template=request.template,
-        system_prompt=system_prompt,
-        user_prompt_template=user_prompt_template,
-        response_format=response_format,
+        system_prompt=request.system_prompt,
+        user_prompt_template=request.user_prompt_template,
+        response_format=request.response_format,
         model=request.model or DEFAULT_AGENT_LLM_MODEL,
-        temperature=request.temperature or DEFAULT_AGENT_LLM_TEMPERATURE,
-        max_tokens=request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+        temperature=request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE,
+        max_tokens=request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        max_concurrent=request.max_concurrent,
     )
 
 
@@ -187,6 +208,7 @@ class SummarizeRequest(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=0.3, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)  # Let model use sensible default
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
 
 def _summarize_request_to_operation(request: SummarizeRequest) -> CompletionRequest:
@@ -201,8 +223,9 @@ def _summarize_request_to_operation(request: SummarizeRequest) -> CompletionRequ
         user_prompt_template=user_template,
         response_format=request.response_format,
         model=request.model or DEFAULT_AGENT_LLM_MODEL,
-        temperature=request.temperature or DEFAULT_AGENT_LLM_TEMPERATURE,
-        max_tokens=request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+        temperature=request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE,
+        max_tokens=request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        max_concurrent=request.max_concurrent,
     )
 
 
@@ -219,6 +242,7 @@ class ExtractRequest(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=0.0, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=DEFAULT_AGENT_MAX_TOKENS, ge=1)
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
 
 def _extract_request_to_operation(request: ExtractRequest) -> CompletionRequest:
@@ -233,8 +257,9 @@ def _extract_request_to_operation(request: ExtractRequest) -> CompletionRequest:
         user_prompt_template=user_template,
         response_format=request.response_format,
         model=request.model or DEFAULT_AGENT_LLM_MODEL,
-        temperature=request.temperature or 0.0,
-        max_tokens=request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+        temperature=request.temperature if request.temperature is not None else 0.0,
+        max_tokens=request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        max_concurrent=request.max_concurrent,
     )
 
 
@@ -249,46 +274,20 @@ class EnrichmentRequest(BaseModel):
     model: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
 
 def _build_enrichment_operation(request: EnrichmentRequest) -> CompletionRequest:
-    schema_dict = {
-        "fields": request.fields,
-        "model": request.model or DEFAULT_AGENT_LLM_MODEL,
-        "temperature": request.temperature or DEFAULT_AGENT_LLM_TEMPERATURE,
-        "max_tokens": request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
-        "include_context": request.include_context,
-    }
-    schema = EnrichmentSchema.from_dict(schema_dict)
-    schema.include_context = request.include_context if request.include_context is not None else schema.include_context
-
-    # Build prompts from schema
-    field_instructions = []
-    for field in schema.fields:
-        entry = field.model_dump()
-        field_instructions.append(json.dumps(entry))
-    instructions = "\n".join(field_instructions)
-
-    system_prompt = "You are a metadata extraction assistant. Return ONLY JSON matching the schema."
-    user_template = (
-        "{content}\n\n"
-        "Fields to extract (JSON definitions per line):\n"
-        f"{instructions}\n"
-        "Include relevant values from metadata when helpful."
-    )
-
-    if request.runtime_categories:
-        user_template += f"\nRuntime category overrides (JSON):\n{json.dumps(request.runtime_categories)}"
-
     return CompletionRequest(
         operation="enrich",
         items=request.items,
-        system_prompt=system_prompt,
-        user_prompt_template=user_template,
-        response_format={"type": "json_object"},
-        model=schema.model,
-        temperature=schema.temperature,
-        max_tokens=schema.max_tokens,
+        fields=request.fields,
+        runtime_categories=request.runtime_categories,
+        include_context=request.include_context,
+        model=request.model or DEFAULT_AGENT_LLM_MODEL,
+        temperature=request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE,
+        max_tokens=request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        max_concurrent=request.max_concurrent,
     )
 
 
@@ -334,6 +333,7 @@ async def run_completion(
 
 
 @router.post("/label", response_model=OperationRunResponse)
+@router.post("/classify", response_model=OperationRunResponse)
 async def label_completion(
     request: LabelRequest,
     current_user: Auth0User = Depends(get_current_user),

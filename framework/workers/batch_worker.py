@@ -155,23 +155,13 @@ class BatchJobWorker(PollingWorker):
                     extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
             else:
-                await asyncio.wait_for(
-                    process_batch_job(
-                        job_id=job_id,
-                        request_payload=request_payload,
-                        tenant_id=self.tenant,
-                        user_id=job.get("created_by_user_id"),
-                    ),
-                    timeout=600,  # 10 minute timeout per batch job
+                await process_batch_job(
+                    job_id=job_id,
+                    request_payload=request_payload,
+                    tenant_id=self.tenant,
+                    user_id=job.get("created_by_user_id"),
                 )
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
-        except asyncio.TimeoutError:
-            logger.error(
-                f"Batch job {job_id} timed out after 600s",
-                extra={"job_id": job_id, "tenant": self.tenant},
-            )
-            await mark_failed(job_id, "Batch job timed out after 600s")
-            _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:timeout"])
         except Exception as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",

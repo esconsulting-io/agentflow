@@ -28,12 +28,14 @@ class JobMetadata:
     operation: str | None = None
     config: dict[str, Any] | None = None
     tenant_id: str | None = None
+    idempotency_key: str | None = None
 
     def to_json(self) -> str:
         payload = {
             "operation": self.operation,
             "config": self.config or {},
             "tenant_id": self.tenant_id,
+            "idempotency_key": self.idempotency_key,
         }
         return json.dumps(payload)
 
@@ -136,21 +138,129 @@ async def create_job(
             raise
 
 
+def parse_metadata_dict(metadata: Any) -> dict[str, Any] | None:
+    """Coerce a stored job-metadata column into a dict, or None if absent.
+
+    Accepts either the already-decoded JSONB dict that PostgreSQL returns
+    or a JSON string (e.g. from drivers/connectors that hand back raw
+    text). Anything that isn't a JSON-encoded dict-shaped value becomes
+    `None`. A malformed JSON string raises `json.JSONDecodeError` — that
+    indicates corruption in the `batch_jobs.metadata` column and must
+    surface loudly rather than be papered over.
+    """
+    if isinstance(metadata, str):
+        if not metadata:
+            return None
+        metadata = json.loads(metadata)
+    return metadata if isinstance(metadata, dict) else None
+
+
+async def _fetch_serialized_items(session, job_id: str) -> list[dict[str, Any]]:
+    result = await session.execute(
+        sa.text(
+            """
+            SELECT item_data
+            FROM batch_job_items
+            WHERE job_id = :job_id
+            ORDER BY item_index
+            """
+        ),
+        {"job_id": job_id},
+    )
+    items: list[dict[str, Any]] = []
+    for row in result.fetchall():
+        item_data = row.item_data if isinstance(row.item_data, dict) else json.loads(row.item_data)
+        items.append(item_data)
+    return items
+
+
+async def _attach_request_payload(session, job: dict[str, Any]) -> dict[str, Any]:
+    metadata = parse_metadata_dict(job.get("metadata")) or {}
+    config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+    request_payload = dict(config)
+    if "items" not in request_payload:
+        request_payload["items"] = await _fetch_serialized_items(session, str(job["id"]))
+    job["metadata"] = metadata
+    job["request_payload"] = request_payload
+    return job
+
+
+async def find_job_by_idempotency_key(
+    *,
+    user_id: str | None,
+    tenant_id: str | None,
+    idempotency_key: str,
+) -> dict[str, Any] | None:
+    """Find an existing job for a submitter/idempotency key."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE COALESCE(created_by_user_id, '') = COALESCE(:user_id, '')
+                  AND COALESCE(metadata->>'tenant_id', '') = COALESCE(:tenant_id, '')
+                  AND metadata->>'idempotency_key' = :idempotency_key
+                ORDER BY created_at ASC
+                LIMIT 1
+                """
+            ),
+            {"user_id": user_id, "tenant_id": tenant_id, "idempotency_key": idempotency_key},
+        )
+        row = result.first()
+        return dict(row._mapping) if row else None
+
+
 async def mark_processing(job_id: str) -> bool:
     """Set job status to processing when still queued."""
     db = await get_database()
+    now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
                 SET status = 'processing',
-                    started_at = :now
+                    started_at = :now,
+                    metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb),
+                        '{processing_lease_at}',
+                        to_jsonb(CAST(:lease_at AS text)),
+                        true
+                    )
                 WHERE id = :job_id
                   AND status = 'queued'
                 """
             ),
-            {"job_id": job_id, "now": datetime.now(timezone.utc)},
+            {"job_id": job_id, "now": now, "lease_at": now.isoformat()},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def refresh_processing_lease(job_id: str) -> bool:
+    """Refresh the heartbeat used by stale-job recovery while a batch is actively processing."""
+    db = await get_database()
+    lease_at = datetime.now(timezone.utc).isoformat()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET metadata = jsonb_set(
+                    COALESCE(metadata, '{}'::jsonb),
+                    '{processing_lease_at}',
+                    to_jsonb(CAST(:lease_at AS text)),
+                    true
+                )
+                WHERE id = :job_id
+                  AND status = 'processing'
+                """
+            ),
+            {"job_id": job_id, "lease_at": lease_at},
         )
         await session.commit()
         return (result.rowcount or 0) > 0
@@ -165,7 +275,8 @@ async def mark_completed(job_id: str) -> bool:
                 """
                 UPDATE batch_jobs
                 SET status = 'completed',
-                    completed_at = :now
+                    completed_at = :now,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                 WHERE id = :job_id
                   AND status = 'processing'
                 """
@@ -186,7 +297,8 @@ async def mark_failed(job_id: str, error: str) -> bool:
                 UPDATE batch_jobs
                 SET status = 'failed',
                     error = :error,
-                    completed_at = :now
+                    completed_at = :now,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                 WHERE id = :job_id
                   AND status = 'processing'
                 """
@@ -210,7 +322,8 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                     UPDATE batch_jobs
                     SET status = 'cancelled',
                         error = :error,
-                        completed_at = :now
+                        completed_at = :now,
+                        metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                     WHERE id = :job_id
                       AND status IN ('queued', 'processing')
                     """
@@ -416,6 +529,23 @@ async def get_results(
     return records
 
 
+async def count_results(job_id: str) -> int:
+    """Count all item result rows for a job."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) AS total_count
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+        return int(result.scalar() or 0)
+
+
 async def get_job(job_id: str) -> dict[str, Any] | None:
     """
     Get a job by ID with its request payload.
@@ -446,14 +576,7 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
 
         job = dict(row._mapping)
 
-        # Parse metadata to get request payload
-        metadata = job.get("metadata")
-        if metadata:
-            if isinstance(metadata, str):
-                metadata = json.loads(metadata)
-            job["request_payload"] = metadata.get("config", {})
-
-        return job
+        return await _attach_request_payload(session, job)
 
 
 async def get_pending_jobs(
@@ -480,44 +603,80 @@ async def get_pending_jobs(
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE status = 'queued'
+                  AND (:tenant_id IS NULL OR metadata->>'tenant_id' = :tenant_id)
                 ORDER BY created_at ASC
                 LIMIT :limit
                 """
             ),
-            {"limit": limit},
+            {"tenant_id": tenant_id, "limit": limit},
         )
 
         rows = result.fetchall()
         jobs = []
         for row in rows:
             job = dict(row._mapping)
-            # Parse metadata to get request payload
-            metadata = job.get("metadata")
-            if isinstance(metadata, str):
-                try:
-                    metadata = json.loads(metadata)
-                except json.JSONDecodeError as e:
-                    logger.warning(
-                        f"Skipping queued batch job with invalid metadata JSON (job_id={job.get('id')}): {e}",
-                    )
-                    continue
-            if tenant_id is not None:
-                metadata_tenant_id = metadata.get("tenant_id") if isinstance(metadata, dict) else None
-                if metadata_tenant_id != tenant_id:
-                    logger.warning(
-                        "Skipping queued batch job outside tenant scope",
-                        extra={
-                            "job_id": job.get("id"),
-                            "worker_tenant_id": tenant_id,
-                            "job_tenant_id": metadata_tenant_id,
-                        },
-                    )
-                    continue
-            if isinstance(metadata, dict):
-                job["request_payload"] = metadata.get("config", {})
-            jobs.append(job)
+            jobs.append(await _attach_request_payload(session, job))
 
         return jobs
+
+
+async def list_jobs(
+    *,
+    user_id: str | None,
+    tenant_id: str | None,
+    status: str | None = None,
+    operation: str | None = None,
+    offset: int = 0,
+    limit: int = 100,
+) -> tuple[list[dict[str, Any]], int]:
+    """List jobs owned by a user with optional filters."""
+    clauses = ["created_by_user_id IS NOT DISTINCT FROM :user_id"]
+    params: dict[str, Any] = {"user_id": user_id, "offset": offset, "limit": limit}
+    if tenant_id is not None:
+        clauses.append("metadata->>'tenant_id' = :tenant_id")
+        params["tenant_id"] = tenant_id
+    if status:
+        clauses.append("status = :status")
+        params["status"] = status
+    if operation:
+        clauses.append("metadata->>'operation' = :operation")
+        params["operation"] = operation
+    where_clause = " AND ".join(clauses)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        total_result = await session.execute(
+            sa.text(f"SELECT COUNT(*) FROM batch_jobs WHERE {where_clause}"),
+            params,
+        )
+        total = int(total_result.scalar() or 0)
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE {where_clause}
+                ORDER BY created_at DESC
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            params,
+        )
+        return [dict(row._mapping) for row in result.fetchall()], total
+
+
+async def delete_job(job_id: str) -> bool:
+    """Delete a batch job and its items."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
+            {"job_id": job_id},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
 
 
 async def recover_stale_batch_jobs(
@@ -538,10 +697,12 @@ async def recover_stale_batch_jobs(
             sa.text(
                 f"""
                 UPDATE batch_jobs
-                SET status = 'queued', started_at = NULL
+                SET status = 'queued',
+                    started_at = NULL,
+                    metadata = COALESCE(metadata, '{{}}'::jsonb) - 'processing_lease_at'
                 WHERE status = 'processing'
                   AND started_at IS NOT NULL
-                  AND started_at < :cutoff
+                  AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                   AND (metadata->>'operation' IS NULL
                        OR metadata->>'operation' NOT IN ('tool_async', 'sub_agent_async'))
                   {tenant_clause}
@@ -833,8 +994,12 @@ __all__ = [
     "ASYNC_JOB_OPERATIONS",
     "JobMetadata",
     "parse_job_metadata",
+    "parse_metadata_dict",
     "validate_async_job_access",
     "create_job",
+    "count_results",
+    "delete_job",
+    "find_job_by_idempotency_key",
     "mark_processing",
     "mark_completed",
     "mark_failed",
@@ -844,6 +1009,8 @@ __all__ = [
     "get_results",
     "get_job",
     "get_pending_jobs",
+    "list_jobs",
     "recover_stale_async_jobs",
     "recover_stale_batch_jobs",
+    "refresh_processing_lease",
 ]

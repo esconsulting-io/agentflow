@@ -66,7 +66,8 @@ def parse_http_url(raw_url: str) -> ParseResult:
     return parsed
 
 
-def _is_public_ip(address: str) -> bool:
+def is_public_ip(address: str) -> bool:
+    """Return True if `address` is a routable, non-special IPv4/IPv6 address."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
@@ -110,7 +111,7 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     parsed = parse_http_url(raw_url)
     host = parsed.hostname or ""
 
-    if _is_public_ip(host):
+    if is_public_ip(host):
         return parsed.geturl()
     try:
         ipaddress.ip_address(host)
@@ -133,7 +134,7 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     addresses = {info[4][0] for info in addrinfos if info and info[4]}
     if not addresses:
         raise UnsafeUrlError("URL host could not be resolved")
-    if any(not _is_public_ip(address) for address in addresses):
+    if any(not is_public_ip(address) for address in addresses):
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
     return parsed.geturl()
@@ -200,7 +201,7 @@ class PublicNetworkResolver(AbstractResolver):
             raise UnsafeUrlError("URL host could not be resolved")
 
         addresses = {record["host"] for record in records}
-        if any(not _is_public_ip(address) for address in addresses):
+        if any(not is_public_ip(address) for address in addresses):
             raise UnsafeUrlError("URL host resolves to a non-public address")
 
         return records

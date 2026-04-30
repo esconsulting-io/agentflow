@@ -37,6 +37,8 @@ def _field_json_schema(field: EnrichmentField, runtime_categories: list[str] | N
     """Translate one EnrichmentField into a JSON Schema property definition."""
     if field.type == EnrichmentType.BOOLEAN:
         return {"type": "boolean"}
+    if field.type == EnrichmentType.NUMERIC:
+        return {"type": "number"}
     if field.type == EnrichmentType.CATEGORY:
         categories = runtime_categories or field.categories or []
         if field.category_mode == CategoryMode.MULTI:

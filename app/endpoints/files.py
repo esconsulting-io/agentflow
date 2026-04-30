@@ -29,6 +29,13 @@ MAX_ITEMS_PER_FILE = 1_000_000  # 1 million items
 async def upload_file(
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),
+    categories: str | None = Form(default=None),
+    multi_label: bool = Form(default=False),
+    summary_instructions: str | None = Form(default=None),
+    extraction_instructions: str | None = Form(default=None),
+    fields: str | None = Form(default=None),
+    runtime_categories: str | None = Form(default=None),
+    include_context: bool | None = Form(default=None),
     system_prompt: str | None = Form(default=None),
     user_prompt_template: str | None = Form(default=None),
     template: str | None = Form(default=None),
@@ -36,6 +43,9 @@ async def upload_file(
     model: str | None = Form(default=None),
     temperature: float | None = Form(default=None),
     max_tokens: int | None = Form(default=None),
+    max_concurrent: int | None = Form(default=None),
+    webhook_url: str | None = Form(default=None),
+    webhook_secret: str | None = Form(default=None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     current_user: Auth0User = Depends(get_current_user),
 ) -> OperationJobResponse:
@@ -72,9 +82,33 @@ async def upload_file(
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid response_format JSON: {exc}") from exc
 
+    fields_list = None
+    if fields:
+        try:
+            parsed_fields = json.loads(fields)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid fields JSON: {exc}") from exc
+        if not isinstance(parsed_fields, list):
+            raise HTTPException(status_code=400, detail="fields must be a JSON array")
+        fields_list = parsed_fields
+
+    runtime_categories_dict = None
+    if runtime_categories:
+        try:
+            parsed_runtime_categories = json.loads(runtime_categories)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid runtime_categories JSON: {exc}") from exc
+        if not isinstance(parsed_runtime_categories, dict):
+            raise HTTPException(status_code=400, detail="runtime_categories must be a JSON object")
+        runtime_categories_dict = parsed_runtime_categories
+
+    category_list = None
+    if categories:
+        category_list = [category.strip() for category in categories.split(",") if category.strip()]
+
     request = CompletionRequest(
         items=items,
-        operation=operation,
+        operation="label" if operation == "classify" else operation,
         system_prompt=system_prompt,
         user_prompt_template=user_prompt_template,
         template=template,
@@ -82,6 +116,16 @@ async def upload_file(
         model=model,
         temperature=temperature,
         max_tokens=max_tokens,
+        max_concurrent=max_concurrent,
+        categories=category_list,
+        multi_label=multi_label,
+        summary_instructions=summary_instructions,
+        extraction_instructions=extraction_instructions,
+        fields=fields_list,
+        runtime_categories=runtime_categories_dict,
+        include_context=include_context,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
     )
 
     return await submit_async_operation(request, background_tasks, current_user)

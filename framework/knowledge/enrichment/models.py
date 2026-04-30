@@ -8,7 +8,7 @@ from documents, emails, meetings, and other content.
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
 
@@ -21,6 +21,7 @@ class EnrichmentType(str, Enum):
     SENTIMENT = "sentiment"  # Analyze sentiment (positive/negative/neutral)
     EXTRACTION = "extraction"  # Extract specific information
     BOOLEAN = "boolean"  # Yes/no question
+    NUMERIC = "numeric"  # Extract a number
 
 
 class CategoryMode(str, Enum):
@@ -53,6 +54,21 @@ class EnrichmentField(BaseModel):
 
     # Field configuration
     required: bool = Field(default=True, description="Whether field is required in output")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_public_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        field_type = normalized.get("type")
+        if field_type == "categorical":
+            normalized["type"] = EnrichmentType.CATEGORY
+        if "valid_values" in normalized and "categories" not in normalized:
+            normalized["categories"] = normalized.pop("valid_values")
+        if "description" in normalized and "prompt" not in normalized:
+            normalized["prompt"] = normalized.pop("description")
+        return normalized
 
 
 class EnrichmentSchema(BaseModel):
