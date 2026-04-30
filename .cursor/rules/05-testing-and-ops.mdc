@@ -153,7 +153,9 @@ alembic current                     # Show current revision
 
 ### Multi-Tenant Migrations
 ```bash
-# Run across all tenant databases
+# Run across all tenant databases.
+uv run python scripts/migrate_tenants.py
+# Compatibility wrapper:
 scripts/migrate_all_databases.sh
 ```
 
@@ -188,7 +190,12 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 `scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `tests/policies/unconditional_skip_allowlist.txt`.
 
 ## Synclinator PR Review Workflow
-`.github/workflows/synclinator.yml` is a manual (`workflow_dispatch`) PR review workflow that takes a required `pr_number`, checks out the trusted base commit, fetches the PR head, runs `scripts/github/synclinator_review.sh` with `.github/prompts/synclinator.md`, and updates a single Synclinator PR comment. It fails on Critical findings and only auto-approves when the score is at least 4, there are zero Critical/Warning findings, and non-test/non-markdown changed lines are below 500. See `docs/synclinator.md` for operator setup and required Cloudflare AI Gateway variables/secrets.
+`.github/workflows/synclinator.yml` is a PR review workflow that runs on non-draft `pull_request_target`
+events (`opened`, `reopened`, `synchronize`, `ready_for_review`) and on manual `workflow_dispatch` with a required
+`pr_number`. The repo workflow is now a thin wrapper around the shared reusable workflow
+`SynclyUS/actions/.github/workflows/synclinator.yml@main`, passing the PR number plus a trusted checkout ref from the
+base SHA or current workflow SHA. Local Synclinator prompt/scripts were removed from this repo; keep behavior details
+in sync with the shared action rather than reintroducing repo-local review scripts.
 
 ## Debugging
 ```python

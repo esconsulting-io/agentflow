@@ -93,7 +93,8 @@ knowledge_bases/           # Top-level KB data files
 **Database-per-tenant architecture** — not single database:
 - `framework/database/tenant_database.py` — tenant DB management
 - `framework/database/tenant_provisioning.py` — provisioning flow
-- `scripts/migrate_all_databases.sh` — runs Alembic across all tenants
+- `scripts/migrate_tenants.py` — canonical tenant-aware migration runner;
+  `scripts/migrate_all_databases.sh` delegates to it
 - `sql/02_create_tenant_databases.sh` — init-time tenant DB creation
 - Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
 
@@ -102,7 +103,8 @@ knowledge_bases/           # Top-level KB data files
 
 ### Deployment (Production)
 - **AWS ECS** — two services: API + Scheduled Wake Worker
-- **Fargate migration task** — deploy workflow runs tenant-aware migrations after ECS services deploy
+- **Fargate migration task** — deploy workflow registers a migration task revision and runs tenant-aware migrations
+  before ECS services deploy
 - **Aurora PostgreSQL** with PGVector extension
 - **Redis** — caching and pub/sub
 - **DataDog** — APM tracing and metrics (`framework/observability/`)

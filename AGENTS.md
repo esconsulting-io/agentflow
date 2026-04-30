@@ -83,7 +83,7 @@ uv run python tests/runners/unified_test_runner.py --profile quick   # Legacy sh
 
 # Database
 make db-migrate                    # Run migrations
-bash scripts/migrate_all_databases.sh   # All tenants
+uv run python scripts/migrate_tenants.py  # Tenant-aware runner
 uv run alembic heads                   # Check for conflicts
 
 # Docker
