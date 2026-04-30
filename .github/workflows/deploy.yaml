@@ -5,6 +5,12 @@ on:
     branches:
       - dev
       - main
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - ".github/**"
+      - ".cursor/**"
   workflow_dispatch:
     inputs:
       skip_tests:
