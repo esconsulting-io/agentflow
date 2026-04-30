@@ -35,6 +35,29 @@ async def test_openapi_schema_loads(client):
     assert "/health" in schema["paths"]
 
 
+async def test_openapi_documents_batch_output_formats_and_kb_response_shapes(client):
+    resp = await client.get("/openapi.json")
+    assert resp.status_code == 200
+    schema = resp.json()
+
+    batch_output = schema["paths"]["/api/v1/batches/{batch_id}/output"]["get"]
+    format_schema = next(param for param in batch_output["parameters"] if param["name"] == "format")["schema"]
+    assert format_schema["enum"] == ["json", "jsonl", "csv"]
+    content = batch_output["responses"]["200"]["content"]
+    assert "application/json" in content
+    assert "application/x-ndjson" in content
+    assert "text/csv" in content
+
+    kb_create = schema["paths"]["/api/v1/knowledge-bases"]["post"]["responses"]["201"]["content"]
+    assert kb_create["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseCreateResponse")
+
+    kb_url_create = schema["paths"]["/api/v1/knowledge-bases/create-from-url"]["post"]["responses"]["201"]["content"]
+    assert kb_url_create["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseUrlCreateResponse")
+
+    kb_upload = schema["paths"]["/api/v1/knowledge-bases/{id}/documents"]["post"]["responses"]["202"]["content"]
+    assert kb_upload["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseDocumentUploadResponse")
+
+
 async def test_artifact_types_endpoint_requires_auth(client, monkeypatch):
     # /api/v1/artifacts/types calls get_database(), which requires the
     # tenant ContextVar set by the Auth0 dependency. Pin DEV_AUTH_BYPASS

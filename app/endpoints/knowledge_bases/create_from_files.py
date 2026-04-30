@@ -29,6 +29,7 @@ from app.endpoints.knowledge_bases.processors import (
     register_kb_in_registry,
     validate_kb_config,
 )
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -80,7 +81,7 @@ async def _generate_and_persist_description(
         invalidate_tenant_prompt_block_cache(tenant_name)
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, response_model=KnowledgeBaseCreateResponse)
 async def create_kb_from_files(
     files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),

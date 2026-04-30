@@ -8,6 +8,7 @@ from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -142,7 +143,7 @@ class UpdateKnowledgeBaseRequest(BaseModel):
         return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
-@router.put("/{id}")
+@router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
 async def update_knowledge_base(
     body: UpdateKnowledgeBaseRequest = Body(...),
     id: str = Path(...),

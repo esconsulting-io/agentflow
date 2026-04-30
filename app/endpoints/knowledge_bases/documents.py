@@ -7,6 +7,7 @@ from fastapi import Depends, File, HTTPException, Path, UploadFile
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 
@@ -126,7 +127,7 @@ async def delete_kb_document(
     }
 
 
-@router.post("/{id}/documents", status_code=202)
+@router.post("/{id}/documents", status_code=202, response_model=KnowledgeBaseDocumentUploadResponse)
 async def upload_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
     files: list[UploadFile] = File(...),

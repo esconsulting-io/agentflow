@@ -61,8 +61,8 @@ async def _get_available_kbs(
         # `name` columns via OR — see `framework/knowledge/kb_lookup.py`. So
         # mixed UUIDs and names in `kb_filter` resolve correctly in the same
         # round trip; no need to fall back to fetching all 100 and filtering
-        # in Python. The downstream `kb.name in kb_filter` check on line 72
-        # then dedups against the same union.
+        # in Python. The downstream `kb.name in kb_filter` check below then
+        # dedups against the same union.
         requested = [*(scoped_ids or []), *(kb_filter or [])]
         all_kbs = await list_registered_knowledge_bases(kb_ids=requested, limit=max(len(requested), 1))
     else:

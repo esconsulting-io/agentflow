@@ -17,6 +17,7 @@ PUBLIC_ROUTES = [
     "/redoc",  # ReDoc documentation
     "/openapi.json",  # OpenAPI schema
     "/api/v1/settings/defaults",  # Base application defaults (no user data)
+    "/api/v1/knowledge-bases/search-defaults",  # KB search defaults (no user data)
 ]
 
 # Public route prefixes that don't require authentication

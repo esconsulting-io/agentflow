@@ -78,7 +78,7 @@ skills/                    # Prompt-based agent playbooks (12 playbook dirs)
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0042_repair_kb_enrichment_completed_at)
+migrations/versions/       # Alembic migrations (currently through 0043_restore_agent_retrieval_capability)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)

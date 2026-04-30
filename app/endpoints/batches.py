@@ -9,7 +9,7 @@ import csv
 import io
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 
 from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -23,6 +23,8 @@ router = APIRouter(
     tags=["batches"],
 )
 logger = get_logger()
+
+BATCH_OUTPUT_FORMATS = ("json", "jsonl", "csv")
 
 
 def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
@@ -72,10 +74,23 @@ async def get_batch_status(
     )
 
 
-@router.get("/{batch_id}/output", response_model=JobResultsResponse)
+@router.get(
+    "/{batch_id}/output",
+    response_model=JobResultsResponse,
+    responses={
+        200: {
+            "description": "Batch output. Use format=json for paginated JSON, jsonl for NDJSON, or csv for CSV.",
+            "content": {
+                "application/x-ndjson": {"schema": {"type": "string"}},
+                "text/csv": {"schema": {"type": "string"}},
+            },
+        },
+        400: {"description": "Unsupported output format"},
+    },
+)
 async def get_batch_output(
     batch_id: str,
-    format: str = "json",
+    format: str = Query("json", json_schema_extra={"enum": BATCH_OUTPUT_FORMATS}),
     offset: int = 0,
     limit: int = 1000,
     current_user: Auth0User = Depends(get_current_user),

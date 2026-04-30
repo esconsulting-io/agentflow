@@ -21,6 +21,7 @@ from app.endpoints.knowledge_bases.processors import (
     register_kb_in_registry,
     validate_kb_config,
 )
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUrlCreateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -77,7 +78,7 @@ async def _delete_failed_kb_record(
         invalidate_tenant_prompt_block_cache(tenant_name)
 
 
-@router.post("/create-from-url", status_code=201)
+@router.post("/create-from-url", status_code=201, response_model=KnowledgeBaseUrlCreateResponse)
 async def create_kb_from_url(
     # Basic configuration
     name: str = Form(...),
