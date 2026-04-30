@@ -301,11 +301,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.commit()
                 return row is not None
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed CAS update for memory checkpoint conversation_id=%s: %s",
-                conversation_id,
-                e,
-            )
+            logger.error(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}: {e}")
             raise
 
     async def list_conversations(
@@ -480,6 +476,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        message_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -494,6 +491,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     stmt = stmt.where(ConversationRun.status == status)
                 if statuses_tuple is not None:
                     stmt = stmt.where(ConversationRun.status.in_(statuses_tuple))
+                if message_id is not None:
+                    stmt = stmt.where(ConversationRun.message_id == message_id)
                 stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
@@ -978,7 +977,11 @@ class PostgreSQLDatabase(DatabaseInterface):
         """List flat user/assistant message parts with database-level pagination."""
         message_filter = and_(
             ConversationPart.conversation_id == conversation_id,
+            ConversationPart.parent_call_id.is_(None),
             ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
+            text("COALESCE(extra_metadata->>'ui_hidden', 'false') <> 'true'"),
+            text("COALESCE(extra_metadata->>'hidden', 'false') <> 'true'"),
+            text("COALESCE(extra_metadata->>'injected', 'false') <> 'true'"),
         )
         try:
             async with self.async_session_factory() as session:
@@ -1179,12 +1182,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to get pending injections for %s in %s: %s",
-                parent_call_id,
-                conversation_id,
-                e,
-            )
+            logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
             raise
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
@@ -1521,12 +1519,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return [self._artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to get artifacts for type %s conversation %s: %s",
-                artifact_type,
-                conversation_id,
-                e,
-            )
+            logger.error(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}: {e}")
             raise
 
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:

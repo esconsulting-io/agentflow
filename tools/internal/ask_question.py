@@ -13,6 +13,7 @@ from typing_extensions import NotRequired, TypedDict
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
+from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
@@ -38,6 +39,35 @@ _BASE_METADATA = EventMetadata(
     content_type="question",
     show_prompt_to_user=True,
 )
+
+
+async def _wait_for_response_or_cancellation(
+    *,
+    response_future: asyncio.Future,
+    cancellation_token: asyncio.Event | None,
+    manager: Any,
+    request_id: str,
+    call_id: str,
+) -> QuestionResponse:
+    if cancellation_token is None:
+        return await response_future
+    if cancellation_token.is_set():
+        await manager.cancel_request(request_id)
+        raise OperationCancelled(call_id)
+
+    cancellation_wait = asyncio.create_task(cancellation_token.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {response_future, cancellation_wait},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancellation_wait in done:
+            await manager.cancel_request(request_id)
+            raise OperationCancelled(call_id)
+        return await response_future
+    finally:
+        if not cancellation_wait.done():
+            cancellation_wait.cancel()
 
 
 class QuestionOptionPayload(TypedDict):
@@ -137,7 +167,16 @@ async def ask_question(
     )
 
     try:
-        response = await response_future
+        cancellation_token = kwargs.get("cancellation_token")
+        if not isinstance(cancellation_token, asyncio.Event):
+            cancellation_token = None
+        response = await _wait_for_response_or_cancellation(
+            response_future=response_future,
+            cancellation_token=cancellation_token,
+            manager=manager,
+            request_id=request.id,
+            call_id=call_id,
+        )
     except asyncio.CancelledError:
         await manager.cancel_request(request.id)
         raise
@@ -152,8 +191,12 @@ async def ask_question(
             error_type="QUESTION_RESPONSE_INVALID",
         )
 
+    resolution_type = EventType.QUESTION_TIMEOUT if response.timed_out else EventType.QUESTION_ANSWERED
+    resolution_status = "timeout" if response.timed_out else "answered"
+    resolution_description = "Question timed out" if response.timed_out else "Question answered"
+
     yield Event(
-        type=EventType.QUESTION_ANSWERED,
+        type=resolution_type,
         call_id=call_id,
         parent_call_id=kwargs.get("parent_call_id"),
         root_call_id=kwargs.get("root_call_id"),
@@ -162,13 +205,16 @@ async def ask_question(
             "tool_name": request.tool_name,
             "answers": response.answers,
             "responder": response.responder,
+            "status": resolution_status,
+            "timed_out": response.timed_out,
         },
-        metadata=_BASE_METADATA.with_description("Question answered"),
+        metadata=_BASE_METADATA.with_description(resolution_description),
     )
 
     yield {
         "request_id": request.id,
         "answers": response.answers,
         "responder": response.responder,
-        "status": "answered",
+        "status": resolution_status,
+        "timed_out": response.timed_out,
     }

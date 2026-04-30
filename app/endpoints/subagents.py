@@ -13,7 +13,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, Field
 
-from app.endpoints.shared import config_to_dict, get_agent_by_id
+from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -47,7 +47,7 @@ class SubAgentCreateRequest(BaseModel):
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
-    knowledge_bases: list[str] | None = Field(default=None, description="List of KB names for retrieval")
+    knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
 
 
 class SubAgentUpdateRequest(BaseModel):
@@ -66,7 +66,7 @@ class SubAgentUpdateRequest(BaseModel):
     enable_reflection: bool | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
-    knowledge_bases: list[str] | None = None
+    knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
 
 
 class SubAgentResponse(BaseModel):
@@ -121,6 +121,21 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
         created_at=agent.created_at.isoformat(),
         updated_at=agent.updated_at.isoformat(),
     )
+
+
+async def _require_related_sub_agent(parent_agent_id: str, subagent_id: str) -> AgentConfig:
+    """Require that a sub-agent belongs to the parent route scope."""
+    try:
+        return await SubAgentService.require_sub_agent(parent_agent_id, subagent_id)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+
+
+async def _get_parent_and_runtime_sub_agent(parent_agent_id: str, subagent_id: str):
+    """Load a parent runtime agent and one sub-agent through the parent's scoped registry."""
+    parent_agent = await get_agent_by_id(parent_agent_id)
+    sub_agent = await require_sub_agent(parent_agent, subagent_id)
+    return parent_agent, sub_agent
 
 
 @router.get("", response_model=list[SubAgentResponse])
@@ -201,6 +216,8 @@ async def create_sub_agent(
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(created.id)
         return _build_sub_agent_response(created, kb_ids)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -224,10 +241,7 @@ async def get_sub_agent(
     """
     try:
         db = await get_database()
-        agent = await db.get_agent(subagent_id)
-
-        if not agent:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
+        agent = await _require_related_sub_agent(id, subagent_id)
 
         kb_ids = await db.get_knowledge_bases(agent.id)
         return _build_sub_agent_response(agent, kb_ids)
@@ -250,15 +264,7 @@ async def get_sub_agent_config(
     Returns detailed configuration including LLM settings, capabilities, and tool assignments.
     """
     try:
-        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
-
-        # Get parent agent
-        parent_agent = await get_agent_by_id(id)
-
-        # Get sub-agent instance
-        sub_agent = await get_sub_agent_by_id(parent_agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
+        _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(subagent_id)
@@ -303,6 +309,7 @@ async def update_sub_agent(
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
             updates=request.model_dump(exclude_none=True),
+            parent_agent_id=id,
         )
 
         if not updated:
@@ -320,6 +327,10 @@ async def update_sub_agent(
         return _build_sub_agent_response(updated, kb_ids)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except HTTPException:
         raise
     except Exception as e:
@@ -341,6 +352,7 @@ async def delete_sub_agent(
     try:
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
+            parent_agent_id=id,
         )
 
         if not success:
@@ -356,6 +368,8 @@ async def delete_sub_agent(
         return None
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except HTTPException:
         raise
     except Exception as e:
@@ -375,12 +389,7 @@ async def list_subagent_tools(
     Returns only the tools directly assigned to this sub-agent.
     """
     try:
-        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
-
-        agent = await get_agent_by_id(id)
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
+        _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         return sub_agent.tool_manager.list_tools(format="api")
 
@@ -410,15 +419,7 @@ async def assign_tool_to_subagent(
     The tool must exist on the parent agent (MainAgent).
     """
     try:
-        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
-
-        # Get parent agent
-        agent = await get_agent_by_id(id)
-
-        # Get sub-agent
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
+        agent, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         try:
             uuid.UUID(request.tool_identifier)
@@ -480,15 +481,7 @@ async def remove_tool_from_subagent(
     This doesn't delete the tool, just removes it from the sub-agent.
     """
     try:
-        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
-
-        # Get parent agent
-        agent = await get_agent_by_id(id)
-
-        # Get sub-agent
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent {subagent_id} not found")
+        _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         try:
             uuid.UUID(tool_identifier)
@@ -541,12 +534,11 @@ async def get_available_tools(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Get catalog of available tools for assignment to sub-agent.
-
-    Returns all tools from global registry with metadata.
+    Get catalog of parent-agent tools available for assignment to sub-agent.
     """
     try:
-        tools = await SubAgentService.get_available_tools()
+        parent_agent, _ = await _get_parent_and_runtime_sub_agent(id, subagent_id)
+        tools = [tool for tool in parent_agent.tool_manager.list_tools(format="api") if tool.get("role") == "tool"]
 
         # Get current tool assignments for this sub-agent
         db = await get_database()
@@ -564,6 +556,7 @@ async def get_available_tools(
             "tools": tools,
             "total": len(tools),
             "assigned_count": len(current_assignments),
+            "scope": "parent_agent",
         }
     except HTTPException:
         raise

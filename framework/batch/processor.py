@@ -916,8 +916,9 @@ async def _consume_background_runner_events(
     role: str,
 ) -> Any:
     background_result: Any = None
+    project_interactions = role != "sub-agent"
     async for event in runner:
-        if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
+        if project_interactions and conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
                 await _persist_background_interaction_event(
                     conversation_id=conversation_id,

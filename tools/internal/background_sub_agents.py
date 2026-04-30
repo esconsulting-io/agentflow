@@ -2,56 +2,84 @@
 Tools for background sub-agent communication.
 
 - get_background_sub_agent_result: Poll terminal results for completed background tasks.
-- check_sub_agent_status: Forked, read-only status summary of a running sub-agent.
-- send_message_to_sub_agent: Inject a persistent message into a running sub-agent's conversation.
+- fetch_sub_agent_progress: Read-only progress answer from recent sub-agent history.
+- message_sub_agent: Inject a persistent parent message into a sub-agent conversation.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
-import uuid
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
 from framework import tool
-from framework.batch.job_store import get_results, get_status, validate_async_job_access
-from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.batch.job_store import (
+    get_results,
+    get_status,
+    is_running_async_job_status,
+    is_terminal_async_job_status,
+    public_async_job_status,
+    validate_async_job_access,
+)
+from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_STATUS_CHECK_SYSTEM_PROMPT = (
-    "You are a sub-agent that has been working on a delegated task. Based on your "
-    "work history below, provide a brief 1-3 sentence summary of:\n"
-    "- What you have accomplished so far\n"
-    "- What you are currently working on\n"
-    "- What your next steps are\n\n"
-    "Be concise. This summary is for the parent agent to understand your progress."
+_PROGRESS_SYSTEM_PROMPT = (
+    "You are answering as a background sub-agent for the parent agent that delegated work to you. "
+    "Use only the visible work history below. If the history is incomplete, say what is known and what is uncertain. "
+    "Give a concise, useful progress answer in first person: what is done, what is happening now, blockers if any, "
+    "and likely next steps."
 )
 
-_STATUS_CHECK_MAX_PARTS = 15
-_STATUS_CHECK_MODEL = "openai/gpt-5.4-mini"
-_STATUS_CHECK_TEMPERATURE = 0.3
+_PROGRESS_DEFAULT_QUESTION = "What is your current progress, what are you working on now, and what are your next steps?"
+_PROGRESS_MAX_PARTS = 20
+_PROGRESS_MODEL = DEFAULT_TOOL_LLM_MODEL
+_PROGRESS_TEMPERATURE = 0.2
+_MESSAGE_MODES = frozenset({"send", "send_and_wait"})
+_MESSAGE_WAIT_DEFAULT_SECONDS = 60.0
+_MESSAGE_WAIT_POLL_SECONDS = 0.75
 
 
-def _public_background_status(value: Any) -> str:
-    status = str(value or "unknown")
-    if status == "processing":
-        return "running"
-    return status
+def _runtime_conversation_id(kwargs: dict[str, Any]) -> str | None:
+    value = kwargs.get("conversation_id")
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
-def _extract_job_config(job: dict[str, Any]) -> dict[str, Any]:
+def _extract_job_config(
+    job: dict[str, Any],
+    *,
+    required_operation: str | None = None,
+    current_conversation_id: str | None = None,
+) -> dict[str, Any]:
     """Extract the config dict from a batch job's metadata."""
-    metadata = validate_async_job_access(job, get_user_id())
+    metadata = validate_async_job_access(
+        job,
+        get_user_id(),
+        required_operation=required_operation,
+        expected_agent_id=get_agent_id(),
+        expected_conversation_id=current_conversation_id,
+    )
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
     return config
 
 
-def _build_status_context(parts: list[Any]) -> list[dict[str, str]]:
-    """Convert recent conversation_parts into a compact message array for the status LLM."""
+def _elapsed_seconds_since(value: Any) -> int | None:
+    if not isinstance(value, datetime):
+        return None
+    started_at = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    elapsed = (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds()
+    return int(max(elapsed, 0))
+
+
+def _build_progress_context(parts: list[Any]) -> list[dict[str, str]]:
+    """Convert recent conversation_parts into a compact message array for the progress LLM."""
     messages: list[dict[str, str]] = []
-    recent = parts[-_STATUS_CHECK_MAX_PARTS:] if len(parts) > _STATUS_CHECK_MAX_PARTS else parts
+    recent = parts[-_PROGRESS_MAX_PARTS:] if len(parts) > _PROGRESS_MAX_PARTS else parts
     for part in recent:
         pt = getattr(part, "part_type", None)
         content = getattr(part, "content", None) or ""
@@ -83,6 +111,65 @@ def _build_status_context(parts: list[Any]) -> list[dict[str, str]]:
     return messages
 
 
+def _validate_message_mode(mode: str) -> str:
+    if not isinstance(mode, str):
+        raise ToolError("mode must be 'send' or 'send_and_wait'.")
+    normalized = mode.strip().lower()
+    if normalized not in _MESSAGE_MODES:
+        raise ToolError("mode must be 'send' or 'send_and_wait'.")
+    return normalized
+
+
+def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
+    if timeout_seconds is None:
+        return _MESSAGE_WAIT_DEFAULT_SECONDS
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+        raise ToolError("timeout_seconds must be a positive number.")
+    timeout = float(timeout_seconds)
+    if timeout <= 0:
+        raise ToolError("timeout_seconds must be greater than zero.")
+    return timeout
+
+
+async def _wait_for_sub_agent_reply(
+    *,
+    task_id: str,
+    conversation_id: str,
+    tool_call_id: str,
+    after_seq: int,
+    timeout_seconds: float,
+) -> dict[str, Any] | None:
+    """Wait for the next assistant text part in the sub-agent call scope."""
+    from framework.services.conversation_service import ConversationService
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while True:
+        parts = await ConversationService.get_conversation_parts(
+            conversation_id,
+            parent_call_id=tool_call_id,
+            min_seq=after_seq,
+        )
+        for part in parts:
+            if getattr(part, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(part, "content", None):
+                return {
+                    "part_id": part.id,
+                    "seq": part.seq,
+                    "content": part.content,
+                    "completed_at": part.completed_at.isoformat() if part.completed_at else None,
+                }
+
+        job = await get_status(task_id)
+        raw_status = str((job or {}).get("status") or "unknown")
+        if is_terminal_async_job_status(raw_status):
+            return None
+
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return None
+        await asyncio.sleep(min(_MESSAGE_WAIT_POLL_SECONDS, remaining))
+
+
 @tool(
     agent=MAIN_AGENT_NAME,
     label="Background Task Status",
@@ -94,6 +181,7 @@ def _build_status_context(parts: list[Any]) -> list[dict[str, str]]:
 async def get_background_sub_agent_result(
     task_id: str,
     include_output: bool = True,
+    **kwargs: Any,
 ) -> dict[str, Any]:
     """
     Retrieve status and optional output for a background async task.
@@ -113,15 +201,15 @@ async def get_background_sub_agent_result(
         raise ToolError(f"Background task not found: {task_id}")
 
     try:
-        config = _extract_job_config(job)
+        config = _extract_job_config(job, current_conversation_id=_runtime_conversation_id(kwargs))
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     raw_status = str(job.get("status") or "unknown")
-    status = _public_background_status(raw_status)
+    status = public_async_job_status(raw_status)
     response: dict[str, Any] = {
         "task_id": task_id,
         "status": status,
-        "ready": raw_status in {"completed", "failed", "cancelled"},
+        "ready": is_terminal_async_job_status(raw_status),
         "tool_call_id": config.get("tool_call_id"),
         "tool_name": config.get("tool_name"),
         "created_at": job.get("created_at").isoformat() if job.get("created_at") else None,
@@ -129,14 +217,14 @@ async def get_background_sub_agent_result(
         "completed_at": job.get("completed_at").isoformat() if job.get("completed_at") else None,
         "error": job.get("error"),
     }
-    if raw_status in {"queued", "processing"}:
+    if is_running_async_job_status(raw_status):
         started_at = job.get("started_at") or job.get("created_at")
         if started_at:
             elapsed = (datetime.now(timezone.utc) - started_at).total_seconds()
             response["running_for_seconds"] = int(max(elapsed, 0))
             response["stale"] = elapsed > 900
 
-    if include_output and raw_status in {"completed", "failed", "cancelled"}:
+    if include_output and is_terminal_async_job_status(raw_status):
         rows = await get_results(task_id, offset=0, limit=1)
         if rows:
             response["output"] = rows[0].get("result")
@@ -148,69 +236,83 @@ async def get_background_sub_agent_result(
 
 @tool(
     agent=MAIN_AGENT_NAME,
-    label="Check Sub-agent Status",
+    label="Fetch Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="eye",
     description=(
-        "Get a brief summary of what a running background sub-agent is currently doing. "
-        "Uses a forked read-only process — does not interrupt the sub-agent. "
+        "Ask a running background sub-agent for a read-only progress update. "
+        "Uses a separate LLM pass over the sub-agent's recent history — it does not interrupt the sub-agent. "
         "For completed tasks, use get_background_sub_agent_result instead."
     ),
 )
-async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
+async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **kwargs: Any) -> dict[str, Any]:
     """
-    Produce a concise progress summary for a background sub-agent.
+    Ask for a read-only progress answer from a background sub-agent.
 
-    Reads the sub-agent's recent conversation parts and uses a one-shot LLM
-    call to summarize progress. The sub-agent is completely unaware this
-    happened — nothing is persisted and no turns are consumed.
+    This is the non-interfering "/btw" path: it reads recent conversation
+    parts and uses a one-shot LLM call to answer as the sub-agent. The
+    running sub-agent is unaware this happened — nothing is persisted and no
+    turns are consumed.
 
     Args:
         task_id: Background task identifier returned by non-blocking sub-agent calls.
+        question: Optional specific progress question from the parent agent.
     """
     job = await get_status(task_id)
     if not job:
         raise ToolError(f"Background task not found: {task_id}")
 
     try:
-        config = _extract_job_config(job)
+        config = _extract_job_config(
+            job,
+            required_operation="sub_agent_async",
+            current_conversation_id=_runtime_conversation_id(kwargs),
+        )
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
     raw_status = str(job.get("status") or "unknown")
-    status = _public_background_status(raw_status)
+    status = public_async_job_status(raw_status)
     tool_name = config.get("tool_name")
-
+    prompt_question = question.strip() if isinstance(question, str) and question.strip() else _PROGRESS_DEFAULT_QUESTION
+    response: dict[str, Any] = {
+        "task_id": task_id,
+        "status": status,
+        "tool_name": tool_name,
+        "question": prompt_question,
+        "summary_mode": "llm",
+    }
+    if is_running_async_job_status(raw_status):
+        started_at = job.get("started_at") or job.get("created_at")
+        elapsed = _elapsed_seconds_since(started_at)
+        if elapsed is not None:
+            response["running_for_seconds"] = elapsed
+            response["stale"] = elapsed > 900
     if raw_status == "queued":
-        return {
-            "task_id": task_id,
-            "status": status,
-            "tool_name": tool_name,
-            "summary": "Task is queued, not started yet.",
-        }
-    if raw_status == "completed":
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task finished."}
-    if raw_status == "failed":
-        return {
-            "task_id": task_id,
-            "status": status,
-            "tool_name": tool_name,
-            "summary": "Task failed.",
-            "error": job.get("error"),
-        }
-    if raw_status == "cancelled":
-        return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": "Task was cancelled."}
+        response["summary"] = "I have not started yet. The background sub-agent task is still queued."
+        response["summary_mode"] = "status"
+        return response
+    if is_terminal_async_job_status(raw_status):
+        if raw_status == "completed":
+            response["summary"] = (
+                "The background sub-agent task has completed. Use get_background_sub_agent_result for the final output."
+            )
+        elif raw_status == "failed":
+            response["error"] = job.get("error")
+            response["summary"] = "The background sub-agent task failed before a live progress answer was available."
+        else:
+            response["error"] = job.get("error")
+            response["summary"] = "The background sub-agent task was cancelled."
+        response["summary_mode"] = "status"
+        return response
 
     conversation_id = config.get("conversation_id")
     tool_call_id = config.get("tool_call_id")
     if not conversation_id or not tool_call_id:
-        return {
-            "task_id": task_id,
-            "status": status,
-            "tool_name": tool_name,
-            "summary": "Running (no conversation context available for detailed status).",
-        }
+        response["summary"] = "I do not have conversation context available for this background task."
+        response["summary_mode"] = "unavailable"
+        return response
 
     from framework.services.conversation_service import ConversationService
 
@@ -219,33 +321,31 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
         parent_call_id=tool_call_id,
     )
     if not parts:
-        return {
-            "task_id": task_id,
-            "status": status,
-            "tool_name": tool_name,
-            "summary": "Running, but no activity recorded yet.",
-        }
+        response["summary"] = "I do not have recorded activity yet."
+        response["summary_mode"] = "unavailable"
+        return response
 
-    context_messages = _build_status_context(parts)
+    context_messages = _build_progress_context(parts)
     if not context_messages:
-        return {
-            "task_id": task_id,
-            "status": status,
-            "tool_name": tool_name,
-            "summary": "Running, but no summarizable activity yet.",
-        }
+        response["summary"] = "I do not have summarizable activity yet."
+        response["summary_mode"] = "unavailable"
+        return response
 
     from framework.llm.llm_protocol import LLMService
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service", LLMService)
-    messages = [{"role": "system", "content": _STATUS_CHECK_SYSTEM_PROMPT}] + context_messages
+    messages = [
+        {"role": "system", "content": _PROGRESS_SYSTEM_PROMPT},
+        *context_messages,
+        {"role": "user", "content": prompt_question},
+    ]
 
     try:
         completion = await llm_service.create_chat_completion(
             messages=messages,
-            model=_STATUS_CHECK_MODEL,
-            temperature=_STATUS_CHECK_TEMPERATURE,
+            model=_PROGRESS_MODEL,
+            temperature=_PROGRESS_TEMPERATURE,
             stream=False,
             tenant_id=get_tenant_id(),
             model_use_case="status",
@@ -253,8 +353,9 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
         summary = ""
         if completion and completion.choices:
             summary = completion.choices[0].message.content or ""
-    except Exception as exc:  # noqa: BLE001 — status check is best-effort
-        logger.warning(f"Status check LLM call failed for task {task_id}: {exc}")
+    except Exception as exc:  # noqa: BLE001 — progress answer is best-effort
+        logger.warning(f"Sub-agent progress LLM call failed for task {task_id}: {exc}")
+        response["summary_mode"] = "fallback"
         agent_parts = [
             p for p in parts if getattr(p, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(p, "content", None)
         ]
@@ -263,7 +364,8 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
         else:
             summary = "Running (status summary unavailable)."
 
-    return {"task_id": task_id, "status": status, "tool_name": tool_name, "summary": summary.strip() or "Running."}
+    response["summary"] = summary.strip() or "I am still working."
+    return response
 
 
 @tool(
@@ -273,40 +375,60 @@ async def check_sub_agent_status(task_id: str) -> dict[str, Any]:
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
     description=(
-        "Send a message to a running background sub-agent. The sub-agent will "
-        "see it on its next turn and incorporate it into its work. The message "
-        "is persisted as part of the sub-agent's conversation history."
+        "Send a parent message to a running background sub-agent. The message is persisted as a new user turn "
+        "in the sub-agent's conversation scope. Use mode='send' to return after the message is saved, or "
+        "mode='send_and_wait' to wait for the next sub-agent reply."
     ),
 )
-async def send_message_to_sub_agent(task_id: str, message: str) -> dict[str, Any]:
+async def message_sub_agent(
+    task_id: str,
+    message: str,
+    mode: str = "send",
+    timeout_seconds: float | None = None,
+    continue_after_reply: bool = True,
+    **kwargs: Any,
+) -> dict[str, Any]:
     """
-    Inject a persistent message into a running sub-agent's conversation.
+    Send a persistent parent message into a running sub-agent's conversation.
 
     The message is written as a user part scoped to the sub-agent's execution.
-    The sub-agent picks it up on its next turn boundary. If the sub-agent has
-    already finished, the message will be included in its next invocation's
-    conversation history.
+    The sub-agent picks it up on its next turn boundary; this does not interrupt
+    an in-flight LLM call or tool call. By default, if the sub-agent answers the
+    injected message, the framework gives it another turn to continue its
+    original delegated task.
 
     Args:
         task_id: Background task identifier for the target sub-agent.
         message: The message content to send to the sub-agent.
+        mode: "send" to return after the message is saved, or
+            "send_and_wait" to wait for the next assistant message in the sub-agent scope.
+        timeout_seconds: Optional wait timeout for mode="send_and_wait".
+        continue_after_reply: Whether a reply to this message should be treated
+            as an intermediate parent-message response rather than terminal task
+            completion.
     """
     if not message or not message.strip():
         raise ToolError("Message cannot be empty.")
     message = message.strip()
+    mode = _validate_message_mode(mode)
+    wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
 
     job = await get_status(task_id)
     if not job:
         raise ToolError(f"Background task not found: {task_id}")
 
     try:
-        config = _extract_job_config(job)
+        config = _extract_job_config(
+            job,
+            required_operation="sub_agent_async",
+            current_conversation_id=_runtime_conversation_id(kwargs),
+        )
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
     raw_status = str(job.get("status") or "unknown")
     if raw_status not in {"queued", "processing"}:
-        raise ToolError(f"Cannot message sub-agent: task is already {_public_background_status(raw_status)}.")
+        raise ToolError(f"Cannot message sub-agent: task is already {public_async_job_status(raw_status)}.")
 
     conversation_id = config.get("conversation_id")
     if not isinstance(conversation_id, str) or not conversation_id.strip():
@@ -322,11 +444,8 @@ async def send_message_to_sub_agent(task_id: str, message: str) -> dict[str, Any
     if isinstance(root_call_id, str):
         root_call_id = root_call_id.strip() or None
 
-    from framework.context.tool_context import get_agent_id
-    from framework.database.base import ConversationPartData
     from framework.database.connection import get_database
     from framework.services.conversation_service import ConversationService
-    from framework.utils.datetime_utils import utc_now_naive
 
     db = await get_database()
 
@@ -337,32 +456,39 @@ async def send_message_to_sub_agent(task_id: str, message: str) -> dict[str, Any
         if parent_agent:
             source_agent_name = parent_agent.name
 
-    seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-
-    part_id = f"inject_{uuid.uuid4().hex[:12]}"
-    await db.create_conversation_part(
-        ConversationPartData(
-            id=part_id,
-            conversation_id=conversation_id,
-            part_type="user",
-            seq=seq,
-            content=message,
-            parent_call_id=tool_call_id,
-            root_call_id=root_call_id,
-            started_at=utc_now_naive(),
-            extra_metadata={
-                "injected": True,
-                "source": "parent_agent",
-                "source_agent_name": source_agent_name,
-            },
-        )
+    injected_part = await ConversationService.add_parent_agent_message(
+        conversation_id=conversation_id,
+        content=message,
+        parent_call_id=tool_call_id,
+        root_call_id=root_call_id,
+        source_agent_name=source_agent_name,
+        message_mode=mode,
+        continue_after_reply=continue_after_reply,
     )
 
-    return {
+    response: dict[str, Any] = {
         "sent": True,
         "task_id": task_id,
-        "note": (
-            "Message queued. The sub-agent will see it on its next turn "
-            "if still running, otherwise on its next invocation."
-        ),
+        "mode": mode,
+        "delivery": "saved_for_next_turn",
+        "injected_part_id": injected_part.id,
+        "injected_seq": injected_part.seq,
+        "continue_after_reply": continue_after_reply,
+        "note": "Message saved. The sub-agent will see it at its next turn boundary if still running.",
     }
+    if mode == "send_and_wait":
+        reply = await _wait_for_sub_agent_reply(
+            task_id=task_id,
+            conversation_id=conversation_id,
+            tool_call_id=tool_call_id,
+            after_seq=injected_part.seq,
+            timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+        )
+        response["reply_ready"] = reply is not None
+        response["reply"] = reply
+        if reply is None:
+            response["note"] = (
+                "Message saved, but no reply was observed before the task finished or the wait timed out. "
+                "The sub-agent may still incorporate it if it reaches another turn."
+            )
+    return response

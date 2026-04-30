@@ -5,11 +5,14 @@ Validates that sub-agents accept capability parameters without executing
 actual LLM calls.
 """
 
+from pydantic import BaseModel, Field
 import pytest
 
+import framework
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
+from framework.models.executable import ExecutionContext
 
 # Mark all tests in this module
 pytestmark = [
@@ -40,6 +43,25 @@ class CapabilitySubAgentForTest(SubAgent):
 )
 class ApprovalSubAgentForTest(SubAgent):
     """Test sub-agent that requires approval when exposed as a tool."""
+
+    pass
+
+
+class TypedHandoffInput(BaseModel):
+    """Typed handoff payload for decorator coverage."""
+
+    account_id: str = Field(..., description="Account identifier")
+    action: str = Field(..., description="Requested action")
+
+
+@sub_agent(
+    name="TypedHandoffSubAgent",
+    description="Test sub-agent for typed handoff",
+    parents=["MainAgent"],
+    input_model=TypedHandoffInput,
+)
+class TypedHandoffSubAgentForTest(SubAgent):
+    """Test sub-agent with a custom handoff schema."""
 
     pass
 
@@ -104,3 +126,101 @@ class TestSubAgentCapabilityParameters:
             pass
 
         assert HiddenInheritedParentSubAgent._parent_agent_names == []
+
+    def test_sub_agent_typed_handoff_schema(self):
+        """Test that input_model controls the sub-agent tool schema."""
+        sub = TypedHandoffSubAgentForTest()
+
+        assert issubclass(sub.args_schema, TypedHandoffInput)
+        schema = sub.input_schema_openai
+        assert schema["required"] == ["account_id", "action"]
+        assert set(schema["properties"]) == {
+            "account_id",
+            "action",
+            "model",
+            "temperature",
+            "reasoning_effort",
+            "blocking",
+        }
+        assert "message" not in schema["properties"]
+        assert schema["properties"]["blocking"]["default"] is True
+
+    def test_framework_exports_decorator_surface(self):
+        """Test framework-level decorator imports for local extension code."""
+        assert framework.sub_agent is sub_agent
+        assert callable(framework.agent)
+        assert callable(framework.tool)
+
+    @pytest.mark.asyncio
+    async def test_sub_agent_structured_handoff_fields_reach_prompt(self, monkeypatch):
+        """Custom input_model fields should not be validated and then silently dropped."""
+        captured = {}
+
+        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
+            captured["input"] = input
+            if False:
+                yield
+
+        monkeypatch.setattr(Agent, "_do", fake_do)
+        sub = TypedHandoffSubAgentForTest()
+
+        events = [
+            event
+            async for event in sub._do(
+                (
+                    '{"message": "Review this account", "account_id": "acct_123", '
+                    '"action": "summarize", "blocking": false}'
+                ),
+                ExecutionContext(call_id="call_1"),
+            )
+        ]
+
+        assert events == []
+        assert captured["input"].startswith("Review this account")
+        assert '"account_id": "acct_123"' in captured["input"]
+        assert '"action": "summarize"' in captured["input"]
+        assert '"blocking"' not in captured["input"]
+
+    @pytest.mark.asyncio
+    async def test_sub_agent_typed_handoff_without_message_strips_control_fields(self, monkeypatch):
+        """Typed handoffs that omit ``message`` must still strip control fields from the prompt.
+
+        Regression for the bug where the no-message path returned the full raw
+        JSON, leaking ``blocking``/``model``/``temperature`` into the LLM input.
+        """
+        captured = {}
+
+        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
+            captured["input"] = input
+            if False:
+                yield
+
+        monkeypatch.setattr(Agent, "_do", fake_do)
+        sub = TypedHandoffSubAgentForTest()
+
+        events = [
+            event
+            async for event in sub._do(
+                ('{"account_id": "acct_456", "action": "review", "blocking": false, "temperature": 0.2}'),
+                ExecutionContext(call_id="call_1"),
+            )
+        ]
+
+        assert events == []
+        assert captured["input"].startswith("Structured input:\n")
+        assert '"account_id": "acct_456"' in captured["input"]
+        assert '"action": "review"' in captured["input"]
+        # Control fields are infrastructure metadata and must never reach the prompt.
+        assert '"blocking"' not in captured["input"]
+        assert '"temperature"' not in captured["input"]
+
+    @pytest.mark.asyncio
+    async def test_execute_as_tool_rejects_empty_message_and_kwargs(self):
+        """Calling `execute_as_tool` with no `message` and no payload kwargs
+        used to JSON-serialize the empty kwargs dict, sending the LLM the
+        useless string `"{}"`. Surface the misuse loudly instead."""
+        sub = TypedHandoffSubAgentForTest()
+
+        with pytest.raises(ValueError, match="payload kwargs"):
+            async for _ in sub.execute_as_tool(message=None):
+                pass

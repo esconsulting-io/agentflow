@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from framework.agents.agent import Agent
 from framework.database.connection import get_database
+from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,12 @@ class AgentFactory:
         logger.debug(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
 
     @classmethod
-    async def create_from_db(cls, agent_id: str, llm_service: Any = None) -> Agent:
+    async def create_from_db(
+        cls,
+        agent_id: str,
+        llm_service: Any = None,
+        _loading_path: tuple[str, ...] | None = None,
+    ) -> Agent:
         """
         Create an agent instance from a database record.
 
@@ -91,6 +97,13 @@ class AgentFactory:
         Raises:
             ValueError: If agent not found or no implementation available
         """
+        agent_id = str(agent_id)
+        loading_path = _loading_path or ()
+        if agent_id in loading_path:
+            cycle_path = " -> ".join((*loading_path, agent_id))
+            raise ValueError(f"Cycle detected while loading sub-agents: {cycle_path}")
+        loading_path = (*loading_path, agent_id)
+
         db = await get_database()
         if not db:
             raise ValueError("Database not configured. Cannot create agent from database.")
@@ -116,6 +129,7 @@ class AgentFactory:
 
             # Store database agent_id
             agent._db_agent_id = agent_id
+            agent._id = agent_id
 
             # Initialize to register capability tools
             agent._ensure_initialized()
@@ -135,6 +149,8 @@ class AgentFactory:
                         logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
 
             await cls._load_approval_overrides(db, agent, agent_id)
+            await cls._load_agent_knowledge_bases(db, agent, agent_id)
+            await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path)
 
             logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
             return agent
@@ -162,6 +178,8 @@ class AgentFactory:
 
         # Store the database agent_id on the instance
         agent._db_agent_id = agent_id
+        if hasattr(agent, "_id"):
+            agent._id = agent_id
 
         # Initialize the agent to register capability tools and decorator-based tools
         agent._ensure_initialized()
@@ -186,7 +204,7 @@ class AgentFactory:
         await cls._load_approval_overrides(db, agent, agent_id)
 
         await cls._load_agent_knowledge_bases(db, agent, agent_id)
-        await cls._load_sub_agents(db, agent, agent_id)
+        await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
@@ -232,7 +250,13 @@ class AgentFactory:
             logger.debug(f"Could not load KBs for agent {agent_id}: {e}")
 
     @classmethod
-    async def _load_sub_agents(cls, db: Any, parent_agent: Agent, parent_id: str) -> None:
+    async def _load_sub_agents(
+        cls,
+        db: Any,
+        parent_agent: Agent,
+        parent_id: str,
+        loading_path: tuple[str, ...] | None = None,
+    ) -> None:
         """
         Load sub-agent relationships from database and register them as tools.
 
@@ -250,19 +274,51 @@ class AgentFactory:
             if not child_ids:
                 return
 
+            path = loading_path or (parent_id,)
+            cyclic_child_ids = [child_id for child_id in child_ids if child_id in path]
+            if cyclic_child_ids:
+                cycle_path = " -> ".join((*path, cyclic_child_ids[0]))
+                raise ValueError(f"Cycle detected while loading sub-agents: {cycle_path}")
+
             logger.info(f"Loading {len(child_ids)} sub-agents for '{parent_agent.name}'")
 
+            to_load: list[str] = []
+            loaded_by_child_id: dict[str, Agent] = {}
+            for child_id in child_ids:
+                parent_agent.register_sub_agent_id(child_id)
+
+                cached_sub_agent = parent_agent._sub_agents_cache.get(child_id)
+                registered = parent_agent.tool_manager.get_tool_by_id(child_id)
+                if registered and registered.role == ExecutionType.SUB_AGENT:
+                    cached_sub_agent = registered
+
+                if cached_sub_agent is not None:
+                    loaded_by_child_id[child_id] = cached_sub_agent
+                    parent_agent._sub_agents_cache[child_id] = cached_sub_agent
+                    continue
+
+                to_load.append(child_id)
+
             results = await asyncio.gather(
-                *(cls.create_from_db(cid, llm_service=parent_agent._llm_service) for cid in child_ids),
+                *(
+                    cls.create_from_db(cid, llm_service=parent_agent._llm_service, _loading_path=path)
+                    for cid in to_load
+                ),
                 return_exceptions=True,
             )
-            for child_id, sub_agent in zip(child_ids, results, strict=False):
+            for child_id, sub_agent in zip(to_load, results, strict=False):
                 if isinstance(sub_agent, Exception):
                     logger.error(f"Failed to load sub-agent {child_id}: {sub_agent}")
-                    raise sub_agent
+                    continue
+                loaded_by_child_id[child_id] = sub_agent
 
-                parent_agent.register_sub_agent_id(child_id)
-                parent_agent.register_sub_agent(sub_agent)
+            for child_id in child_ids:
+                sub_agent = loaded_by_child_id.get(child_id)
+                if sub_agent is None:
+                    continue
+                if not parent_agent.tool_manager.has_tool_id(child_id):
+                    parent_agent.register_sub_agent(sub_agent)
+                parent_agent._sub_agents_cache[child_id] = sub_agent
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
 
         except Exception as e:

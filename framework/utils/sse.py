@@ -45,9 +45,8 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
     """
     Convert an Event to a JSON-ready dict (shared between SSE + non-stream collection).
 
-    Intentionally excludes SSE-specific metadata enrichment (content_type normalization,
-    icon_color, derived metrics) so callers can extend as needed without changing
-    the base event contract.
+    Intentionally excludes UI enrichment; use event_to_public_dict for the
+    client-facing SSE/non-stream shape.
     """
     return {
         "type": event.type.value,
@@ -74,6 +73,42 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
             else None
         ),
     }
+
+
+def _normalize_content_type(content_type: str | None, content: Any) -> str:
+    """Normalize event content_type to the public API values clients expect."""
+    if content_type and content_type.lower() in ["dict", "list"]:
+        return "json"
+    if content_type:
+        return content_type.lower()
+    if isinstance(content, (dict, list)):
+        return "json"
+    return "text"
+
+
+def event_to_public_dict(event: "Event") -> dict[str, Any]:
+    """Convert an Event to the enriched JSON shape used by both SSE and non-stream responses."""
+    event_data = event_to_base_dict(event)
+    if event.metadata:
+        md = event_data.get("metadata") or {}
+        custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
+        md.update(
+            {
+                "content_type": _normalize_content_type(
+                    event.metadata.content_type,
+                    event.content,
+                ),
+                "icon_color": event.metadata.icon_color,
+                "animation_type": event.metadata.animation_type,
+                "primary_total_tokens": custom.get("primary_total_tokens"),
+                "primary_model": custom.get("primary_model"),
+                "primary_context_window_size": custom.get("primary_context_window_size"),
+                "primary_context_usage_percentage": custom.get("primary_context_usage_percentage"),
+                "primary_reasoning_effort": custom.get("primary_reasoning_effort"),
+            }
+        )
+        event_data["metadata"] = md
+    return event_data
 
 
 _JSON_SCALAR_TYPES = (str, int, float, bool)
@@ -278,17 +313,6 @@ def create_sse_response(
         StreamingResponse configured for SSE
     """
 
-    def _normalize_content_type(content_type: str, content: Any) -> str:
-        """Normalize content_type to standard values."""
-        if content_type and content_type.lower() in ["dict", "list"]:
-            return "json"
-        if content_type:
-            return content_type.lower()
-        # Fallback detection
-        if isinstance(content, (dict, list)):
-            return "json"
-        return "text"
-
     async def sse_event_stream():
         """Convert events to proper SSE format."""
         # Lazy import to avoid circular import at module import time:
@@ -372,27 +396,7 @@ def create_sse_response(
                     if event.seq is None:
                         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
-                    event_data = event_to_base_dict(event)
-                    if event.metadata:
-                        md = event_data.get("metadata") or {}
-                        custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
-                        md.update(
-                            {
-                                "content_type": _normalize_content_type(
-                                    event.metadata.content_type,
-                                    event.content,
-                                ),
-                                "icon_color": event.metadata.icon_color,
-                                "animation_type": event.metadata.animation_type,
-                                # Primary per-request metrics for UI (from custom_metrics in content)
-                                "primary_total_tokens": custom.get("primary_total_tokens"),
-                                "primary_model": custom.get("primary_model"),
-                                "primary_context_window_size": custom.get("primary_context_window_size"),
-                                "primary_context_usage_percentage": custom.get("primary_context_usage_percentage"),
-                                "primary_reasoning_effort": custom.get("primary_reasoning_effort"),
-                            }
-                        )
-                        event_data["metadata"] = md
+                    event_data = event_to_public_dict(event)
 
                     # Send as SSE data event
                     yield _encode_sse_frame(event_data)

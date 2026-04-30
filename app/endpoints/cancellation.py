@@ -4,14 +4,18 @@ Cancellation Endpoints
 
 This module provides endpoints for cancelling active agent executions:
 - POST /cancel/{call_id} - Cancel a specific execution
+- POST /cancel/run/{run_id} - Cancel a conversation run by lifecycle row
+- POST /cancel/conversation-message - Cancel by conversation/message IDs
 - POST /cancel/all - Cancel all active executions
 - POST /cancel/background-task/{task_id} - Cancel a background async task
 - GET /active-calls - Get list of active calls
 """
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
@@ -19,6 +23,8 @@ from framework.cancellation import cancel_all_calls, cancel_call, get_active_cal
 from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.access_control_service import require_conversation_access
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 
 logger = get_logger()
@@ -27,6 +33,108 @@ router = APIRouter(
     prefix="/cancel",
     tags=["cancellation"],
 )
+
+
+class CancelConversationMessageRequest(BaseModel):
+    """Request payload for cancelling a run before the root call id is known client-side."""
+
+    conversation_id: str = Field(..., min_length=1)
+    message_id: str = Field(..., min_length=1)
+
+
+async def _cancel_conversation_run(
+    run_id: str,
+    current_user: Auth0User,
+    *,
+    conversation_access_checked: bool = False,
+) -> dict[str, Any]:
+    """Cancel a conversation run using its server-side lifecycle row."""
+    run = await ConversationService.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Conversation run '{run_id}' not found")
+
+    if not conversation_access_checked:
+        await require_conversation_access(run.conversation_id, current_user.auth0_user_id)
+    if run.user_id and run.user_id != current_user.auth0_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
+
+    if run.status == "cancelled":
+        return {
+            "success": True,
+            "message": f"Conversation run '{run_id}' is already cancelled",
+            "run_id": run_id,
+            "conversation_id": run.conversation_id,
+            "message_id": run.message_id,
+            "root_call_id": run.root_call_id,
+            "status": "cancelled",
+            "fully_cancelled": True,
+        }
+    if run.status in {"completed", "failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Conversation run '{run_id}' is already {run.status} and cannot be cancelled",
+        )
+    if not run.root_call_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Conversation run '{run_id}' does not have a cancellation handle yet",
+        )
+
+    success = await cancel_call(
+        run.root_call_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
+    if not success:
+        fresh_run = await ConversationService.get_run(run_id)
+        fresh_status = fresh_run.status if fresh_run is not None else "unknown"
+        if fresh_status == "cancelled":
+            return {
+                "success": True,
+                "message": f"Conversation run '{run_id}' is already cancelled",
+                "run_id": run_id,
+                "conversation_id": run.conversation_id,
+                "message_id": run.message_id,
+                "root_call_id": run.root_call_id,
+                "status": "cancelled",
+                "fully_cancelled": True,
+            }
+        if fresh_status in {"completed", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Conversation run '{run_id}' is already {fresh_status} and cannot be cancelled",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail=f"Conversation run '{run_id}' is not active yet; retry shortly",
+        )
+
+    try:
+        await _mark_active_execution_children_cancelled(run.root_call_id)
+    except (RuntimeError, OSError) as e:
+        logger.warning(f"Failed to mark cancelled child execution parts for {run.root_call_id}: {e}")
+
+    fully_cancelled = False
+    for _ in range(4):
+        if not await is_call_active(run.root_call_id):
+            fully_cancelled = True
+            break
+        await asyncio.sleep(0.25)
+
+    logger.info(
+        f"Cancellation requested for conversation run {run_id} "
+        f"(root_call_id={run.root_call_id}, fully_cancelled={fully_cancelled})"
+    )
+    return {
+        "success": True,
+        "message": f"Cancellation requested for conversation run {run_id}",
+        "run_id": run_id,
+        "conversation_id": run.conversation_id,
+        "message_id": run.message_id,
+        "root_call_id": run.root_call_id,
+        "status": "cancellation_requested",
+        "fully_cancelled": fully_cancelled,
+    }
 
 
 async def _mark_active_execution_children_cancelled(root_call_id: str) -> int:
@@ -103,6 +211,45 @@ async def get_active_executions(
         "active_calls": active_calls,
         "count": len(active_calls),
     }
+
+
+@router.post("/run/{run_id}")
+async def cancel_conversation_run(
+    run_id: str = Path(..., description="The server-side conversation run ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Cancel an active conversation run by run ID."""
+    return await _cancel_conversation_run(run_id, current_user)
+
+
+@router.post("/conversation-message")
+async def cancel_conversation_message(
+    request: CancelConversationMessageRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Cancel the newest open run for a conversation/message pair."""
+    await require_conversation_access(request.conversation_id, current_user.auth0_user_id)
+    # Filter `message_id` in SQL so a conversation with many active runs cannot
+    # bury the target row past a pagination ceiling.
+    matching_runs = await ConversationService.list_runs(
+        request.conversation_id,
+        statuses=("queued", "running", "waiting_for_user"),
+        message_id=request.message_id,
+    )
+    if not matching_runs:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "No active conversation run found for "
+                f"conversation_id='{request.conversation_id}' and message_id='{request.message_id}'"
+            ),
+        )
+    # ``list_runs`` orders by ``updated_at`` for the inbox view, but "newest open run"
+    # for cancellation must be the most recently *started* one — sort explicitly.
+    # `started_at` is NOT NULL on `conversation_runs` (migration 0040 sets a
+    # `now()` server default), so queued rows still have a comparable value.
+    newest_run = max(matching_runs, key=lambda run: run.started_at)
+    return await _cancel_conversation_run(newest_run.id, current_user, conversation_access_checked=True)
 
 
 @router.post("/background-task/{task_id}")

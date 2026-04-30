@@ -289,7 +289,21 @@ def test_list_conversation_messages_returns_flat_user_assistant_page():
 
     parts = [
         _make_part(part_id="p_user", part_type="user", seq=0, content="Hi"),
+        _make_part(
+            part_id="p_hidden_seed",
+            part_type="user",
+            seq=1,
+            content="Internal background follow-up seed.",
+            extra_metadata={"ui_hidden": True},
+        ),
         _make_part(part_id="p_agent", part_type="agent_text", seq=2, content="Hello"),
+        _make_part(
+            part_id="p_nested",
+            part_type="agent_text",
+            seq=3,
+            content="Nested child text.",
+            parent_call_id="sub_call_1",
+        ),
     ]
     list_mock = AsyncMock(return_value=(parts, 25))
 

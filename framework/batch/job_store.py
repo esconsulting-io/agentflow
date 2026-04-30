@@ -19,6 +19,8 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
+ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 
 
 @dataclass(frozen=True)
@@ -50,16 +52,53 @@ def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
-def validate_async_job_access(job: dict[str, Any], current_user_id: str | None) -> dict[str, Any]:
+def public_async_job_status(value: Any, *, default: str = "unknown") -> str:
+    """Return the public async-job status label used by agent-facing APIs."""
+    status = str(value or default)
+    if status == "processing":
+        return "running"
+    return status
+
+
+def is_terminal_async_job_status(value: Any) -> bool:
+    return str(value or "") in ASYNC_JOB_TERMINAL_STATUSES
+
+
+def is_running_async_job_status(value: Any) -> bool:
+    return str(value or "") in ASYNC_JOB_RUNNING_STATUSES
+
+
+def validate_async_job_access(
+    job: dict[str, Any],
+    current_user_id: str | None,
+    *,
+    required_operation: str | None = None,
+    expected_agent_id: str | None = None,
+    expected_conversation_id: str | None = None,
+) -> dict[str, Any]:
     """Validate that a job is a supported async task visible to the current user."""
     metadata = parse_job_metadata(job)
     operation = metadata.get("operation")
     if operation not in ASYNC_JOB_OPERATIONS:
         raise ValueError(f"Job is not a supported background async run (operation={operation!r}).")
+    if required_operation is not None and operation != required_operation:
+        raise ValueError(f"Background task is not a {required_operation!r} run (operation={operation!r}).")
 
     owner_id = job.get("created_by_user_id")
     if current_user_id and owner_id and owner_id != current_user_id:
         raise PermissionError("Background task does not belong to the current user.")
+    config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+    job_agent_id = config.get("agent_id")
+    if expected_agent_id and isinstance(job_agent_id, str) and job_agent_id and job_agent_id != expected_agent_id:
+        raise PermissionError("Background task does not belong to the current agent.")
+    job_conversation_id = config.get("conversation_id")
+    if (
+        expected_conversation_id
+        and isinstance(job_conversation_id, str)
+        and job_conversation_id
+        and job_conversation_id != expected_conversation_id
+    ):
+        raise PermissionError("Background task does not belong to the current conversation.")
     return metadata
 
 
@@ -992,9 +1031,14 @@ async def recover_stale_async_jobs(
 
 __all__ = [
     "ASYNC_JOB_OPERATIONS",
+    "ASYNC_JOB_RUNNING_STATUSES",
+    "ASYNC_JOB_TERMINAL_STATUSES",
     "JobMetadata",
+    "is_running_async_job_status",
+    "is_terminal_async_job_status",
     "parse_job_metadata",
     "parse_metadata_dict",
+    "public_async_job_status",
     "validate_async_job_access",
     "create_job",
     "count_results",

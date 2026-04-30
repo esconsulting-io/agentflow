@@ -430,6 +430,7 @@ class DatabaseInterface(ABC):
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        message_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -559,6 +560,16 @@ class DatabaseInterface(ABC):
         self, conversation_id: str, tool_name: str, before_seq: int, *, limit: int = 1000
     ) -> list[ConversationPartData]:
         """Get prior sub-agent history parts for a conversation/tool before a seq cutoff."""
+        pass
+
+    @abstractmethod
+    async def get_pending_injections(
+        self,
+        conversation_id: str,
+        parent_call_id: str,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Get injected user parts scoped to a sub-agent execution."""
         pass
 
     # Execution metrics operations

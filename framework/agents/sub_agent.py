@@ -8,7 +8,7 @@ interface. Set ``blocking=False`` at the call site to run in the background
 
 Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 - ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
-- 4-field ``args_schema`` (``message``, ``model``, ``temperature``, ``blocking``)
+- tool-call ``args_schema`` (handoff payload plus model/temperature/reasoning/blocking controls)
 - ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
 - ``parent_agent_id`` for multi-agent attribution
 """
@@ -16,6 +16,7 @@ Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 import asyncio
 from collections.abc import AsyncIterator
 from functools import cached_property
+import json
 from typing import Any
 import uuid
 
@@ -26,10 +27,50 @@ from framework.llm.model_registry import get_supported_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext
+from framework.tools.clean_validation import get_parameter_schema_clean
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
+
+_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking"})
+
+
+def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
+    return {
+        "model": (
+            str | None,
+            Field(
+                default=None,
+                description="Override the default LLM model for this sub-agent call.",
+            ),
+        ),
+        "temperature": (
+            float | None,
+            Field(
+                default=None,
+                ge=0.0,
+                le=2.0,
+                description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
+            ),
+        ),
+        "reasoning_effort": (
+            str | None,
+            Field(
+                default=None,
+                description="Override reasoning effort for models that support it.",
+            ),
+        ),
+        "blocking": (
+            bool,
+            Field(
+                default=True,
+                description=(
+                    "Whether to wait for the sub-agent result in the current turn. Set false to run in background."
+                ),
+            ),
+        ),
+    }
 
 
 class SubAgent(Agent):
@@ -89,6 +130,21 @@ class SubAgent(Agent):
         tool-protocol surface as ``Tool`` and can be stored directly in
         ``ToolManager`` (no fake-Tool wrapper).
         """
+        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
+        if custom_input_model is not None:
+            control_fields = {
+                name: field
+                for name, field in _sub_agent_control_fields().items()
+                if name not in custom_input_model.model_fields
+            }
+            if not control_fields:
+                return custom_input_model
+            return create_model(
+                f"{custom_input_model.__name__}WithSubAgentControls",
+                __base__=custom_input_model,
+                **control_fields,
+            )
+
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
         fields = {
             "message": (
@@ -98,46 +154,14 @@ class SubAgent(Agent):
                     description="The specific task, request, or question to delegate to this specialized agent.",
                 ),
             ),
-            "model": (
-                str | None,
-                Field(
-                    default=None,
-                    description="Override the default LLM model for this sub-agent call.",
-                ),
-            ),
-            "temperature": (
-                float | None,
-                Field(
-                    default=None,
-                    ge=0.0,
-                    le=2.0,
-                    description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
-                ),
-            ),
-            "blocking": (
-                bool,
-                Field(
-                    default=True,
-                    description=(
-                        "Whether to wait for the sub-agent result in the current turn. Set false to run in background."
-                    ),
-                ),
-            ),
+            **_sub_agent_control_fields(),
         }
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
-        schema_dict = self.args_schema.model_json_schema()
-        properties = schema_dict.get("properties", {})
-        for prop_def in properties.values():
-            prop_def.pop("title", None)
-        return {
-            "type": "object",
-            "properties": properties,
-            "required": schema_dict.get("required", []),
-        }
+        return get_parameter_schema_clean(self.args_schema)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return OpenAI function calling format. API verified: openai v1.x"""
@@ -150,9 +174,30 @@ class SubAgent(Agent):
             },
         }
 
+    @staticmethod
+    def _extract_message_from_tool_input(input_text: str) -> str:
+        args = safe_json_loads(input_text, fallback=None, context="sub_agent_input")
+        if not isinstance(args, dict):
+            return input_text
+
+        # Strip control fields regardless of how the typed handoff is shaped — they
+        # are infrastructure metadata, never prompt content.
+        payload_fields = {key: value for key, value in args.items() if key not in _SUB_AGENT_CONTROL_FIELD_NAMES}
+
+        message = payload_fields.pop("message", None)
+        has_message = isinstance(message, str) and message.strip()
+
+        if not payload_fields:
+            return message if has_message else input_text
+
+        structured = json.dumps(payload_fields, ensure_ascii=False, sort_keys=True)
+        if has_message:
+            return f"{message}\n\nStructured input:\n{structured}"
+        return f"Structured input:\n{structured}"
+
     async def execute_as_tool(
         self,
-        message: str,
+        message: str | None = None,
         conversation_id: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
@@ -194,6 +239,25 @@ class SubAgent(Agent):
                 raise ValueError(f"Unsupported model override '{model}'. Supported models: {sorted(supported_models)}")
         if call_id is None:
             call_id = build_call_id("sub_agent")
+        if root_call_id is None and parent_call_id is not None:
+            root_call_id = parent_call_id
+        # Drop control-flag kwargs before serializing — they're infrastructure
+        # metadata, not prompt content. `_extract_message_from_tool_input`
+        # strips them again on the receiving side, but filtering here too
+        # protects direct callers (i.e. anything not routed through the
+        # tool-call wrapper) from accidentally leaking forwarded runtime
+        # params (e.g. a stray `model=` typo as a positional kwarg) into
+        # the LLM prompt.
+        payload_kwargs = {k: v for k, v in kwargs.items() if k not in _SUB_AGENT_CONTROL_FIELD_NAMES}
+        if message is None:
+            if not payload_kwargs:
+                raise ValueError(
+                    "execute_as_tool requires either `message` or non-control payload kwargs; "
+                    "serializing an empty kwargs dict produces a meaningless `{}` LLM prompt."
+                )
+            message = json.dumps(payload_kwargs)
+        elif payload_kwargs:
+            message = json.dumps({"message": message, **payload_kwargs})
         run_kwargs = {
             "input": message,
             "call_id": call_id,
@@ -216,15 +280,13 @@ class SubAgent(Agent):
             "blocking": blocking,
             "cancellation_token": cancellation_token,
             "depth": depth,
-            **kwargs,
         }
         async for event in self.run(**run_kwargs):
             yield event
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to handle JSON input."""
-        args = safe_json_loads(input, fallback=None, context="sub_agent_input")
-        message = args.get("message", "") if isinstance(args, dict) else input
+        message = self._extract_message_from_tool_input(input)
 
         async for event in super()._do(message, context, **kwargs):
             yield event

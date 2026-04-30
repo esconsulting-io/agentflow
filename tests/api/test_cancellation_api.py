@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
@@ -43,6 +45,9 @@ def cancellation_harness(monkeypatch):
         "update_execution_status_calls": [],
         "mark_children_calls": [],
         "mark_children_result": {},
+        "runs": {},
+        "runs_by_conversation": {},
+        "conversation_access_calls": [],
     }
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
@@ -116,6 +121,22 @@ def cancellation_harness(monkeypatch):
         state["mark_children_calls"].append(call_id)
         return int(state["mark_children_result"].get(call_id, 0))
 
+    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+        state["conversation_access_calls"].append((conversation_id, user_id))
+
+    async def _get_run(run_id: str):
+        return state["runs"].get(run_id)
+
+    async def _list_runs(conversation_id: str, **kwargs):
+        # Mirror the SQL pushdown so tests can verify the endpoint actually
+        # filters by ``message_id`` instead of paginating in Python.
+        runs = list(state["runs_by_conversation"].get(conversation_id, []))
+        message_id = kwargs.get("message_id")
+        if message_id is not None:
+            runs = [run for run in runs if run.message_id == message_id]
+        state.setdefault("list_runs_kwargs", []).append(kwargs)
+        return runs
+
     async def _fast_sleep(_delay: float) -> None:
         return None
 
@@ -137,6 +158,9 @@ def cancellation_harness(monkeypatch):
         "_mark_active_execution_children_cancelled",
         _mark_active_execution_children_cancelled,
     )
+    monkeypatch.setattr(cancellation_endpoints, "require_conversation_access", _require_conversation_access)
+    monkeypatch.setattr(cancellation_endpoints.ConversationService, "get_run", _get_run)
+    monkeypatch.setattr(cancellation_endpoints.ConversationService, "list_runs", _list_runs)
     monkeypatch.setattr(cancellation_endpoints.asyncio, "sleep", _fast_sleep)
 
     try:
@@ -216,6 +240,129 @@ async def test_cancel_execution_returns_not_found_when_call_missing(api_client: 
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
+
+
+async def test_cancel_conversation_run_by_run_id(api_client: AsyncClient, cancellation_harness):
+    run = SimpleNamespace(
+        id="run-1",
+        conversation_id="conv-1",
+        message_id="msg-1",
+        root_call_id="call-run-1",
+        user_id="auth0|cancel-test-user",
+        status="running",
+    )
+    cancellation_harness["runs"]["run-1"] = run
+    cancellation_harness["cancel_call_map"]["call-run-1"] = True
+    cancellation_harness["is_call_active_map"]["call-run-1"] = [False]
+
+    response = await api_client.post("/api/v1/cancel/run/run-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["run_id"] == "run-1"
+    assert payload["root_call_id"] == "call-run-1"
+    assert payload["fully_cancelled"] is True
+    assert cancellation_harness["conversation_access_calls"] == [("conv-1", "auth0|cancel-test-user")]
+    assert cancellation_harness["cancel_call_calls"] == ["call-run-1"]
+    assert cancellation_harness["mark_children_calls"] == ["call-run-1"]
+
+
+async def test_cancel_conversation_message_uses_newest_open_run(api_client: AsyncClient, cancellation_harness):
+    older_run = SimpleNamespace(
+        id="run-msg-older",
+        conversation_id="conv-2",
+        message_id="msg-2",
+        root_call_id="call-msg-2-older",
+        user_id="auth0|cancel-test-user",
+        status="running",
+        started_at=datetime(2026, 4, 1, 12, 0, 0),
+    )
+    newer_run = SimpleNamespace(
+        id="run-msg",
+        conversation_id="conv-2",
+        message_id="msg-2",
+        root_call_id="call-msg-2",
+        user_id="auth0|cancel-test-user",
+        status="running",
+        started_at=datetime(2026, 4, 2, 12, 0, 0),
+    )
+    cancellation_harness["runs"]["run-msg-older"] = older_run
+    cancellation_harness["runs"]["run-msg"] = newer_run
+    # ``list_runs`` orders by ``updated_at`` for the inbox view; pass them in
+    # that (older-first) order to confirm the endpoint re-sorts by ``started_at``.
+    cancellation_harness["runs_by_conversation"]["conv-2"] = [older_run, newer_run]
+    cancellation_harness["cancel_call_map"]["call-msg-2"] = True
+
+    response = await api_client.post(
+        "/api/v1/cancel/conversation-message",
+        json={"conversation_id": "conv-2", "message_id": "msg-2"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["run_id"] == "run-msg"
+    assert payload["status"] == "cancellation_requested"
+    assert cancellation_harness["cancel_call_calls"] == ["call-msg-2"]
+    # Regression guard: the endpoint must push ``message_id`` into the SQL
+    # filter rather than paginating in Python. Without it, busy conversations
+    # (>25 active runs) could miss the target row past the limit.
+    list_kwargs = cancellation_harness["list_runs_kwargs"]
+    assert list_kwargs and list_kwargs[0].get("message_id") == "msg-2"
+
+
+async def test_cancel_conversation_message_finds_run_past_default_page(api_client: AsyncClient, cancellation_harness):
+    """Regression: a conversation with many open runs must still surface the target message's run."""
+    # Build 60 unrelated open runs plus the target row that previously fell
+    # past the 25-run pagination ceiling and produced a spurious 404.
+    unrelated = [
+        SimpleNamespace(
+            id=f"run-noise-{i}",
+            conversation_id="conv-busy",
+            message_id=f"msg-noise-{i}",
+            root_call_id=f"call-noise-{i}",
+            user_id="auth0|cancel-test-user",
+            status="running",
+            started_at=datetime(2026, 4, 1, 12, 0, i % 60),
+        )
+        for i in range(60)
+    ]
+    target = SimpleNamespace(
+        id="run-deep",
+        conversation_id="conv-busy",
+        message_id="msg-target",
+        root_call_id="call-deep",
+        user_id="auth0|cancel-test-user",
+        status="running",
+        started_at=datetime(2026, 4, 2, 12, 0, 0),
+    )
+    cancellation_harness["runs"]["run-deep"] = target
+    cancellation_harness["runs_by_conversation"]["conv-busy"] = [*unrelated, target]
+    cancellation_harness["cancel_call_map"]["call-deep"] = True
+
+    response = await api_client.post(
+        "/api/v1/cancel/conversation-message",
+        json={"conversation_id": "conv-busy", "message_id": "msg-target"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["run_id"] == "run-deep"
+
+
+async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["runs"]["run-other-user"] = SimpleNamespace(
+        id="run-other-user",
+        conversation_id="conv-3",
+        message_id="msg-3",
+        root_call_id="call-3",
+        user_id="auth0|someone-else",
+        status="running",
+    )
+
+    response = await api_client.post("/api/v1/cancel/run/run-other-user")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Not authorized to cancel this conversation run"
 
 
 async def test_cancel_background_task_returns_404_when_unknown(api_client: AsyncClient, cancellation_harness):

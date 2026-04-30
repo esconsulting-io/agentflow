@@ -307,6 +307,7 @@ class ConversationService:
         *,
         status: str | None = None,
         statuses: Sequence[str] | None = None,
+        message_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
@@ -327,6 +328,7 @@ class ConversationService:
             conversation_id,
             status=status,
             statuses=statuses_tuple,
+            message_id=message_id,
             limit=limit,
             offset=offset,
         )
@@ -541,6 +543,37 @@ class ConversationService:
         )
 
     @staticmethod
+    async def add_parent_agent_message(
+        *,
+        conversation_id: str,
+        content: str,
+        parent_call_id: str,
+        root_call_id: str | None = None,
+        source_agent_name: str | None = None,
+        message_mode: str,
+        continue_after_reply: bool,
+        part_id: str | None = None,
+    ) -> ConversationPartData:
+        """Persist a parent-authored user turn inside a sub-agent execution scope."""
+        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        return await ConversationService.add_user_message_part(
+            conversation_id=conversation_id,
+            content=content,
+            seq=seq,
+            root_call_id=root_call_id,
+            parent_call_id=parent_call_id,
+            part_id=part_id or f"inject_{uuid.uuid4().hex[:12]}",
+            extra_metadata={
+                "injected": True,
+                "message_kind": "parent_agent_message",
+                "source": "parent_agent",
+                "source_agent_name": source_agent_name,
+                "message_mode": message_mode,
+                "continue_after_reply": continue_after_reply,
+            },
+        )
+
+    @staticmethod
     async def add_system_context_part(
         conversation_id: str,
         content: str,
@@ -648,7 +681,11 @@ class ConversationService:
                     sa.select(ConversationPart.part_type, ConversationPart.content)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.parent_call_id.is_(None),
                         ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
+                        sa.text("COALESCE(extra_metadata->>'ui_hidden', 'false') <> 'true'"),
+                        sa.text("COALESCE(extra_metadata->>'hidden', 'false') <> 'true'"),
+                        sa.text("COALESCE(extra_metadata->>'injected', 'false') <> 'true'"),
                     )
                     .order_by(ConversationPart.seq.desc())
                     .limit(limit)

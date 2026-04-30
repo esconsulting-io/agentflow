@@ -13,7 +13,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
-from framework.utils.sse import _is_internal_orchestration_event, event_to_base_dict, safe_json_serialize
+from framework.utils.sse import _is_internal_orchestration_event, event_to_public_dict, safe_json_serialize
 
 logger = get_logger()
 
@@ -39,7 +39,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
                 if event.seq is None:
                     raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
-                events.append(event_to_base_dict(event))
+                events.append(event_to_public_dict(event))
             else:
                 # Non-Event objects are supported for specialized streams.
                 events.append({"content": safe_json_serialize(event), "seq": seq_fallback})

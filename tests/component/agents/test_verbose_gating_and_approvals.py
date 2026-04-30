@@ -11,6 +11,7 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 
 # Mark all tests in this module
@@ -106,3 +107,57 @@ async def test_approval_events_visible_when_verbose_false():
     assert all(e.call_id == context.call_id for e in approval_events), (
         "Approval events should attach to parent container when verbose=false"
     )
+
+
+@pytest.mark.asyncio
+async def test_interaction_persistence_uses_original_call_when_verbose_false(monkeypatch):
+    main = Agent(name="Main", description="Main for tests")
+    sub = ApprovalSubAgent()
+    main.register_sub_agent(sub)
+
+    captured: list[dict] = []
+
+    async def fake_record_interaction_event(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        fake_record_interaction_event,
+    )
+
+    context = ExecutionContext(
+        call_id=build_call_id("parent"),
+        root_call_id="root_call",
+        stream=True,
+        verbose=False,
+        conversation_id="c1",
+        message_id="m1",
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=main.tool_manager,
+        memory_manager=main.memory_manager,
+        agent_name=main.name,
+    )
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[
+                {
+                    "id": "call_approval",
+                    "type": "function",
+                    "function": {"name": "ApprovalAgent", "arguments": json.dumps({"message": "go"})},
+                }
+            ],
+            context=context,
+            content="",
+        )
+    ]
+    await drain_background_tasks(timeout=1)
+
+    approval_events = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
+    assert approval_events[0].call_id == context.call_id
+    assert captured
+    assert captured[0]["call_id"] == "call_approval"
+    assert captured[0]["parent_call_id"] == "call_approval"

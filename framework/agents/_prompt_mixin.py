@@ -149,6 +149,12 @@ class PromptMixin:
             parts.append(
                 f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
             )
+        if self.role == ExecutionType.SUB_AGENT:
+            parts.append(
+                "If the parent agent sends you a message while you are working in the background, treat it as live "
+                "parent feedback. Answer briefly when helpful, incorporate any new instruction, then continue the "
+                "original delegated task unless the parent explicitly changes, cancels, or completes it."
+            )
 
         return [{"role": MessageRole.SYSTEM, "content": "\n\n".join(parts)}]
 

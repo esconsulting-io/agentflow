@@ -198,7 +198,8 @@ set of tool calls the LLM emits each turn.
   actual parallelism within a turn. Excess calls queue on the
   semaphore rather than exhausting DB pools or provider rate limits.
 - **Lookup.** The tool name is resolved against the agent's
-  `ToolManager` first, then its `sub_agents` dict. Arguments are
+  `ToolManager`, where tools and callable sub-agents are first-class
+  entries distinguished by role. Arguments are
   parsed by `parse_tool_input_to_args` in
   `framework/tools/clean_validation.py` against the tool's pydantic
   `args_schema`.

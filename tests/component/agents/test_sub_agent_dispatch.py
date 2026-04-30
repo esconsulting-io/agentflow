@@ -61,6 +61,27 @@ class _ReasoningEchoSubAgent(SubAgent):
         )
 
 
+class _CaptureRunKwargsSubAgent(SubAgent):
+    def __init__(self, name: str = "CaptureRunKwargs"):
+        super().__init__(name=name, description="Captures run kwargs for executor precedence tests")
+        self.run_kwargs: dict[str, object] = {}
+
+    async def run(self, input: str, **kwargs):  # type: ignore[override]
+        self.run_kwargs = kwargs
+        yield Event.delta(
+            call_id=str(kwargs["call_id"]),
+            content=input,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+        )
+        yield Event.end(
+            call_id=str(kwargs["call_id"]),
+            result=input,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+        )
+
+
 def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
     """A registered sub-agent IS the tool_manager entry — not a Tool wrapper.
 
@@ -222,6 +243,50 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     # The sub-agent's END event must appear on the tool_call id.
     ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
     assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
+    master = Agent(name="ReasoningOverrideMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="ReasoningOverrideSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_reasoning_override_1",
+            "type": "function",
+            "function": {
+                "name": "ReasoningOverrideSub",
+                "arguments": json.dumps({"message": "go", "reasoning_effort": "high"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            reasoning_effort="low",
+            request_context={"sub_agent_reasoning_effort": "medium"},
+        )
+    ]
+
+    assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
+    assert sub.run_kwargs["reasoning_effort"] == "high"
 
 
 @pytest.mark.asyncio

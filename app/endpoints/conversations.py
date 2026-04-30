@@ -318,6 +318,8 @@ def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
 
 def _conversation_part_message_response(part: ConversationPartData) -> ConversationMessageResponse | None:
     """Project a persisted user/assistant text part into the SDK message shape."""
+    if not _is_visible_flat_message_part(part):
+        return None
     if part.part_type == "user":
         role: Literal["user", "assistant"] = "user"
     elif part.part_type == AGENT_TEXT_PART_TYPE:
@@ -331,6 +333,15 @@ def _conversation_part_message_response(part: ConversationPartData) -> Conversat
         content=part.content or "",
         timestamp=_to_iso(part.started_at),
     )
+
+
+def _is_visible_flat_message_part(part: ConversationPartData) -> bool:
+    if part.parent_call_id is not None:
+        return False
+    if part.part_type not in ("user", AGENT_TEXT_PART_TYPE):
+        return False
+    extra = part.extra_metadata or {}
+    return not any(extra.get(key) is True or extra.get(key) == "true" for key in ("ui_hidden", "hidden", "injected"))
 
 
 def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
@@ -1577,7 +1588,7 @@ async def get_full_conversation(
                 timestamp=p.started_at.isoformat() if p.started_at else "",
             )
             for p in parts
-            if p.part_type in ("user", AGENT_TEXT_PART_TYPE)
+            if _is_visible_flat_message_part(p)
         ]
 
         return FullConversationResponse(

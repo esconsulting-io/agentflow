@@ -25,6 +25,8 @@ except ImportError:
 __all__ = [
     "Agent",
     "SubAgent",
+    "agent",
+    "sub_agent",
     "tool",
     "Tool",
     "ToolManager",
@@ -48,6 +50,14 @@ def __getattr__(name: str):
         from framework.agents.sub_agent import SubAgent
 
         return SubAgent
+    if name == "agent":
+        from framework.decorators.agent import agent
+
+        return agent
+    if name == "sub_agent":
+        from framework.decorators.sub_agent import sub_agent
+
+        return sub_agent
     if name == "tool":
         from framework.decorators import tool
 

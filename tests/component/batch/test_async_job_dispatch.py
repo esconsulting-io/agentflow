@@ -5,8 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS, process_async_job
+from framework.batch.processor import (
+    BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    _consume_background_runner_events,
+    process_async_job,
+)
 from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventType
 
 
 class _FakeToolManager:
@@ -34,6 +39,11 @@ def _tool_entry() -> object:
 def _sub_agent_entry() -> object:
     """Fake sub-agent entry — anything with role=SUB_AGENT."""
     return SimpleNamespace(role=ExecutionType.SUB_AGENT)
+
+
+async def _event_stream(*events: Event):
+    for event in events:
+        yield event
 
 
 @pytest.mark.asyncio
@@ -101,6 +111,41 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("role", "should_persist"),
+    [
+        ("tool", True),
+        ("sub-agent", False),
+    ],
+)
+async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(role, should_persist, monkeypatch):
+    reserve_seq = AsyncMock(return_value=17)
+    record_interaction = AsyncMock()
+    monkeypatch.setattr("framework.batch.processor.ConversationService.reserve_seq_block", reserve_seq)
+    monkeypatch.setattr("framework.batch.processor.ExecutionService.record_interaction_event", record_interaction)
+
+    interaction = Event(
+        EventType.APPROVAL_REQUIRED,
+        call_id="nested_tool_call",
+        parent_call_id="sub_agent_call",
+        root_call_id="root_call",
+        content={"approval_id": "approval_1"},
+    )
+    terminal = Event.end(call_id="root_call", result={"ok": True})
+
+    result = await _consume_background_runner_events(
+        runner=_event_stream(interaction, terminal),
+        conversation_id="conv_1",
+        root_call_id="root_call",
+        job_id="job_1",
+        role=role,
+    )
+
+    assert result == {"ok": True}
+    assert record_interaction.await_count == int(should_persist)
 
 
 @pytest.mark.asyncio

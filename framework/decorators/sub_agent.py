@@ -11,6 +11,8 @@ from collections.abc import Callable
 import inspect
 from typing import Any
 
+from pydantic import BaseModel
+
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.models.agent_models import AgentConfig
@@ -24,6 +26,7 @@ def sub_agent(
     label: str | None = None,
     description: str | None = None,
     parents: str | list[str] | None = None,
+    input_model: type[BaseModel] | None = None,
     system_prompt: str | None = None,
     role: str | None = None,
     blocks: list[str] | None = None,
@@ -66,6 +69,13 @@ def sub_agent(
         from framework.content_layout import normalize_agents
 
         parent_names = normalize_agents(parents)
+
+        try:
+            valid_input_model = input_model is None or issubclass(input_model, BaseModel)
+        except TypeError:
+            valid_input_model = False
+        if not valid_input_model:
+            raise InvalidAgentDefinitionError(agent_name, "input_model must be a pydantic BaseModel subclass")
 
         approval_config = _process_approval_config(require_approval, agent_name)
 
@@ -119,6 +129,8 @@ def sub_agent(
             cls._approval_config = approval_config
 
         cls._parent_agent_names = parent_names
+        if input_model is not None:
+            cls._sub_agent_input_model = input_model
 
         return cls
 

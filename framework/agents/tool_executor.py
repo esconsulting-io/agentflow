@@ -8,7 +8,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_store import JobMetadata, create_job, get_status
+from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
@@ -108,10 +108,7 @@ class _ToolCallBatch:
 
 
 def _normalize_background_status(raw_status: Any) -> str:
-    status = str(raw_status or "running")
-    if status == "processing":
-        return "running"
-    return status
+    return public_async_job_status(raw_status, default="running")
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
@@ -747,9 +744,7 @@ class ToolExecutor:
                     )
                 sub_agent = tool_obj
                 # Write the delegated query as a user part inside the sub-agent scope
-                delegated_query = (
-                    tool_args.get("query") or tool_args.get("message") or tool_args.get("input") or str(tool_args)
-                )
+                delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
                 # Capture seq values synchronously before any async work so
                 # the history read uses a consistent snapshot.
                 current_seq = context.seq_counter  # capture before next_seq() advances it
@@ -823,7 +818,9 @@ class ToolExecutor:
                     or (self._request_context or {}).get("sub_agent_model")
                     or self._model_override
                 )
-                sa_reasoning_effort = (self._request_context or {}).get("sub_agent_reasoning_effort")
+                sa_reasoning_effort = tool_args.get("reasoning_effort")
+                if sa_reasoning_effort is None:
+                    sa_reasoning_effort = (self._request_context or {}).get("sub_agent_reasoning_effort")
                 if sa_reasoning_effort is None:
                     sa_reasoning_effort = self._reasoning_effort
                 sa_temperature = tool_args.get("temperature")
@@ -962,18 +959,31 @@ class ToolExecutor:
                     event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
                     is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
+                    persistence_event = event_with_seq
 
-                    # Persist interaction events in the background so the
-                    # approval/question event reaches the client immediately.
-                    # Uses the original call_id (before rewrite) so
-                    # _tool_events in conversations.py can reconstruct them.
+                    # When verbose=False, nested events are suppressed, but
+                    # user-interaction events (approvals, questions) must
+                    # always reach the client. Re-attach to the parent call_id
+                    # so they render in the visible container.
+                    if is_user_interaction_event and not context.verbose:
+                        event_with_seq = dataclasses.replace(
+                            event_with_seq,
+                            call_id=context.call_id,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                        )
+
+                    # Persist interaction events under their original execution
+                    # part so timeline replay can rebuild them, while the live
+                    # stream may receive a re-scoped copy when verbose=False.
+                    # Skip persistence only when the event originated from a
+                    # sub-agent dispatch — the sub-agent's own tool executor
+                    # already records the interaction; persisting again here
+                    # would create duplicate timeline rows.
                     if is_user_interaction_event and context.conversation_id and not is_sub_agent:
-                        _ie = event_with_seq
+                        _ie = persistence_event
                         _ic = context.conversation_id
                         _ir = context.root_call_id
-                        # event_with_seq.seq was just set by dataclasses.replace(..., seq=context.next_seq())
-                        # which returns int, but Event.seq is typed int | None. Capture explicitly so the
-                        # inner closure doesn't pass Optional into record_agent_text_segment.
                         if _ie.seq is None:
                             logger.warning(
                                 f"Skipping interaction persistence: seq is None after reassignment "
@@ -1006,18 +1016,6 @@ class ToolExecutor:
                                     _ctx, "ExecutionService.record_interaction_event (background)", exc
                                 ),
                             )
-
-                    # When verbose=False, nested events are suppressed, but
-                    # user-interaction events (approvals, questions) must
-                    # always reach the client. Re-attach to the parent call_id
-                    # so they render in the visible container.
-                    if is_user_interaction_event and not context.verbose:
-                        event_with_seq = dataclasses.replace(
-                            event_with_seq,
-                            call_id=context.call_id,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                        )
                     if context.verbose or is_user_interaction_event:
                         await batch.event_queue.put(event_with_seq)
 

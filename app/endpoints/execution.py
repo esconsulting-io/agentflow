@@ -1732,6 +1732,8 @@ async def run_sub_agent_directly(
         )
 
         sub_agent = await require_sub_agent(agent, subagent_id)
+        if sub_agent._db_agent_id:
+            set_agent_id(sub_agent._db_agent_id)
 
         conversation_id, message_id = extract_client_ids(request)
 

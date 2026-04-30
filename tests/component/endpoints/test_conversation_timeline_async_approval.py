@@ -153,6 +153,82 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
 
 
 @pytest.mark.core
+def test_timeline_projects_parent_sub_agent_messages_inside_sub_agent_container():
+    parts = [
+        _part("user", 0, content="Research this account"),
+        _part("agent_text", 1, content="I'll delegate the research.", call_id="a_root"),
+        _part(
+            "sub_agent_request",
+            2,
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="ResearchAgent",
+            status="running",
+            input_data={"message": "Research the account"},
+        ),
+        _part(
+            "agent_text",
+            3,
+            content="I started with the account notes.",
+            call_id="sub_1",
+            parent_call_id="sub_1",
+            root_call_id="a_root",
+        ),
+        _part(
+            "user",
+            4,
+            content="Please focus on renewal risk.",
+            parent_call_id="sub_1",
+            root_call_id="a_root",
+            extra_metadata={
+                "injected": True,
+                "source": "parent_agent",
+                "source_agent_name": "MainAgent",
+            },
+        ),
+        _part(
+            "agent_text",
+            5,
+            content="Got it, checking renewal risk now.",
+            call_id="sub_1",
+            parent_call_id="sub_1",
+            root_call_id="a_root",
+        ),
+        _part(
+            "sub_agent_response",
+            6,
+            part_id="sub_1__response",
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="ResearchAgent",
+            status="completed",
+            completed_at=utc_now_naive(),
+        ),
+        _part("agent_text", 7, content="The research is complete.", call_id="a_root"),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_root")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    events = assistant_messages[0].get("unifiedEvents") or []
+    injected_event = next(e for e in events if e.get("role") == "injected_user")
+    assert injected_event["type"] == "message"
+    assert injected_event["call_id"] == "sub_1"
+    assert injected_event["content"] == "Please focus on renewal risk."
+    assert injected_event["metadata"] == {
+        "source": "parent_agent",
+        "source_agent_name": "MainAgent",
+        "injected": True,
+    }
+
+    sub_agent_reply = next(e for e in events if e.get("content") == "Got it, checking renewal risk now.")
+    assert injected_event["seq"] < sub_agent_reply["seq"]
+
+
+@pytest.mark.core
 def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     parts = [
         _part("user", 0, content="Do the thing"),

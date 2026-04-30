@@ -41,6 +41,7 @@ class TurnState:
     reflection_attempts: int = 0
     empty_response_retries: int = 0
     force_final_turn: bool = False
+    continue_after_parent_message_reply: bool = False
 
 
 class TurnOutcome(enum.Enum):

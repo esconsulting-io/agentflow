@@ -596,37 +596,52 @@ class Agent(PromptMixin, Executable):
         Raises:
             ImportError: If AgentFactory is not available
         """
-        if agent_id in self._sub_agents_cache:
-            self._sub_agents_cache.move_to_end(agent_id)
-            return self._sub_agents_cache[agent_id]
+        lookup = agent_id.strip()
+        if lookup in self._sub_agents_cache:
+            self._sub_agents_cache.move_to_end(lookup)
+            return self._sub_agents_cache[lookup]
 
-        lock = self._sub_agent_load_locks.get(agent_id)
+        registered = self.tool_manager.get_tool_by_id(lookup) or self.tool_manager.get_tool(lookup)
+        if registered is not None and registered.role == ExecutionType.SUB_AGENT:
+            sub_agent = cast("Agent", registered)
+            cache_key = str(getattr(sub_agent, "_db_agent_id", None) or lookup)
+            if len(self._sub_agents_cache) >= 50 and cache_key not in self._sub_agents_cache:
+                self._sub_agents_cache.popitem(last=False)
+            self._sub_agents_cache[cache_key] = sub_agent
+            if lookup != cache_key:
+                self._sub_agents_cache[lookup] = sub_agent
+            return sub_agent
+
+        if lookup not in self._sub_agent_ids:
+            return None
+
+        lock = self._sub_agent_load_locks.get(lookup)
         if lock is None:
             lock = asyncio.Lock()
-            self._sub_agent_load_locks[agent_id] = lock
+            self._sub_agent_load_locks[lookup] = lock
 
         # Don't pop the lock after use: a concurrent arrival could then create a
         # fresh lock and race create_from_db with a coroutine still inside the
         # critical section. The lock dict is bounded in practice by the number
         # of unique sub-agent IDs a tenant has — a small, stable set.
         async with lock:
-            if agent_id in self._sub_agents_cache:
-                self._sub_agents_cache.move_to_end(agent_id)
-                return self._sub_agents_cache[agent_id]
+            if lookup in self._sub_agents_cache:
+                self._sub_agents_cache.move_to_end(lookup)
+                return self._sub_agents_cache[lookup]
 
             try:
                 from framework.agents.agent_factory import AgentFactory
 
-                sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+                sub_agent = await AgentFactory.create_from_db(lookup, llm_service=self._llm_service)
                 if sub_agent:
                     if len(self._sub_agents_cache) >= 50:
                         self._sub_agents_cache.popitem(last=False)
-                    self._sub_agents_cache[agent_id] = sub_agent
+                    self._sub_agents_cache[lookup] = sub_agent
                     return sub_agent
                 return None
 
             except Exception as e:  # noqa: BLE001 — fallback on agent load failure
-                logger.error(f"Failed to load sub-agent {agent_id}: {e}", exc_info=True)
+                logger.error(f"Failed to load sub-agent {lookup}: {e}", exc_info=True)
                 return None
 
     def list_sub_agent_ids(self) -> list[str]:
@@ -1773,12 +1788,23 @@ class Agent(PromptMixin, Executable):
                     parent_call_id=context.call_id,
                     exclude_part_ids=seen_injection_ids,
                 )
+                continuation_seq_start = None
+                if injected_parts:
+                    continuation_seq_start = await ConversationService.reserve_seq_block(context.conversation_id)
                 for part in injected_parts:
                     context.conversation_history.append({"role": "user", "content": part.content})
                     if isinstance(context.conversation_history_seq_map, list):
                         context.conversation_history_seq_map.append(part.seq)
                     seen_injection_ids.add(part.id)
-                    context.seq_counter = max(context.seq_counter, part.seq + 1)
+                    extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
+                    if extra_metadata.get("continue_after_reply", False):
+                        ts.continue_after_parent_message_reply = True
+                if continuation_seq_start is not None:
+                    # Injected parent messages reserve only their own row. The
+                    # sub-agent needs a fresh owned block before writing the
+                    # reply/continuation; using part.seq + 1 would step into a
+                    # range the database can hand to another writer.
+                    context.seq_counter = max(context.seq_counter, continuation_seq_start)
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
                 logger.warning(
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
@@ -1846,14 +1872,24 @@ class Agent(PromptMixin, Executable):
             # Reflection approved (or not active) — flush buffered events and persist final.
             for buffered in buffered_events:
                 yield buffered, None
+            is_parent_message_reply = self.role == ExecutionType.SUB_AGENT and ts.continue_after_parent_message_reply
             await self._persist_final_assistant_turn(
                 context=context,
                 run_state=run_state,
                 turn_result=turn_result,
                 will_reflect=will_reflect,
-                phase_text="final",
-                phase_reasoning="final_reasoning",
+                phase_text="parent_message_reply" if is_parent_message_reply else "final",
+                phase_reasoning="parent_message_reply_reasoning" if is_parent_message_reply else "final_reasoning",
             )
+            if is_parent_message_reply:
+                ts.continue_after_parent_message_reply = False
+            if is_parent_message_reply and not ts.force_final_turn:
+                # A side-channel parent reply should not consume the child's
+                # final chance to continue its delegated task.
+                if ts.turn >= run_state.max_turns:
+                    run_state.max_turns = ts.turn + 1
+                yield None, TurnOutcome.CONTINUE
+                return
             yield None, TurnOutcome.COMPLETED
             return
 

@@ -228,6 +228,120 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
 
 
 @pytest.mark.asyncio
+async def test_ask_question_tool_surfaces_timeout_as_timeout(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="system",
+                    answers={},
+                    timed_out=True,
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, _request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        events.append(event)
+
+    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    timeout_events = [e for e in events if e.type == EventType.QUESTION_TIMEOUT]
+    assert len(timeout_events) == 1
+    assert timeout_events[0].content["status"] == "timeout"
+    assert timeout_events[0].content["timed_out"] is True
+    assert not any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    assert any(
+        e.type == EventType.DELTA
+        and isinstance(e.content, dict)
+        and e.content.get("status") == "timeout"
+        and e.content.get("timed_out") is True
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_ask_question_wakes_on_cancellation(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    cancelled_requests: list[str] = []
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            self.request_id = request.id
+            return asyncio.get_running_loop().create_future()
+
+        async def cancel_request(self, request_id: str) -> bool:
+            cancelled_requests.append(request_id)
+            return True
+
+    stub_manager = StubQuestionManager()
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: stub_manager,
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    cancellation_token = asyncio.Event()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(
+        input=json.dumps(payload),
+        stream=True,
+        verbose=False,
+        call_id="ask_cancel_test",
+        cancellation_token=cancellation_token,
+    ):
+        events.append(event)
+        if event.type == EventType.QUESTION_REQUIRED:
+            cancellation_token.set()
+
+    assert cancelled_requests == [stub_manager.request_id]
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == "OperationCancelled"
+
+
+@pytest.mark.asyncio
 async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ):
