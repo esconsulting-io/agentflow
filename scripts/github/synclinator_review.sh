@@ -1250,6 +1250,10 @@ jq -n \
   --argjson full_possible_secret_count "$full_possible_secret_count" \
   --arg review_integrity "$review_integrity" \
   --argjson model_context_truncated "$model_context_truncated" \
+  --argjson diff_truncated "$diff_truncated" \
+  --argjson file_context_truncated "$file_context_truncated" \
+  --argjson repository_context_truncated "$repository_context_truncated" \
+  --argjson previous_comment_truncated "$previous_comment_truncated" \
   --rawfile score_reasons "$tmpdir/score-reasons.txt" \
   --slurpfile review_result "$tmpdir/review-result.json" \
   '
