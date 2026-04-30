@@ -96,7 +96,7 @@ knowledge_bases/           # Top-level KB data files
 - Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
 
 ### Agent Registration
-**Factory pattern** — agents register via `AgentFactory.register_implementation()` in `agents/__init__.py`. This replaces the old decorator-based registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities) but NOT for registration.
+**Factory pattern** — `agents/__init__.py` discovers decorated agent modules and registers them via `AgentFactory.register_implementation()`. This replaces the old decorator-only registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities, parents), but discovery/factory registration is what makes a class available at runtime.
 
 ### Deployment (Production)
 - **AWS ECS** — two services: API + Scheduled Wake Worker

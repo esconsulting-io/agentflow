@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="draft_scheduled_task",
+    artifact_type="draft_scheduled_task",
     label="Scheduled Task",
     icon="schedule",
     actions={"scheduled": StateAction(), "deleted": StateAction()},

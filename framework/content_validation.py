@@ -99,7 +99,7 @@ def _validate_targeting(counts: ContentCounts) -> None:
                 logger.warning(f"[validation] {msg}")
 
 
-def validate_and_summarize() -> ContentCounts:
+def validate_and_summarize(*, strict: bool = False) -> ContentCounts:
     counts = ContentCounts()
     counts.prompt_blocks_static, counts.prompt_blocks_dynamic = _count_prompt_blocks()
     counts.artifacts = len(load_artifact_defaults())
@@ -115,6 +115,8 @@ def validate_and_summarize() -> ContentCounts:
         f"artifacts: {counts.artifacts}, skills: {counts.skills}, "
         f"KB templates: {counts.knowledge_base_templates}. Validation: {validation}."
     )
+    if strict and counts.validation_warnings:
+        raise ValueError("Content validation failed: " + "; ".join(counts.validation_warnings))
     return counts
 
 

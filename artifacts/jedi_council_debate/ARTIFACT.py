@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="jedi_council_debate",
+    artifact_type="jedi_council_debate",
     label="Jedi Council",
     icon="chats",
     default_status="Complete",

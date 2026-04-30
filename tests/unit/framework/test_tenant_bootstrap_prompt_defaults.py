@@ -6,7 +6,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, bootstrap_tenant
+from framework.bootstrap.tenant_bootstrap import (
+    _assert_tenant_scoped_database,
+    _sync_prompt_defaults,
+    _sync_relationships,
+    _sync_resource_catalog,
+    bootstrap_tenant,
+)
+from framework.database.connection import set_current_tenant
 
 
 @dataclass
@@ -53,11 +60,95 @@ class _FakePromptSyncSession:
 
 
 class _FakeSessionFactory:
-    def __init__(self, session: _FakePromptSyncSession) -> None:
+    def __init__(self, session: object) -> None:
         self._session = session
 
     def __call__(self):
         return self._session
+
+
+class _FakeRelationshipSyncSession:
+    def __init__(self) -> None:
+        self.commit_count = 0
+        self.deleted_edges: list[dict[str, object]] = []
+        self.inserted_edges: list[dict[str, object]] = []
+        self.select_params: list[dict[str, object]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, stmt, params):
+        sql = str(stmt)
+        if "SELECT name, id FROM agents" in sql:
+            self.select_params.append(params)
+            return _FakeRowsResult(
+                [
+                    SimpleNamespace(name="MainAgent", id="agent-main-1"),
+                    SimpleNamespace(name="ChildAgent", id="agent-child-1"),
+                ]
+            )
+
+        if "INSERT INTO agent_subagents" in sql:
+            self.inserted_edges.append(params)
+            return _ExecResult(rowcount=1)
+
+        if "SELECT parent_id, child_id FROM agent_subagents" in sql:
+            self.select_params.append(params)
+            return _FakeRowsResult([SimpleNamespace(parent_id="agent-main-1", child_id="agent-child-1")])
+
+        if "DELETE FROM agent_subagents" in sql:
+            self.deleted_edges.append(params)
+            return _ExecResult(rowcount=1)
+
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+    async def commit(self):
+        self.commit_count += 1
+
+
+class _FakeResourceCatalogSession:
+    def __init__(self) -> None:
+        self.execute_calls: list[dict[str, object]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, stmt, params):
+        self.execute_calls.append({"stmt": stmt, "params": params})
+        sql = str(stmt)
+        if "SELECT name, id FROM agents" in sql:
+            return _FakeRowsResult([SimpleNamespace(name="MainAgent", id="agent-main-1")])
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+class _FakeResourceCatalogDb:
+    def __init__(self, session: _FakeResourceCatalogSession) -> None:
+        self.config = SimpleNamespace(connection_string="postgresql+asyncpg://user:pass@localhost/tenant-a")
+        self.async_session_factory = _FakeSessionFactory(session)
+        self.skills: list[dict[str, object]] = []
+        self.artifacts: list[dict[str, object]] = []
+        self.skill_assignments: list[tuple[str, str]] = []
+        self.artifact_assignments: list[tuple[str, str]] = []
+
+    async def upsert_db_skill(self, **kwargs):
+        self.skills.append(kwargs)
+
+    async def upsert_db_artifact(self, **kwargs):
+        self.artifacts.append(kwargs)
+
+    async def assign_skill(self, agent_id: str, skill_id: str):
+        self.skill_assignments.append((agent_id, skill_id))
+        return True
+
+    async def assign_artifact(self, agent_id: str, artifact_id: str):
+        self.artifact_assignments.append((agent_id, artifact_id))
+        return True
 
 
 @pytest.mark.asyncio
@@ -116,6 +207,7 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
         patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
@@ -129,7 +221,131 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
     assert result.agents_upserted == 1
     assert result.orphans_deleted == 1
     assert result.relationships_synced == 1
+    assert result.tools_synced == 1
     assert result.kbs_synced == 2
     assert result.counts_updated == 1
     assert result.prompt_defaults_seeded == 0
     assert any("Prompt default sync failed: prompt default write failed" in err for err in result.errors)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_syncs_tools_before_counts():
+    class _FakeDb:
+        pass
+
+    calls: list[str] = []
+
+    async def _ok_int(name: str, value: int):
+        calls.append(name)
+        return value
+
+    async def _ok_pair(*_args, **_kwargs):
+        calls.append("resources")
+        return 1, 1
+
+    with (
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", lambda *_a, **_k: _ok_int("agents", 1)),
+        patch(
+            "framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents",
+            lambda *_a, **_k: _ok_int("orphans", 1),
+        ),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", lambda *_a, **_k: _ok_int("rels", 1)),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", lambda *_a, **_k: _ok_int("tools", 7)),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_counts", lambda *_a, **_k: _ok_int("counts", 1)),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", lambda *_a, **_k: _ok_int("prompts", 1)),
+        patch(
+            "framework.knowledge.system_kbs.sync_system_kbs",
+            new=AsyncMock(return_value={"kbs_upserted": 1}),
+        ),
+    ):
+        result = await bootstrap_tenant(_FakeDb())
+
+    assert result.tools_synced == 7
+    assert calls.index("tools") < calls.index("counts")
+
+
+@pytest.mark.asyncio
+async def test_sync_relationships_prunes_stale_edge_when_subagent_has_no_parents(monkeypatch):
+    from framework.agents.sub_agent import SubAgent
+
+    class _MainAgent:
+        pass
+
+    class _ChildAgent(SubAgent):
+        _parent_agent_names: list[str] = []
+
+    fake_session = _FakeRelationshipSyncSession()
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _MainAgent, "ChildAgent": _ChildAgent},
+    )
+
+    synced = await _sync_relationships(fake_db)
+
+    assert synced == 0
+    assert fake_session.inserted_edges == []
+    assert fake_session.deleted_edges == [{"parent_id": "agent-main-1", "child_id": "agent-child-1"}]
+    assert fake_session.commit_count == 1
+
+
+def test_tenant_scoped_database_guard_rejects_mismatched_database():
+    set_current_tenant("tenant-a")
+    try:
+        fake_db = SimpleNamespace(
+            config=SimpleNamespace(connection_string="postgresql+asyncpg://user:pass@localhost/tenant-b")
+        )
+
+        with pytest.raises(RuntimeError, match="tenant-b"):
+            _assert_tenant_scoped_database(fake_db)
+    finally:
+        set_current_tenant(None)
+
+
+@pytest.mark.asyncio
+async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(monkeypatch):
+    fake_session = _FakeResourceCatalogSession()
+    fake_db = _FakeResourceCatalogDb(fake_session)
+    skill_default = SimpleNamespace(
+        id="skill-1",
+        name="Revenue Skill",
+        description="Skill body",
+        body="Do the thing",
+        files=[],
+        default_agents=["MainAgent"],
+    )
+    artifact_default = SimpleNamespace(
+        id="artifact-1",
+        name="Revenue Artifact",
+        description="Artifact body",
+        body="Render the thing",
+        label="Revenue",
+        icon="book-open",
+        default_status="draft",
+        streaming_status="streaming",
+        actions=[],
+        supports_streaming=False,
+        display_mode="inline",
+        summarizer_name=None,
+        default_agents=["MainAgent"],
+    )
+
+    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda: [skill_default])
+    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda: [artifact_default])
+
+    set_current_tenant("tenant-a")
+    try:
+        synced = await _sync_resource_catalog(fake_db)
+    finally:
+        set_current_tenant(None)
+
+    assert synced == (1, 1)
+    assert "current_database() = :tenant_id" in str(fake_session.execute_calls[0]["stmt"])
+    assert fake_session.execute_calls[0]["params"] == {
+        "names": ["MainAgent"],
+        "tenant_id": "tenant-a",
+    }
+    assert fake_db.skill_assignments == [("agent-main-1", "skill-1")]
+    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-1")]

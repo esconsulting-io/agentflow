@@ -165,6 +165,7 @@ UI_COMPONENT_TAGS: set[str] = {
     "word_cloud",
     "cite",
     "magazine",
+    "task_list",
     "tasks",
     "mention",
     "youtube_video",

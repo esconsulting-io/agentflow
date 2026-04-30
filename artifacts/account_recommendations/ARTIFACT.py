@@ -5,7 +5,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="account_recommendations",
+    artifact_type="account_recommendations",
     label="Account Recommendations",
     icon="sparkles",
     default_status="Done",

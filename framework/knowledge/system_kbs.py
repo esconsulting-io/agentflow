@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 import json as _json
 from typing import Any
 
+from framework.content_layout import normalize_agents
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
 
@@ -79,7 +80,7 @@ def system_kb(
     id: str,
     name: str,
     description: str,
-    agents: list[str],
+    agents: str | list[str] | None,
     is_public: bool = True,
     source_path: str | None = None,
     tags: list[str] | None = None,
@@ -93,7 +94,7 @@ def system_kb(
         id: Stable UUID for this KB.
         name: Human-readable KB name (unique).
         description: What this KB contains.
-        agents: Agent names to assign this KB to via ``agent_knowledge_bases``.
+        agents: Agent name(s) to assign this KB to via ``agent_knowledge_bases``.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
             auto-ingestion on first boot. If set and the KB has zero
@@ -111,15 +112,29 @@ def system_kb(
         **config_overrides,
     }
 
-    SYSTEM_KB_SPECS[name] = SystemKBSpec(
+    candidate = SystemKBSpec(
         id=id,
         name=name,
         description=description,
-        agents=tuple(agents),
+        agents=tuple(normalize_agents(agents)),
         is_public=is_public,
         source_path=source_path,
         config=merged_config,
     )
+    existing = SYSTEM_KB_SPECS.get(name)
+    if existing is not None:
+        if existing == candidate:
+            return
+        raise ValueError(
+            f"Duplicate system_kb registration for name {name!r}. "
+            "Knowledge base names are unique; rename the KB or remove the conflicting registration."
+        )
+
+    duplicate_id = next((spec.name for spec in SYSTEM_KB_SPECS.values() if spec.id == id), None)
+    if duplicate_id is not None:
+        raise ValueError(f"Duplicate system_kb id {id!r} for {name!r}; already used by {duplicate_id!r}.")
+
+    SYSTEM_KB_SPECS[name] = candidate
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +167,9 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
         specs = list(SYSTEM_KB_SPECS.values())
 
     kbs_upserted = 0
+    kbs_deactivated = 0
     assignments_created = 0
+    assignments_pruned = 0
     agent_id_cache: dict[str, str | None] = {}
 
     async with db.async_session_factory() as session:
@@ -169,25 +186,32 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                 "description": spec.description,
                 "is_public": spec.is_public,
                 "config": _json.dumps(upsert_config),
+                "metadata": _json.dumps({"managed_by": "system_kb"}),
             }
 
             result = await session.execute(
                 text("""
                     INSERT INTO knowledge_bases
-                        (id, name, description, is_public, config, is_active, created_at, updated_at)
+                        (id, name, description, is_public, config, is_active,
+                         extra_metadata, created_at, updated_at)
                     VALUES
                         (CAST(:id AS uuid), :name, :description,
-                         :is_public, CAST(:config AS jsonb), true, NOW(), NOW())
+                         :is_public, CAST(:config AS jsonb), true,
+                         CAST(:metadata AS jsonb), NOW(), NOW())
                     ON CONFLICT (id) DO UPDATE SET
                         name = EXCLUDED.name, description = EXCLUDED.description,
                         is_public = EXCLUDED.is_public, config = EXCLUDED.config,
-                        is_active = true, updated_at = NOW()
+                        is_active = true,
+                        extra_metadata = COALESCE(knowledge_bases.extra_metadata, '{}'::jsonb)
+                            || EXCLUDED.extra_metadata,
+                        updated_at = NOW()
                 """),
                 params,
             )
             if result.rowcount:
                 kbs_upserted += 1
 
+            desired_agent_ids: list[str] = []
             for agent_name in spec.agents:
                 if agent_name not in agent_id_cache:
                     agent_id_cache[agent_name] = await session.scalar(
@@ -204,6 +228,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
                     continue
 
+                desired_agent_ids.append(str(agent_id))
                 result = await session.execute(
                     text("""
                         INSERT INTO agent_knowledge_bases
@@ -216,11 +241,97 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                 )
                 assignments_created += result.rowcount or 0
 
+            if desired_agent_ids:
+                result = await session.execute(
+                    text("""
+                        UPDATE agent_knowledge_bases akb
+                        SET is_active = false, updated_at = NOW()
+                        FROM agents a
+                        WHERE akb.agent_id = a.id
+                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
+                          AND akb.is_active = true
+                          AND a.implementation_type = 'system'
+                          AND NOT (akb.agent_id::text = ANY(CAST(:desired_agent_ids AS text[])))
+                    """),
+                    {"kb_id": spec.id, "desired_agent_ids": desired_agent_ids},
+                )
+            else:
+                result = await session.execute(
+                    text("""
+                        UPDATE agent_knowledge_bases akb
+                        SET is_active = false, updated_at = NOW()
+                        FROM agents a
+                        WHERE akb.agent_id = a.id
+                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
+                          AND akb.is_active = true
+                          AND a.implementation_type = 'system'
+                    """),
+                    {"kb_id": spec.id},
+                )
+            assignments_pruned += result.rowcount or 0
+
+        active_spec_ids = [spec.id for spec in specs]
+        if active_spec_ids:
+            result = await session.execute(
+                text("""
+                    UPDATE agent_knowledge_bases akb
+                    SET is_active = false, updated_at = NOW()
+                    FROM knowledge_bases kb, agents a
+                    WHERE akb.knowledge_base_id = kb.id
+                      AND akb.agent_id = a.id
+                      AND akb.is_active = true
+                      AND a.implementation_type = 'system'
+                      AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                      AND NOT (akb.knowledge_base_id = ANY(CAST(:active_spec_ids AS uuid[])))
+                """),
+                {"active_spec_ids": active_spec_ids},
+            )
+        else:
+            result = await session.execute(
+                text("""
+                    UPDATE agent_knowledge_bases akb
+                    SET is_active = false, updated_at = NOW()
+                    FROM knowledge_bases kb, agents a
+                    WHERE akb.knowledge_base_id = kb.id
+                      AND akb.agent_id = a.id
+                      AND akb.is_active = true
+                      AND a.implementation_type = 'system'
+                      AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                """)
+            )
+        assignments_pruned += result.rowcount or 0
+
+        if active_spec_ids:
+            result = await session.execute(
+                text("""
+                    UPDATE knowledge_bases
+                    SET is_active = false, updated_at = NOW()
+                    WHERE is_active = true
+                      AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                      AND NOT (id = ANY(CAST(:active_spec_ids AS uuid[])))
+                """),
+                {"active_spec_ids": active_spec_ids},
+            )
+        else:
+            result = await session.execute(
+                text("""
+                    UPDATE knowledge_bases
+                    SET is_active = false, updated_at = NOW()
+                    WHERE is_active = true
+                      AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                """)
+            )
+        kbs_deactivated += result.rowcount or 0
+
         await session.commit()
 
     spec_count = len(specs)
-    if kbs_upserted:
-        logger.info(f"System KBs synced: {kbs_upserted}/{spec_count} upserted, {assignments_created} assignments")
+    if kbs_upserted or kbs_deactivated:
+        logger.info(
+            f"System KBs synced: {kbs_upserted}/{spec_count} upserted, "
+            f"{kbs_deactivated} stale KBs deactivated, {assignments_created} assignments, "
+            f"{assignments_pruned} pruned"
+        )
     else:
         logger.info(f"System KBs: {spec_count} verified")
 
@@ -294,4 +405,9 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
         if docs_ingested:
             logger.info(f"System KB auto-ingestion: {docs_ingested} documents indexed")
 
-    return {"kbs_upserted": kbs_upserted, "kb_assignments_created": assignments_created}
+    return {
+        "kbs_upserted": kbs_upserted,
+        "kbs_deactivated": kbs_deactivated,
+        "kb_assignments_created": assignments_created,
+        "kb_assignments_pruned": assignments_pruned,
+    }

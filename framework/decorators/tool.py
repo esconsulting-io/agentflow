@@ -51,6 +51,8 @@ import docstring_parser
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
+from framework.models.core_models import RetryConfig
+from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry
 from framework.tools.tool import Tool
 
@@ -59,6 +61,7 @@ logger = get_logger()
 # Modern typing for better type safety
 P = ParamSpec("P")  # Captures function parameters
 R = TypeVar("R")  # Captures return type
+ApprovalConfigInput = bool | ApprovalConfig | dict[str, Any] | None
 
 
 # === Enhanced Helper Functions ===
@@ -280,7 +283,7 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
-    require_approval: bool = False,
+    require_approval: ApprovalConfigInput = False,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -302,7 +305,7 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
-    require_approval: bool = False,
+    require_approval: ApprovalConfigInput = False,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -434,6 +437,7 @@ def tool(
         # "register globally"; normalize_agents returns [] for None, which we
         # coerce back to None so the registry knows to skip agent-scoping.
         approval_config = _process_approval_config(require_approval, func_name)
+        retry_kwargs = _process_retry_config(retry_config, func_name)
         from framework.content_layout import normalize_agents
 
         target_agents = normalize_agents(agent) or None
@@ -442,6 +446,7 @@ def tool(
         existing_tool = tool_registry.get_tool(func_name)
 
         if existing_tool:
+            _ensure_duplicate_tool_is_idempotent(existing_tool, func, func_name)
             # Use existing shared tool instance
             tool_instance = existing_tool
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
@@ -463,6 +468,9 @@ def tool(
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
+                if retry_kwargs:
+                    _apply_retry_kwargs(tool_instance, retry_kwargs)
+                    logger.debug(f"Updated retry_config for existing tool '{func_name}'")
             except (ValueError, TypeError, RuntimeError):
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -487,6 +495,7 @@ def tool(
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
+                **retry_kwargs,
             )
 
             # Register with global registry
@@ -519,19 +528,34 @@ def tool(
 # === Approval Configuration Helper ===
 
 
-def _process_approval_config(require_approval: bool, _tool_name: str) -> Optional["ApprovalConfig"]:
+def _process_approval_config(require_approval: ApprovalConfigInput, tool_name: str) -> Optional["ApprovalConfig"]:
     """
     Process approval configuration from decorator parameter.
 
     Args:
-        require_approval: Boolean approval configuration
+        require_approval: Boolean, dict, or ApprovalConfig approval configuration
         tool_name: Name of the tool for logging
 
     Returns:
         ApprovalConfig instance or None if no approval required
     """
-    if not require_approval:
+    if require_approval is None or require_approval is False:
         return None
+
+    if isinstance(require_approval, ApprovalConfig):
+        return require_approval
+
+    if isinstance(require_approval, dict):
+        try:
+            return ApprovalConfig(**require_approval)
+        except ValueError as exc:
+            raise ValueError(f"Invalid approval configuration for tool {tool_name!r}: {exc}") from exc
+
+    if require_approval is not True:
+        raise TypeError(
+            f"require_approval for tool {tool_name!r} must be bool, ApprovalConfig, dict, or None; "
+            f"got {type(require_approval).__name__}"
+        )
 
     # Create approval config with sensible defaults
     return ApprovalConfig(
@@ -539,6 +563,65 @@ def _process_approval_config(require_approval: bool, _tool_name: str) -> Optiona
         timeout_seconds=300,  # 5 minutes default
         auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
+    )
+
+
+def _process_retry_config(retry_config: Any | None, tool_name: str) -> dict[str, Any]:
+    """Normalize decorator retry_config into Tool constructor kwargs."""
+    if retry_config is None:
+        return {}
+
+    if isinstance(retry_config, RetryConfig):
+        return {
+            "retry_strategy": retry_config.strategy,
+            "max_retries": retry_config.max_retries,
+            "retry_delay": retry_config.delay,
+            "backoff_factor": retry_config.backoff_factor,
+            "retry_on_exceptions": retry_config.retry_on_exceptions,
+            "max_retry_time": retry_config.max_retry_time,
+        }
+
+    if isinstance(retry_config, dict):
+        strategy = retry_config.get("retry_strategy", retry_config.get("strategy", RetryStrategy.NONE))
+        if isinstance(strategy, str):
+            strategy = RetryStrategy(strategy)
+        return {
+            "retry_strategy": strategy,
+            "max_retries": retry_config.get("max_retries", 3),
+            "retry_delay": retry_config.get("retry_delay", retry_config.get("delay", 0.5)),
+            "backoff_factor": retry_config.get("backoff_factor", 2.0),
+            "retry_on_exceptions": retry_config.get("retry_on_exceptions"),
+            "max_retry_time": retry_config.get("max_retry_time"),
+        }
+
+    raise TypeError(
+        f"retry_config for tool {tool_name!r} must be framework.models.core_models.RetryConfig, "
+        f"dict, or None; got {type(retry_config).__name__}"
+    )
+
+
+def _apply_retry_kwargs(tool_instance: Tool, retry_kwargs: dict[str, Any]) -> None:
+    for attr, value in retry_kwargs.items():
+        setattr(tool_instance, attr, value)
+    tool_instance._retry_config = tool_instance._setup_retry_config()
+
+
+def _ensure_duplicate_tool_is_idempotent(existing_tool: Tool, func: Callable[..., Any], tool_name: str) -> None:
+    """Allow hot-reload re-imports of the same function, but fail duplicate names."""
+    existing_func = getattr(existing_tool, "func", None)
+    if existing_func is None or existing_func is func:
+        return
+
+    existing_identity = (getattr(existing_func, "__module__", None), getattr(existing_func, "__qualname__", None))
+    new_identity = (getattr(func, "__module__", None), getattr(func, "__qualname__", None))
+    if existing_identity == new_identity:
+        existing_tool.func = func
+        return
+
+    raise ValueError(
+        f"Duplicate @tool registration for name {tool_name!r}: already registered by "
+        f"{existing_identity[0]}.{existing_identity[1]}, cannot also register "
+        f"{new_identity[0]}.{new_identity[1]}. Rename one tool explicitly."
     )
 
 

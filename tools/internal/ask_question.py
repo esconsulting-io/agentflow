@@ -21,6 +21,16 @@ from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
 
+_QUESTION_AGENT_NAMES = (
+    MAIN_AGENT_NAME,
+    "MeetingsAgent",
+    "EmailsAgent",
+    "RecordsAgent",
+    "TasksAgent",
+    "ResearchAgent",
+    "SnowflakeAgent",
+)
+
 _BASE_METADATA = EventMetadata(
     icon="document_text",
     display_name="ask_question",
@@ -66,7 +76,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=list(_QUESTION_AGENT_NAMES),
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",

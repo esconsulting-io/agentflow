@@ -1,10 +1,10 @@
 """
 Sub-agent decorator for configuring SubAgent classes with tool capabilities.
-@sub_agent(name="ResearchAgent", agent=MAIN_AGENT_NAME, ...)
+@sub_agent(name="ResearchAgent", parents=[MAIN_AGENT_NAME], ...)
 
-Note: With DB-first architecture, the `agent` parameter (parent agent names) is
-used by seed scripts to populate agent_subagents. No in-memory registration
-occurs at decoration time.
+Note: With DB-first architecture, the `parents` parameter is used by bootstrap
+to populate agent_subagents. No in-memory registration occurs at decoration
+time.
 """
 
 from collections.abc import Callable
@@ -12,7 +12,7 @@ import inspect
 from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
-from framework.decorators.tool import _process_approval_config
+from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.models.agent_models import AgentConfig
 
 
@@ -23,7 +23,7 @@ def sub_agent(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | list[str] | None = None,
+    parents: str | list[str] | None = None,
     system_prompt: str | None = None,
     role: str | None = None,
     blocks: list[str] | None = None,
@@ -42,13 +42,13 @@ def sub_agent(
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
-    require_approval: bool = False,
+    require_approval: ApprovalConfigInput = False,
 ) -> Callable:
     """
     Decorator to configure a SubAgent class. Validates SubAgent inheritance,
-    builds an AgentConfig, and stores it as cls._agent_config. The `agent`
-    parameter (parent agent names) is stored as cls._parent_agent_names for
-    seed scripts to populate agent_subagents.
+    builds an AgentConfig, and stores it as cls._agent_config. The `parents`
+    parameter is stored as cls._parent_agent_names for bootstrap to populate
+    agent_subagents.
     """
 
     def decorator(cls: type) -> type:
@@ -63,12 +63,9 @@ def sub_agent(
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        if isinstance(agent, str):
-            parent_agents_list = [agent]
-        elif isinstance(agent, list):
-            parent_agents_list = agent
-        else:
-            parent_agents_list = []
+        from framework.content_layout import normalize_agents
+
+        parent_names = normalize_agents(parents)
 
         approval_config = _process_approval_config(require_approval, agent_name)
 
@@ -121,8 +118,7 @@ def sub_agent(
         if approval_config is not None:
             cls._approval_config = approval_config
 
-        if parent_agents_list:
-            cls._parent_agent_names = parent_agents_list
+        cls._parent_agent_names = parent_names
 
         return cls
 

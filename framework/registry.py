@@ -21,6 +21,8 @@ from collections import defaultdict
 import threading
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import Tool
@@ -43,6 +45,30 @@ class TenantToolState:
         self._loaded: bool = False
         self._load_lock = asyncio.Lock()
 
+    async def _load_active_tool_assignments(self, db: Any) -> int:
+        """Load active tool-agent assignments from the tenant DB into memory."""
+        from sqlalchemy import text
+
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text("""
+                    SELECT at.tool_name, a.name as agent_name
+                    FROM agent_tools at
+                    JOIN agents a ON at.agent_id = a.id
+                    LEFT JOIN tools t ON t.name = at.tool_name
+                    WHERE at.is_active = true
+                      AND a.is_active = true
+                      AND (t.name IS NULL OR t.is_active = true)
+                """)
+            )
+            assignments = result.fetchall()
+
+        self._tool_target_agents.clear()
+        for row in assignments:
+            self._tool_target_agents[row.tool_name].add(row.agent_name)
+
+        return len(assignments)
+
     async def ensure_loaded(self) -> None:
         """Load tool-agent assignments and user-created tools from the current tenant's DB."""
         if self._loaded:
@@ -61,26 +87,9 @@ class TenantToolState:
 
             # Load tool-agent assignments from agent_tools table
             try:
-                from sqlalchemy import text
-
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
-                        text("""
-                            SELECT at.agent_id, at.tool_name, a.name as agent_name
-                            FROM agent_tools at
-                            JOIN agents a ON at.agent_id = a.id
-                            WHERE at.is_active = true AND a.is_active = true
-                        """)
-                    )
-                    assignments = result.fetchall()
-
-                for row in assignments:
-                    tool_name = row.tool_name
-                    agent_name = row.agent_name
-                    self._tool_target_agents[tool_name].add(agent_name)
-
-                logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
-            except (ValueError, TypeError, RuntimeError) as e:
+                assignment_count = await self._load_active_tool_assignments(db)
+                logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
+            except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.error(f"Failed to load tool assignments: {e}")
 
             # Load user-created tools from tools table
@@ -125,11 +134,15 @@ class TenantToolState:
             except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Error loading user tools: {e}")
 
-            await self._sync_decorator_targets_to_db(db)
+            await self.sync_decorator_targets_to_db(db, raise_on_error=False)
 
             self._loaded = True
 
-    async def _sync_decorator_targets_to_db(self, db: Any) -> None:
+    async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Explicitly sync decorator-defined system tools into this tenant DB."""
+        return await self._sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
+
+    async def _sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
         """
         Sync code-based tool definitions and agent assignments to the DB.
 
@@ -150,7 +163,7 @@ class TenantToolState:
             all_tools = dict(tool_registry._tools_by_name)
 
         if not all_tools:
-            return
+            return 0
 
         try:
             import json
@@ -164,22 +177,40 @@ class TenantToolState:
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
                     target_agents = sorted(all_targets.get(tool_name, set()))
-                    config = json.dumps(
-                        {
-                            "tags": getattr(tool, "tags", []),
-                            "group": getattr(tool, "group", None),
-                            "icon": getattr(tool, "icon", None),
-                            "icon_type": getattr(tool, "icon_type", None),
-                            "icon_color": getattr(tool, "icon_color", None),
-                            "icon_variant": getattr(tool, "icon_variant", None),
-                            "target_agents": target_agents,
-                        }
+                    approval_config = getattr(tool, "approval_config", None)
+                    approval_payload = (
+                        approval_config.model_dump()
+                        if approval_config is not None and hasattr(approval_config, "model_dump")
+                        else None
                     )
+                    config_payload = {
+                        "label": getattr(tool, "label", None),
+                        "tags": getattr(tool, "tags", []),
+                        "group": getattr(tool, "group", None),
+                        "icon": getattr(tool, "icon", None),
+                        "icon_type": getattr(tool, "icon_type", None),
+                        "icon_color": getattr(tool, "icon_color", None),
+                        "icon_variant": getattr(tool, "icon_variant", None),
+                        "animation_type": getattr(tool, "animation_type", None),
+                        "source_type": getattr(tool, "source_type", None),
+                        "show_prompt_to_user": getattr(tool, "show_prompt_to_user", False),
+                        "show_in_timeline": getattr(tool, "show_in_timeline", True),
+                        "show_in_panel": getattr(tool, "show_in_panel", False),
+                        "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
+                        "approval_config": approval_payload,
+                        "target_agents": target_agents,
+                    }
+                    config = json.dumps(config_payload, default=str)
                     result = await session.execute(
                         text("""
                             INSERT INTO tools (id, name, description, configuration, is_system_tool, is_active)
                             VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
-                            ON CONFLICT (name) DO NOTHING
+                            ON CONFLICT (name) DO UPDATE SET
+                                description = EXCLUDED.description,
+                                configuration = EXCLUDED.configuration,
+                                is_active = true,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE tools.is_system_tool = true
                         """),
                         {
                             "name": tool_name,
@@ -189,21 +220,36 @@ class TenantToolState:
                     )
                     tools_synced += result.rowcount or 0
 
+                system_tool_rows = await session.execute(
+                    text("""
+                        SELECT name FROM tools
+                        WHERE is_system_tool = true
+                          AND is_active = true
+                          AND name = ANY(:active_names)
+                    """),
+                    {"active_names": list(active_tool_names)},
+                )
+                active_system_tool_names = {row.name for row in system_tool_rows.fetchall()}
+
                 # --- Upsert agent_tools assignments ---
                 result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
                 agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
 
                 assignments_synced = 0
                 for tool_name, agent_names in all_targets.items():
+                    if tool_name not in active_system_tool_names:
+                        continue
                     for agent_name in agent_names:
                         agent_id = agent_name_to_id.get(agent_name)
                         if not agent_id:
                             continue
                         result = await session.execute(
                             text("""
-                                INSERT INTO agent_tools (agent_id, tool_name, is_active)
-                                VALUES (:agent_id, :tool_name, true)
-                                ON CONFLICT (agent_id, tool_name) DO NOTHING
+                                INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
+                                VALUES (:agent_id, :tool_name, '{}'::jsonb, true)
+                                ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                                    is_active = true,
+                                    updated_at = CURRENT_TIMESTAMP
                             """),
                             {"agent_id": agent_id, "tool_name": tool_name},
                         )
@@ -213,14 +259,15 @@ class TenantToolState:
                 # If send_email used to target EmailsAgent but now targets MainAgent,
                 # deactivate the (EmailsAgent, send_email) row.
                 reassignments_pruned = 0
-                for tool_name, agent_names in all_targets.items():
+                for tool_name in active_system_tool_names:
+                    agent_names = all_targets.get(tool_name, set())
                     valid_agent_ids = [agent_name_to_id[a] for a in agent_names if a in agent_name_to_id]
                     if valid_agent_ids:
                         result = await session.execute(
                             text("""
                                 UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
                                 WHERE tool_name = :tool_name AND is_active = true
-                                  AND agent_id NOT IN (
+                                  AND agent_id::text NOT IN (
                                     SELECT unnest(CAST(:valid_ids AS text[]))
                                   )
                                   AND agent_id IN (
@@ -230,6 +277,18 @@ class TenantToolState:
                                   )
                             """),
                             {"tool_name": tool_name, "valid_ids": valid_agent_ids},
+                        )
+                        reassignments_pruned += result.rowcount or 0
+                    else:
+                        result = await session.execute(
+                            text("""
+                                UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                                WHERE tool_name = :tool_name AND is_active = true
+                                  AND tool_name IN (
+                                    SELECT name FROM tools WHERE name = :tool_name AND is_system_tool = true
+                                  )
+                            """),
+                            {"tool_name": tool_name},
                         )
                         reassignments_pruned += result.rowcount or 0
 
@@ -268,27 +327,28 @@ class TenantToolState:
 
                 await session.commit()
 
-                # Update in-memory state
-                for tool_name, agent_names in all_targets.items():
-                    for agent_name in agent_names:
-                        if agent_name in agent_name_to_id:
-                            self._tool_target_agents[tool_name].add(agent_name)
+            await self._load_active_tool_assignments(db)
+            sync_count = tools_synced + assignments_synced + tools_pruned + assignments_pruned + reassignments_pruned
 
-                parts = []
-                if tools_synced:
-                    parts.append(f"{tools_synced} tool definitions")
-                if assignments_synced:
-                    parts.append(f"{assignments_synced} new agent assignments")
-                if tools_pruned:
-                    parts.append(f"{tools_pruned} stale tools deactivated")
-                if assignments_pruned:
-                    parts.append(f"{assignments_pruned} stale assignments deactivated")
-                if reassignments_pruned:
-                    parts.append(f"{reassignments_pruned} moved-tool assignments deactivated")
-                if parts:
-                    logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
-        except (ValueError, TypeError, RuntimeError) as e:
+            parts = []
+            if tools_synced:
+                parts.append(f"{tools_synced} tool definitions")
+            if assignments_synced:
+                parts.append(f"{assignments_synced} agent assignments")
+            if tools_pruned:
+                parts.append(f"{tools_pruned} stale tools deactivated")
+            if assignments_pruned:
+                parts.append(f"{assignments_pruned} stale assignments deactivated")
+            if reassignments_pruned:
+                parts.append(f"{reassignments_pruned} moved-tool assignments deactivated")
+            if parts:
+                logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
+            return sync_count
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to sync decorator tools to DB: {e}")
+            if raise_on_error:
+                raise
+            return 0
 
     def get_tools_for_agent(
         self,
@@ -476,6 +536,17 @@ class GlobalToolRegistry:
         state = self._tenant_states[tenant_key]
         await state.ensure_loaded()
         return state
+
+    async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Explicitly converge code-defined tool rows/assignments for the current tenant."""
+        tenant_key = get_current_tenant() or "_default"
+
+        with self._tenant_lock:
+            if tenant_key not in self._tenant_states:
+                self._tenant_states[tenant_key] = TenantToolState()
+            state = self._tenant_states[tenant_key]
+
+        return await state.sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
 
     async def get_tools_for_agent_scoped(self, agent_name: str) -> list[Tool]:
         """

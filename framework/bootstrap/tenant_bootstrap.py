@@ -39,6 +39,7 @@ class BootstrapResult:
     agents_upserted: int = 0
     orphans_deleted: int = 0
     relationships_synced: int = 0
+    tools_synced: int = 0
     kbs_synced: int = 0
     skills_synced: int = 0
     artifacts_synced: int = 0
@@ -84,6 +85,42 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     if agent_id:
         agent_data["agent_id"] = agent_id
     return agent_data
+
+
+def _configured_database_name(db: Any) -> str | None:
+    config = getattr(db, "config", None)
+    connection_string = getattr(config, "connection_string", None)
+    if not isinstance(connection_string, str) or not connection_string:
+        return None
+
+    try:
+        from sqlalchemy.engine.url import make_url
+        from sqlalchemy.exc import ArgumentError
+
+        return make_url(connection_string).database
+    except (ArgumentError, ValueError, TypeError):
+        return None
+
+
+def _assert_tenant_scoped_database(db: Any) -> None:
+    """Fail if bootstrap receives a DB connection for a different tenant.
+
+    AgentFlow's isolation boundary is database-per-tenant, so tenant tables do
+    not carry a tenant_id column. Resource-assignment queries below are safe
+    only because ``db.async_session_factory`` is bound to the current tenant's
+    database.
+    """
+    from framework.database.connection import get_current_tenant, validate_tenant_name
+
+    current_tenant = get_current_tenant()
+    if not current_tenant:
+        return
+
+    database_name = _configured_database_name(db)
+    if database_name and validate_tenant_name(database_name) != current_tenant:
+        raise RuntimeError(
+            f"Tenant bootstrap received database {database_name!r} while current tenant is {current_tenant!r}"
+        )
 
 
 async def _upsert_system_agents(db: Any) -> int:
@@ -134,22 +171,23 @@ async def _delete_orphaned_system_agents(db: Any) -> int:
 async def _sync_relationships(db: Any) -> int:
     """Sync agent_subagents from each sub-agent's declared parents.
 
-    Each `@sub_agent(agent=...)` can list one or more parents. Parents may be
+    Each `@sub_agent(parents=...)` can list one or more parents. Parents may be
     main agents or other sub-agents — the relationship graph is arbitrary
     (multi-parent, nested) and the DB table is a plain (parent_id, child_id)
     many-to-many so all topologies are supported.
     """
+    implementations = AgentFactory.list_implementations()
+    if not implementations:
+        return 0
+
     parent_children: dict[str, list[str]] = {}
-    for child_name, cls in AgentFactory.list_implementations().items():
+    for child_name, cls in implementations.items():
         if not issubclass(cls, SubAgentBase):
             continue
         for parent_name in getattr(cls, "_parent_agent_names", []):
             parent_children.setdefault(parent_name, []).append(child_name)
 
-    if not parent_children:
-        return 0
-
-    all_names: set[str] = set()
+    all_names: set[str] = set(implementations)
     for parent_name, child_names in parent_children.items():
         all_names.add(parent_name)
         all_names.update(child_names)
@@ -178,7 +216,7 @@ async def _sync_relationships(db: Any) -> int:
 
         # Insert missing edges (idempotent).
         for parent_id, child_id in desired_edges:
-            await session.execute(
+            result = await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id) "
                     "VALUES (:parent_id, :child_id) "
@@ -186,16 +224,19 @@ async def _sync_relationships(db: Any) -> int:
                 ),
                 {"parent_id": parent_id, "child_id": child_id},
             )
-            synced += 1
+            synced += result.rowcount or 0
 
-        # Prune orphaned edges: parents that still exist as system agents but
-        # whose child was removed or reparented in code. Scoped to system-agent
-        # parents so user-created relationships (if any are added later) survive.
-        system_parent_ids = [name_to_id[name] for name in parent_children if name in name_to_id]
-        if system_parent_ids:
+        # Prune orphaned edges between code-managed system agents. This covers
+        # children whose final parent was removed from code while preserving any
+        # future user-managed relationships outside the system-agent set.
+        system_agent_ids = list(name_to_id.values())
+        if system_agent_ids:
             existing_rows = await session.execute(
-                text("SELECT parent_id, child_id FROM agent_subagents WHERE parent_id = ANY(:parent_ids)"),
-                {"parent_ids": system_parent_ids},
+                text(
+                    "SELECT parent_id, child_id FROM agent_subagents "
+                    "WHERE parent_id = ANY(:system_agent_ids) AND child_id = ANY(:system_agent_ids)"
+                ),
+                {"system_agent_ids": system_agent_ids},
             )
             stale = [
                 (row.parent_id, row.child_id)
@@ -228,6 +269,13 @@ async def _sync_counts(db: Any) -> int:
         )
         await session.commit()
         return result.rowcount or 0
+
+
+async def _sync_tenant_tools(db: Any) -> int:
+    """Converge decorator-defined system tools before denormalized counts run."""
+    from framework.registry import tool_registry
+
+    return await tool_registry.sync_decorator_targets_to_db(db)
 
 
 async def _sync_prompt_defaults(db: Any) -> int:
@@ -282,6 +330,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     Each default has a deterministic UUID keyed on its name, so the upsert is
     stable across processes and tenants.
     """
+    _assert_tenant_scoped_database(db)
+
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.skills.defaults import load_skill_defaults
 
@@ -293,12 +343,25 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     name_to_agent_id: dict[str, str] = {}
     if needed:
         async with db.async_session_factory() as session:
+            from framework.database.connection import get_current_tenant
+
+            tenant_database = get_current_tenant() or _configured_database_name(db)
+            lookup_sql = (
+                "SELECT name, id FROM agents "
+                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+            )
+            lookup_params: dict[str, Any] = {"names": list(needed)}
+            if tenant_database:
+                lookup_sql += " AND current_database() = :tenant_id"
+                lookup_params["tenant_id"] = tenant_database
+
+            # Tenant filter for this lookup: AgentFlow uses database-per-tenant
+            # tables, so ``agents`` has no tenant_id column. The current tenant
+            # id is the database name; ``current_database() = :tenant_id`` makes
+            # that boundary explicit before resource assignments are read.
             rows = await session.execute(
-                text(
-                    "SELECT name, id FROM agents "
-                    "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
-                ),
-                {"names": list(needed)},
+                text(lookup_sql),
+                lookup_params,
             )
             name_to_agent_id = {r.name: r.id for r in rows}
 
@@ -358,6 +421,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     Safe to call on every startup and first-request-per-tenant.
     """
     result = BootstrapResult()
+    _assert_tenant_scoped_database(db)
 
     try:
         result.agents_upserted = await _upsert_system_agents(db)
@@ -376,6 +440,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Relationship sync failed: {e}")
         logger.warning(f"Tenant bootstrap: relationship sync failed: {e}")
+
+    try:
+        result.tools_synced = await _sync_tenant_tools(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
+        result.errors.append(f"Tool sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: tool sync failed: {e}")
 
     try:
         from framework.bootstrap.seed_kbs import register_seed_kbs
@@ -420,7 +490,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     logger.info(
         f"Tenant bootstrap: {result.agents_upserted} agents upserted, "
         f"{result.orphans_deleted} orphans deleted, "
-        f"{result.relationships_synced} relationships, {result.kbs_synced} KBs, "
+        f"{result.relationships_synced} relationships, {result.tools_synced} tool sync changes, "
+        f"{result.kbs_synced} KBs, "
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.prompt_defaults_seeded} prompt defaults"
     )

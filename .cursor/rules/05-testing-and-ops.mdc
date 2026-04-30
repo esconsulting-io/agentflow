@@ -196,7 +196,7 @@ tools = ToolManager.get_tools_for_agent("AgentName")
 
 # Agent factory
 from framework.agents.agent_factory import AgentFactory
-# Agents are registered in agents/__init__.py via AgentFactory.register_implementation()
+# Agents are discovered in agents/__init__.py and registered via AgentFactory.register_implementation()
 ```
 
 ## Eval Pipeline & Meta-Loop
@@ -253,7 +253,7 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 
 ## Troubleshooting
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
-- **Tool not found**: Check `@tool(agent=...)` param and factory registration in `agents/__init__.py`
+- **Tool not found**: Check `@tool(agent=...)`, tenant bootstrap/tool sync, and agent discovery in `agents/__init__.py`
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
 - **Streaming**: Check CORS settings, use `framework/utils/sse.py` helper
 - **Migration conflicts**: `alembic heads` then merge if multiple

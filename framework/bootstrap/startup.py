@@ -13,7 +13,7 @@ Startup is split into two phases:
 
 import os
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, tenant_context
@@ -80,8 +80,10 @@ class Application:
         try:
             from framework.content_validation import validate_and_summarize
 
-            validate_and_summarize()
+            validate_and_summarize(strict=AGENTFLOW_STRICT_DISCOVERY)
         except (ImportError, RuntimeError, ValueError) as e:
+            if AGENTFLOW_STRICT_DISCOVERY:
+                raise
             logger.warning(f"Content validation failed: {e}")
 
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
@@ -198,11 +200,13 @@ class Application:
             )
 
             # Import core capability tools deterministically first.
-            import_internal_capability_modules()
+            import_internal_capability_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
 
             # Best-effort import of the rest of the tools package.
-            discovery = import_tool_modules("tools")
+            discovery = import_tool_modules("tools", raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
             logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
+            if discovery.failed_count:
+                logger.warning(f"Failed to load {discovery.failed_count} tool modules: {discovery.failed_modules}")
 
             # Discover context blocks and entity resolvers.
             from framework.context.discovery import import_context_modules
@@ -211,11 +215,17 @@ class Application:
             if ctx_discovery.loaded_count:
                 logger.info(f"Loaded {ctx_discovery.loaded_count} context modules")
             if ctx_discovery.failed_count:
+                if AGENTFLOW_STRICT_DISCOVERY:
+                    raise RuntimeError(
+                        f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
+                    )
                 logger.warning(
                     f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
                 )
 
         except (ImportError, RuntimeError, ValueError) as e:
+            if AGENTFLOW_STRICT_DISCOVERY:
+                raise
             logger.warning(f"Error loading code-based tools: {e}")
 
     def _log_startup_summary(self) -> None:

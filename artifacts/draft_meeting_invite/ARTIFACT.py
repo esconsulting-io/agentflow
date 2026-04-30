@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="draft_meeting_invite",
+    artifact_type="draft_meeting_invite",
     label="Meeting Invitation",
     icon="calendar",
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},

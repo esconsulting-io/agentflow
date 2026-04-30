@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="records_table",
+    artifact_type="records_table",
     label="Records",
     icon="table",
     default_status="Loaded",

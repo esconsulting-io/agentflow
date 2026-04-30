@@ -45,7 +45,7 @@ def test_state_action_registers_into_defaults_actions_dict():
     try:
 
         @artifact(
-            type=type_name,
+            artifact_type=type_name,
             label="Test",
             actions={"sent": StateAction(timestamp_key="sent_at")},
         )
@@ -64,7 +64,7 @@ def test_state_action_without_timestamp_is_none_in_defaults():
     try:
 
         @artifact(
-            type=type_name,
+            artifact_type=type_name,
             label="Test",
             actions={"deleted": StateAction()},
         )
@@ -83,7 +83,7 @@ def test_event_action_skips_defaults_actions_dict():
     try:
 
         @artifact(
-            type=type_name,
+            artifact_type=type_name,
             label="Test",
             actions={"row_updated": EventAction()},
         )
@@ -103,7 +103,7 @@ def test_mixed_state_and_event_actions_split_correctly():
     try:
 
         @artifact(
-            type=type_name,
+            artifact_type=type_name,
             label="Test",
             actions={
                 "finalized": StateAction(timestamp_key="finalized_at"),
@@ -130,7 +130,7 @@ def test_event_action_summary_schema_registers():
     try:
 
         @artifact(
-            type=type_name,
+            artifact_type=type_name,
             label="Test",
             actions={"row_updated": EventAction(summary_schema=RowUpdated)},
         )
@@ -176,7 +176,7 @@ def test_get_all_schemas_aggregates_types_with_schemas():
             return {}
 
         @artifact(
-            type=type_name_b,
+            artifact_type=type_name_b,
             label="B",
             actions={"ev": EventAction(summary_schema=EventB)},
         )
@@ -204,7 +204,7 @@ def test_rejects_non_spec_action_value():
         with pytest.raises(TypeError, match="StateAction.*EventAction"):
 
             @artifact(
-                type=type_name,
+                artifact_type=type_name,
                 label="Test",
                 actions={"sent": "sent_at"},
             )
@@ -220,7 +220,7 @@ def test_rejects_malformed_action_name():
         with pytest.raises(ValueError, match="actions\\['Bad Name'\\]"):
 
             @artifact(
-                type=type_name,
+                artifact_type=type_name,
                 label="Test",
                 actions={"Bad Name": StateAction()},
             )

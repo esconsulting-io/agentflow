@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="calendar",
+    artifact_type="calendar",
     label="Calendar",
     icon="calendar_month",
     default_status="Loaded",

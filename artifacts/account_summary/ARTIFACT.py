@@ -5,7 +5,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="account_summary",
+    artifact_type="account_summary",
     label="Account Summary",
     icon="document_text",
     default_status="Done",

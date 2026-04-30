@@ -74,7 +74,7 @@ RECORDS_ROLE = (
 @sub_agent(
     agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
-    agent=[MAIN_AGENT_NAME],
+    parents=[MAIN_AGENT_NAME],
     description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",
     role=RECORDS_ROLE,
     icon="table_cells",

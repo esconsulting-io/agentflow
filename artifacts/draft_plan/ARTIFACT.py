@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="draft_plan",
+    artifact_type="draft_plan",
     label="Plan",
     icon="checklist",
     streaming_status="Planning",

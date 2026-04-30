@@ -5,7 +5,7 @@ from framework.artifacts.action_specs import EventAction
 
 
 @artifact(
-    type="tasks_table",
+    artifact_type="tasks_table",
     label="Tasks",
     icon="checklist",
     description="A live, editable view of existing tasks the user can inspect, edit, create, or delete inline.",

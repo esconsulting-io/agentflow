@@ -52,8 +52,24 @@ def customer_knowledge_base_roots() -> list[Path]:
     return [base / "knowledge_bases" for base in _base_dirs() if (base / "knowledge_bases").is_dir()]
 
 
+def customer_entity_resolver_roots() -> list[Path]:
+    """Return entity-resolver roots from configured ``ADDITIONAL_CONTENT_PATHS``.
+
+    Customer content may use either ``<base>/entity_resolvers`` for a flat
+    extension layout or ``<base>/context/resolvers`` to mirror the framework
+    package path. Both are imported for ``@entity_resolver`` side effects.
+    """
+    roots: list[Path] = []
+    for base in _base_dirs():
+        for candidate in (base / "entity_resolvers", base / "context" / "resolvers"):
+            if candidate.is_dir():
+                roots.append(candidate)
+    return roots
+
+
 __all__ = [
     "customer_artifact_roots",
+    "customer_entity_resolver_roots",
     "customer_knowledge_base_roots",
     "customer_prompt_roots",
     "customer_skill_roots",

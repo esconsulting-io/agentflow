@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="slack_channel_history",
+    artifact_type="slack_channel_history",
     label="Slack Channel History",
     icon="chat",
     default_status="Loaded",

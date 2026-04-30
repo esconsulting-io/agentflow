@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 from datetime import datetime, timezone
 import json
+import re
 from typing import Any
 import uuid
 
@@ -46,6 +47,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
+from framework.cancellation import is_call_active
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
@@ -118,6 +120,8 @@ _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
 _USER_INTERACTION_EVENT_TYPE_VALUES = {event_type.value for event_type in USER_INTERACTION_EVENT_TYPES}
+_CALL_ID_MAX_LENGTH = 200
+_CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
 
 async def _with_timeout(coro, timeout_sec: float, default, label: str):
@@ -296,6 +300,30 @@ def _build_runtime_kwargs(
         kwargs["retrieval_options"] = retrieval_options
 
     return kwargs
+
+
+def _runtime_call_id(request: Any, prefix: str) -> str:
+    requested_call_id = getattr(request, "call_id", None)
+    if isinstance(requested_call_id, str) and requested_call_id.strip():
+        call_id = requested_call_id.strip()
+    elif requested_call_id is not None:
+        raise HTTPException(status_code=422, detail="call_id must be a string")
+    else:
+        call_id = build_call_id(prefix)
+
+    if len(call_id) > _CALL_ID_MAX_LENGTH:
+        raise HTTPException(status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer")
+    if not _CALL_ID_PATTERN.fullmatch(call_id):
+        raise HTTPException(
+            status_code=422,
+            detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
+        )
+    return call_id
+
+
+async def _ensure_runtime_call_id_available(call_id: str) -> None:
+    if await is_call_active(call_id):
+        raise HTTPException(status_code=409, detail=f"Active call_id already exists: {call_id}")
 
 
 def _effective_enable_query_rewrite(request: Any) -> bool:
@@ -1332,7 +1360,8 @@ async def chat_with_agent(
         )
         _persisted_conversation_id = conversation_id
 
-        runtime_call_id = build_call_id("agent")
+        runtime_call_id = _runtime_call_id(request, "agent")
+        await _ensure_runtime_call_id_available(runtime_call_id)
         _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -1781,10 +1810,14 @@ async def run_sub_agent_directly(
             session_context=request.session_context,
         )
 
-        event_generator = sub_agent.run(
-            input=request.message,
+        runtime_call_id = _runtime_call_id(request, "subagent")
+        await _ensure_runtime_call_id_available(runtime_call_id)
+        event_generator = sub_agent.execute_as_tool(
+            message=request.message,
             stream=request.stream,
             verbose=request.verbose,
+            call_id=runtime_call_id,
+            root_call_id=runtime_call_id,
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=[],  # rebuilt server-side from persisted parts

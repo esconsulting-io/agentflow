@@ -53,8 +53,9 @@ class TestNormalizeAgents:
     def test_empty_strings_dropped_from_list(self):
         assert normalize_agents(["MainAgent", "", "  ", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
 
-    def test_non_string_list_elements_dropped(self):
-        assert normalize_agents(["MainAgent", 42, None, "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
+    def test_non_string_list_elements_raise(self):
+        with pytest.raises(TypeError, match="agent list entries must be strings; item 1 has type int"):
+            normalize_agents(["MainAgent", 42, None, "RecordsAgent"])
 
     def test_invalid_type_raises(self):
         with pytest.raises(TypeError, match="agent must be str | list"):

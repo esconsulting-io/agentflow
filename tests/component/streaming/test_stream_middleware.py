@@ -45,7 +45,11 @@ pytestmark = [
 
 def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) -> None:
     """Register a transient artifact type for test purposes."""
-    if type_name not in _DEFAULTS:
+    existing = _DEFAULTS.get(type_name)
+    if existing is not None:
+        existing.supports_streaming = supports_streaming
+        invalidate_artifact_type_caches()
+    else:
         register_default(
             ArtifactDefault(
                 name=type_name,

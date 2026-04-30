@@ -866,8 +866,8 @@ class ToolExecutor:
                     )
                     return
                 else:
-                    runner = sub_agent.run(
-                        input=raw_args,
+                    runner = sub_agent.execute_as_tool(
+                        message=raw_args,
                         call_id=tool_call_id,
                         parent_call_id=context.call_id,
                         root_call_id=context.root_call_id,

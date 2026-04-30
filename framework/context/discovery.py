@@ -10,8 +10,12 @@ still scans ``framework/context/resolvers/`` to trigger
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import importlib
+import importlib.util
+from pathlib import Path
 import pkgutil
+import sys
 
 
 @dataclass(slots=True)
@@ -28,11 +32,15 @@ class ContextDiscoveryResult:
         return len(self.failed_modules)
 
 
+def _error_message(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
     try:
         package = importlib.import_module(package_name)
-    except ImportError as exc:
-        result.failed_modules[package_name] = str(exc)
+    except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+        result.failed_modules[package_name] = _error_message(exc)
         return
 
     if not hasattr(package, "__path__"):
@@ -43,12 +51,42 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
         try:
             importlib.import_module(full_name)
             result.loaded_modules.append(full_name)
-        except ImportError as exc:
-            result.failed_modules[full_name] = str(exc)
+        except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+            result.failed_modules[full_name] = _error_message(exc)
+
+
+def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
+    for path in sorted(root.glob("*.py"), key=lambda p: p.name):
+        if path.name.startswith("_"):
+            continue
+        module_name = _customer_resolver_module_name(path)
+        if module_name in sys.modules:
+            result.loaded_modules.append(str(path))
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Cannot load resolver module from {path}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+            result.loaded_modules.append(str(path))
+        except BaseException as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+            sys.modules.pop(module_name, None)
+            result.failed_modules[str(path)] = _error_message(exc)
+
+
+def _customer_resolver_module_name(path: Path) -> str:
+    digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
+    return f"_customer_entity_resolvers.{digest}_{path.stem}"
 
 
 def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
     _scan_package("framework.context.resolvers", result)
+    from framework.content_paths import customer_entity_resolver_roots
+
+    for root in customer_entity_resolver_roots():
+        _scan_path(root, result)
     return result

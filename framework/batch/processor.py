@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 from typing import Any
+import uuid
 
 import aiohttp
 
@@ -28,7 +29,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.models import CompletionRequest
 from framework.cancellation import OperationCancelled, deregister_call, register_call
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, get_user_id, set_full_context
 from framework.database.connection import get_database
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -674,8 +675,9 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
 
     part_completed = False
     try:
-        runner = sub_agent.run(
-            input=followup_prompt,
+        runner = _sub_agent_runner(
+            sub_agent,
+            message=followup_prompt,
             call_id=sub_agent_call_id,
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
@@ -807,6 +809,8 @@ async def _persist_background_interaction_event(
     *,
     conversation_id: str,
     root_call_id: str | None,
+    job_id: str,
+    role: str,
     event: Event,
 ) -> None:
     if event.type not in USER_INTERACTION_EVENT_TYPES:
@@ -824,6 +828,83 @@ async def _persist_background_interaction_event(
         background=True,
         part_id=f"bg_interaction_{event.call_id}_{interaction_seq}",
     )
+    try:
+        await _sync_background_interaction_marker(
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            job_id=job_id,
+            role=role,
+            event=event,
+        )
+    except Exception as exc:  # noqa: BLE001 — marker projection is best-effort
+        logger.warning(
+            f"Failed to sync background {role} interaction marker",
+            data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
+        )
+
+
+def _background_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
+    key = f"{conversation_id}:{kind}:{request_id}"
+    return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
+def _background_event_request_id(event: Event) -> str | None:
+    if not isinstance(event.content, dict):
+        return None
+    raw_id = event.content.get("id") or event.content.get("request_id")
+    return raw_id if isinstance(raw_id, str) and raw_id else None
+
+
+async def _sync_background_interaction_marker(
+    *,
+    conversation_id: str,
+    root_call_id: str | None,
+    job_id: str,
+    role: str,
+    event: Event,
+) -> None:
+    """Project background approval/question events into filterable conversation markers."""
+    request_id = _background_event_request_id(event)
+    if not request_id:
+        return
+
+    if event.type in {EventType.APPROVAL_REQUIRED, EventType.QUESTION_REQUIRED}:
+        kind = "needs_approval" if event.type == EventType.APPROVAL_REQUIRED else "needs_reply"
+        source_type = "approval_request" if kind == "needs_approval" else "question_request"
+        marker_id = _background_interaction_marker_id(conversation_id, kind, request_id)
+        marker_value = {
+            "request_id": request_id,
+            "call_id": event.call_id,
+            "parent_call_id": event.parent_call_id,
+            "root_call_id": root_call_id or event.root_call_id,
+            "background": True,
+            "job_id": job_id,
+            "role": role,
+        }
+        existing = await ConversationService.get_marker(marker_id)
+        if existing is None:
+            await ConversationService.create_marker(
+                conversation_id=conversation_id,
+                user_id=get_user_id(),
+                kind=kind,
+                source_type=source_type,
+                source_id=request_id,
+                severity="warning" if kind == "needs_approval" else "info",
+                value=marker_value,
+                marker_id=marker_id,
+            )
+        else:
+            await ConversationService.update_marker(
+                marker_id,
+                state="active",
+                severity="warning" if kind == "needs_approval" else "info",
+                value=marker_value,
+            )
+        return
+
+    kind = "needs_approval" if event.type.value.startswith("approval_") else "needs_reply"
+    marker_id = _background_interaction_marker_id(conversation_id, kind, request_id)
+    await ConversationService.resolve_marker(marker_id)
 
 
 async def _consume_background_runner_events(
@@ -841,6 +922,8 @@ async def _consume_background_runner_events(
                 await _persist_background_interaction_event(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
+                    job_id=job_id,
+                    role=role,
                     event=event,
                 )
             except Exception as exc:  # noqa: BLE001 — interaction projection is best-effort
@@ -853,6 +936,14 @@ async def _consume_background_runner_events(
         elif event.type == EventType.ERROR:
             background_result = event.content
     return background_result
+
+
+def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
+    """Use the SubAgent tool adapter when present; fall back for protocol fakes in tests."""
+    execute_as_tool = getattr(sub_agent, "execute_as_tool", None)
+    if callable(execute_as_tool):
+        return execute_as_tool(message=message, **kwargs)
+    return sub_agent.run(input=message, **kwargs)
 
 
 async def _await_background_runner_result(
@@ -1147,8 +1238,9 @@ async def process_sub_agent_job(
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
-        runner = sub_agent.run(
-            input=raw_args,
+        runner = _sub_agent_runner(
+            sub_agent,
+            message=raw_args,
             call_id=tool_call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,

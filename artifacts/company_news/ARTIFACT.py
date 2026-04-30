@@ -5,7 +5,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="company_news",
+    artifact_type="company_news",
     label="Company News",
     icon="newspaper",
     default_status="Done",

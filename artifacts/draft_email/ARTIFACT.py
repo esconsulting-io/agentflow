@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="draft_email",
+    artifact_type="draft_email",
     label="Email",
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},

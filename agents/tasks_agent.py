@@ -26,7 +26,7 @@ TASKS_ROLE = (
 
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
-    agent=[MAIN_AGENT_NAME],
+    parents=[MAIN_AGENT_NAME],
     description="Handles task listing, assignment, status updates, and due-date tracking.",
     role=TASKS_ROLE,
     enable_reflection=True,

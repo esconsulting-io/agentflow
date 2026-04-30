@@ -67,6 +67,39 @@ def test_name_is_trimmed():
     assert prompt_block_registry.get_block("  padded_block  ") is None
 
 
+def test_decorator_rejects_sync_builder():
+    from framework.prompts.block_registry import prompt_block
+
+    with pytest.raises(TypeError, match="async function"):
+
+        @prompt_block(name="sync_block")
+        def render() -> str:
+            return "not awaitable"
+
+
+def test_duplicate_prompt_block_names_fail_loudly():
+    from framework.prompts.block_registry import prompt_block
+
+    @prompt_block(name="duplicate_block")
+    async def first() -> str:
+        return "first"
+
+    with pytest.raises(ValueError, match="Duplicate prompt block registration"):
+
+        @prompt_block(name="duplicate_block")
+        async def second() -> str:
+            return "second"
+
+
+def test_duplicate_static_prompt_block_names_fail_loudly_when_content_differs():
+    from framework.prompts.block_registry import static_block
+
+    static_block("duplicate_static_block", "first", agent="MainAgent")
+
+    with pytest.raises(ValueError, match="Duplicate prompt block registration"):
+        static_block("duplicate_static_block", "second", agent="MainAgent")
+
+
 def test_direct_import_requires_explicit_name():
     """Regression guard: a PROMPT.py imported outside the discovery flow used
     to silently register under ``fn.__name__`` (typically ``"render"``),

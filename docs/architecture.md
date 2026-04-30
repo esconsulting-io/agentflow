@@ -279,7 +279,7 @@ top-level directory, evaluated at import time during Phase 1 startup
   `framework/content_paths.py`. Framework-first collision rule:
   name collisions are skipped with a WARN log.
 - **Agents.** New class under `agents/` decorated with `@agent(...)`
-  or `@sub_agent(..., agent=MAIN_AGENT_NAME)`, registered in
+  or `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered in
   `agents/__init__.py` via `AgentFactory.register_implementation`.
   Name must match the DB `agents.name` row upserted by
   `framework/bootstrap/tenant_bootstrap.py`.

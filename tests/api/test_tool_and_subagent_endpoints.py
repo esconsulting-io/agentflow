@@ -196,6 +196,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "message": "hi",
             "conversation_id": "c1",
             "message_id": "m1",
+            "call_id": "sdk_subagent_root",
             "stream": False,
             "verbose": True,
         }
@@ -209,6 +210,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         assert "events" in data and isinstance(data["events"], list)
         # Should include an END event for the wrapper
         assert any(e.get("type") == "end" for e in data["events"])
+        assert all(e.get("call_id") == "sdk_subagent_root" for e in data["events"] if e.get("type") != "delta")
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "c1"
         assert user_parts[0]["part_id"] == "m1"
@@ -742,6 +744,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             "message": "hello",
             "conversation_id": "c_chat_race",
             "message_id": "m_chat_race",
+            "call_id": "sdk_chat_root",
             "stream": False,
             "verbose": False,
         }
@@ -753,7 +756,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     assert resp.status_code == 200
     data = resp.json()
-    assert any(e.get("type") == "end" for e in data.get("events", []))
+    assert any(e.get("type") == "end" and e.get("call_id") == "sdk_chat_root" for e in data.get("events", []))
     assert create_calls["count"] == 1
     assert access_checks == [("c_chat_race", "auth0|test-user")]
     assert len(user_parts) == 1

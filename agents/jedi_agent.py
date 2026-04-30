@@ -2,7 +2,7 @@
 JediAgent — hidden sub-agent that powers individual Jedi turns in the
 Jedi Council tool.
 
-Intentionally NOT exposed to MainAgent as a callable tool (``agent=[]``). It's
+Intentionally NOT exposed to MainAgent as a callable tool (``parents=[]``). It's
 a private building block invoked directly from ``tools/internal/jedi_council.py``.
 Each Jedi turn is one invocation of this sub-agent with a per-turn model
 override and the Jedi's specific persona + debate transcript embedded in the
@@ -43,7 +43,7 @@ Return only your contribution to the deliberation. No preamble, no name tag."""
 
 @sub_agent(
     agent_id="c0dec0de-dead-beef-cafe-5ed1c0de0001",
-    agent=[],  # intentionally hidden — invoked only by the jedi_council tool
+    parents=[],  # intentionally hidden — invoked only by the jedi_council tool
     description=(
         "Individual Jedi Council debater. Internal-only — invoked by the "
         "jedi_council tool, never by MainAgent directly."

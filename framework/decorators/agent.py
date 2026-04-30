@@ -22,6 +22,7 @@ def agent(
     blocks: list[str] | None = None,
     block_overrides: dict[str, dict[str, Any]] | None = None,
     llm_config: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
     max_tokens: int | None = None,
     top_p: float | None = None,
     frequency_penalty: float | None = None,
@@ -88,6 +89,8 @@ def agent(
 
         if llm_config is not None:
             config_kwargs["llm_config"] = llm_config
+        if reasoning_effort is not None:
+            config_kwargs["reasoning_effort"] = reasoning_effort
         if max_tokens is not None:
             config_kwargs["max_tokens"] = max_tokens
         if top_p is not None:

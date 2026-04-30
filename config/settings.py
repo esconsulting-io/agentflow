@@ -176,6 +176,12 @@ AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
 ADDITIONAL_CONTENT_PATHS: list[str] = [
     p.strip() for p in os.getenv("ADDITIONAL_CONTENT_PATHS", "").split(",") if p.strip()
 ]
+AGENTFLOW_STRICT_DISCOVERY = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 
 logger = get_logger()

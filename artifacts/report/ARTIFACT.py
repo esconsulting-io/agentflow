@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="report",
+    artifact_type="report",
     label="Report",
     icon="description",
     default_status="Ready",

@@ -129,9 +129,11 @@ class PromptBlockRegistry:
     def _register(self, registration: PromptBlockRegistration) -> None:
         existing = self._blocks.get(registration.name)
         if existing is not None and existing != registration:
-            logger.warning(
-                f"Replacing prompt block '{registration.name}' — second registration takes over. "
-                "Common cause: two folders (framework + customer) with the same name."
+            if _is_same_prompt_block_source(existing, registration):
+                return
+            raise ValueError(
+                f"Duplicate prompt block registration for {registration.name!r}. "
+                "Prompt block names are unique; rename the block or remove the conflicting registration."
             )
         self._blocks[registration.name] = registration
 
@@ -485,6 +487,39 @@ def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
     return "agent_name" in sig.parameters
 
 
+def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: PromptBlockRegistration) -> bool:
+    """Return True for idempotent re-imports of the same prompt block source."""
+    if not _same_callable_source(existing.builder, incoming.builder):
+        return False
+    if not _same_callable_source(existing.scope_key, incoming.scope_key):
+        return False
+    return (
+        existing.tier == incoming.tier
+        and existing.agents == incoming.agents
+        and existing.description == incoming.description
+        and existing.content == incoming.content
+        and existing.ttl == incoming.ttl
+        and existing.category == incoming.category
+        and existing.configurable == incoming.configurable
+        and existing.order == incoming.order
+        and existing.no_cache == incoming.no_cache
+    )
+
+
+def _same_callable_source(left: Callable[..., Any] | None, right: Callable[..., Any] | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    left_path = inspect.getsourcefile(left)
+    right_path = inspect.getsourcefile(right)
+    if not left_path or not right_path or left_path != right_path:
+        return False
+    left_code = getattr(left, "__code__", None)
+    right_code = getattr(right, "__code__", None)
+    return getattr(left, "__qualname__", None) == getattr(right, "__qualname__", None) and getattr(
+        left_code, "co_firstlineno", None
+    ) == getattr(right_code, "co_firstlineno", None)
+
+
 def invalidate_user_prompt_block_cache(*, tenant_id: str | None = None, user_id: str | None = None) -> None:
     prompt_block_registry.invalidate_user_cache(tenant_id=tenant_id, user_id=user_id)
 
@@ -578,6 +613,11 @@ def prompt_block(
     resolved = name.strip()
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
+        if not inspect.iscoroutinefunction(fn):
+            raise TypeError(
+                f"@prompt_block(name={resolved!r}) must decorate an async function. "
+                "Static content belongs in PROMPT.md or static_block(...)."
+            )
         registration = PromptBlockRegistration(
             name=resolved,
             tier=tier,

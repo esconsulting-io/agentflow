@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.batch.processor import process_tool_job
+from framework.batch.processor import _sync_background_interaction_marker, process_tool_job
 from framework.models.executable import Event, EventType
 
 
@@ -143,3 +143,70 @@ async def test_process_tool_job_triggers_followup_when_display_label_lookup_fail
     mark_completed.assert_awaited_once()
     mark_failed.assert_not_awaited()
     trigger_followup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_background_sub_agent_question_required_creates_needs_reply_marker():
+    event = Event(
+        type=EventType.QUESTION_REQUIRED,
+        call_id="ask_question_call",
+        parent_call_id="sub_agent_call",
+        root_call_id="root_1",
+        content={"id": "question_1", "tool_name": "ask_question"},
+    )
+
+    with (
+        patch("framework.batch.processor.ConversationService.get_marker", new=AsyncMock(return_value=None)),
+        patch("framework.batch.processor.ConversationService.create_marker", new=AsyncMock()) as create_marker,
+        patch("framework.batch.processor.ConversationService.update_marker", new=AsyncMock()) as update_marker,
+        patch("framework.batch.processor.ConversationService.resolve_marker", new=AsyncMock()) as resolve_marker,
+    ):
+        await _sync_background_interaction_marker(
+            conversation_id="conv_test",
+            root_call_id="root_1",
+            job_id="job_1",
+            role="sub-agent",
+            event=event,
+        )
+
+    create_marker.assert_awaited_once()
+    kwargs = create_marker.await_args.kwargs
+    assert kwargs["kind"] == "needs_reply"
+    assert kwargs["source_type"] == "question_request"
+    assert kwargs["source_id"] == "question_1"
+    assert kwargs["value"]["background"] is True
+    assert kwargs["value"]["role"] == "sub-agent"
+    update_marker.assert_not_awaited()
+    resolve_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_background_sub_agent_approval_terminal_event_resolves_marker():
+    event = Event(
+        type=EventType.APPROVAL_APPROVED,
+        call_id="send_email_call",
+        parent_call_id="sub_agent_call",
+        root_call_id="root_1",
+        content={"id": "approval_1", "tool_name": "sendEmail"},
+    )
+
+    with (
+        patch("framework.batch.processor.ConversationService.get_marker", new=AsyncMock()) as get_marker,
+        patch("framework.batch.processor.ConversationService.create_marker", new=AsyncMock()) as create_marker,
+        patch("framework.batch.processor.ConversationService.update_marker", new=AsyncMock()) as update_marker,
+        patch("framework.batch.processor.ConversationService.resolve_marker", new=AsyncMock()) as resolve_marker,
+    ):
+        await _sync_background_interaction_marker(
+            conversation_id="conv_test",
+            root_call_id="root_1",
+            job_id="job_1",
+            role="sub-agent",
+            event=event,
+        )
+
+    get_marker.assert_not_awaited()
+    create_marker.assert_not_awaited()
+    update_marker.assert_not_awaited()
+    resolve_marker.assert_awaited_once()
+    marker_id = resolve_marker.await_args.args[0]
+    assert marker_id.startswith("cm_needs_approval_")

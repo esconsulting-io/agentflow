@@ -6,7 +6,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="opportunity_activity_timeline",
+    artifact_type="opportunity_activity_timeline",
     label="Opportunity Activity Timeline",
     icon="calendar",
     default_status="Done",

@@ -50,6 +50,13 @@ def test_parse_tool_input_invalid_json_raises_tool_validation_error():
         parse_tool_input_to_args(tool_name="t", raw_input="{not-json")
 
 
+def test_ask_question_tool_is_scoped_to_user_facing_agents():
+    from tools.internal import ask_question as ask_question_module
+
+    assert set(ask_question_module.ask_question.target_agent) == set(ask_question_module._QUESTION_AGENT_NAMES)
+    assert "JediAgent" not in ask_question_module.ask_question.target_agent
+
+
 @pytest.mark.asyncio
 async def test_cancelled_error_propagates_out_of_run():
     def cancel_now() -> None:

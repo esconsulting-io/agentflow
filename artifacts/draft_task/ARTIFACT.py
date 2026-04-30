@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="draft_task",
+    artifact_type="draft_task",
     label="Task",
     icon="checklist",
     actions={"created": StateAction(timestamp_key="created_at")},

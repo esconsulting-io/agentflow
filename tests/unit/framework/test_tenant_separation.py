@@ -8,6 +8,7 @@ No database required — all dependencies are mocked.
 """
 
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -209,6 +210,73 @@ class TestTenantToolState:
         assert len(tool_state._tool_target_agents) == 0
         assert len(tool_state._user_tools) == 0
 
+    @pytest.mark.asyncio
+    async def test_load_active_tool_assignments_replaces_stale_targets(self, tool_state):
+        """Reloading assignments rebuilds the map instead of retaining pruned rows."""
+
+        class _Rows:
+            def fetchall(self):
+                return [SimpleNamespace(tool_name="tool_x", agent_name="AgentB")]
+
+        class _Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, *_args, **_kwargs):
+                return _Rows()
+
+        class _Db:
+            def async_session_factory(self):
+                return _Session()
+
+        tool_state._tool_target_agents["tool_x"] = {"AgentA"}
+
+        count = await tool_state._load_active_tool_assignments(_Db())
+
+        assert count == 1
+        assert tool_state._tool_target_agents == {"tool_x": {"AgentB"}}
+
+    @pytest.mark.asyncio
+    async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state):
+        """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
+        from framework.registry import tool_registry
+
+        class _Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, *_args, **_kwargs):
+                raise RuntimeError("database unavailable")
+
+        class _Db:
+            def async_session_factory(self):
+                return _Session()
+
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            original_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name["sync_failure_tool"] = _make_mock_tool("sync_failure_tool")
+            tool_registry._tool_target_agents.clear()
+
+        try:
+            with pytest.raises(RuntimeError, match="database unavailable"):
+                await tool_state.sync_decorator_targets_to_db(_Db())
+
+            assert await tool_state.sync_decorator_targets_to_db(_Db(), raise_on_error=False) == 0
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+                tool_registry._tool_target_agents.clear()
+                tool_registry._tool_target_agents.update(original_targets)
+
 
 class TestGlobalToolRegistryTenantState:
     """Verify GlobalToolRegistry manages per-tenant TenantToolState."""
@@ -264,6 +332,16 @@ class TestGlobalToolRegistryTenantState:
         tool_registry._tenant_states["tenant_a"] = TenantToolState()
         tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
+
+    def test_global_re_registration_without_targets_preserves_existing_targets(self, tool_registry):
+        """Idempotent duplicate registration should not erase an existing scoped target set."""
+        scoped_tool = _make_mock_tool("scoped_tool")
+        global_tool = _make_mock_tool("scoped_tool")
+
+        tool_registry.register_tool(scoped_tool, ["RecordsAgent"])
+        tool_registry.register_tool(global_tool, None)
+
+        assert tool_registry._tool_target_agents["scoped_tool"] == {"RecordsAgent"}
 
 
 # ===========================================================================

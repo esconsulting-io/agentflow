@@ -21,7 +21,7 @@ pytestmark = [
 @sub_agent(
     name="TestCapabilitySubAgent",
     description="Test sub-agent for capability parameter testing",
-    agent=["MainAgent"],
+    parents=["MainAgent"],
     enable_reflection=False,
     enable_retrieval=False,
     enable_planning=False,
@@ -35,8 +35,8 @@ class CapabilitySubAgentForTest(SubAgent):
 @sub_agent(
     name="TestApprovalSubAgent",
     description="Test sub-agent for approval configuration",
-    agent=["MainAgent"],
-    require_approval=True,
+    parents=["MainAgent"],
+    require_approval={"timeout_seconds": 120},
 )
 class ApprovalSubAgentForTest(SubAgent):
     """Test sub-agent that requires approval when exposed as a tool."""
@@ -74,3 +74,33 @@ class TestSubAgentCapabilityParameters:
         assert len(matching_tools) == 1
         assert matching_tools[0].approval_config is not None
         assert matching_tools[0].approval_config.enabled is True
+        assert matching_tools[0].approval_config.timeout_seconds == 120
+
+    def test_sub_agent_rejects_parent_agents_alias(self):
+        """Sub-agent parent topology has exactly one spelling: parents."""
+        with pytest.raises(TypeError, match="parent_agents"):
+
+            @sub_agent(name="ParentAgentsAliasSubAgent", parent_agents=["MainAgent"])
+            class ParentAgentsAliasSubAgent(SubAgent):
+                pass
+
+    def test_sub_agent_rejects_agent_alias(self):
+        """The tool-scoping agent= spelling is not valid for sub-agent topology."""
+        with pytest.raises(TypeError, match="agent"):
+
+            @sub_agent(name="AgentAliasSubAgent", agent=["MainAgent"])
+            class AgentAliasSubAgent(SubAgent):
+                pass
+
+    def test_sub_agent_empty_parents_clears_inherited_parent_names(self):
+        """An explicit empty parents list should override inherited topology."""
+
+        @sub_agent(name="InheritedParentSubAgent", parents=["MainAgent"])
+        class InheritedParentSubAgent(SubAgent):
+            pass
+
+        @sub_agent(name="HiddenInheritedParentSubAgent", parents=[])
+        class HiddenInheritedParentSubAgent(InheritedParentSubAgent):
+            pass
+
+        assert HiddenInheritedParentSubAgent._parent_agent_names == []

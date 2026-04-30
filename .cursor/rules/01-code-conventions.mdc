@@ -66,7 +66,7 @@ ruff check . --fix && ruff format .  # Both
 - Agent and tool names are user-facing — use clear, descriptive names
 - Agent names must match the `name` column in the `agents` database table
 - Agent UUIDs persist in the database (not in files)
-- Never rename agents without updating the database and factory registration
+- Never rename agents without updating the decorator name, tenant database rows, and discovery/factory registration expectations
 
 ## Environment & Configuration
 - All config via `.env` (create from `.env.sample`)

@@ -140,7 +140,7 @@ class TestArtifactDecorator:
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(
-            type="test_metadata",
+            artifact_type="test_metadata",
             label="Full Meta",
             icon="sparkles",
             default_status="Ready",
@@ -176,6 +176,16 @@ class TestArtifactDecorator:
 
         d = _DEFAULTS["test_desc_default"]
         assert d.description == "The Label"
+
+    def test_artifact_type_alias_and_agent_normalization(self, isolated_registries):
+        from framework.artifacts import artifact
+        from framework.artifacts.defaults import _DEFAULTS
+
+        @artifact(artifact_type="test_agent_normalized", label="Test", agent="MainAgent")
+        def summarize(content):
+            return {}
+
+        assert _DEFAULTS["test_agent_normalized"].default_agents == ["MainAgent"]
 
     def test_duplicate_type_raises(self, isolated_registries):
         from framework.artifacts import artifact

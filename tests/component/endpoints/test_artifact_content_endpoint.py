@@ -228,7 +228,7 @@ def test_write_action_context_propagates_persistence_errors():
         patch.object(
             artifacts,
             "get_summarizer",
-            return_value=lambda _content, _type: {"subject": "Hello"},
+            return_value=lambda _content: {"subject": "Hello"},
         ),
         patch.object(
             artifacts,
@@ -291,7 +291,7 @@ def test_write_action_context_fires_on_truthy_to_falsy_transition():
         patch.object(
             artifacts,
             "get_summarizer",
-            return_value=lambda _content, _type: {"subject": "Hello"},
+            return_value=lambda _content: {"subject": "Hello"},
         ),
         patch.object(
             artifacts,
@@ -357,7 +357,7 @@ def test_write_action_context_skips_no_change():
         patch.object(
             artifacts,
             "get_summarizer",
-            return_value=lambda _content, _type: {"subject": "Hello"},
+            return_value=lambda _content: {"subject": "Hello"},
         ),
         patch.object(
             artifacts,
@@ -553,6 +553,11 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
                 }
             ),
         ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
     ):
         response = client.post(
             "/artifacts/art_task_new/create-task",
@@ -637,6 +642,11 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
                 }
             ),
         ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
     ):
         response = client.post(
             "/artifacts/art_sched_new/scheduled-task",
@@ -726,6 +736,11 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
                 }
             ),
         ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
     ):
         response = client.post(
             "/artifacts/art_sched_toggle/scheduled-task/active",
@@ -777,6 +792,11 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             "execute_graphql",
             new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
         ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
     ):
         response = client.delete("/artifacts/art_sched_delete/scheduled-task")
 

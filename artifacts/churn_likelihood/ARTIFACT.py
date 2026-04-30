@@ -5,7 +5,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="churn_likelihood",
+    artifact_type="churn_likelihood",
     label="Churn Likelihood",
     icon="presentation_chart_bar",
     default_status="Done",

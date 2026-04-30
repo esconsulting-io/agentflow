@@ -688,8 +688,8 @@ class Agent(PromptMixin, Executable):
         # the wrong KB / skill / artifact junctions.
         parent_agent_id = get_agent_id()
         try:
-            async for event in sub_agent.run(
-                input=message,
+            async for event in sub_agent.execute_as_tool(
+                message=message,
                 call_id=build_call_id("subagent"),
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,

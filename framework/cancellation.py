@@ -97,6 +97,8 @@ async def register_call(
         if user_id is None:
             user_id = ctx_user
     async with _ACTIVE_CALLS_LOCK:
+        if call_id in ACTIVE_CALLS:
+            raise ValueError(f"Call already registered: {call_id}")
         ACTIVE_CALLS[call_id] = _ActiveCall(
             token=cancellation_token,
             registered_at=time.monotonic(),

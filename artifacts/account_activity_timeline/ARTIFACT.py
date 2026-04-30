@@ -6,7 +6,7 @@ from framework.tools.result_summarizers import register_cached_tool
 
 
 @artifact(
-    type="account_activity_timeline",
+    artifact_type="account_activity_timeline",
     label="Account Activity Timeline",
     icon="calendar",
     default_status="Done",

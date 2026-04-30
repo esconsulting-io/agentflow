@@ -172,6 +172,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     ]
 
     conv = SimpleNamespace(
+        id="conv_consistency",
         conversation_id="conv_consistency",
         title="Consistency Test",
         agent_id="agent_test",
@@ -291,6 +292,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
         ),
     ]
     conv = SimpleNamespace(
+        id="conv_consistency",
         conversation_id="conv_consistency",
         title="Consistency Test",
         agent_id="agent_test",

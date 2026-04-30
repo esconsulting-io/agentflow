@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
 from framework.artifacts.defaults import ArtifactDefault, register_default
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
+from framework.content_layout import normalize_agents
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -98,7 +99,8 @@ def get_all_schemas() -> dict[str, dict]:
 
 def artifact(
     *,
-    type: str,
+    artifact_type: str | None = None,
+    type: str | None = None,
     label: str,
     icon: str = "sparkles",
     default_status: str = "Draft",
@@ -108,7 +110,7 @@ def artifact(
     supports_streaming: bool = True,
     display_mode: str = "panel",
     description: str = "",
-    agent: list[str] | None = None,
+    agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
     """Register an artifact type: metadata + teaching prompt + summarizer.
 
@@ -139,15 +141,21 @@ def artifact(
     only (not persisted) because their contract is code-owned, not
     tenant-configurable.
     """
-    if not type or not _NAME_PATTERN.match(type):
+    type_name = artifact_type or type
+    if artifact_type and type and artifact_type != type:
         raise ValueError(
-            f"@artifact(type={type!r}) must be lowercase alphanumeric with underscores "
+            f"@artifact received conflicting artifact_type={artifact_type!r} and type={type!r}; "
+            "provide only artifact_type."
+        )
+    if not type_name or not _NAME_PATTERN.match(type_name):
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) must be lowercase alphanumeric with underscores "
             f"(pattern: {_NAME_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
         )
-    if len(type) > _MAX_NAME_LENGTH:
-        raise ValueError(f"@artifact(type={type!r}) exceeds {_MAX_NAME_LENGTH} chars.")
+    if len(type_name) > _MAX_NAME_LENGTH:
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {_MAX_NAME_LENGTH} chars.")
     if not label:
-        raise ValueError(f"@artifact(type={type!r}) requires a non-empty label.")
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) requires a non-empty label.")
 
     # Split the unified ``actions`` dict into the two concrete trigger modes.
     # State actions land in ``ArtifactDefault.actions`` (the DB-persisted
@@ -158,7 +166,9 @@ def artifact(
     event_schemas: dict[str, type[BaseModel]] = {}
     for action_name, spec in (actions or {}).items():
         if not _NAME_PATTERN.match(action_name):
-            raise ValueError(f"@artifact(type={type!r}) actions[{action_name!r}] must match {_NAME_PATTERN.pattern}.")
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must match {_NAME_PATTERN.pattern}."
+            )
         if isinstance(spec, StateAction):
             state_actions[action_name] = spec.timestamp_key
         elif isinstance(spec, EventAction):
@@ -167,11 +177,11 @@ def artifact(
                 event_schemas[action_name] = spec.summary_schema
         else:
             raise TypeError(
-                f"@artifact(type={type!r}) actions[{action_name!r}] must be StateAction(...) or "
+                f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must be StateAction(...) or "
                 f"EventAction(...); got {spec.__class__.__name__}."
             )
 
-    type_name = type  # ``type`` is shadowed by the kwarg below.
+    default_agents = normalize_agents(agent)
 
     def decorator(fn: Summarizer) -> Summarizer:
         existing = _SUMMARIZERS.get(type_name)
@@ -202,7 +212,7 @@ def artifact(
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
                 summarizer_name=type_name,
-                default_agents=list(agent or []),
+                default_agents=default_agents,
             )
         )
         return fn

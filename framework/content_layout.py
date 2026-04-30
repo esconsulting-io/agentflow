@@ -31,9 +31,9 @@ def normalize_agents(agent: str | list[str] | None) -> list[str]:
 
     Accepts ``None``, an empty string, a single agent name, or a list of
     names. Whitespace is stripped; empty strings are dropped; duplicates
-    collapse to the first occurrence. Any other type raises ``TypeError``
-    so YAML-frontmatter typos (``agents: {foo: bar}``) fail loudly at
-    parse time rather than producing a silently-empty list.
+    collapse to the first occurrence. Any other type, including non-string
+    list elements, raises ``TypeError`` so YAML-frontmatter typos fail loudly
+    at parse time rather than producing a silently-empty list.
 
     Single normalization used by ``@prompt_block``, ``@artifact``,
     ``static_block``, ``@tool``, and YAML-frontmatter discovery — one
@@ -45,7 +45,14 @@ def normalize_agents(agent: str | list[str] | None) -> list[str]:
         name = agent.strip()
         return [name] if name else []
     if isinstance(agent, list):
-        return list(dict.fromkeys(a.strip() for a in agent if isinstance(a, str) and a.strip()))
+        names: list[str] = []
+        for index, item in enumerate(agent):
+            if not isinstance(item, str):
+                raise TypeError(f"agent list entries must be strings; item {index} has type {type(item).__name__}")
+            name = item.strip()
+            if name:
+                names.append(name)
+        return list(dict.fromkeys(names))
     raise TypeError(f"agent must be str | list[str] | None, got {type(agent).__name__}")
 
 

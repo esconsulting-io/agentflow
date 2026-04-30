@@ -8,6 +8,7 @@ a compact summary dict is returned for the LLM conversation history.
 
 from collections.abc import Callable
 import json
+import threading
 from typing import Any, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
@@ -214,6 +215,10 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
 }
 
+_ARTIFACT_SUMMARIZERS_INIT_LOCK = threading.Lock()
+_ARTIFACT_SUMMARIZERS_INITIALIZED = False
+_ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED = False
+
 
 def register_cached_tool(
     *,
@@ -248,6 +253,32 @@ def register_cached_tool(
     )
 
 
+def ensure_artifact_result_summarizers_initialized() -> None:
+    """Import artifact defaults so ARTIFACT.py files can register cached-tool summarizers."""
+    global _ARTIFACT_SUMMARIZERS_INITIALIZED
+    global _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED
+
+    if _ARTIFACT_SUMMARIZERS_INITIALIZED:
+        return
+
+    with _ARTIFACT_SUMMARIZERS_INIT_LOCK:
+        if _ARTIFACT_SUMMARIZERS_INITIALIZED:
+            return
+        try:
+            from framework.artifacts.defaults import load_artifact_defaults
+
+            load_artifact_defaults()
+        except Exception as exc:  # noqa: BLE001 — result caching must never block tool execution
+            if not _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED:
+                logger.warning(
+                    f"Failed to initialize artifact result summarizers; result caching will be best-effort: {exc}",
+                    exc_info=True,
+                )
+                _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED = True
+            return
+        _ARTIFACT_SUMMARIZERS_INITIALIZED = True
+
+
 # ---------------------------------------------------------------------------
 # Entry point – called from tool_executor.py
 # ---------------------------------------------------------------------------
@@ -259,6 +290,8 @@ async def cache_large_result(
     conversation_id: str | None,
 ) -> dict | None:
     """If tool is registered and result exceeds its threshold, cache and return summary dict. Else None."""
+    ensure_artifact_result_summarizers_initialized()
+
     config = _REGISTRY.get(tool_name)
     if config is None or not conversation_id:
         return None
@@ -266,8 +299,17 @@ async def cache_large_result(
         return None
 
     threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
-    serialized = json.dumps(result, default=str)
-    if len(serialized) < threshold:
+    try:
+        if threshold != ALWAYS_CACHE:
+            serialized = json.dumps(result, default=str)
+            if len(serialized) < threshold:
+                return None
+        summary = config.summarizer(result)
+    except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
+        logger.warning(
+            f"Cache summary failed for {tool_name}, skipping cache",
+            data={"tool_name": tool_name, "error": str(exc)},
+        )
         return None
 
     cache = get_result_cache()
@@ -278,10 +320,12 @@ async def cache_large_result(
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )
-    except (json.JSONDecodeError, KeyError, TypeError):
-        logger.warning(f"Cache store failed for {tool_name}, skipping cache", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
+        logger.warning(
+            f"Cache store failed for {tool_name}, skipping cache",
+            data={"tool_name": tool_name, "error": str(exc)},
+        )
         return None
-    summary = config.summarizer(result)
     return {
         "cache_id": cache_id,
         "tool_name": tool_name,

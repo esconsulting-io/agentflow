@@ -163,9 +163,17 @@ class SubAgent(Agent):
         conversation_history: list[dict[str, Any]] | None = None,
         call_id: str | None = None,
         root_call_id: str | None = None,
+        stream: bool = True,
         verbose: bool = False,
         cancellation_token: asyncio.Event | None = None,
-        **kwargs,  # noqa: ARG002 — forwarded by parent agent dispatch
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        request_context: dict[str, Any] | None = None,
+        initial_seq: int | None = None,
+        depth: int = 0,
+        **kwargs,
     ) -> AsyncIterator[Event]:
         """Execute as a tool and yield events.
 
@@ -186,22 +194,31 @@ class SubAgent(Agent):
                 raise ValueError(f"Unsupported model override '{model}'. Supported models: {sorted(supported_models)}")
         if call_id is None:
             call_id = build_call_id("sub_agent")
-        async for event in self.run(
-            input=message,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id or call_id,
-            stream=True,
-            verbose=verbose,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history,
-            model=model,
-            temperature=temperature,
-            reasoning_effort=reasoning_effort,
-            blocking=blocking,
-            cancellation_token=cancellation_token,
-        ):
+        run_kwargs = {
+            "input": message,
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id or call_id,
+            "stream": stream,
+            "verbose": verbose,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "conversation_history": conversation_history,
+            "initial_seq": initial_seq,
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "reasoning_effort": reasoning_effort,
+            "request_context": request_context,
+            "blocking": blocking,
+            "cancellation_token": cancellation_token,
+            "depth": depth,
+            **kwargs,
+        }
+        async for event in self.run(**run_kwargs):
             yield event
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:

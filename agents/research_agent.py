@@ -19,7 +19,7 @@ Never fabricate facts, URLs, IDs, dates, or metrics."""
 
 @sub_agent(
     agent_id="3f26857d-3c31-46ee-aabb-c48cc1738f95",
-    agent=[MAIN_AGENT_NAME],
+    parents=[MAIN_AGENT_NAME],
     description="Handles web and account intelligence research tasks.",
     role=RESEARCH_ROLE,
     icon="magnifying_glass",

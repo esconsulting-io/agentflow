@@ -49,6 +49,18 @@ class TestCancellationCore:
         assert await deregister_call("non-existent-call") is False
 
     @pytest.mark.asyncio
+    async def test_register_call_rejects_duplicate_active_id(self):
+        """A second active call with the same ID must not replace the first token."""
+        call_id = "test-call-duplicate"
+
+        token = await register_call(call_id)
+
+        with pytest.raises(ValueError, match="Call already registered"):
+            await register_call(call_id)
+
+        assert ACTIVE_CALLS[call_id].token is token
+
+    @pytest.mark.asyncio
     async def test_cancel_call(self):
         """Test call cancellation sets the token and is_call_cancelled returns True."""
         call_id = "test-call-789"

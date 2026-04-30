@@ -45,7 +45,7 @@ EMAILS_ROLE = (
 
 @sub_agent(
     agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
-    agent=[MAIN_AGENT_NAME],
+    parents=[MAIN_AGENT_NAME],
     description="Handles email search, threads, and composition.",
     role=EMAILS_ROLE,
     enable_reflection=True,

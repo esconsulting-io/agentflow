@@ -11,6 +11,9 @@ import pytest
 
 from framework import tool
 from framework.agents.agent import Agent
+from framework.models.approval_models import ApprovalConfig
+from framework.models.core_models import RetryConfig
+from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry  # Fix: Import instance, not class
 from tests.conftest import create_unique_tool_copy
 
@@ -107,6 +110,73 @@ class TestToolDecorator:
         assert tool_instance.name == "complex_tool"
         # Fix: Use args_schema instead of schema
         assert tool_instance.args_schema is not None
+
+    def test_tool_retry_config_is_applied(self, isolated_service_registry):  # noqa: ARG002
+        """Test retry_config decorator metadata reaches the Tool instance."""
+
+        @tool(
+            name="retrying_tool",
+            retry_config=RetryConfig(
+                strategy=RetryStrategy.EXPONENTIAL,
+                max_retries=5,
+                delay=1.25,
+                backoff_factor=3.0,
+                max_retry_time=20.0,
+            ),
+        )
+        async def retrying_function():
+            return "ok"
+
+        tool_instance = retrying_function.get()
+
+        assert tool_instance.retry_strategy == RetryStrategy.EXPONENTIAL
+        assert tool_instance.max_retries == 5
+        assert tool_instance.retry_delay == 1.25
+        assert tool_instance.backoff_factor == 3.0
+        assert tool_instance.max_retry_time == 20.0
+        assert tool_instance._retry_config["retry_enabled"] is True
+
+    def test_tool_approval_config_accepts_dict_and_model(self, isolated_service_registry):  # noqa: ARG002
+        """Test require_approval accepts full ApprovalConfig inputs."""
+
+        @tool(name="dict_approval_tool", require_approval={"timeout_seconds": 120, "escalate_on_timeout": True})
+        async def dict_approval_function():
+            return "ok"
+
+        @tool(name="model_approval_tool", require_approval=ApprovalConfig(timeout_seconds=180))
+        async def model_approval_function():
+            return "ok"
+
+        dict_config = dict_approval_function.get().approval_config
+        model_config = model_approval_function.get().approval_config
+
+        assert dict_config is not None
+        assert dict_config.timeout_seconds == 120
+        assert dict_config.escalate_on_timeout is True
+        assert model_config is not None
+        assert model_config.timeout_seconds == 180
+
+    def test_tool_approval_config_rejects_non_bool_scalars(self, isolated_service_registry):  # noqa: ARG002
+        """Integer falsy values are not the same API contract as require_approval=False."""
+
+        with pytest.raises(TypeError, match="require_approval"):
+
+            @tool(name="invalid_scalar_approval_tool", require_approval=0)
+            async def invalid_scalar_approval_function():
+                return "ok"
+
+    def test_duplicate_tool_names_fail_loudly(self, isolated_service_registry):  # noqa: ARG002
+        """Test two different functions cannot silently share a tool name."""
+
+        @tool(name="duplicate_name_tool")
+        async def first_function():
+            return "first"
+
+        with pytest.raises(ValueError, match="Duplicate @tool registration"):
+
+            @tool(name="duplicate_name_tool")
+            async def second_function():
+                return "second"
 
 
 class TestGlobalToolRegistry:

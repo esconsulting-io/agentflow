@@ -4,7 +4,7 @@ from framework.artifacts import StateAction, artifact
 
 
 @artifact(
-    type="draft_slack_message",
+    artifact_type="draft_slack_message",
     label="Slack Message",
     icon="chat",
     actions={

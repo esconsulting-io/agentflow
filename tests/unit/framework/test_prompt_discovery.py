@@ -19,6 +19,7 @@ def _isolate_prompt_block_registry():
     from framework.prompts.block_registry import prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._blocks = {}
     yield
     prompt_block_registry._blocks = snapshot
 

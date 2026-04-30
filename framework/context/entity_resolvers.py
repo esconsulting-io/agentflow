@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
+import inspect
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -32,8 +33,19 @@ RESOLVER_TIMEOUT_SEC = 8.0
 
 
 def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
-    _resolvers[system] = resolver
-    logger.debug(f"Registered entity resolver for system '{system}'")
+    if not isinstance(system, str) or not system.strip():
+        raise ValueError("entity resolver system must be a non-empty string")
+    normalized = system.strip()
+    if not inspect.iscoroutinefunction(resolver):
+        raise TypeError(f"@entity_resolver({normalized!r}) must decorate an async function")
+    existing = _resolvers.get(normalized)
+    if existing is not None and existing is not resolver:
+        raise ValueError(
+            f"Duplicate @entity_resolver registration for system {normalized!r}: "
+            f"{existing.__module__}.{existing.__qualname__} is already registered."
+        )
+    _resolvers[normalized] = resolver
+    logger.debug(f"Registered entity resolver for system '{normalized}'")
 
 
 def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverFn]:

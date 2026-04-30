@@ -188,14 +188,14 @@ def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = Fa
                 data={"dir": str(type_dir), "error": str(exc)},
             )
             continue
-        # Folder-name ↔ ``@artifact(type=...)`` kwarg must match. Catches
+        # Folder-name ↔ ``@artifact(artifact_type=...)`` kwarg must match. Catches
         # the common copy-the-template-and-forget-to-rename-type bug where
         # the decorator registers under the template's placeholder name.
         if type_dir.name not in _DEFAULTS:
             msg = (
                 f"Artifact folder {type_dir.name!r} imported but no entry "
                 f"matching that name appeared in _DEFAULTS. Ensure "
-                f"ARTIFACT.py declares @artifact(type={type_dir.name!r}, ...)."
+                f"ARTIFACT.py declares @artifact(artifact_type={type_dir.name!r}, ...)."
             )
             if strict:
                 raise ValueError(msg)
