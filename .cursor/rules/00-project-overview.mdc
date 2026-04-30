@@ -23,6 +23,7 @@ agents/                    # Agent implementations
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
   jedi_agent.py            # JediAgent — Jedi Council debater (tool-only invocation)
+  snowflake_agent.py       # SnowflakeAgent — tenant Snowflake analytics SQL
 
 framework/                 # Core framework
   bootstrap/               # Application startup and tenant bootstrap convergence
@@ -68,13 +69,14 @@ tools/                     # Tool implementations by domain
   research/                # Research tools
   scheduling/              # Scheduling tools
   slack/                   # Slack integration
+  snowflake/               # Tenant Snowflake analytics tools
   tasks/                   # Task management tools
   users/                   # User directory lookup and ID resolution
   youtube/                 # YouTube tools
 
 app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (20 files)
-skills/                    # Prompt-based agent playbooks (12 playbook dirs)
+skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts

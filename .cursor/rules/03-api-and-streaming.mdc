@@ -86,6 +86,10 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - Pydantic models for all request/response validation
 - Consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
 - OpenAPI docs at `/docs` (Swagger) and `/redoc`
+- KB search request models use strict validation: unknown fields are rejected, `filters_sql` is rejected in favor
+  of `metadata_filters`, and `alpha` / `vector_weight` / `keyword_weight` must describe the same hybrid weights.
+- Website knowledge bases whose source config has `needs_refresh` are rejected with HTTP `409` before REST search,
+  agent-scoped KB search, or chat-time retrieval runs.
 
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.

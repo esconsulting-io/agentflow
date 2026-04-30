@@ -64,6 +64,8 @@ framework/knowledge/
 - **Freshness scoring**: time-based relevance boosting
 - **Metadata filtering**: by document type, date, source, etc.
 - **Query processing**: query enhancement and rewriting
+- **Website refresh guard**: website KBs with `source_config.website.needs_refresh` raise HTTP `409` before
+  single-KB search, multi-KB search, agent-scoped KB search, or agent runtime retrieval returns stale results.
 
 ## API Endpoints
 
@@ -81,9 +83,16 @@ framework/knowledge/
 ### Key Search Endpoint
 ```
 POST /knowledge-bases/{id}/search
-Body: { query, alpha, rrf_k, freshness, mode, ... }
+Body: { query, search_type, limit, alpha, vector_weight, keyword_weight, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
+- `KBSearchRequest`, `MultiKBSearchRequest`, `AgentKBSearchRequest`, and chat `RetrievalOptions` use strict
+  Pydantic models (`extra="forbid"`): removed fields such as per-request `reranker_model` fail validation.
+- `filters_sql` is rejected; use structured `metadata_filters` instead.
+- `alpha` and `vector_weight` are aliases for the vector contribution. If both are present they must match;
+  `keyword_weight` must be the complementary weight so the pair sums to `1.0`.
+- KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.
+- KB catalog `search` query text is escaped for literal substring matching of `%`, `_`, and `\`.
 
 ## Storage
 - **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts

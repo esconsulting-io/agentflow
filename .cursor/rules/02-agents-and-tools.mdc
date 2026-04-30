@@ -25,6 +25,7 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
 | `agents/jedi_agent.py` | JediAgent | Jedi Council debater (tool-only invocation) |
+| `agents/snowflake_agent.py` | SnowflakeAgent | Tenant Snowflake analytics SQL (`syncly` / `raw_data`) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
@@ -92,6 +93,9 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
 
 Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_retrieval`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`. Retrieval is both a capability flag and an internal `retrieval` tool: `enable_retrieval` turns on automatic pre-run KB retrieval and exposes the retrieval capability tool for model calls, while per-run `knowledge_bases` only narrows the agent's assigned KB grants.
+
+### SnowflakeAgent
+`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-adds a default LIMIT to SELECT-like queries, and prefixes bare tables to `syncly` or `raw_data`. `execute_sql_query` re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are backed by `artifacts/snowflake_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent.
 
 ## @tool Decorator
 
@@ -224,6 +228,7 @@ tools/reminders/     # Reminder tools
 tools/research/      # Research tools
 tools/scheduling/    # Scheduling tools
 tools/slack/         # Slack integration
+tools/snowflake/     # Tenant Snowflake analytics tools
 tools/tasks/         # Task management
 tools/users/         # User directory lookup + userId resolution
 tools/youtube/       # YouTube tools
@@ -251,6 +256,7 @@ skills/emails-agent-playbook/
 skills/meetings-agent-playbook/
 skills/records-agent-playbook/
 skills/research-agent-playbook/
+skills/snowflake-agent-playbook/
 skills/tasks-agent-playbook/
 skills/syncly-application-context/
 skills/customer-communications-playbook/
@@ -273,7 +279,7 @@ Registry: `framework/skills/`
 - `formatters.py` — output formatting
 
 ## Services (`framework/services/`)
-27 service modules including:
+Service modules include:
 - `approval_manager.py` — tool execution approval workflows
 - `service_registry.py` — service lifecycle management
 - `execution_service.py` — agent execution orchestration
@@ -290,6 +296,7 @@ Registry: `framework/skills/`
 - `question_manager.py` — question workflows
 - `artifact_service.py` — artifact management
 - `bypass_manager.py` — bypass management
+- `snowflake_service.py` / `snowflake_sql_validator.py` — tenant Snowflake connections and SQL validation
 
 ## Cancellation
 - `framework/cancellation.py` — central cancellation manager
