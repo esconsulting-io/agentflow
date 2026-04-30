@@ -1115,6 +1115,19 @@ warning_count="$(jq '.warning | length' "$tmpdir/review-result.json")"
 suggestion_count="$(jq '.suggestion | length' "$tmpdir/review-result.json")"
 high_warning_count="$(jq '[.warning[]? | select(.confidence == "high")] | length' "$tmpdir/review-result.json")"
 
+score_floor=1
+if [ "$critical_count" -gt 0 ]; then
+  score_floor=1
+elif [ "$warning_count" -ge 3 ]; then
+  score_floor=2
+elif [ "$warning_count" -gt 0 ]; then
+  score_floor=3
+elif [ "$suggestion_count" -gt 0 ]; then
+  score_floor=4
+else
+  score_floor=4
+fi
+
 score_ceiling=5
 : > "$tmpdir/score-reasons.txt"
 add_score_ceiling() {
@@ -1150,6 +1163,9 @@ if [ "$model_context_truncated" = "true" ]; then
   add_score_ceiling 3 "The model review context was truncated."
 fi
 
+if awk "BEGIN { exit !($score < $score_floor) }"; then
+  score="$score_floor"
+fi
 if awk "BEGIN { exit !($score > $score_ceiling) }"; then
   score="$score_ceiling"
 fi
@@ -1157,6 +1173,7 @@ fi
 jq \
   --argjson score "$score" \
   --argjson model_score "$model_score" \
+  --argjson score_floor "$score_floor" \
   --argjson score_ceiling "$score_ceiling" \
   --argjson high_warning_count "$high_warning_count" \
   --arg review_integrity "$review_integrity" \
@@ -1169,6 +1186,7 @@ jq \
   '
   .score = $score
   | .model_score = $model_score
+  | .score_floor = $score_floor
   | .score_ceiling = $score_ceiling
   | .high_warning_count = $high_warning_count
   | .review_integrity = $review_integrity
@@ -1296,6 +1314,7 @@ jq -n \
   --argjson auto_approved "$auto_approved" \
   --arg approval_decision "$approval_decision" \
   --argjson model_score "$model_score" \
+  --argjson score_floor "$score_floor" \
   --argjson score_ceiling "$score_ceiling" \
   --argjson high_warning_count "$high_warning_count" \
   --argjson full_elevated_risk_file_count "$full_elevated_risk_file_count" \
@@ -1324,6 +1343,7 @@ jq -n \
       current_reviewable_changed_lines: $current_reviewable_changed_lines,
       score: $review.score,
       model_score: $model_score,
+      score_floor: $score_floor,
       score_ceiling: $score_ceiling,
       critical_count: ($review.critical | length),
       warning_count: ($review.warning | length),
@@ -1366,6 +1386,7 @@ state_payload="$(base64 < "$tmpdir/next-state.json" | tr -d '\n')"
   printf '%s `#%s`\n' '- **Pull request:**' "$PR_NUMBER"
   printf '%s `%s`\n' '- **Approval decision:**' "$approval_decision"
   printf '%s `%.1f/5`\n' '- **Model-proposed score:**' "$model_score"
+  printf '%s `%s`\n' '- **Deterministic score floor:**' "$score_floor"
   printf '%s `%s`\n' '- **Deterministic score ceiling:**' "$score_ceiling"
   printf '%s `%s`\n' '- **Review mode:**' "$review_mode"
   printf '%s `%s`\n' '- **Review integrity:**' "$review_integrity"
