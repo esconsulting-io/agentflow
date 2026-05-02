@@ -23,6 +23,7 @@ Everything else should be imported from its specific submodule:
 # are registered in the global PromptBlockRegistry when blocks/__init__.py loads.
 # Core API — the things most callers need
 from framework.prompts.agent_blocks import get_agent_blocks, list_agents
+from framework.prompts.block_registry import PromptContext
 import framework.prompts.blocks  # noqa: F401
 from framework.prompts.builder import (
     PromptBuilder,
@@ -42,7 +43,6 @@ from framework.prompts.formatters import (
 )
 from framework.prompts.models import (
     PromptBlock,
-    PromptContext,
     PromptResult,
     UserContext,
 )

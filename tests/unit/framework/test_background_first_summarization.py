@@ -62,6 +62,13 @@ def _seq_map_for(history: list[dict]) -> list[int | None]:
     return seq_map
 
 
+def _assert_conversation_summary_event(message: dict) -> None:
+    role = getattr(message.get("role"), "value", message.get("role"))
+    assert role == "user"
+    assert "<system_events>" in message["content"]
+    assert "<conversation_summary>" in message["content"]
+
+
 def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
     store: dict[str, dict] = {}
 
@@ -79,13 +86,13 @@ def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
     async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
         return None
 
-    async def _noop_add_context_part(**kwargs):  # noqa: ARG001
+    async def _noop_add_event_part(**kwargs):  # noqa: ARG001
         return None
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
     monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
-    monkeypatch.setattr(ConversationService, "add_system_context_part", staticmethod(_noop_add_context_part))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_noop_add_event_part))
     return store
 
 
@@ -193,7 +200,7 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
 
     assert len(llm.prompts) == 1
     assert scheduled == []
-    assert "<conversation_summary>" in pruned[1]["content"]
+    _assert_conversation_summary_event(pruned[1])
 
 
 @pytest.mark.asyncio
@@ -212,7 +219,7 @@ async def test_cold_start_background_noop_without_seq_map(monkeypatch):
 
     # Fell through to the synchronous path — LLM fired.
     assert len(llm.prompts) == 1
-    assert "<conversation_summary>" in pruned[1]["content"]
+    _assert_conversation_summary_event(pruned[1])
 
 
 @pytest.mark.asyncio
@@ -231,7 +238,7 @@ async def test_cold_start_background_noop_when_force_refresh(monkeypatch):
     )
 
     assert len(llm.prompts) == 1
-    assert "<conversation_summary>" in pruned[1]["content"]
+    _assert_conversation_summary_event(pruned[1])
 
 
 @pytest.mark.asyncio
@@ -267,8 +274,8 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     )
     # No new summarization prompt
     assert len(llm.prompts) == 1
-    # The checkpoint's existing summary is prepended as a system message
-    assert "<conversation_summary>" in pruned[1]["content"]
+    # The checkpoint's existing summary is prepended as a system event.
+    _assert_conversation_summary_event(pruned[1])
 
 
 @pytest.mark.asyncio

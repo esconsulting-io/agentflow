@@ -21,84 +21,97 @@ def _test_user() -> Auth0User:
     )
 
 
-def _make_block(block_type: str = "core", content: str = "- likes Python") -> SimpleNamespace:
-    now = datetime.now(timezone.utc)
+def _make_block(
+    block_type: str = "core",
+    content: str = "- likes Python",
+    *,
+    subject_type: str = "user",
+    subject_id: str = "auth0|user_test",
+) -> SimpleNamespace:
     return SimpleNamespace(
-        id=f"mem_{block_type}",
-        subject_type="user",
-        subject_id="auth0|user_test",
-        owner_user_id="auth0|user_test",
+        id=f"{subject_type}-{block_type}",
+        subject_type=subject_type,
+        subject_id=subject_id,
         block_type=block_type,
         content=content,
-        created_at=now,
-        updated_at=now,
+        owner_user_id="auth0|user_test",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
     )
 
 
-async def test_update_memory_block_endpoint_invalidates_core_prompt_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    invalidations: list[dict[str, str]] = []
-    monkeypatch.setattr(
-        memory,
-        "update_memory_block_with_expected",
-        AsyncMock(return_value=_make_block("core", "- new fact")),
-    )
-    monkeypatch.setattr(
-        memory,
-        "invalidate_user_prompt_block_cache",
-        lambda **kwargs: invalidations.append(kwargs),
-    )
+async def test_update_memory_block_endpoint_uses_cas_update_for_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_update = AsyncMock(return_value=_make_block("core", "- new fact"))
+    monkeypatch.setattr(memory, "update_memory_block_with_expected", mock_update)
 
     response = await memory.update_memory_block_endpoint(
         request=memory.MemoryBlockUpdateRequest(
             content="- new fact",
-            expected_updated_at="2026-01-01T00:00:00+00:00",
+            expected_updated_at="2026-01-01T00:00:00Z",
         ),
         block_type="core",
+        scope="user",
+        agent_id=None,
         current_user=_test_user(),
     )
 
     assert response.block_type == "core"
-    assert invalidations == [{"tenant_id": "tenant-a", "user_id": "auth0|user_test"}]
+    mock_update.assert_awaited_once_with(
+        "auth0|user_test",
+        "- new fact",
+        "core",
+        expected_updated_at=datetime(2026, 1, 1),
+        scope="user",
+        agent_id=None,
+    )
 
 
-async def test_update_memory_block_endpoint_skips_archival_prompt_cache_invalidation(
+async def test_update_memory_block_endpoint_passes_agent_scope_to_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    invalidations: list[dict[str, str]] = []
-    monkeypatch.setattr(
-        memory,
-        "update_memory_block_with_expected",
-        AsyncMock(return_value=_make_block("archival", "- archived fact")),
+    mock_update = AsyncMock(
+        return_value=_make_block(
+            "archival",
+            "- archived fact",
+            subject_type="agent",
+            subject_id="auth0|user_test:agent-x",
+        )
     )
-    monkeypatch.setattr(
-        memory,
-        "invalidate_user_prompt_block_cache",
-        lambda **kwargs: invalidations.append(kwargs),
-    )
+    monkeypatch.setattr(memory, "update_memory_block_with_expected", mock_update)
 
     response = await memory.update_memory_block_endpoint(
-        request=memory.MemoryBlockUpdateRequest(
-            content="- archived fact",
-            expected_updated_at="2026-01-01T00:00:00+00:00",
-        ),
+        request=memory.MemoryBlockUpdateRequest(content="- archived fact"),
         block_type="archival",
+        scope="agent",
+        agent_id="agent-x",
         current_user=_test_user(),
     )
 
     assert response.block_type == "archival"
-    assert invalidations == []
-
-
-async def test_delete_memory_block_endpoint_invalidates_core_prompt_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    invalidations: list[dict[str, str]] = []
-    monkeypatch.setattr(memory, "delete_memory_block", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        memory,
-        "invalidate_user_prompt_block_cache",
-        lambda **kwargs: invalidations.append(kwargs),
+    assert response.scope == "agent"
+    assert response.agent_id == "agent-x"
+    mock_update.assert_awaited_once_with(
+        "auth0|user_test",
+        "- archived fact",
+        "archival",
+        expected_updated_at=None,
+        scope="agent",
+        agent_id="agent-x",
     )
 
-    response = await memory.delete_memory_block_endpoint(block_type="core", current_user=_test_user())
+
+async def test_delete_memory_block_endpoint_delegates_scope_to_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_delete = AsyncMock(return_value=True)
+    monkeypatch.setattr(memory, "delete_memory_block", mock_delete)
+
+    response = await memory.delete_memory_block_endpoint(
+        block_type="core",
+        scope="agent",
+        agent_id="agent-x",
+        current_user=_test_user(),
+    )
 
     assert response.status == "deleted"
-    assert invalidations == [{"tenant_id": "tenant-a", "user_id": "auth0|user_test"}]
+    mock_delete.assert_awaited_once_with("auth0|user_test", "core", scope="agent", agent_id="agent-x")

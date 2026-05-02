@@ -33,7 +33,7 @@ def test_format_parts_filters_and_windows():
         _part("tool_request", '{"name": "search"}'),
         _part("tool_response", '{"results": []}'),
         _part("sub_agent_request", "delegate"),
-        _part("system_context", "summary"),
+        _part("system_event", "summary"),
         _part("agent_text", "Here you go"),
         _part("user", None),
     ]
@@ -41,7 +41,7 @@ def test_format_parts_filters_and_windows():
     assert "user: Hello" in result
     assert "agent: Here you go" in result
     assert "tool_request" not in result
-    assert "system_context" not in result
+    assert "system_event" not in result
     # None-content part excluded
     assert result.count("user:") == 1
 

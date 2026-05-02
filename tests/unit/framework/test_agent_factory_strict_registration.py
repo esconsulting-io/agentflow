@@ -64,14 +64,13 @@ def test_register_agent_implementations_uses_decorator_names():
 async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pytest.MonkeyPatch):
     """DB-scoped tool loading must not re-add disabled capability tools."""
 
-    retrieval_tool = Tool(name="retrieval", description="Retrieve knowledge", func=lambda: None)
+    planning_tool = Tool(name="planning", description="Plan work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
         implementation_type="system",
         enable_planning=False,
-        enable_retrieval=False,
         enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
@@ -87,12 +86,12 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
         )
         monkeypatch.setattr(
             "framework.agents.agent.tool_registry.get_capability_tools",
-            lambda: {"retrieval": retrieval_tool},
+            lambda: {"planning": planning_tool},
         )
         monkeypatch.setattr("framework.agents.agent.tool_registry.get_tools_for_agent", lambda _agent_name: [])
         monkeypatch.setattr(
             "framework.agents.agent_factory.tool_registry.get_tools_for_agent_scoped",
-            AsyncMock(return_value=[retrieval_tool, normal_tool]),
+            AsyncMock(return_value=[planning_tool, normal_tool]),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
@@ -114,7 +113,7 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
         agent = await AgentFactory.create_from_db("agent_123")
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
-        assert agent.tool_manager.get_tool("retrieval") is None
+        assert agent.tool_manager.get_tool("planning") is None
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():

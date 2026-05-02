@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any
 
+from framework.prompts.system_context import wrap_system_context
+
 
 @dataclass(frozen=True)
 class AggregatedInput:
@@ -145,7 +147,7 @@ def _format_document_tag(
 
     hint = f'Use read_file("{file_id}") for full content.'
     body = f"{hint}\n{text}".strip()
-    return f"<DOCUMENT {attrs}>\n{body}\n</DOCUMENT>"
+    return f"<attached_document {attrs}>\n{body}\n</attached_document>"
 
 
 def _group_kb_results(
@@ -210,12 +212,12 @@ def _group_kb_results(
                 r_attrs += f' chunk_id="{_xml_attr(chunk_id)}"'
             if chunk_index is not None:
                 r_attrs += f' chunk_index="{_xml_attr(chunk_index)}"'
-            result_lines.append(f"<RESULT {r_attrs}>{snippet}</RESULT>")
+            result_lines.append(f"<result {r_attrs}>{snippet}</result>")
             included += 1
 
         hint = "Use retrieval(...) to search this knowledge base further."
         body = "\n".join([hint, *result_lines]).strip()
-        blocks.append(f"<KB {attrs}>\n{body}\n</KB>")
+        blocks.append(f"<retrieved_knowledge {attrs}>\n{body}\n</retrieved_knowledge>")
 
     return blocks, total, included, kb_ids_in_order
 
@@ -251,7 +253,7 @@ def _format_entity_tags(
             attrs += f' id="{_xml_attr(ent_id)}"'
         if name:
             attrs += f' name="{_xml_attr(name)}"'
-        tags.append(f"<ENTITY {attrs}>\n{content}\n</ENTITY>")
+        tags.append(f"<resolved_mention {attrs}>\n{content}\n</resolved_mention>")
     return tags
 
 
@@ -298,11 +300,11 @@ def build_llm_input_with_context_tags(
         if isinstance(fi, dict)
     ]
 
-    # Deterministic ordering: ENTITY -> KB -> DOCUMENT -> message
+    # Deterministic ordering inside system_context: mentions -> KB -> documents.
     parts: list[str] = []
-    parts.extend(entity_tags)
-    parts.extend(kb_blocks)
-    parts.extend(doc_tags)
+    context_parts = [*entity_tags, *kb_blocks, *doc_tags]
+    if context_parts:
+        parts.append(wrap_system_context("\n\n".join(context_parts)))
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()

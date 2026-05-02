@@ -247,7 +247,7 @@ def test_write_action_context_propagates_persistence_errors():
 
 
 def test_write_action_context_fires_on_truthy_to_falsy_transition():
-    """An undo-transition (truthy→falsy) must also write a system_context part.
+    """An undo-transition (truthy→falsy) must also write a system event.
 
     Example: user marks a draft as sent, then unsends it. The agent needs
     to see both flips so its model of ``state.sent`` stays accurate.
@@ -989,7 +989,7 @@ def test_record_artifact_action_rejects_undeclared_action():
     assert "tasks_table" in detail
 
 
-def test_record_artifact_action_writes_per_event_system_context_part():
+def test_record_artifact_action_writes_per_event_system_event_part():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     existing = _artifact(
@@ -1126,7 +1126,7 @@ def test_record_artifact_action_returns_404_for_internal_artifact_types():
 def test_record_artifact_action_returns_500_when_spec_not_registered():
     """If the artifact exists but its type isn't in the tenant catalog, the
     endpoint surfaces a 500 (server-side inconsistency) rather than silently
-    writing an un-routable system_context part."""
+    writing an un-routable system event."""
     app = _build_test_app(_test_user)
     client = TestClient(app)
     existing = _artifact(

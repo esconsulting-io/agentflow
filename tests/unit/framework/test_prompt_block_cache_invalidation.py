@@ -160,15 +160,15 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
     reg._register(PromptBlockRegistration(name="second", agents=["Agent"], builder=second_builder, ttl=300))
     reg._register(PromptBlockRegistration(name="third", agents=["Agent"], builder=third_builder, ttl=300))
     now = time.monotonic()
-    reg._cache["tenant-a:user-1:Agent:second"] = ("second-cached", now, now)
+    reg._cache["tenant-a:user-1:Agent:second"] = ("<second>\nsecond-cached\n</second>", now, now)
 
     result = await reg.build_blocks("Agent")
 
     assert list(result) == ["first", "second", "third"]
     assert result == {
-        "first": "first-built",
-        "second": "second-cached",
-        "third": "third-built",
+        "first": "<first>\nfirst-built\n</first>",
+        "second": "<second>\nsecond-cached\n</second>",
+        "third": "<third>\nthird-built\n</third>",
     }
 
 
@@ -188,10 +188,100 @@ async def test_skip_prompt_block_cache_signal_returns_content_without_writing_ca
     first = await reg.build_blocks("Agent")
     second = await reg.build_blocks("Agent")
 
-    assert first == {"transient": "degraded content"}
-    assert second == {"transient": "degraded content"}
+    assert first == {"transient": "<transient>\ndegraded content\n</transient>"}
+    assert second == {"transient": "<transient>\ndegraded content\n</transient>"}
     assert calls == 2
     assert "tenant-a:user-1:Agent:transient" not in reg._cache
+
+
+@pytest.mark.asyncio
+async def test_real_time_blocks_are_not_cached():
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    calls = 0
+
+    async def realtime_builder() -> str:
+        nonlocal calls
+        calls += 1
+        return f"value-{calls}"
+
+    reg._register(
+        PromptBlockRegistration(
+            name="turn_context",
+            agents=["Agent"],
+            builder=realtime_builder,
+            scope="turn",
+        )
+    )
+
+    first = await reg.build_blocks("Agent")
+    second = await reg.build_blocks("Agent")
+
+    assert first == {"turn_context": "<turn_context>\nvalue-1\n</turn_context>"}
+    assert second == {"turn_context": "<turn_context>\nvalue-2\n</turn_context>"}
+    assert "tenant-a:user-1:Agent:turn_context" not in reg._cache
+
+
+def test_invalidate_block_cache_drops_only_named_block():
+    reg = _fresh_registry()
+    _seed(reg, "tenant-a:alice:MainAgent:crm_context")
+    _seed(reg, "tenant-a:bob:MainAgent:crm_context")
+    _seed(reg, "tenant-a:alice:MainAgent:tasks_overview")
+    _seed(reg, "tenant-b:alice:MainAgent:crm_context")
+
+    evicted = reg.invalidate_block_cache("crm_context", tenant_id="tenant-a")
+
+    assert evicted == 2
+    assert "tenant-a:alice:MainAgent:crm_context" not in reg._cache
+    assert "tenant-a:bob:MainAgent:crm_context" not in reg._cache
+    assert "tenant-a:alice:MainAgent:tasks_overview" in reg._cache
+    assert "tenant-b:alice:MainAgent:crm_context" in reg._cache
+
+
+@pytest.mark.asyncio
+async def test_legacy_multi_section_wrapped_block_is_not_nested():
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    async def memory_builder() -> str:
+        return "<user_memory>\nUser facts\n</user_memory>\n<agent_memory>\nAgent facts\n</agent_memory>"
+
+    reg._register(PromptBlockRegistration(name="user_memory", agents=["Agent"], builder=memory_builder, ttl=300))
+
+    result = await reg.build_blocks("Agent")
+
+    assert result == {
+        "user_memory": "<user_memory>\nUser facts\n</user_memory>\n<agent_memory>\nAgent facts\n</agent_memory>",
+    }
+
+
+@pytest.mark.asyncio
+async def test_metadata_overrides_control_dynamic_cache_and_targeting():
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    calls = 0
+
+    async def builder() -> str:
+        nonlocal calls
+        calls += 1
+        return f"value-{calls}"
+
+    reg._register(PromptBlockRegistration(name="shared_context", agents=["OtherAgent"], builder=builder, ttl=300))
+
+    overrides = {
+        "shared_context": {
+            "type": "dynamic",
+            "enabled": True,
+            "agents": ["Agent"],
+            "mode": "real_time",
+        }
+    }
+    first = await reg.build_blocks("Agent", metadata_overrides=overrides)
+    second = await reg.build_blocks("Agent", metadata_overrides=overrides)
+
+    assert first == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
+    assert second == {"shared_context": "<shared_context>\nvalue-2\n</shared_context>"}
+    assert "tenant-a:user-1:Agent:shared_context" not in reg._cache
 
 
 @pytest.mark.asyncio

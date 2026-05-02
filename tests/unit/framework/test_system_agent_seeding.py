@@ -22,17 +22,15 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
     assert "EmailsAgent" in child_names
 
 
-def test_agent_bootstrap_persists_all_capability_flags():
+def test_agent_bootstrap_persists_capability_flags():
     agent_data = _build_agent_data(
         "CapabilityAgent",
         {
             "description": "test",
             "enable_planning": True,
-            "enable_retrieval": True,
             "enable_reflection": True,
         },
     )
 
     assert agent_data["enable_planning"] is True
-    assert agent_data["enable_retrieval"] is True
     assert agent_data["enable_reflection"] is True

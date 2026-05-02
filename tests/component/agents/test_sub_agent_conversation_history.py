@@ -400,9 +400,11 @@ async def test_rebuild_user_content_passthrough():
 async def test_rebuild_user_prefers_persisted_text_turn_input():
     """Replay should prefer the persisted model-visible text over raw user content."""
     enriched_input = (
-        '<ENTITY system="salesforce" type="Account" id="001" name="Adams Group">\n'
+        "<system_context>\n"
+        '<resolved_mention system="salesforce" type="Account" id="001" name="Adams Group">\n'
         "Summary\n"
-        "</ENTITY>\n\n"
+        "</resolved_mention>\n"
+        "</system_context>\n\n"
         "What about Adams Group?"
     )
     parts = [
@@ -709,9 +711,9 @@ async def test_rebuild_history_deduplicates_tool_call_ids():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_history_trailing_system_context():
-    """Regression: system_context parts (artifact actions, compaction markers)
-    are replayed as user-role messages. When a system_context is the last
+async def test_rebuild_history_trailing_system_event():
+    """Regression: stored system events (artifact actions, compaction markers)
+    are replayed as user-role messages. When a stored system event is the last
     conversation part (e.g. user viewed an artifact between turns), the
     rebuilt history ends with a user-role message. The agent loop must still
     append the real user input — the old role-based guard in _do() would
@@ -719,7 +721,11 @@ async def test_rebuild_history_trailing_system_context():
     parts = [
         _make_part("user", "Show me the report", 0),
         _make_part("agent_text", "Here is the report.", 1, call_id="a1"),
-        _make_part("system_context", "<system_context>Report viewed</system_context>", 2),
+        _make_part(
+            "system_event",
+            "<system_events><artifact_action>Report viewed</artifact_action></system_events>",
+            2,
+        ),
     ]
 
     with patch(
@@ -734,3 +740,29 @@ async def test_rebuild_history_trailing_system_context():
     assert history[1]["role"].value == "assistant"
     assert history[2]["role"].value == "user"
     assert "Report viewed" in history[2]["content"]
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_replays_legacy_system_context_parts():
+    """Legacy ``system_context`` rows must keep replaying after the public
+    part type was renamed to ``system_event``."""
+    parts = [
+        _make_part("user", "Show me the report", 0),
+        _make_part(
+            "system_context",
+            "<system_context><artifact_action>Legacy report viewed</artifact_action></system_context>",
+            1,
+        ),
+        _make_part("agent_text", "Done.", 2, call_id="a1"),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 3
+    assert history[1]["role"].value == "user"
+    assert "Legacy report viewed" in history[1]["content"]

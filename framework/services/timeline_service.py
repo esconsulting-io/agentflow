@@ -15,6 +15,7 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
+    SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
@@ -162,7 +163,7 @@ class TimelineBuilder:
         self._prepare()
         visible_ids: set[str] = set()
         for turn_parts in self._group_into_turns():
-            _, non_sc_parts = self._extract_system_context(turn_parts)
+            _, non_sc_parts = self._extract_system_events(turn_parts)
             if not non_sc_parts:
                 continue
             visible_agent_parts = [p for p in non_sc_parts if p.part_type == AGENT_TEXT_PART_TYPE]
@@ -454,8 +455,8 @@ class TimelineBuilder:
         ui_messages: list[dict[str, Any]] = []
 
         for turn_parts in turns:
-            # Separate system-authored events stored as system_context parts.
-            sc_events, non_sc_parts = self._extract_system_context(turn_parts)
+            # Separate stored system-authored context/events from ordinary turn parts.
+            sc_events, non_sc_parts = self._extract_system_events(turn_parts)
             if not non_sc_parts:
                 ui_messages.extend(sc_events)
                 continue
@@ -492,7 +493,7 @@ class TimelineBuilder:
     # Sub-builders
     # ------------------------------------------------------------------
 
-    def _extract_system_context(
+    def _extract_system_events(
         self,
         turn_parts: list[ConversationPartData],
     ) -> tuple[list[dict[str, Any]], list[ConversationPartData]]:
@@ -500,7 +501,7 @@ class TimelineBuilder:
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
         for p in turn_parts:
-            if p.part_type == "system_context":
+            if p.part_type in SYSTEM_EVENT_PART_TYPES:
                 sc_extra = getattr(p, "extra_metadata", None) or {}
                 if sc_extra.get("show_in_timeline") is False:
                     continue
@@ -512,7 +513,7 @@ class TimelineBuilder:
                         "content": str(sc_extra.get("trigger_display", "System update")),
                         "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
                         "seq": p.seq,
-                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_context"))},
+                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_event"))},
                     }
                 )
             else:

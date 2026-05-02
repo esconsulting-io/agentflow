@@ -1,9 +1,4 @@
-"""Tests for the ``@prompt_block`` decorator's name-resolution contract.
-
-``name=`` is required and explicit — no folder-inference magic, no
-``fn.__name__`` fallback. This test module locks that contract down so
-future refactors can't silently reintroduce name-by-convention behaviour.
-"""
+"""Tests for the ``@prompt_block`` decorator's name-resolution contract."""
 
 from __future__ import annotations
 
@@ -32,11 +27,16 @@ def test_decorator_registers_with_explicit_name():
     assert reg.agents == ["MainAgent"]
 
 
-def test_decorator_rejects_missing_name():
-    from framework.prompts.block_registry import prompt_block
+def test_decorator_infers_name_from_function_when_missing():
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    with pytest.raises(TypeError):
-        prompt_block()  # type: ignore[call-arg]
+    @prompt_block(agent="MainAgent")
+    async def inferred_block() -> str:
+        return "hi"
+
+    reg = prompt_block_registry.get_block("inferred_block")
+    assert reg is not None
+    assert reg.agents == ["MainAgent"]
 
 
 def test_decorator_rejects_empty_name():
@@ -49,11 +49,14 @@ def test_decorator_rejects_empty_name():
         prompt_block(name="   ")
 
 
-def test_decorator_rejects_non_string_name():
-    from framework.prompts.block_registry import prompt_block
+def test_decorator_accepts_none_name_as_infer_from_function():
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    with pytest.raises(ValueError, match="non-empty string"):
-        prompt_block(name=None)  # type: ignore[arg-type]
+    @prompt_block(name=None)  # type: ignore[arg-type]
+    async def inferred_none_block() -> str:
+        return "hi"
+
+    assert prompt_block_registry.get_block("inferred_none_block") is not None
 
 
 def test_name_is_trimmed():
@@ -100,13 +103,11 @@ def test_duplicate_static_prompt_block_names_fail_loudly_when_content_differs():
         static_block("duplicate_static_block", "second", agent="MainAgent")
 
 
-def test_direct_import_requires_explicit_name():
-    """Regression guard: a PROMPT.py imported outside the discovery flow used
-    to silently register under ``fn.__name__`` (typically ``"render"``),
-    collapsing every such folder into a single colliding name. With explicit
-    ``name=`` required, that pathway fails loudly at decorator call time.
-    """
-    from framework.prompts.block_registry import prompt_block
+def test_direct_import_falls_back_to_function_name():
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    with pytest.raises(TypeError):
-        prompt_block(agent="MainAgent")  # type: ignore[call-arg]
+    @prompt_block(agent="MainAgent")
+    async def direct_import_block() -> str:
+        return "hi"
+
+    assert prompt_block_registry.get_block("direct_import_block") is not None

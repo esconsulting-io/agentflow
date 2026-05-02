@@ -50,7 +50,7 @@ def extract_client_ids(request: BaseModel) -> tuple[str, str]:
     return conversation_id, message_id
 
 
-_CAPABILITY_FIELDS = ("enable_planning", "enable_retrieval", "enable_reflection")
+_CAPABILITY_FIELDS = ("enable_planning", "enable_reflection")
 
 
 def build_capability_overrides(request: BaseModel) -> dict[str, Any]:

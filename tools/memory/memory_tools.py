@@ -27,6 +27,9 @@ from framework.memory.sleep_time import suppress_memory_creation
         "which agent is active (the default — most facts go here). Use scope='agent' for "
         "facts only relevant to the agent you are currently running as (e.g. agent-specific "
         "behavior preferences). Agent scope is per-(user, agent); only this agent will see it."
+        " Use explicit memory writes sparingly; prefer them for direct 'remember this' requests "
+        "and corrections. Before updating archival memory, recall the current archival block first "
+        "because this tool replaces the complete block."
     ),
     tags=["memory", "internal"],
     group="Memory",

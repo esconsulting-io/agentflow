@@ -464,8 +464,11 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_load_prompt_configs(_user_id: str):
         return {}
 
-    async def _fake_build_blocks(_agent_name: str, tier: str = "session"):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name: str, tier: str = "session", **_kwargs):  # noqa: ARG001
         return []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name: str, **_kwargs):  # noqa: ARG001
+        return {}, []
 
     async def _fake_gather_attachment_contents(_attachment_ids):
         return []
@@ -480,6 +483,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", ensure_conversation_exists)
     monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(execution_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(execution_endpoints, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
@@ -611,11 +615,9 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
         app.dependency_overrides.pop(get_current_principal, None)
 
 
-@pytest.mark.parametrize("enable_retrieval", [False, True])
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     monkeypatch,
     auth_user: Auth0User,
-    enable_retrieval: bool,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -632,7 +634,6 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
                     "message_id": "msg-denied-kb",
                     "stream": False,
                     "knowledge_bases": ["denied-kb"],
-                    "enable_retrieval": enable_retrieval,
                     "retrieval_options": {"search_type": "keyword", "limit": 3},
                 },
             )

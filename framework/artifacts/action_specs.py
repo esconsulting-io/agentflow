@@ -3,7 +3,7 @@
 Artifacts declare one dict of actions with two trigger modes:
 
 - ``StateAction`` — fires once when a state flag transitions falsy→truthy
-  on ``PATCH /state``. Upserts a single ``system_context`` slot per
+  on ``PATCH /state``. Upserts a single system-event slot per
   (artifact, action). Matches the ``draft_email.sent`` pattern.
 
 - ``EventAction`` — fires per-event via ``POST /artifacts/{id}/action``.

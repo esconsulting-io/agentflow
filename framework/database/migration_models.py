@@ -72,7 +72,6 @@ class Agent(Base):
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
-    enable_retrieval = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
@@ -93,7 +92,6 @@ class Agent(Base):
         Index("idx_agents_created_at", "created_at"),
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
-        Index("idx_agents_enable_retrieval", "enable_retrieval"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_implementation_type", "implementation_type"),
         Index("idx_agents_created_by", "created_by_user_id"),
@@ -375,7 +373,7 @@ class ConversationPart(Base):
             "'tool_response', "
             "'sub_agent_request', "
             "'sub_agent_response', "
-            "'system_context'"
+            "'system_event'"
             ")",
             name="check_part_type",
         ),
@@ -674,6 +672,51 @@ class PromptConfig(Base):
             postgresql_where=sa.text("user_id IS NULL"),
         ),
         Index("idx_prompt_configs_user_id", "user_id"),
+    )
+
+
+class PromptBlock(Base):
+    """DB-backed prompt block row. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "prompt_blocks"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    name = Column(String(128), nullable=False)
+    description = Column(String(1024), nullable=False, server_default="")
+    message = Column(String(16), nullable=False, server_default="system")
+    block_type = Column(String(16), nullable=False, server_default="static")
+    mode = Column(String(16), nullable=False, server_default="cached")
+    scope = Column(String(32), nullable=False, server_default="conversation")
+    tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    order_index = Column(Integer, nullable=True)
+    ttl = Column(Integer, nullable=True)
+    agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    body = Column(Text, nullable=True)
+    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("message IN ('system', 'user')", name="ck_prompt_blocks_message"),
+        CheckConstraint("block_type IN ('static', 'dynamic')", name="ck_prompt_blocks_type"),
+        CheckConstraint("mode IN ('cached', 'real_time')", name="ck_prompt_blocks_mode"),
+        CheckConstraint("scope IN ('conversation', 'turn')", name="ck_prompt_blocks_scope"),
+        CheckConstraint(
+            "(block_type = 'static' AND body IS NOT NULL) OR (block_type = 'dynamic' AND body IS NULL)",
+            name="ck_prompt_blocks_body_by_type",
+        ),
+        Index(
+            "idx_prompt_blocks_active_name",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("is_active IS TRUE"),
+        ),
+        Index("idx_prompt_blocks_enabled_active", "enabled", "is_active"),
+        Index("idx_prompt_blocks_created_by", "created_by_user_id"),
+        Index("idx_prompt_blocks_order", "order_index"),
     )
 
 

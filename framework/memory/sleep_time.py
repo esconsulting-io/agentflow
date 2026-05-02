@@ -11,7 +11,7 @@ from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
-from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, SYSTEM_EVENT_PART_TYPES
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import BLOCK_SIZE_LIMITS, Scope
@@ -26,7 +26,7 @@ _FILTERED_PART_TYPES = frozenset(
         "tool_response",
         "sub_agent_request",
         "sub_agent_response",
-        "system_context",
+        *SYSTEM_EVENT_PART_TYPES,
         AGENT_REASONING_PART_TYPE,
     }
 )
@@ -671,6 +671,8 @@ def _format_parts(parts: list[Any]) -> str:
             or getattr(part, "status", None) in _FILTERED_PART_STATUSES
             or not part.content
         ):
+            continue
+        if getattr(part, "status", None) in _FILTERED_PART_STATUSES:
             continue
         display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
         started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)

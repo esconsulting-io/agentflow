@@ -30,7 +30,15 @@ class PromptBlock(BaseModel):
     description: str = Field("", description="What this block controls — shown in the prompt config UI")
     category: str = Field("core", description="Block category: core, capabilities, or context")
     content: str = Field("", description="Block content (empty for dynamic blocks)")
+    body: str = Field("", description="Prompt block body text (static blocks only)")
     block_type: str = Field("static", description="static or dynamic")
+    message: str = Field("system", description="system or user")
+    mode: str = Field("cached", description="cached or real_time")
+    scope: str = Field("conversation", description="conversation or turn")
+    tags: list[str] = Field(default_factory=list)
+    order: int | None = None
+    ttl: int | None = None
+    agents: list[str] = Field(default_factory=list)
     enabled: bool = Field(True, description="Whether this block is active in the current configuration")
 
     @property

@@ -67,6 +67,33 @@ def _seq_map_for(history: list[dict]) -> list[int | None]:
     return seq_map
 
 
+def _assert_conversation_summary_event(message: dict) -> None:
+    role = getattr(message.get("role"), "value", message.get("role"))
+    assert role == "user"
+    assert "<system_events>" in message["content"]
+    assert "<conversation_summary>" in message["content"]
+
+
+@pytest.mark.asyncio
+async def test_compaction_notice_is_hidden_system_event(monkeypatch):
+    captured: dict = {}
+
+    async def _add_system_event_part(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
+
+    await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42)
+
+    assert captured["conversation_id"] == "conv_hidden_summary"
+    assert captured["part_id"] == "ctx_compaction_conv_hidden_summary_42"
+    assert "<system_events>" in captured["content"]
+    assert "<history_compacted>" in captured["content"]
+    assert captured["extra_metadata"]["covered_until_seq"] == 42
+    assert captured["extra_metadata"]["show_in_timeline"] is False
+    assert captured["extra_metadata"]["summary_storage"] == "conversation.metadata.llm_memory_checkpoint.summary_text"
+
+
 @pytest.mark.asyncio
 async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
@@ -110,7 +137,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
         seq_map=_seq_map_for(history_v1),
     )
     assert len(llm.prompts) == 1
-    assert "<conversation_summary>" in pruned_v1[1]["content"]
+    _assert_conversation_summary_event(pruned_v1[1])
     assert checkpoint_store[conv_id]["covered_until_seq"] == 3
     # Background summarization must explicitly pin the cheapest reasoning
     # so a future global default change can't inflate the summary latency.
@@ -144,7 +171,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     # No synchronous LLM call — stale checkpoint is reused immediately,
     # and incremental update runs in the background.
     assert len(llm.prompts) == 1
-    assert "<conversation_summary>" in pruned_v2[1]["content"]
+    _assert_conversation_summary_event(pruned_v2[1])
     # Let the background task finish so it doesn't leak.
     import asyncio
 
@@ -238,7 +265,7 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     )
     pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_seq")
     assert len(llm.prompts) == 1
-    assert "<conversation_summary>" in pruned[1]["content"]
+    _assert_conversation_summary_event(pruned[1])
 
 
 @pytest.mark.asyncio
@@ -272,6 +299,37 @@ async def test_summarization_failure_falls_back_to_recent_messages():
     assert "earlier messages could not be summarized" in pruned[1]["content"]
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
+
+
+@pytest.mark.asyncio
+async def test_user_role_system_event_messages_do_not_count_as_user_turns_or_summary_input():
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=llm,
+    )
+    system_event = {
+        "role": "user",
+        "content": "<system_events>\n<conversation_summary>\nprior summary\n</conversation_summary>\n</system_events>",
+    }
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+    history.insert(1, system_event)
+
+    pruned = await manager.manage_conversation_history(history, conversation_id="conv_summary_event_role")
+
+    assert pruned[1] is system_event
+    assert "prior summary" not in llm.prompts[0]
+    assert "User: u1" in llm.prompts[0]
 
 
 @pytest.mark.asyncio

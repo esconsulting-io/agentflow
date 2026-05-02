@@ -53,6 +53,13 @@ from framework.prompts.builder import (
     validate_prompt_configuration,
 )
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
+from framework.prompts.runtime_blocks import (
+    add_system_blocks_to_request_context,
+    add_user_blocks_to_request_context,
+    route_prompt_blocks,
+)
+from framework.prompts.system_context import named_context_block
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.vision import get_default_vision_model
 
@@ -62,6 +69,7 @@ router = APIRouter(
     tags=["prompt-configuration"],
 )
 security = HTTPBearer(auto_error=False)
+_PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -69,7 +77,6 @@ security = HTTPBearer(auto_error=False)
 
 
 IMAGE_FILE_TYPES = FileType.image_types()
-_PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 
 
 def _get_default_blocks(agent_name: str) -> list[str]:
@@ -175,7 +182,7 @@ async def _save_and_persist(
 # =============================================================================
 
 
-@router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
+@router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse, include_in_schema=False)
 async def get_prompt_blocks(id: str = Path(..., description="The agent ID")):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
@@ -190,7 +197,7 @@ async def get_prompt_blocks(id: str = Path(..., description="The agent ID")):
     )
 
 
-@router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse, include_in_schema=False)
 async def get_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
@@ -201,7 +208,7 @@ async def get_prompt_configuration(
     return await _load_config(config_key, agent.name, current_user)
 
 
-@router.post("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.post("/{id}/prompts/config", response_model=PromptConfigurationResponse, include_in_schema=False)
 async def save_prompt_configuration(
     id: str,
     request: PromptConfigurationRequest,
@@ -213,7 +220,7 @@ async def save_prompt_configuration(
     return await _save_and_persist(config_key, agent.name, request, current_user)
 
 
-@router.put("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.put("/{id}/prompts/config", response_model=PromptConfigurationResponse, include_in_schema=False)
 async def update_prompt_configuration(
     id: str,
     request: PromptConfigurationRequest,
@@ -223,7 +230,7 @@ async def update_prompt_configuration(
     return await save_prompt_configuration(id, request, current_user)
 
 
-@router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse, include_in_schema=False)
 async def reset_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
@@ -235,7 +242,7 @@ async def reset_prompt_configuration(
     return await _load_config(config_key, agent.name, current_user)
 
 
-@router.post("/{id}/prompts/preview")
+@router.post("/{id}/prompts/preview", include_in_schema=False)
 async def get_prompt_preview(id: str, request: PromptConfigurationRequest):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
@@ -246,7 +253,7 @@ async def get_prompt_preview(id: str, request: PromptConfigurationRequest):
     )
 
 
-@router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
+@router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse, include_in_schema=False)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str = Path(..., description="The agent ID"),
@@ -315,7 +322,7 @@ async def preview_system_prompt(
             file_contents,
             all_entities,
             kb_results,
-            context_blocks_snapshot,
+            prompt_block_sources,
             archival_recall_results,
             user_profile,
             prompt_configs,
@@ -323,7 +330,7 @@ async def preview_system_prompt(
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
-            prompt_block_registry.build_blocks(agent.name, tier="session"),
+            build_registered_prompt_blocks(agent.name, registry=prompt_block_registry),
             recall_archival_for_memory_policy(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
@@ -335,6 +342,7 @@ async def preview_system_prompt(
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
         )
+        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -358,9 +366,9 @@ async def preview_system_prompt(
             )
             llm_input = packed.llm_input
 
+        archival_reminder_blocks: list[str] = []
         if archival_recall_results:
-            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
-            llm_input = recall_block + "\n\n" + llm_input
+            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
 
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,
@@ -380,13 +388,26 @@ async def preview_system_prompt(
         )
         if request.memory_policy:
             request_context["memory_policy"] = request.memory_policy.model_dump()
+        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+        if prompt_block_overrides:
+            request_context["_prompt_block_overrides"] = prompt_block_overrides
+        prompt_block_payloads = list(db_prompt_blocks or [])
+        if request.prompt_blocks:
+            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+        runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+        add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
+        add_user_blocks_to_request_context(
+            request_context,
+            prefixes=runtime_prompt_groups.sorted_user_prefixes(),
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+        )
         if context_blocks_snapshot:
             request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 
         messages = agent._build_system_messages(request_context=request_context)
         if user_message_content:
             messages = messages + [{"role": "user", "content": user_message_content}]
-        messages = agent._inject_system_reminders_into_messages(
+        messages = agent._inject_runtime_context_into_messages(
             messages=messages,
             request_context=request_context,
         )
@@ -412,14 +433,14 @@ async def preview_system_prompt(
         raise HTTPException(status_code=500, detail="Failed to preview system prompt") from None
 
 
-@router.post("/{id}/prompts/validate")
+@router.post("/{id}/prompts/validate", include_in_schema=False)
 async def validate_prompt_config(id: str, request: PromptConfigurationRequest):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
     return validate_prompt_configuration(agent.name, {"block_ids": request.block_ids})
 
 
-@router.get("/{id}/prompts/blocks/{block_id}")
+@router.get("/{id}/prompts/blocks/{block_id}", include_in_schema=False)
 async def get_prompt_block_details(id: str, block_id: str):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
@@ -437,6 +458,7 @@ async def get_prompt_block_details(id: str, block_id: str):
 @router.get(
     "/{id}/subagents/{subagent_id}/prompts/blocks",
     response_model=PromptBlocksResponse,
+    include_in_schema=False,
 )
 async def get_subagent_prompt_blocks(id: str, subagent_id: str):
     """Get available prompt blocks for a sub-agent."""
@@ -454,7 +476,7 @@ async def get_subagent_prompt_blocks(id: str, subagent_id: str):
     )
 
 
-@router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
+@router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}", include_in_schema=False)
 async def get_subagent_prompt_block_details(id: str, subagent_id: str, block_id: str):
     """Get detailed information about a specific prompt block for a sub-agent."""
     agent = await get_agent_by_id(id)
@@ -472,6 +494,7 @@ async def get_subagent_prompt_block_details(id: str, subagent_id: str, block_id:
 @router.get(
     "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
+    include_in_schema=False,
 )
 async def get_subagent_prompt_configuration(
     id: str,
@@ -489,6 +512,7 @@ async def get_subagent_prompt_configuration(
 @router.post(
     "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
+    include_in_schema=False,
 )
 async def save_subagent_prompt_configuration(
     id: str,
@@ -507,6 +531,7 @@ async def save_subagent_prompt_configuration(
 @router.put(
     "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
+    include_in_schema=False,
 )
 async def update_subagent_prompt_configuration(
     id: str,
@@ -521,6 +546,7 @@ async def update_subagent_prompt_configuration(
 @router.delete(
     "/{id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
+    include_in_schema=False,
 )
 async def reset_subagent_prompt_configuration(
     id: str,
@@ -536,7 +562,7 @@ async def reset_subagent_prompt_configuration(
     return await _load_config(config_key, sub_agent.name, current_user)
 
 
-@router.post("/{id}/subagents/{subagent_id}/prompts/preview")
+@router.post("/{id}/subagents/{subagent_id}/prompts/preview", include_in_schema=False)
 async def get_subagent_prompt_preview(id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Generate prompt preview for a sub-agent."""
     agent = await get_agent_by_id(id)

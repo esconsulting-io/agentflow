@@ -33,12 +33,12 @@ def _write_prompt_md(dir_path: Path, folder_name: str, frontmatter: str, body: s
 
 
 def test_valid_static_block_is_registered(tmp_path: Path):
-    _write_prompt_md(tmp_path, "plain-block", "agents: [MainAgent]\ndescription: test\ncategory: context")
+    _write_prompt_md(tmp_path, "plain_block", "agents: [MainAgent]\ndescription: test\ncategory: context")
 
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
-    assert "plain-block" in result.static
+    assert "plain_block" in result.static
     assert result.errors == {}
 
 
@@ -55,39 +55,39 @@ def test_agent_singular_alias_is_rejected(tmp_path: Path):
     # ``agent:`` (singular) used to be an accepted alias. Plural ``agents:``
     # is now the only supported form; a singular key is flagged as an
     # unexpected frontmatter field so typos don't silently lose targeting.
-    path = _write_prompt_md(tmp_path, "singular-alias", "agent: MainAgent\ndescription: bad\ncategory: context")
+    path = _write_prompt_md(tmp_path, "singular_alias", "agent: MainAgent\ndescription: bad\ncategory: context")
 
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
-    assert "singular-alias" not in result.static
+    assert "singular_alias" not in result.static
     assert str(path.parent) in result.errors
     assert "Unexpected frontmatter fields" in result.errors[str(path.parent)]
 
 
 def test_unknown_field_is_rejected(tmp_path: Path):
-    _write_prompt_md(tmp_path, "bad-field", "agents: [MainAgent]\ndescription: x\nicon: star")
+    _write_prompt_md(tmp_path, "bad_field", "agents: [MainAgent]\ndescription: x\nicon: star")
 
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
-    assert "bad-field" not in result.static
+    assert "bad_field" not in result.static
     assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
 
 
 def test_underscore_folder_is_skipped(tmp_path: Path):
     _write_prompt_md(tmp_path, "_template", "agents: [MainAgent]\ndescription: x\ncategory: context")
-    _write_prompt_md(tmp_path, "real-block", "agents: [MainAgent]\ndescription: x\ncategory: context")
+    _write_prompt_md(tmp_path, "real_block", "agents: [MainAgent]\ndescription: x\ncategory: context")
 
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
     assert "_template" not in result.static
-    assert "real-block" in result.static
+    assert "real_block" in result.static
 
 
 def test_both_md_and_py_in_same_folder_is_error(tmp_path: Path):
-    folder = tmp_path / "dual-file"
+    folder = tmp_path / "dual_file"
     folder.mkdir()
     (folder / "PROMPT.md").write_text(
         "---\nagents: [MainAgent]\ndescription: x\ncategory: context\n---\nBody", encoding="utf-8"
@@ -97,8 +97,8 @@ def test_both_md_and_py_in_same_folder_is_error(tmp_path: Path):
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
-    assert "dual-file" not in result.static
-    assert "dual-file" not in result.dynamic
+    assert "dual_file" not in result.static
+    assert "dual_file" not in result.dynamic
     assert any("both PROMPT.md and PROMPT.py" in msg for msg in result.errors.values())
 
 
@@ -115,20 +115,20 @@ def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
 
     assert result.count == 0
     assert result.errors == {}
-    assert prompt_block_registry.render_block_sync("collision") == "Framework body."
+    assert prompt_block_registry.render_block_sync("collision") == "<collision>\nFramework body.\n</collision>"
 
 
 def test_dynamic_prompt_must_register_folder_canonical_name(tmp_path: Path):
     from framework.prompts.discovery import discover_prompts
 
-    folder = tmp_path / "customer-alias"
+    folder = tmp_path / "customer_alias"
     folder.mkdir()
     (folder / "PROMPT.py").write_text(
         "\n".join(
             [
                 "from framework.prompts.block_registry import prompt_block",
                 "",
-                "@prompt_block(name='different-name')",
+                "@prompt_block(name='different_name')",
                 "async def render():",
                 "    return 'bad'",
                 "",
@@ -148,15 +148,15 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
     from framework.prompts.block_registry import prompt_block_registry, static_block
     from framework.prompts.discovery import discover_prompts
 
-    static_block("framework-block", "Framework body.", agent=["MainAgent"], category="core")
-    folder = tmp_path / "customer-alias"
+    static_block("framework_block", "Framework body.", agent=["MainAgent"], category="core")
+    folder = tmp_path / "customer_alias"
     folder.mkdir()
     (folder / "PROMPT.py").write_text(
         "\n".join(
             [
                 "from framework.prompts.block_registry import prompt_block",
                 "",
-                "@prompt_block(name='framework-block')",
+                "@prompt_block(name='framework_block')",
                 "async def render():",
                 "    return 'Customer body.'",
                 "",
@@ -169,4 +169,7 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
 
     assert result.count == 0
     assert str(folder) in result.errors
-    assert prompt_block_registry.render_block_sync("framework-block") == "Framework body."
+    assert (
+        prompt_block_registry.render_block_sync("framework_block")
+        == "<framework_block>\nFramework body.\n</framework_block>"
+    )

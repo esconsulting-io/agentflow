@@ -22,9 +22,7 @@ import pytest
 
 from framework.agents.agent import (
     Agent,
-    _extract_text_input,
     _reflection_attempt_metadata,
-    _replace_text_input,
     _stringify_user_input_for_capabilities,
 )
 from framework.models.enums import MessageRole
@@ -132,91 +130,6 @@ def test_stringify_list_of_strings_falls_back_to_str():
     # ``list[str]`` is neither a content-part list nor a plain string —
     # the helper only knows how to extract from dicts with ``type=text``.
     assert _stringify_user_input_for_capabilities(["a", "b"]) == "['a', 'b']"
-
-
-# ---------------------------------------------------------------------------
-# _replace_text_input
-# ---------------------------------------------------------------------------
-
-
-def test_replace_text_input_replaces_plain_string():
-    assert _replace_text_input("hello", "with context") == "with context"
-
-
-def test_replace_text_input_preserves_non_text_parts_and_collapses_text():
-    image = {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
-    custom = {"type": "input_audio", "audio": {"id": "aud_123"}}
-
-    result = _replace_text_input(
-        [
-            {"type": "text", "text": "first"},
-            image,
-            {"type": "text", "text": "second"},
-            custom,
-            "legacy-part",
-        ],
-        "with context",
-    )
-
-    assert result == [
-        {"type": "text", "text": "with context"},
-        image,
-        custom,
-        "legacy-part",
-    ]
-
-
-def test_replace_text_input_inserts_text_when_parts_have_no_text():
-    image = {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
-
-    assert _replace_text_input([image], "with context") == [
-        {"type": "text", "text": "with context"},
-        image,
-    ]
-
-
-# ---------------------------------------------------------------------------
-# _extract_text_input
-# ---------------------------------------------------------------------------
-
-
-def test_extract_text_input_plain_string():
-    assert _extract_text_input("hello world") == "hello world"
-
-
-def test_extract_text_input_returns_first_text_part():
-    image = {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}
-    parts = [
-        image,
-        {"type": "text", "text": "the message"},
-        {"type": "text", "text": "ignored"},
-    ]
-    assert _extract_text_input(parts) == "the message"
-
-
-def test_extract_text_input_no_text_part_returns_empty():
-    image = {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}
-    assert _extract_text_input([image]) == ""
-
-
-def test_extract_text_input_unexpected_shape_returns_empty():
-    assert _extract_text_input(None) == ""
-    assert _extract_text_input(42) == ""
-
-
-def test_extract_text_input_preserves_endpoint_enrichment():
-    # The execution endpoint may have already wrapped the user message with
-    # `<entity>` / `<document>` tags via `build_llm_input_with_context_tags`
-    # before the agent runs retrieval. The agent's retrieval enrichment uses
-    # this helper to rebuild on top of that text — pin the expected shape so
-    # a future refactor can't silently strip the upstream tags.
-    enriched = (
-        '<entity system="crm" type="account" id="acc-1">Acme Corp</entity>\n\n'
-        '<document file_id="file-1">contract.pdf — terms here</document>\n\n'
-        "What's the renewal date?"
-    )
-    parts = [{"type": "text", "text": enriched}]
-    assert _extract_text_input(parts) == enriched
 
 
 # ---------------------------------------------------------------------------

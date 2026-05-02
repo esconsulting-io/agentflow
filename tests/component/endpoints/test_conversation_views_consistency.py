@@ -229,8 +229,8 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         "Please list files",
         "What did you find?",
     ]
-    assert [text.rsplit("</system_reminders>\n\n", maxsplit=1)[-1] for text in llm_user_texts] == timeline_user_texts
-    assert all("<system_reminders>" in text for text in llm_user_texts)
+    assert [text.rsplit("</system_context>\n\n", maxsplit=1)[-1] for text in llm_user_texts] == timeline_user_texts
+    assert all("<system_context>" in text for text in llm_user_texts)
 
     # Invariant 2: llm-format preserves assistant->tool->assistant causality.
     llm_roles = [m["role"] for m in llm_messages]
@@ -269,7 +269,12 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
 
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     enriched_user_input = (
-        '<KB name="Accounts">\n<RESULT index="1">Adams Group summary</RESULT>\n</KB>\n\nWhat about Adams Group?'
+        "<system_context>\n"
+        '<retrieved_knowledge name="Accounts">\n'
+        '<result index="1">Adams Group summary</result>\n'
+        "</retrieved_knowledge>\n"
+        "</system_context>\n\n"
+        "What about Adams Group?"
     )
     parts = [
         _part(
@@ -345,5 +350,5 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     assert timeline_messages[0]["content"] == "What about Adams Group?"
     assert llm_messages[0]["role"] == "user"
     assert llm_messages[0]["content"].endswith(enriched_user_input)
-    assert "<system_reminders>" in llm_messages[0]["content"]
+    assert "<system_context>" in llm_messages[0]["content"]
     assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(enriched_user_input)

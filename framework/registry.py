@@ -416,7 +416,7 @@ class GlobalToolRegistry:
 
     Features:
     - Shared tool instances prevent memory waste and duplication logs
-    - Capability tools can be enabled/disabled per agent via enable_* flags
+    - Built-in capability tools can be enabled/disabled per agent via enable_* flags
     - Thread-safe registration and retrieval
     - Support for agent-specific tool targeting via TenantToolState
     """
@@ -429,7 +429,6 @@ class GlobalToolRegistry:
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
         self._capability_tools: set[str] = {
             "planning",
-            "retrieval",
             "reflection",
         }
         self._lock = threading.RLock()

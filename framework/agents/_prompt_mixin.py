@@ -12,6 +12,11 @@ from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.configuration import normalize_prompt_block_ids
+from framework.prompts.runtime_blocks import (
+    RUNTIME_USER_CONTEXT_BLOCK_KEYS,
+    compose_user_content_with_runtime_context,
+    route_registered_prompt_blocks,
+)
 from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
@@ -205,6 +210,8 @@ class PromptMixin:
         prompt_config = self._get_runtime_prompt_configuration(ctx)
         session_block_names = self._configured_session_block_names(prompt_config)
         session_block_name_set = set(session_block_names) if session_block_names is not None else None
+        raw_prompt_block_overrides = ctx.get("_prompt_block_overrides")
+        prompt_block_overrides = raw_prompt_block_overrides if isinstance(raw_prompt_block_overrides, dict) else {}
         try:
             from framework.prompts.block_registry import prompt_block_registry
 
@@ -236,12 +243,26 @@ class PromptMixin:
                     self.name,
                     tier="session",
                     names=session_block_names,
+                    metadata_overrides=prompt_block_overrides,
                 )
                 all_snapshots[self.name] = registry_blocks
 
-            for key, value in registry_blocks.items():
-                if key not in blocks:
-                    blocks[key] = value
+            routed_blocks = route_registered_prompt_blocks(
+                registry_blocks,
+                agent_name=self.name,
+                prompt_block_overrides=prompt_block_overrides,
+            )
+            for value in routed_blocks.sorted_user_prefixes():
+                target = ctx.setdefault("_user_prompt_prefix_blocks", [])
+                if isinstance(target, list):
+                    target.append(value)
+            for value in routed_blocks.sorted_user_reminders():
+                target = ctx.setdefault("_user_prompt_reminder_blocks", [])
+                if isinstance(target, list):
+                    target.append(value)
+            for _, block_name, content in sorted(routed_blocks.system_blocks):
+                if block_name not in blocks:
+                    blocks[block_name] = content
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
@@ -265,18 +286,18 @@ class PromptMixin:
     # land in the system message — that would invalidate OpenAI's automatic
     # prompt cache and our Anthropic ``cache_control`` breakpoint every time
     # the value changes. These keys are routed through
-    # ``_build_runtime_system_reminders`` so the content is injected as a
-    # per-turn reminder on the latest user message instead, leaving the
+    # ``_build_runtime_system_context_blocks`` so the content is injected as
+    # per-turn context on the latest user message instead, leaving the
     # system prefix stable across navigation.
-    # Tuple (not set) — iteration order is the rendered reminder order, and
+    # Tuple (not set) — iteration order is the rendered context order, and
     # a stable order keeps provider prompt-cache behaviour deterministic
     # across turns. Extend by appending; don't reorder without a reason.
-    _RUNTIME_REMINDER_ONLY_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
+    _RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = RUNTIME_USER_CONTEXT_BLOCK_KEYS
 
     def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
         """Build tier-2 (session static) content: user identity, personalization, runtime blocks.
 
-        Runtime blocks whose keys are in ``_RUNTIME_REMINDER_ONLY_BLOCK_KEYS``
+        Runtime blocks whose keys are in ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS``
         are intentionally excluded so the system prefix stays stable across
         turns that would otherwise invalidate provider prompt caches.
         """
@@ -306,7 +327,7 @@ class PromptMixin:
         runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
         if isinstance(runtime_prompt_blocks, dict):
             for key, block in runtime_prompt_blocks.items():
-                if key in self._RUNTIME_REMINDER_ONLY_BLOCK_KEYS:
+                if key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
                     continue
                 if isinstance(block, str) and block.strip():
                     parts.append(block)
@@ -316,60 +337,53 @@ class PromptMixin:
         return "\n\n".join(parts).strip()
 
     @staticmethod
-    def _append_reminder_to_user_content(
-        content: Any,
-        reminder_block: str,
-    ) -> Any:
-        """Append reminder text to user content while preserving content shape."""
-        if isinstance(content, str):
-            base = content.rstrip()
-            return f"{base}\n\n{reminder_block}" if base else reminder_block
-        if isinstance(content, list):
-            updated = list(content)
-            updated.append({"type": "text", "text": reminder_block})
-            return updated
-        if content is None:
-            return reminder_block
-        return f"{str(content).rstrip()}\n\n{reminder_block}"
+    def _extract_user_prompt_blocks(request_context: dict[str, Any] | None, key: str) -> list[str]:
+        if not isinstance(request_context, dict):
+            return []
+        raw = request_context.get(key)
+        if not isinstance(raw, list):
+            return []
+        return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
 
-    def _build_runtime_system_reminders(
+    def _build_runtime_system_context_blocks(
         self,
         request_context: dict[str, Any] | None,
         *,
         include_datetime: bool = True,
     ) -> list[str]:
         """
-        Build composable LLM-only reminder blocks injected into the active user turn.
+        Build composable LLM-only context blocks injected into the active user turn.
 
-        Returns a list so new reminder types can be appended here without changing
-        the injection contract in _inject_system_reminders_into_messages.
+        Returns a list so new context types can be appended here without changing
+        the injection contract in _inject_runtime_context_into_messages.
 
         Per-turn ephemeral context (page, selection) is produced upstream by
         ``_build_request_context`` / ``_render_*`` helpers and lives in
-        ``runtime_prompt_blocks[<key>]``. We route it to the reminder layer
-        rather than the session-context block so user navigation does not
-        invalidate the stable system-message prefix used by provider prompt
-        caches. Extend by adding the key to ``_RUNTIME_REMINDER_ONLY_BLOCK_KEYS``
-        and rendering it via the renderer registry in request_preparation.
+        ``runtime_prompt_blocks[<key>]``. We route it to the current-turn
+        ``<system_context>`` layer rather than the session-context block so
+        user navigation does not invalidate the stable system-message prefix
+        used by provider prompt caches. Extend by adding the key to
+        ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS`` and rendering it via the renderer
+        registry in request_preparation.
 
         ``include_datetime=False`` lets the caller skip the datetime slot when
         the latest user message already carries one from history rebuild.
         """
-        reminders: list[str] = []
+        context_blocks: list[str] = []
 
         if include_datetime and self._should_include_datetime(request_context):
-            datetime_reminder = self._try_build_reminder(
+            datetime_block = self._try_build_runtime_context_block(
                 "datetime", self._build_datetime_context_block, request_context
             )
-            if datetime_reminder:
-                reminders.append(datetime_reminder)
+            if datetime_block:
+                context_blocks.append(datetime_block)
 
-        for key in self._RUNTIME_REMINDER_ONLY_BLOCK_KEYS:
-            reminder = self._extract_runtime_block(request_context, key)
-            if reminder:
-                reminders.append(reminder)
+        for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
+            context_block = self._extract_runtime_block(request_context, key)
+            if context_block:
+                context_blocks.append(context_block)
 
-        return reminders
+        return context_blocks
 
     @staticmethod
     def _extract_runtime_block(request_context: dict[str, Any] | None, key: str) -> str | None:
@@ -385,31 +399,35 @@ class PromptMixin:
         return stripped or None
 
     @staticmethod
-    def _try_build_reminder(_reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
+    def _try_build_runtime_context_block(
+        block_type: str,
+        builder,
+        request_context: dict[str, Any] | None,
+    ) -> str | None:
         try:
             content = builder(request_context)
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.debug(f"Failed to build system reminder '{_reminder_type}': {e}")
+            logger.debug(f"Failed to build runtime system context block '{block_type}': {e}")
             return None
         if not isinstance(content, str) or not content.strip():
             return None
         return content.strip()
 
-    def _inject_system_reminders_into_messages(
+    def _inject_runtime_context_into_messages(
         self,
         *,
         messages: list[dict[str, Any]],
         request_context: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
         """
-        Inject runtime reminders into the latest user message for the active turn.
+        Inject runtime context into the latest user message for the active turn.
 
-        Reminders are injected on the LLM-bound message copy; the persisted
+        Runtime context is injected on the LLM-bound message copy; the persisted
         timeline is unchanged. The history rebuilder also wraps prior user
         turns with a ``<datetime>`` block derived from ``started_at`` — if
         the latest user message already carries one (rebuilder prepended it
         before the active turn ran) the datetime slot is dropped here to
-        avoid a double-wrap. Page / selection reminders still apply.
+        avoid a double-wrap. Page / selection context still applies.
         """
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
@@ -420,21 +438,23 @@ class PromptMixin:
             return messages
 
         already_has_datetime = self._content_has_datetime(messages[latest_user_idx].get("content"))
-        reminders = self._build_runtime_system_reminders(
+        context_blocks = self._build_runtime_system_context_blocks(
             request_context,
             include_datetime=not already_has_datetime,
         )
-        if not reminders:
+        reminder_blocks = self._extract_user_prompt_blocks(request_context, "_user_prompt_reminder_blocks")
+        prefixes = self._extract_user_prompt_blocks(request_context, "_user_prompt_prefix_blocks")
+        if not context_blocks and not reminder_blocks and not prefixes:
             return messages
-
-        reminder_block = "<system_reminders>\n" + "\n\n".join(reminders) + "\n</system_reminders>"
 
         updated_messages = list(messages)
         original = updated_messages[latest_user_idx]
         updated = dict(original)
-        updated["content"] = self._append_reminder_to_user_content(
+        updated["content"] = compose_user_content_with_runtime_context(
             original.get("content"),
-            reminder_block,
+            prefixes=prefixes,
+            context_blocks=context_blocks,
+            reminders=reminder_blocks,
         )
         updated_messages[latest_user_idx] = updated
         return updated_messages
@@ -442,8 +462,8 @@ class PromptMixin:
     # Prefix the rebuilder always emits when it wraps a prior user turn. We
     # match the ANCHORED form (not just "<datetime>") so a user message that
     # legitimately contains the bare tag — pasted XML, a debug snippet —
-    # doesn't trick us into skipping the active-turn datetime reminder.
-    _REBUILDER_DATETIME_PREFIX = "<system_reminders>\n<datetime>"
+    # doesn't trick us into skipping the active-turn datetime context.
+    _REBUILDER_DATETIME_PREFIX = "<system_context>\n<datetime>"
 
     @staticmethod
     def _content_has_datetime(content: Any) -> bool:

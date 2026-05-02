@@ -1,7 +1,7 @@
 """Tests for per-user-message datetime reminders across LLM history.
 
 Prior user turns are wrapped at history-rebuild time with a
-``<system_reminders><datetime/></system_reminders>`` block derived from
+``<system_context><datetime/></system_context>`` block derived from
 ``conversation_parts.started_at``. The active-turn injector detects the
 pre-existing wrap and skips the datetime slot to avoid a double.
 """
@@ -69,7 +69,7 @@ def test_format_datetime_block_invalid_tz_falls_back_to_utc_only():
 def test_wrap_prepends_reminder_to_string_content():
     started = datetime(2026, 4, 20, 14, 30, 0)
     wrapped = _wrap_with_datetime_reminder("Check my calendar", started)
-    assert wrapped.startswith("<system_reminders>")
+    assert wrapped.startswith("<system_context>")
     assert "<datetime>" in wrapped
     assert "utc_date: 2026-04-20" in wrapped
     # Original content preserved after the reminder
@@ -93,8 +93,8 @@ def test_wrap_returns_content_unchanged_when_started_at_missing():
 def test_wrap_handles_empty_string():
     started = datetime(2026, 4, 20, 14, 30, 0)
     wrapped = _wrap_with_datetime_reminder("", started)
-    assert wrapped.startswith("<system_reminders>")
-    assert wrapped.endswith("</system_reminders>")
+    assert wrapped.startswith("<system_context>")
+    assert wrapped.endswith("</system_context>")
 
 
 def test_wrap_handles_multipart_vision_content():
@@ -114,7 +114,7 @@ def test_wrap_handles_multipart_vision_content():
 
 
 # ---------------------------------------------------------------------------
-# Double-wrap guard in _inject_system_reminders_into_messages
+# Double-wrap guard in _inject_runtime_context_into_messages
 # ---------------------------------------------------------------------------
 
 
@@ -127,7 +127,7 @@ class _MixinHost(PromptMixin):
 
 def test_content_has_datetime_detects_string_form():
     host = _MixinHost()
-    assert host._content_has_datetime("<system_reminders>\n<datetime>\n</datetime>\n</system_reminders>\nhi") is True
+    assert host._content_has_datetime("<system_context>\n<datetime>\n</datetime>\n</system_context>\nhi") is True
     assert host._content_has_datetime("no reminders here") is False
     assert host._content_has_datetime("") is False
     assert host._content_has_datetime(None) is False
@@ -136,7 +136,7 @@ def test_content_has_datetime_detects_string_form():
 def test_content_has_datetime_detects_multipart_form():
     host = _MixinHost()
     content = [
-        {"type": "text", "text": "<system_reminders>\n<datetime>\n</datetime>\n</system_reminders>\n\nask"},
+        {"type": "text", "text": "<system_context>\n<datetime>\n</datetime>\n</system_context>\n\nask"},
         {"type": "image_url", "image_url": {"url": "..."}},
     ]
     assert host._content_has_datetime(content) is True
@@ -168,7 +168,7 @@ def test_inject_skips_datetime_when_latest_user_already_has_one():
         {"role": "assistant", "content": "answer"},
         {"role": "user", "content": pre_wrapped},
     ]
-    result = host._inject_system_reminders_into_messages(
+    result = host._inject_runtime_context_into_messages(
         messages=messages,
         request_context={"user_timezone": "America/New_York", "include_datetime": True},
     )
@@ -187,7 +187,7 @@ def test_inject_still_adds_page_when_latest_has_datetime_already():
         {"role": "system", "content": "stable prefix"},
         {"role": "user", "content": pre_wrapped},
     ]
-    result = host._inject_system_reminders_into_messages(
+    result = host._inject_runtime_context_into_messages(
         messages=messages,
         request_context={
             "include_datetime": True,
@@ -206,7 +206,7 @@ def test_inject_adds_datetime_when_latest_has_none():
         {"role": "system", "content": "stable prefix"},
         {"role": "user", "content": "raw question, no prewrap"},
     ]
-    result = host._inject_system_reminders_into_messages(
+    result = host._inject_runtime_context_into_messages(
         messages=messages,
         request_context={"include_datetime": True},
     )

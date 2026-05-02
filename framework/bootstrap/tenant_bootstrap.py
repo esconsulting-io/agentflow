@@ -75,7 +75,6 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "implementation_type": "system",
         "is_active": True,
         "enable_planning": config.get("enable_planning", False),
-        "enable_retrieval": config.get("enable_retrieval", False),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),

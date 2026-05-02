@@ -17,8 +17,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Coroutine
 import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import inspect
+import re
 import time
 from typing import Any, Literal, get_args
 
@@ -29,12 +31,171 @@ logger = get_logger()
 
 Tier = Literal["agent", "session"]
 Category = Literal["core", "capabilities", "context"]
+PromptMessage = Literal["system", "user"]
+PromptBlockType = Literal["static", "dynamic"]
+PromptMode = Literal["cached", "real_time"]
+PromptScope = Literal["conversation", "turn"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
 ScopeKeyGetter = Callable[[], str]
 
 _VALID_CATEGORIES: frozenset[str] = frozenset(get_args(Category))
+_VALID_MESSAGES: frozenset[str] = frozenset(get_args(PromptMessage))
+_VALID_MODES: frozenset[str] = frozenset(get_args(PromptMode))
+_VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
+_PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
+_MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
+_current_discovery_prompt_block_name: ContextVar[str | None] = ContextVar(
+    "current_discovery_prompt_block_name",
+    default=None,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PromptContext:
+    """Runtime context passed to dynamic prompt block builders that accept ``ctx``."""
+
+    agent_name: str
+    tenant_id: str | None = None
+    user_id: str | None = None
+    agent_id: str | None = None
+    personalization: dict[str, Any] | None = None
+    memory_policy: dict[str, Any] | None = None
+
+    @classmethod
+    def current(cls, *, agent_name: str) -> PromptContext:
+        from framework.context.tool_context import (
+            get_agent_id,
+            get_memory_policy,
+            get_personalization,
+            get_tenant_id,
+            get_user_id,
+        )
+
+        return cls(
+            agent_name=agent_name,
+            tenant_id=get_tenant_id(),
+            user_id=get_user_id(),
+            agent_id=get_agent_id(),
+            personalization=get_personalization(),
+            memory_policy=get_memory_policy(),
+        )
+
+
+def normalize_prompt_mode(value: str | None, *, default: PromptMode) -> PromptMode:
+    """Normalize prompt block mode values."""
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized not in _VALID_MODES:
+        raise ValueError(f"Invalid prompt block mode {value!r}. Expected one of: {sorted(_VALID_MODES)}")
+    return normalized  # type: ignore[return-value]
+
+
+def _validate_prompt_block_tag_name(name: str) -> str:
+    normalized = name.strip()
+    if not normalized:
+        raise ValueError("prompt block name cannot be empty")
+    if not _PROMPT_BLOCK_TAG_RE.fullmatch(normalized):
+        raise ValueError(
+            f"Invalid prompt block name {name!r}. Names must be XML-tag-compatible "
+            "lowercase letters, digits, and underscores, and may not start with a digit."
+        )
+    return normalized
+
+
+def validate_prompt_block_name(name: str) -> str:
+    """Validate and normalize a public prompt block name."""
+    if not isinstance(name, str):
+        raise ValueError("prompt block name must be a string")
+    return _validate_prompt_block_tag_name(name)
+
+
+def _normalize_tags(tags: list[str] | tuple[str, ...] | None) -> list[str]:
+    if tags is None:
+        return []
+    normalized: list[str] = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise ValueError("prompt block tags must be strings")
+        stripped = tag.strip()
+        if stripped:
+            normalized.append(stripped)
+    return list(dict.fromkeys(normalized))
+
+
+def normalize_prompt_tags(tags: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Normalize optional public prompt block tags."""
+    return _normalize_tags(tags)
+
+
+def prompt_block_is_wrapped(name: str, body: str) -> bool:
+    stripped = body.strip()
+    open_tag = f"<{name}>"
+    close_tag = f"</{name}>"
+    if stripped.startswith(open_tag) and stripped.endswith(close_tag):
+        return True
+    # Legacy compatibility: a few existing dynamic blocks returned one
+    # complete named XML section plus sibling sections. Trust bodies that
+    # already start with the canonical wrapper so we do not nest them.
+    return stripped.startswith(open_tag) and close_tag in stripped
+
+
+def wrap_prompt_block(name: str, body: str | None) -> str:
+    """Validate, trim, and wrap prompt block body text with ``<name>`` tags."""
+    tag = _validate_prompt_block_tag_name(name)
+    if body is None:
+        return ""
+    text = str(body).strip()
+    if not text:
+        return ""
+    if len(text) > _MAX_PROMPT_BLOCK_BODY_CHARS:
+        raise ValueError(
+            f"Prompt block {tag!r} body exceeds {_MAX_PROMPT_BLOCK_BODY_CHARS} characters ({len(text)} provided)"
+        )
+    if prompt_block_is_wrapped(tag, text):
+        return text
+    return f"<{tag}>\n{text}\n</{tag}>"
+
+
+def prompt_block_is_preloadable(
+    reg: PromptBlockRegistration,
+    metadata_override: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when a dynamic block is safe to precompute before a turn.
+
+    Preloadable blocks are stable conversation context whose output can be reused
+    from the per-block cache. Turn-scoped, real-time, static, disabled, and
+    explicitly no-cache blocks should not run during page-load warmup.
+    """
+    if reg.builder is None or reg.no_cache:
+        return False
+    if isinstance(metadata_override, dict) and metadata_override.get("enabled") is False:
+        return False
+
+    scope = reg.scope or "conversation"
+    if isinstance(metadata_override, dict) and metadata_override.get("scope") in _VALID_SCOPES:
+        scope = metadata_override["scope"]  # type: ignore[assignment]
+
+    mode = reg.mode or ("real_time" if scope == "turn" else "cached")
+    if isinstance(metadata_override, dict) and isinstance(metadata_override.get("mode"), str):
+        try:
+            mode = normalize_prompt_mode(metadata_override["mode"], default=mode)
+        except ValueError:
+            return False
+
+    return scope == "conversation" and mode == "cached"
+
+
+@contextlib.contextmanager
+def prompt_block_name_context(name: str):
+    """Temporarily provide the folder-derived prompt block name during discovery."""
+    token = _current_discovery_prompt_block_name.set(_validate_prompt_block_tag_name(name))
+    try:
+        yield
+    finally:
+        _current_discovery_prompt_block_name.reset(token)
 
 
 class SkipPromptBlockCache(Exception):
@@ -63,6 +224,11 @@ class PromptBlockRegistration:
     category: Category = "context"
     configurable: bool = False
     order: int | None = None
+    message: PromptMessage | None = None
+    mode: PromptMode | None = None
+    scope: PromptScope | None = None
+    tags: list[str] = field(default_factory=list)
+    enabled: bool = True
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
@@ -78,11 +244,26 @@ class PromptBlockRegistration:
     combined with ``no_cache=True`` (registration raises)."""
 
     def __post_init__(self) -> None:
+        self.name = _validate_prompt_block_tag_name(self.name)
         if self.category not in _VALID_CATEGORIES:
             raise ValueError(
                 f"Invalid category {self.category!r} for block {self.name!r}. "
                 f"Expected one of: {sorted(_VALID_CATEGORIES)}"
             )
+        if self.scope is None:
+            self.scope = "conversation"
+        elif self.scope not in _VALID_SCOPES:
+            raise ValueError(
+                f"Invalid scope {self.scope!r} for block {self.name!r}. Expected one of: {sorted(_VALID_SCOPES)}"
+            )
+        if self.message is None:
+            self.message = "user" if self.scope == "turn" else "system"
+        elif self.message not in _VALID_MESSAGES:
+            raise ValueError(
+                f"Invalid message {self.message!r} for block {self.name!r}. Expected one of: {sorted(_VALID_MESSAGES)}"
+            )
+        self.mode = normalize_prompt_mode(self.mode, default="real_time" if self.scope == "turn" else "cached")
+        self.tags = _normalize_tags(self.tags)
         if self.ttl is not None:
             if isinstance(self.ttl, bool) or not isinstance(self.ttl, int):
                 raise ValueError(
@@ -101,15 +282,23 @@ class PromptBlockRegistration:
                 "caches per-scope. Combining them has no useful meaning."
             )
 
+    @property
+    def block_type(self) -> PromptBlockType:
+        return "dynamic" if self.builder is not None else "static"
+
+    @property
+    def body(self) -> str | None:
+        return self.content
+
 
 class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
     The block cache is **process-local**: it lives in ``self._cache`` as an
-    in-memory dict. This means warmth from ``POST /agent/context/warm`` only
-    benefits subsequent requests that land on the **same worker** — under a
+    in-memory dict. This means preloads from ``POST /api/v1/agent/context/preload``
+    only benefit subsequent requests that land on the **same worker** — under a
     round-robin load balancer, the first chat request on a different worker
-    pays the cold-build cost even if warm_context already ran elsewhere.
+    pays the cold-build cost even if context preload already ran elsewhere.
 
     The trade-off is deliberate: backing this with Redis would cross-pollinate
     tenants' contextvar state (scope allowlists, agent_id bindings) and
@@ -157,6 +346,9 @@ class PromptBlockRegistry:
                 category=category,
                 configurable=True,
                 order=order,
+                message="system",
+                mode="cached",
+                scope="conversation",
             )
         )
 
@@ -181,6 +373,8 @@ class PromptBlockRegistry:
         """
         results = []
         for reg in self._blocks.values():
+            if not reg.enabled:
+                continue
             if agent_name is not None and reg.agents and agent_name not in reg.agents:
                 continue
             if tier is not None and reg.tier != tier:
@@ -213,7 +407,7 @@ class PromptBlockRegistry:
         reg = self._blocks.get(name)
         if reg is None or reg.content is None:
             return ""
-        return reg.content
+        return wrap_prompt_block(reg.name, reg.content)
 
     def get_block_category(self, name: str) -> str:
         """Get the category for a block, or ``"capabilities"`` if unknown."""
@@ -260,6 +454,22 @@ class PromptBlockRegistry:
         stale = [k for k in self._cache if k.startswith(prefix)]
         for k in stale:
             self._cache.pop(k, None)
+
+    def invalidate_block_cache(self, name: str, *, tenant_id: str | None = None) -> int:
+        """Evict cached entries for a single prompt block and return the count."""
+        block_name = _validate_prompt_block_tag_name(name)
+        stale: list[str] = []
+        for key in self._cache:
+            parts = key.split(":")
+            if len(parts) < 4:
+                continue
+            if tenant_id is not None and parts[0] != tenant_id:
+                continue
+            if parts[3] == block_name:
+                stale.append(key)
+        for key in stale:
+            self._cache.pop(key, None)
+        return len(stale)
 
     def _evict_expired(self) -> None:
         now = time.monotonic()
@@ -361,6 +571,7 @@ class PromptBlockRegistry:
         *,
         tier: Tier | None = None,
         names: list[str] | None = None,
+        metadata_overrides: dict[str, dict[str, Any]] | None = None,
         raise_on_error: bool = False,
     ) -> dict[str, str]:
         """Build async prompt blocks for an agent, running builders in parallel.
@@ -370,13 +581,26 @@ class PromptBlockRegistry:
         prompt rendering degrades gracefully; callers that need per-block error
         reporting can set ``raise_on_error=True``.
         """
-        candidates = self.list(agent_name, tier=tier)
-        if names:
+        overrides = metadata_overrides or {}
+        candidates = self.list(None if overrides else agent_name, tier=tier)
+        if overrides:
+            candidates = [
+                reg
+                for reg in candidates
+                if _metadata_override_enabled(reg, overrides.get(reg.name))
+                and _metadata_override_targets_agent(reg, agent_name, overrides.get(reg.name))
+            ]
+        if names is not None:
             name_set = set(names)
             candidates = [c for c in candidates if c.name in name_set]
 
         if not candidates:
             return {}
+
+        candidates = sorted(
+            candidates,
+            key=lambda reg: (_metadata_override_order(reg, overrides.get(reg.name)), reg.name),
+        )
 
         content_by_name: dict[str, str] = {}
         cache_keys: dict[str, str | None] = {}
@@ -384,14 +608,18 @@ class PromptBlockRegistry:
         now = time.monotonic()
 
         for reg in candidates:
+            override = overrides.get(reg.name)
             if reg.content is not None and reg.builder is None:
-                content_by_name[reg.name] = reg.content
+                wrapped = _wrap_prompt_block_output(reg, reg.content, raise_on_error=raise_on_error)
+                if wrapped:
+                    content_by_name[reg.name] = wrapped
                 continue
 
             if reg.builder is None:
                 continue
 
-            if reg.no_cache:
+            effective_mode = _metadata_override_mode(reg, override)
+            if reg.no_cache or effective_mode == "real_time":
                 self._emit_cache_metric("skip_no_cache", reg.name)
                 to_build.append(reg)
                 continue
@@ -402,7 +630,8 @@ class PromptBlockRegistry:
                 cached = self._cache.get(cache_key)
                 if cached is not None:
                     content, write_ts, _ = cached
-                    block_ttl = reg.ttl if reg.ttl is not None else self.DEFAULT_TTL_SEC
+                    effective_ttl = _metadata_override_ttl(reg, override)
+                    block_ttl = effective_ttl if effective_ttl is not None else self.DEFAULT_TTL_SEC
                     if now - write_ts < block_ttl:
                         self._cache[cache_key] = (content, write_ts, now)
                         self._emit_cache_metric("hit", reg.name)
@@ -426,7 +655,9 @@ class PromptBlockRegistry:
             if isinstance(result, SkipPromptBlockCache):
                 self._emit_cache_metric("skip_signal", reg.name)
                 if isinstance(result.content, str) and result.content.strip():
-                    content_by_name[reg.name] = result.content.strip()
+                    wrapped = _wrap_prompt_block_output(reg, result.content, raise_on_error=raise_on_error)
+                    if wrapped:
+                        content_by_name[reg.name] = wrapped
                 continue
             if isinstance(result, BaseException):
                 if raise_on_error:
@@ -434,13 +665,24 @@ class PromptBlockRegistry:
                 logger.warning(f"Prompt block '{reg.name}' failed: {result}")
                 continue
             content, _ = result
-            if reg.no_cache:
+            if content is not None and not isinstance(content, str):
+                if raise_on_error:
+                    raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
+                logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
+                continue
+            override = overrides.get(reg.name)
+            effective_mode = _metadata_override_mode(reg, override)
+            if reg.no_cache or effective_mode == "real_time":
                 if isinstance(content, str) and content.strip():
-                    content_by_name[reg.name] = content.strip()
+                    wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
+                    if wrapped:
+                        content_by_name[reg.name] = wrapped
                 continue
             cache_key = cache_keys.get(reg.name)
             if isinstance(content, str) and content.strip():
-                stripped = content.strip()
+                stripped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
+                if not stripped:
+                    continue
                 content_by_name[reg.name] = stripped
                 if cache_key:
                     write_now = time.monotonic()
@@ -461,7 +703,9 @@ class PromptBlockRegistry:
         assert reg.builder is not None
         start = time.perf_counter()
         try:
-            if _builder_takes_agent_name(reg.builder):
+            if _builder_takes_prompt_context(reg.builder):
+                content = await reg.builder(PromptContext.current(agent_name=agent_name))
+            elif _builder_takes_agent_name(reg.builder):
                 content = await reg.builder(agent_name)
             else:
                 content = await reg.builder()
@@ -487,6 +731,75 @@ def _builder_takes_agent_name(fn: Callable[..., Any]) -> bool:
     return "agent_name" in sig.parameters
 
 
+def _builder_takes_prompt_context(fn: Callable[..., Any]) -> bool:
+    """True when a builder declares a ``ctx`` or ``context`` parameter."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return "ctx" in sig.parameters or "context" in sig.parameters
+
+
+def _metadata_override_enabled(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> bool:
+    if isinstance(override, dict) and override.get("enabled") is False:
+        return False
+    return reg.enabled
+
+
+def _metadata_override_targets_agent(
+    reg: PromptBlockRegistration,
+    agent_name: str,
+    override: dict[str, Any] | None,
+) -> bool:
+    if isinstance(override, dict) and isinstance(override.get("agents"), list):
+        agents = [agent.strip() for agent in override["agents"] if isinstance(agent, str) and agent.strip()]
+        return not agents or agent_name in agents
+    return not reg.agents or agent_name in reg.agents
+
+
+def _metadata_override_mode(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> PromptMode:
+    if isinstance(override, dict) and isinstance(override.get("mode"), str):
+        return normalize_prompt_mode(
+            override["mode"],
+            default=reg.mode or ("real_time" if reg.scope == "turn" else "cached"),
+        )
+    return reg.mode or ("real_time" if reg.scope == "turn" else "cached")
+
+
+def _metadata_override_ttl(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int | None:
+    if isinstance(override, dict) and isinstance(override.get("ttl"), int) and not isinstance(override["ttl"], bool):
+        return override["ttl"]
+    return reg.ttl
+
+
+def _metadata_override_order(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int:
+    if (
+        isinstance(override, dict)
+        and isinstance(override.get("order"), int)
+        and not isinstance(
+            override["order"],
+            bool,
+        )
+    ):
+        return override["order"]
+    return reg.order if reg.order is not None else 10_000
+
+
+def _wrap_prompt_block_output(
+    reg: PromptBlockRegistration,
+    content: str | None,
+    *,
+    raise_on_error: bool,
+) -> str:
+    try:
+        return wrap_prompt_block(reg.name, content)
+    except ValueError:
+        if raise_on_error:
+            raise
+        logger.warning(f"Prompt block '{reg.name}' output failed validation; omitting block", exc_info=True)
+        return ""
+
+
 def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: PromptBlockRegistration) -> bool:
     """Return True for idempotent re-imports of the same prompt block source."""
     if not _same_callable_source(existing.builder, incoming.builder):
@@ -502,6 +815,11 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.category == incoming.category
         and existing.configurable == incoming.configurable
         and existing.order == incoming.order
+        and existing.message == incoming.message
+        and existing.mode == incoming.mode
+        and existing.scope == incoming.scope
+        and existing.tags == incoming.tags
+        and existing.enabled == incoming.enabled
         and existing.no_cache == incoming.no_cache
     )
 
@@ -532,6 +850,11 @@ def invalidate_tenant_prompt_block_cache(tenant_id: str) -> None:
     ``tenant_id`` is required (vs. reading from a contextvar).
     """
     prompt_block_registry.invalidate_tenant_cache(tenant_id)
+
+
+def invalidate_prompt_block_cache(name: str, *, tenant_id: str | None = None) -> int:
+    """Evict cached entries for one prompt block."""
+    return prompt_block_registry.invalidate_block_cache(name, tenant_id=tenant_id)
 
 
 def static_block(
@@ -574,23 +897,27 @@ def static_block(
 
 
 def prompt_block(
-    name: str,
+    name: str | None = None,
     *,
     agent: str | list[str] | None = None,
     tier: Tier = "session",
     ttl: int | None = None,
     category: Category = "context",
     order: int | None = None,
+    message: PromptMessage | None = None,
+    mode: PromptMode | str | None = None,
+    scope: PromptScope | None = None,
+    tags: list[str] | tuple[str, ...] | None = None,
+    description: str | None = None,
     no_cache: bool = False,
     scope_key: ScopeKeyGetter | None = None,
     configurable: bool = False,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
-    ``name`` is the canonical block identifier — required and explicit. For
-    blocks in ``prompts/<name>/PROMPT.py``, pass the folder name so the
-    decorator is self-describing regardless of whether the module is loaded
-    through filesystem discovery or imported directly (e.g. in a test).
+    ``name`` is the canonical block identifier. When omitted, discovery uses
+    the ``prompts/<name>/PROMPT.py`` folder name; direct imports fall back to
+    the decorated function name.
 
     If the decorated function has an ``agent_name`` parameter, the current
     agent's name is passed at build time (detected via ``inspect.signature``).
@@ -603,16 +930,19 @@ def prompt_block(
 
     Usage::
 
-        @prompt_block(name="crm_context", agent=["MainAgent"], ttl=1800)
-        async def render() -> str:
+        @prompt_block(scope="conversation", tags=["crm", "context"], ttl=1800)
+        async def crm_context(ctx: PromptContext) -> str:
             ...
     """
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("prompt_block(name=...) must be a non-empty string")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ValueError("prompt_block(name=...) must be a non-empty string when provided")
     agents = normalize_agents(agent)
-    resolved = name.strip()
+    explicit_name = name.strip() if isinstance(name, str) else None
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
+        resolved = _validate_prompt_block_tag_name(
+            explicit_name or _current_discovery_prompt_block_name.get() or fn.__name__
+        )
         if not inspect.iscoroutinefunction(fn):
             raise TypeError(
                 f"@prompt_block(name={resolved!r}) must decorate an async function. "
@@ -626,6 +956,11 @@ def prompt_block(
             ttl=ttl,
             category=category,
             order=order,
+            message=message,
+            mode=normalize_prompt_mode(mode, default="real_time" if scope == "turn" else "cached"),
+            scope=scope,
+            tags=_normalize_tags(tags),
+            description=description if description is not None else inspect.getdoc(fn) or "",
             no_cache=no_cache,
             scope_key=scope_key,
             configurable=configurable,

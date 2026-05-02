@@ -6,7 +6,7 @@ message byte-changed every time the user navigated to a different page.
 That invalidated OpenAI's automatic prompt cache and our Anthropic
 ``cache_control`` breakpoint on the system message on every navigation.
 
-The split routes ``page`` to the per-turn system-reminder layer
+The split routes ``page`` to the per-turn runtime context layer
 (injected on the latest user message) instead, so:
 
 - The system message byte-stays stable across user navigation
@@ -220,6 +220,87 @@ async def test_prepare_request_context_keeps_session_defaults_for_agent_tier_onl
     }
 
 
+@pytest.mark.asyncio
+async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix():
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        prompt_block_registry._register(
+            PromptBlockRegistration(
+                name="turn_evidence",
+                tier="session",
+                agents=["PromptAgent"],
+                content="selected account facts",
+                scope="turn",
+            )
+        )
+
+        host = _MixinHost()
+        prepared = await host._prepare_request_context(
+            {
+                "_context_snapshots": {
+                    "PromptAgent": {
+                        "turn_evidence": "<turn_evidence>\nselected account facts\n</turn_evidence>",
+                    }
+                },
+            },
+            ExecutionContext(call_id="call-1"),
+        )
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    assert prepared["runtime_prompt_blocks"] == {}
+    assert prepared["_user_prompt_prefix_blocks"] == [
+        "<turn_evidence>\nselected account facts\n</turn_evidence>",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_override():
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        prompt_block_registry._register(
+            PromptBlockRegistration(
+                name="overridden_context",
+                tier="session",
+                agents=["PromptAgent"],
+                content="context",
+            )
+        )
+
+        host = _MixinHost()
+        prepared = await host._prepare_request_context(
+            {
+                "_prompt_block_overrides": {
+                    "overridden_context": {
+                        "enabled": True,
+                        "message": "user",
+                        "scope": "turn",
+                        "tags": ["reminder"],
+                    }
+                },
+                "_context_snapshots": {
+                    "PromptAgent": {
+                        "overridden_context": "<overridden_context>\ncontext\n</overridden_context>",
+                    }
+                },
+            },
+            ExecutionContext(call_id="call-1"),
+        )
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    assert prepared["runtime_prompt_blocks"] == {}
+    assert prepared["_user_prompt_reminder_blocks"] == [
+        "<overridden_context>\ncontext\n</overridden_context>",
+    ]
+
+
 # ---------------------------------------------------------------------------
 # _extract_runtime_block
 # ---------------------------------------------------------------------------
@@ -271,55 +352,55 @@ def test_extract_runtime_block_works_for_selection_key_too():
 
 
 # ---------------------------------------------------------------------------
-# _build_runtime_system_reminders integration
+# _build_runtime_system_context_blocks integration
 # ---------------------------------------------------------------------------
 
 
-def test_runtime_system_reminders_includes_page_when_present():
+def test_runtime_system_context_includes_page_when_present():
     host = _MixinHost()
-    reminders = host._build_runtime_system_reminders(
+    context_blocks = host._build_runtime_system_context_blocks(
         {
             "runtime_prompt_blocks": {"page": "<page_context>dash</page_context>"},
             "include_datetime": False,
         }
     )
-    # No datetime reminder (disabled), only the page reminder.
-    assert len(reminders) == 1
-    assert "<page_context>dash</page_context>" in reminders[0]
+    # No datetime context (disabled), only the page context.
+    assert len(context_blocks) == 1
+    assert "<page_context>dash</page_context>" in context_blocks[0]
 
 
-def test_runtime_system_reminders_includes_both_datetime_and_page():
+def test_runtime_system_context_includes_both_datetime_and_page():
     host = _MixinHost()
-    reminders = host._build_runtime_system_reminders(
+    context_blocks = host._build_runtime_system_context_blocks(
         {
             "runtime_prompt_blocks": {"page": "<page_context>dash</page_context>"},
             "include_datetime": True,
         }
     )
-    assert len(reminders) == 2
-    datetime_reminder = next(r for r in reminders if "<datetime>" in r)
-    page_reminder = next(r for r in reminders if "<page_context>" in r)
-    assert "<datetime>" in datetime_reminder
-    assert "<page_context>dash</page_context>" in page_reminder
+    assert len(context_blocks) == 2
+    datetime_context = next(block for block in context_blocks if "<datetime>" in block)
+    page_context = next(block for block in context_blocks if "<page_context>" in block)
+    assert "<datetime>" in datetime_context
+    assert "<page_context>dash</page_context>" in page_context
 
 
-def test_runtime_system_reminders_skips_page_when_absent():
+def test_runtime_system_context_skips_page_when_absent():
     host = _MixinHost()
-    reminders = host._build_runtime_system_reminders(
+    context_blocks = host._build_runtime_system_context_blocks(
         {
             "runtime_prompt_blocks": {"crm_context": "<crm>crm</crm>"},
             "include_datetime": False,
         }
     )
-    assert reminders == []
+    assert context_blocks == []
 
 
 # ---------------------------------------------------------------------------
-# Full round-trip via _inject_system_reminders_into_messages
+# Full round-trip via _inject_runtime_context_into_messages
 # ---------------------------------------------------------------------------
 
 
-def test_inject_system_reminders_puts_page_in_latest_user_message():
+def test_inject_runtime_context_puts_page_in_latest_user_message():
     host = _MixinHost()
     messages = [
         {"role": "system", "content": "stable system prefix"},
@@ -329,14 +410,39 @@ def test_inject_system_reminders_puts_page_in_latest_user_message():
         "runtime_prompt_blocks": {"page": "<page_context>home</page_context>"},
         "include_datetime": False,
     }
-    updated = host._inject_system_reminders_into_messages(
+    updated = host._inject_runtime_context_into_messages(
         messages=messages,
         request_context=request_context,
     )
     # System stays byte-identical.
     assert updated[0]["content"] == "stable system prefix"
-    # Page reminder lands on the user message.
+    # Page context lands on the user message.
     user_content = updated[1]["content"]
     assert "what's on this page?" in user_content
-    assert "<system_reminders>" in user_content
+    assert "<system_context>" in user_content
     assert "<page_context>home</page_context>" in user_content
+
+
+def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():
+    host = _MixinHost()
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "what should I do?"},
+    ]
+    request_context = {
+        "include_datetime": False,
+        "_user_prompt_prefix_blocks": ["<selected_account>\nAcme\n</selected_account>"],
+        "_user_prompt_reminder_blocks": ["<datetime>\nToday\n</datetime>"],
+    }
+
+    updated = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=request_context,
+    )
+
+    user_content = updated[1]["content"]
+    assert user_content.startswith("<selected_account>")
+    assert "what should I do?" in user_content
+    assert user_content.endswith("</system_reminders>")
+    assert "<datetime>\nToday\n</datetime>" in user_content
+    assert "<system_reminders>" in user_content

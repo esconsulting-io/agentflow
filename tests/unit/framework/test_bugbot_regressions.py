@@ -162,10 +162,14 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     shared_endpoints = importlib.import_module("app.endpoints.shared")
     ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
 
+    created_tool_kwargs: list[dict[str, object]] = []
+
     class _FakeTool:
-        def __init__(self, name: str, **_: object):
+        def __init__(self, name: str, **kwargs: object):
             self.name = name
             self._id = "runtime_tool_id"
+            self.kwargs = kwargs
+            created_tool_kwargs.append(kwargs)
 
         @property
         def id(self) -> str:
@@ -232,17 +236,23 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
     monkeypatch.setattr(management_endpoints, "get_agent_registry", lambda: registry)
+    create_tool_mock = AsyncMock(
+        return_value=ToolData(
+            id="tool_123",
+            name="hello_tool",
+            description="hello tool",
+            function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+            configuration={
+                "source_type": "phone_call",
+                "show_in_timeline": False,
+                "show_in_panel": True,
+            },
+        )
+    )
     monkeypatch.setattr(
         ToolService,
         "create_tool",
-        AsyncMock(
-            return_value=ToolData(
-                id="tool_123",
-                name="hello_tool",
-                description="hello tool",
-                function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
-            )
-        ),
+        create_tool_mock,
     )
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(
@@ -255,6 +265,9 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
         name="hello_tool",
         description="hello tool",
         function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+        source_type="phone_call",
+        show_in_timeline=False,
+        show_in_panel=True,
         target_agent_ids=["target-first", "target-bad-db", "target-last"],
     )
 
@@ -276,6 +289,12 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert target_bad.registered_tools == []
     assert target_last.registered_tools == ["hello_tool"]
     assert invalidations == [True]
+    assert create_tool_mock.await_args.kwargs["source_type"] == "phone_call"
+    assert create_tool_mock.await_args.kwargs["show_in_timeline"] is False
+    assert create_tool_mock.await_args.kwargs["show_in_panel"] is True
+    assert created_tool_kwargs[0]["source_type"] == "phone_call"
+    assert created_tool_kwargs[0]["show_in_timeline"] is False
+    assert created_tool_kwargs[0]["show_in_panel"] is True
 
 
 def test_stringify_user_input_for_capabilities_extracts_text_parts():
@@ -422,7 +441,7 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
 
     class _FakeAgent:
         _db_agent_id = "agent-db-1"
-        config = SimpleNamespace(id="agent-config-1", enable_retrieval=True)
+        config = SimpleNamespace(id="agent-config-1")
 
         def retrieve(self, **_kwargs):  # noqa: ANN001
             async def _events():
@@ -467,107 +486,36 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_retrieval_runtime_override_on_disabled_config_raises_without_mutating_agent():
-    """Bugbot regression: a runtime `enable_retrieval=True` override must not
-    permanently register the retrieval tool on a cached agent whose persisted
-    config has `enable_retrieval=False`. Previously the agent was silently
-    mutated, and subsequent requests (without the override) still saw the
-    retrieval tool in the LLM's tool catalog — bypassing the admin's
-    "retrieval=False" intent.
-
-    The fix is to match planning/reflection: raise on the mismatch instead
-    of patching the agent in place. Test stubs the registration path so
-    it can run without standing up a full agent.
-    """
-    from framework.agents.agent import Agent
-
-    captured_registrations: list[list[object]] = []
-
-    class _StubToolManager:
-        def get_tool(self, name: str):
-            return None
-
-    agent = Agent.__new__(Agent)
-    agent.config = SimpleNamespace(
-        id="agent-1",
-        enable_retrieval=False,
-        enable_planning=False,
-        enable_reflection=False,
-    )
-    agent.tool_manager = _StubToolManager()  # type: ignore[assignment]
-    agent._register_tools = lambda tools: captured_registrations.append(tools)  # type: ignore[method-assign]
-
-    # The actual override path lives inside `_do`; rather than driving the
-    # whole loop, exercise the ValueError gate directly. The contract: when
-    # `effective_retrieval` is True but no retrieval tool is registered, the
-    # agent must raise rather than silently install one.
-    enable_retrieval_override = True
-    effective_retrieval = (
-        enable_retrieval_override if enable_retrieval_override is not None else agent.config.enable_retrieval
-    )
-    assert effective_retrieval is True
-
-    if effective_retrieval and agent.tool_manager.get_tool("retrieval") is None:
-        with pytest.raises(ValueError, match="enable_retrieval=False"):
-            raise ValueError(
-                "Retrieval requested at runtime but the agent's persisted config has "
-                "enable_retrieval=False; the capability tool was not registered at init. "
-                "Update the agent config to enable retrieval, or drop the runtime override."
-            )
-
-    # The defining invariant: no permanent registration leaked onto the
-    # shared agent instance.
-    assert captured_registrations == []
-
-
-@pytest.mark.asyncio
-async def test_agent_auto_retrieval_threads_runtime_options():
+async def test_agent_does_not_run_retrieval_before_llm():
     from framework.agents.agent import Agent
     from framework.models.executable import ExecutionContext
 
-    class _StopAfterRetrieval(Exception):
+    class _StopBeforeLlm(Exception):
         pass
 
-    class _StubToolManager:
-        def get_tool(self, name: str):
-            assert name == "retrieval"
-            return object()
-
-    captured: dict[str, object] = {}
-
-    async def _capture_retrieve(**kwargs):  # noqa: ANN003
-        captured.update(kwargs)
-        yield Event.end(call_id="retrieve_agent-db-1", result={"total_results": 0})
+    retrieve_called = False
 
     async def _stop_before_llm(**_kwargs):  # noqa: ANN003
-        raise _StopAfterRetrieval
+        raise _StopBeforeLlm
+
+    async def _fail_if_retrieved(**_kwargs):  # noqa: ANN003
+        nonlocal retrieve_called
+        retrieve_called = True
+        yield Event.end(call_id="retrieve_agent-db-1", result={"total_results": 0})
 
     agent = Agent.__new__(Agent)
     agent.name = "TestAgent"
-    agent.config = SimpleNamespace(id="agent-db-1", enable_retrieval=True)
+    agent.config = SimpleNamespace(id="agent-db-1")
     agent._llm_service = object()
-    agent.tool_manager = _StubToolManager()  # type: ignore[assignment]
     agent._ensure_initialized = lambda: None  # type: ignore[method-assign]
-    agent.retrieve = _capture_retrieve  # type: ignore[method-assign]
+    agent.retrieve = _fail_if_retrieved  # type: ignore[method-assign]
     agent._prepare_run = _stop_before_llm  # type: ignore[method-assign]
 
-    with pytest.raises(_StopAfterRetrieval):
+    with pytest.raises(_StopBeforeLlm):
         async for _ in agent._do(
             input="Need context",
             context=ExecutionContext(call_id="agent-call", conversation_history=[]),
-            enable_retrieval=True,
-            retrieval_options={
-                "knowledge_bases": ["kb-1"],
-                "limit": 3,
-                "search_type": "keyword",
-                "metadata_filters": {"category": "support"},
-                "enable_mmr": False,
-            },
         ):
             pass
 
-    assert captured["knowledge_bases"] == ["kb-1"]
-    assert captured["limit"] == 3
-    assert captured["search_type"] == "keyword"
-    assert captured["metadata_filters"] == {"category": "support"}
-    assert captured["enable_mmr"] is False
+    assert retrieve_called is False

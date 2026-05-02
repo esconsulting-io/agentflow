@@ -24,6 +24,7 @@ _SENTINEL: Final[object] = object()
 # used, so the cross-worker sharing is transparent to callers.
 _SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
 _SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process (local fallback)
+_REMOVED_CAPABILITY_SETTINGS: Final[frozenset[str]] = frozenset({"enableRetrieval"})
 
 _settings_cache = SharedCache(
     cache_name="user_settings",
@@ -47,7 +48,7 @@ DEFAULT_SETTINGS = {
         "aboutUser": "",
     },
     "appearance": {"chatBackgroundCss": ""},
-    "capabilities": {"enableRetrieval": False, "enablePlanning": False, "enableReflection": False},
+    "capabilities": {"enablePlanning": False, "enableReflection": False},
     "generation": {
         "maxTokensOverride": None,
         "topPOverride": None,
@@ -111,11 +112,11 @@ class SettingsService:
             logger.debug(f"Settings cache HIT for {user_id}")
             return cached
 
-        tenant = self._require_tenant_context("update_user_settings")
+        tenant = self._require_tenant_context("get_settings")
         try:
             db = await get_database()
             user_settings = await db.get_user_settings(user_id)
-            override = user_settings.settings if user_settings else {}
+            override = self._normalize_settings(user_settings.settings if user_settings else {})
             merged = self._deep_merge(DEFAULT_SETTINGS, override)
 
             await _settings_cache.set(cache_key, merged)
@@ -145,7 +146,8 @@ class SettingsService:
             # Get existing user settings
             existing = await db.get_user_settings(user_id)
 
-            updated_settings = self._deep_merge(existing.settings, settings) if existing else settings
+            existing_settings = self._normalize_settings(existing.settings) if existing else {}
+            updated_settings = self._deep_merge(existing_settings, self._normalize_settings(settings))
 
             # Upsert to database
             await db.upsert_user_settings(user_id, updated_settings)
@@ -159,7 +161,7 @@ class SettingsService:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                merged = self._deep_merge(DEFAULT_SETTINGS, settings)
+                merged = self._deep_merge(DEFAULT_SETTINGS, self._normalize_settings(settings))
             else:
                 logger.error(f"Error updating user settings for {user_id}: {e}")
                 raise
@@ -207,6 +209,15 @@ class SettingsService:
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings (freshly owned copy)."""
         return self._deep_merge(DEFAULT_SETTINGS, {})
+
+    @staticmethod
+    def _normalize_settings(settings: dict[str, Any]) -> dict[str, Any]:
+        normalized = SettingsService._deep_merge(settings, {})
+        capabilities = normalized.get("capabilities")
+        if isinstance(capabilities, dict):
+            for key in _REMOVED_CAPABILITY_SETTINGS:
+                capabilities.pop(key, None)
+        return normalized
 
     @staticmethod
     def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

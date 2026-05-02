@@ -81,8 +81,11 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session"):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
         return []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return {}, []
 
     async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
         return []
@@ -105,6 +108,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
@@ -197,8 +201,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session"):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
         return []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return {}, []
 
     async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
         return []
@@ -227,6 +234,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)

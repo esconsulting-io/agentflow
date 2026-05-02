@@ -28,7 +28,12 @@ from typing import Any
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import Category, PromptBlockRegistration, prompt_block_registry
+from framework.prompts.block_registry import (
+    Category,
+    PromptBlockRegistration,
+    prompt_block_name_context,
+    prompt_block_registry,
+)
 
 logger = get_logger()
 
@@ -141,7 +146,8 @@ def _import_prompt_module(path: Path, *, name: str) -> None:
     before = dict(prompt_block_registry._blocks)
 
     try:
-        spec.loader.exec_module(module)
+        with prompt_block_name_context(name):
+            spec.loader.exec_module(module)
         _validate_dynamic_prompt_registration(path, name=name, before=before)
     except BaseException:
         # Don't leave a broken module in sys.modules — the next discovery scan

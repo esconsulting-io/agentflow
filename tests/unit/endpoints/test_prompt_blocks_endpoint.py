@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import HTTPException
+import pytest
+
+import app.endpoints.prompt_blocks as prompt_blocks_endpoint
+from app.endpoints.prompt_blocks import (
+    PromptBlockCreateRequest,
+    PromptBlockPreviewRequest,
+    PromptBlockUpdateRequest,
+    _require_prompt_block_admin,
+    create_prompt_block,
+    delete_prompt_block,
+    get_prompt_block,
+    list_prompt_blocks,
+    preview_prompt_block,
+    update_prompt_block,
+)
+from framework.database.base import PromptBlockData
+from framework.prompts.block_registry import prompt_block, prompt_block_registry
+
+pytestmark = pytest.mark.unit
+
+
+class _FakePromptBlockDB:
+    def __init__(self):
+        self.rows: dict[str, PromptBlockData] = {}
+
+    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
+        rows = list(self.rows.values())
+        if agent_name is None:
+            return rows
+        return [row for row in rows if not row.agents or agent_name in row.agents]
+
+    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
+        return self.rows.get(name)
+
+    async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
+        row = _make_prompt_block(
+            name=kwargs["name"],
+            description=kwargs["description"],
+            message=kwargs["message"],
+            type=kwargs["block_type"],
+            mode=kwargs["mode"],
+            scope=kwargs["scope"],
+            tags=kwargs["tags"],
+            order=kwargs["order"],
+            ttl=kwargs["ttl"],
+            agents=kwargs["agents"],
+            body=kwargs["body"],
+            enabled=kwargs["enabled"],
+            created_by_user_id=kwargs["created_by_user_id"],
+        )
+        self.rows[row.name] = row
+        return row
+
+    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
+        row = self.rows.get(name)
+        if row is None:
+            return None
+        data = row.model_dump()
+        data.update(updates)
+        if "block_type" in updates:
+            data["type"] = updates["block_type"]
+        self.rows[name] = PromptBlockData(**data)
+        return self.rows[name]
+
+    async def delete_prompt_block(self, name: str) -> bool:
+        return self.rows.pop(name, None) is not None
+
+
+def _make_prompt_block(
+    *,
+    name: str,
+    description: str = "",
+    message: str = "system",
+    type: str = "static",
+    mode: str = "cached",
+    scope: str = "conversation",
+    tags: list[str] | None = None,
+    order: int | None = None,
+    ttl: int | None = None,
+    agents: list[str] | None = None,
+    body: str | None = "body",
+    enabled: bool = True,
+    created_by_user_id: str | None = "user-1",
+) -> PromptBlockData:
+    now = datetime(2026, 5, 1)
+    return PromptBlockData(
+        id=f"id-{name}",
+        name=name,
+        description=description,
+        message=message,
+        type=type,
+        mode=mode,
+        scope=scope,
+        tags=tags or [],
+        order=order,
+        ttl=ttl,
+        agents=agents or [],
+        body=body,
+        enabled=enabled,
+        created_by_user_id=created_by_user_id,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_prompt_block_registry():
+    snapshot = dict(prompt_block_registry._blocks)
+    yield
+    prompt_block_registry._blocks = snapshot
+
+
+@pytest.fixture
+def fake_db(monkeypatch):
+    db = _FakePromptBlockDB()
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", lambda **_kwargs: None)
+    return db
+
+
+def _user(*, admin: bool = True):
+    return SimpleNamespace(
+        auth0_user_id="user-1",
+        tenant_name="tenant-a",
+        principal_type="user",
+        token_scopes=["agentflow:admin"] if admin else [],
+    )
+
+
+def test_prompt_block_admin_guard_rejects_non_admin_user():
+    with pytest.raises(HTTPException) as exc:
+        _require_prompt_block_admin(_user(admin=False))
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "This endpoint requires a tenant admin principal."
+
+
+@pytest.mark.asyncio
+async def test_create_static_prompt_block_uses_body(fake_db):
+    request = PromptBlockCreateRequest(
+        name="account_guidance",
+        description="Guidance for accounts.",
+        body="Prioritize renewal risk.",
+        tags=["crm", "guidance"],
+    )
+
+    result = await create_prompt_block(request, current_user=_user())
+
+    assert result["name"] == "account_guidance"
+    assert result["type"] == "static"
+    assert result["body"] == "Prioritize renewal risk."
+    assert fake_db.rows["account_guidance"].body == "Prioritize renewal risk."
+
+
+@pytest.mark.asyncio
+async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    fake_db.rows["dynamic_context"] = _make_prompt_block(
+        name="dynamic_context",
+        type="dynamic",
+        body=None,
+        enabled=False,
+        order=5,
+        tags=["memory"],
+    )
+
+    result = await list_prompt_blocks(_current_user=_user())
+    block = next(item for item in result["blocks"] if item["name"] == "dynamic_context")
+
+    assert block["type"] == "dynamic"
+    assert block["enabled"] is False
+    assert block["order"] == 5
+    assert block["tags"] == ["memory"]
+    assert "body" not in block
+
+
+@pytest.mark.asyncio
+async def test_update_dynamic_prompt_block_rejects_body(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    with pytest.raises(HTTPException) as exc:
+        await update_prompt_block(
+            "dynamic_context",
+            PromptBlockUpdateRequest(body="not allowed"),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "do not accept body" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    result = await update_prompt_block(
+        "dynamic_context",
+        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"]),
+        current_user=_user(),
+    )
+
+    assert result["enabled"] is False
+    assert result["order"] == 15
+    assert result["tags"] == ["entity", "evidence"]
+    assert fake_db.rows["dynamic_context"].type == "dynamic"
+    assert fake_db.rows["dynamic_context"].body is None
+
+
+@pytest.mark.asyncio
+async def test_update_dynamic_prompt_block_type_only_is_noop(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    result = await update_prompt_block(
+        "dynamic_context",
+        PromptBlockUpdateRequest(type="dynamic"),
+        current_user=_user(),
+    )
+
+    assert result["name"] == "dynamic_context"
+    assert "dynamic_context" not in fake_db.rows
+
+
+@pytest.mark.asyncio
+async def test_get_static_db_prompt_block_includes_body(fake_db):
+    fake_db.rows["account_guidance"] = _make_prompt_block(
+        name="account_guidance",
+        body="Prioritize renewal risk.",
+    )
+
+    result = await get_prompt_block("account_guidance", _current_user=_user())
+
+    assert result["name"] == "account_guidance"
+    assert result["body"] == "Prioritize renewal risk."
+
+
+@pytest.mark.asyncio
+async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    fake_db.rows["dynamic_context"] = _make_prompt_block(
+        name="dynamic_context",
+        type="dynamic",
+        body=None,
+        enabled=True,
+    )
+
+    result = await preview_prompt_block(
+        "dynamic_context",
+        PromptBlockPreviewRequest(agent_name="MainAgent"),
+        current_user=_user(),
+        credentials=None,
+    )
+
+    assert result["status"] == "ok"
+    assert result["wrapped"] == "<dynamic_context>\nruntime body\n</dynamic_context>"
+
+
+@pytest.mark.asyncio
+async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
+    @prompt_block(name="dynamic_context", agent="MainAgent")
+    async def dynamic_context() -> str:
+        return "runtime body"
+
+    fake_db.rows["dynamic_context"] = _make_prompt_block(
+        name="dynamic_context",
+        type="dynamic",
+        body=None,
+    )
+
+    result = await delete_prompt_block("dynamic_context", _current_user=_user())
+
+    assert result == {"deleted": True, "name": "dynamic_context"}
+    assert "dynamic_context" not in fake_db.rows
+
+
+@pytest.mark.asyncio
+async def test_update_static_prompt_block_rejects_null_body(fake_db):
+    fake_db.rows["account_guidance"] = _make_prompt_block(name="account_guidance")
+
+    with pytest.raises(HTTPException) as exc:
+        await update_prompt_block(
+            "account_guidance",
+            PromptBlockUpdateRequest(body=None),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "cannot be null" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
+    fake_db.rows["old_dynamic_context"] = _make_prompt_block(
+        name="old_dynamic_context",
+        type="dynamic",
+        body=None,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await update_prompt_block(
+            "old_dynamic_context",
+            PromptBlockUpdateRequest(enabled=False),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "local code registration" in exc.value.detail

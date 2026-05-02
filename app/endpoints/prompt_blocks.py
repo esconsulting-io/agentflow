@@ -1,0 +1,426 @@
+"""First-class prompt block management endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from config.settings import MAIN_AGENT_NAME
+from framework.content_layout import normalize_agents
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import (
+    invalidate_prompt_block_cache,
+    normalize_prompt_mode,
+    normalize_prompt_tags,
+    prompt_block_registry,
+    validate_prompt_block_name,
+    wrap_prompt_block,
+)
+from framework.prompts.db_blocks import prompt_block_data_to_dict
+
+logger = get_logger()
+router = APIRouter(tags=["prompt-blocks"])
+security = HTTPBearer(auto_error=False)
+
+_PREVIEW_TIMEOUT_SEC = 8.0
+_NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl"})
+_ADMIN_DETAIL = "This endpoint requires a tenant admin principal."
+
+
+class PromptBlockCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str = ""
+    message: Literal["system", "user"] | None = None
+    type: Literal["static"] = "static"
+    mode: Literal["cached", "real_time"] | None = None
+    scope: Literal["conversation", "turn"] | None = None
+    tags: list[str] = Field(default_factory=list)
+    order: int | None = None
+    ttl: int | None = Field(default=None, ge=1, le=3600)
+    agents: list[str] = Field(default_factory=list)
+    body: str
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: list[str]) -> list[str]:
+        return normalize_prompt_tags(value)
+
+    @field_validator("agents")
+    @classmethod
+    def validate_agents(cls, value: list[str]) -> list[str]:
+        return normalize_agents(value)
+
+    @field_validator("description", "body")
+    @classmethod
+    def validate_strings(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("value must be a string")
+        return value
+
+    @model_validator(mode="after")
+    def apply_defaults(self) -> PromptBlockCreateRequest:
+        if self.scope is None:
+            self.scope = "conversation"
+        if self.message is None:
+            self.message = "user" if self.scope == "turn" else "system"
+        self.mode = normalize_prompt_mode(self.mode, default="real_time" if self.scope == "turn" else "cached")
+        return self
+
+
+class PromptBlockUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    message: Literal["system", "user"] | None = None
+    type: Literal["static", "dynamic"] | None = None
+    mode: Literal["cached", "real_time"] | None = None
+    scope: Literal["conversation", "turn"] | None = None
+    tags: list[str] | None = None
+    order: int | None = None
+    ttl: int | None = Field(default=None, ge=1, le=3600)
+    agents: list[str] | None = None
+    body: str | None = None
+    enabled: bool | None = None
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_prompt_tags(value) if value is not None else None
+
+    @field_validator("agents")
+    @classmethod
+    def validate_agents(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_agents(value) if value is not None else None
+
+    @field_validator("description", "body")
+    @classmethod
+    def validate_optional_strings(cls, value: str | None) -> str | None:
+        if value is not None and not isinstance(value, str):
+            raise ValueError("value must be a string")
+        return value
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value: str | None) -> str | None:
+        return normalize_prompt_mode(value, default="cached") if value is not None else None
+
+
+class PromptBlockPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_name: str | None = MAIN_AGENT_NAME
+    body: str | None = None
+
+
+def _registry_block_to_dict(name: str, *, include_body: bool = False) -> dict[str, Any] | None:
+    reg = prompt_block_registry.get_block(name)
+    if reg is None:
+        return None
+    data: dict[str, Any] = {
+        "name": reg.name,
+        "description": reg.description,
+        "message": reg.message,
+        "type": reg.block_type,
+        "mode": reg.mode,
+        "scope": reg.scope,
+        "tags": reg.tags,
+        "order": reg.order,
+        "ttl": reg.ttl,
+        "agents": reg.agents,
+        "enabled": reg.enabled,
+        "created_by": None,
+        "created_at": None,
+        "updated_at": None,
+    }
+    if include_body and reg.content is not None:
+        data["body"] = reg.content
+    return data
+
+
+def _merge_registry_block_override(registry_block: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    if not override:
+        return registry_block
+    merged = dict(registry_block)
+    for key in (
+        "description",
+        "message",
+        "mode",
+        "scope",
+        "tags",
+        "order",
+        "ttl",
+        "agents",
+        "enabled",
+        "created_by",
+        "created_at",
+        "updated_at",
+    ):
+        if key in override:
+            merged[key] = override[key]
+    return merged
+
+
+def _validated_update_payload(request: PromptBlockUpdateRequest) -> dict[str, Any]:
+    updates = request.model_dump(exclude_unset=True)
+    for key, value in updates.items():
+        if value is None and key not in _NULLABLE_UPDATE_FIELDS:
+            raise HTTPException(status_code=400, detail=f"Prompt block field {key!r} cannot be null")
+    return updates
+
+
+def _all_registry_block_dicts() -> list[dict[str, Any]]:
+    return [
+        data
+        for reg in sorted(
+            prompt_block_registry.get_all_blocks(),
+            key=lambda item: (item.order if item.order is not None else 10_000, item.name),
+        )
+        if (data := _registry_block_to_dict(reg.name)) is not None
+    ]
+
+
+async def _db_prompt_block(name: str):
+    db = await get_database()
+    return await db.get_prompt_block(name)
+
+
+def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
+    require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
+    return current_principal
+
+
+@router.get("/prompt-blocks")
+async def list_prompt_blocks(
+    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, list[dict[str, Any]]]:
+    """List code-registered and DB-backed prompt blocks."""
+    db = await get_database()
+    db_rows = await db.list_prompt_blocks()
+    db_by_name = {row.name: prompt_block_data_to_dict(row, include_body=False) for row in db_rows}
+    registry_blocks = [
+        _merge_registry_block_override(block, db_by_name.get(block["name"])) for block in _all_registry_block_dicts()
+    ]
+    seen = {block["name"] for block in registry_blocks}
+    db_blocks = [prompt_block_data_to_dict(row, include_body=False) for row in db_rows if row.name not in seen]
+    blocks = sorted(
+        [*registry_blocks, *db_blocks],
+        key=lambda block: (block.get("order") if block.get("order") is not None else 10_000, block["name"]),
+    )
+    return {"blocks": blocks}
+
+
+@router.post("/prompt-blocks", status_code=201)
+async def create_prompt_block(
+    request: PromptBlockCreateRequest,
+    current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Create a DB-backed static prompt block."""
+    if prompt_block_registry.get_block(request.name) is not None:
+        raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} is code-managed")
+    db = await get_database()
+    existing = await db.get_prompt_block(request.name)
+    if existing is not None:
+        raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} already exists")
+    try:
+        row = await db.create_prompt_block(
+            name=request.name,
+            description=request.description,
+            message=request.message or "system",
+            block_type=request.type,
+            mode=request.mode or "cached",
+            scope=request.scope or "conversation",
+            tags=request.tags,
+            order=request.order,
+            ttl=request.ttl,
+            agents=request.agents,
+            body=request.body,
+            enabled=request.enabled,
+            created_by_user_id=current_user.auth0_user_id,
+        )
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} already exists") from exc
+    except SQLAlchemyError as exc:
+        logger.error(f"Failed to create prompt block {request.name!r}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create prompt block") from exc
+    return prompt_block_data_to_dict(row, include_body=True)
+
+
+@router.get("/prompt-blocks/{name}")
+async def get_prompt_block(
+    name: str = Path(...),
+    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Fetch prompt block metadata and static body when available."""
+    block_name = validate_prompt_block_name(name)
+    db_row = await _db_prompt_block(block_name)
+    registry_block = _registry_block_to_dict(block_name, include_body=True)
+    if registry_block is not None:
+        override = prompt_block_data_to_dict(db_row, include_body=False) if db_row is not None else None
+        return _merge_registry_block_override(registry_block, override)
+    if db_row is not None:
+        return prompt_block_data_to_dict(db_row, include_body=True)
+    raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+
+
+@router.patch("/prompt-blocks/{name}")
+async def update_prompt_block(
+    name: str,
+    request: PromptBlockUpdateRequest,
+    current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Update a DB-backed static block or code-managed dynamic metadata."""
+    block_name = validate_prompt_block_name(name)
+    updates = _validated_update_payload(request)
+    reg = prompt_block_registry.get_block(block_name)
+    if reg is not None:
+        if reg.block_type != "dynamic":
+            raise HTTPException(status_code=400, detail="Code-managed static prompt blocks cannot be edited here")
+        if "body" in updates:
+            raise HTTPException(status_code=400, detail="Dynamic prompt blocks do not accept body through the API")
+        if updates.get("type") not in (None, "dynamic"):
+            raise HTTPException(status_code=400, detail="Code-managed dynamic prompt blocks must remain dynamic")
+        metadata_updates = {key: value for key, value in updates.items() if key != "type"}
+        db = await get_database()
+        existing = await db.get_prompt_block(block_name)
+        if not metadata_updates:
+            registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
+            override = prompt_block_data_to_dict(existing, include_body=False) if existing is not None else None
+            return _merge_registry_block_override(registry_block, override)
+        updates = {**metadata_updates, "type": "dynamic"}
+        if existing is None:
+            row = await db.create_prompt_block(
+                name=block_name,
+                description=updates.get("description", reg.description),
+                message=updates.get("message", reg.message or "system"),
+                block_type="dynamic",
+                mode=updates.get("mode", reg.mode or "cached"),
+                scope=updates.get("scope", reg.scope or "conversation"),
+                tags=updates.get("tags", reg.tags),
+                order=updates.get("order", reg.order),
+                ttl=updates.get("ttl", reg.ttl),
+                agents=updates.get("agents", reg.agents),
+                body=None,
+                enabled=updates.get("enabled", reg.enabled),
+                created_by_user_id=current_user.auth0_user_id,
+            )
+        else:
+            row = await db.update_prompt_block(block_name, updates)
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+        registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
+        return _merge_registry_block_override(
+            registry_block,
+            prompt_block_data_to_dict(row, include_body=False) if row is not None else None,
+        )
+    if "type" in updates and updates["type"] != "static":
+        raise HTTPException(status_code=400, detail="Only static prompt blocks can be stored through this API")
+    db = await get_database()
+    existing = await db.get_prompt_block(block_name)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    if existing.type != "static":
+        raise HTTPException(status_code=400, detail="Dynamic prompt blocks require a local code registration")
+    row = await db.update_prompt_block(block_name, updates)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    return prompt_block_data_to_dict(row, include_body=True)
+
+
+@router.delete("/prompt-blocks/{name}")
+async def delete_prompt_block(
+    name: str,
+    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Disable/delete a DB-backed static block or dynamic metadata override."""
+    block_name = validate_prompt_block_name(name)
+    db = await get_database()
+    reg = prompt_block_registry.get_block(block_name)
+    db_row = await db.get_prompt_block(block_name)
+    if reg is not None and not (reg.block_type == "dynamic" and db_row is not None and db_row.type == "dynamic"):
+        raise HTTPException(status_code=400, detail="Code-managed prompt blocks cannot be deleted through the API")
+    deleted = await db.delete_prompt_block(block_name)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    return {"deleted": True, "name": block_name}
+
+
+@router.post("/prompt-blocks/{name}/preview")
+async def preview_prompt_block(
+    name: str,
+    request: PromptBlockPreviewRequest | None = None,
+    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> dict[str, Any]:
+    """Preview one static or local dynamic prompt block."""
+    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    block_name = validate_prompt_block_name(name)
+    preview_request = request or PromptBlockPreviewRequest()
+    db_row = await _db_prompt_block(block_name)
+    if db_row is not None and db_row.type == "static":
+        body = preview_request.body if preview_request.body is not None else db_row.body
+        try:
+            wrapped = wrap_prompt_block(block_name, body)
+        except ValueError as exc:
+            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+        return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
+
+    reg = prompt_block_registry.get_block(block_name)
+    if reg is None:
+        raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    if reg.content is not None and reg.builder is None:
+        body = preview_request.body if preview_request.body is not None else reg.content
+        try:
+            wrapped = wrap_prompt_block(block_name, body)
+        except ValueError as exc:
+            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+        return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
+
+    try:
+        metadata_overrides = (
+            {block_name: prompt_block_data_to_dict(db_row, include_body=False)}
+            if db_row is not None and db_row.type == "dynamic"
+            else None
+        )
+        built = await asyncio.wait_for(
+            prompt_block_registry.build_blocks(
+                preview_request.agent_name or MAIN_AGENT_NAME,
+                names=[block_name],
+                metadata_overrides=metadata_overrides,
+                raise_on_error=True,
+            ),
+            timeout=_PREVIEW_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        return {"name": block_name, "status": "timeout", "wrapped": ""}
+    except Exception as exc:  # noqa: BLE001 - preview should expose render status
+        return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+    wrapped = built.get(block_name, "")
+    return {"name": block_name, "status": "ok" if wrapped else "empty", "wrapped": wrapped}
+
+
+@router.post("/prompt-blocks/{name}/invalidate-cache")
+async def invalidate_prompt_block(
+    name: str,
+    current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Clear cached output for a local dynamic prompt block."""
+    block_name = validate_prompt_block_name(name)
+    evicted = invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
+    return {"name": block_name, "evicted": evicted}

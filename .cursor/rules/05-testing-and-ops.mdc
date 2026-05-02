@@ -169,8 +169,8 @@ scripts/migrate_all_databases.sh
 ### Drift Repair Migrations
 Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intentionally inert downgrade when reversing would drop a column that legitimately exists in correctly migrated databases. `0042_repair_kb_enrichment_completed_at.py` is the current example: it only ensures `knowledge_bases.enrichment_completed_at` exists after drifted stamps.
 
-### Retrieval Capability Migration
-`0043_restore_agent_retrieval_capability.py` restores the database-backed `enable_retrieval` capability column for agents. Keep decorator config, tenant bootstrap convergence, capability endpoints, and execution-time KB narrowing aligned when changing retrieval behavior.
+### Retrieval Surfaces
+Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.
 
 ## Pre-Commit Hooks
 Configured in `.pre-commit-config.yaml` (14+ hooks):

@@ -181,6 +181,9 @@ class PartExtraMetadata(BaseModel):
 AGENT_TEXT_PART_TYPE = "agent_text"
 AGENT_REASONING_PART_TYPE = "agent_reasoning"
 AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
+LEGACY_SYSTEM_CONTEXT_PART_TYPE = "system_context"
+SYSTEM_EVENT_PART_TYPE = "system_event"
+SYSTEM_EVENT_PART_TYPES = frozenset({SYSTEM_EVENT_PART_TYPE, LEGACY_SYSTEM_CONTEXT_PART_TYPE})
 
 
 class ConversationPartData(BaseModel):
@@ -305,6 +308,27 @@ class PromptConfigData(BaseModel):
     user_id: str | None = None
     block_ids: list[str]
     custom_instructions: str | None = None
+    created_by_user_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PromptBlockData(BaseModel):
+    """Data structure for DB-backed prompt block rows."""
+
+    id: str
+    name: str
+    description: str = ""
+    message: str = "system"
+    type: str = "static"
+    mode: str = "cached"
+    scope: str = "conversation"
+    tags: list[str] = Field(default_factory=list)
+    order: int | None = None
+    ttl: int | None = None
+    agents: list[str] = Field(default_factory=list)
+    body: str | None = None
+    enabled: bool = True
     created_by_user_id: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -730,6 +754,48 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def delete_prompt_config(self, agent_id: str, user_id: str | None) -> bool:
         """Delete a prompt config row for an agent/user scope."""
+        pass
+
+    # Prompt block operations
+    @abstractmethod
+    async def create_prompt_block(
+        self,
+        *,
+        name: str,
+        description: str,
+        message: str,
+        block_type: str,
+        mode: str,
+        scope: str,
+        tags: list[str],
+        order: int | None,
+        ttl: int | None,
+        agents: list[str],
+        body: str | None,
+        enabled: bool,
+        created_by_user_id: str | None,
+    ) -> PromptBlockData:
+        """Create a DB-backed prompt block."""
+        pass
+
+    @abstractmethod
+    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
+        """Get a DB-backed prompt block by name."""
+        pass
+
+    @abstractmethod
+    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
+        """List active DB-backed prompt blocks, optionally filtered by agent name."""
+        pass
+
+    @abstractmethod
+    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
+        """Update a DB-backed prompt block by name."""
+        pass
+
+    @abstractmethod
+    async def delete_prompt_block(self, name: str) -> bool:
+        """Soft-delete a DB-backed prompt block by name."""
         pass
 
     # Access control operations

@@ -46,7 +46,7 @@ async def _write_action_context_if_transitioned(
     old_state: dict[str, Any],
     new_state: dict[str, Any],
 ) -> None:
-    """Write system_context parts for any artifact actions whose truthiness flipped.
+    """Write system event parts for any artifact actions whose truthiness flipped.
 
     Compares old_state vs new_state and writes on EITHER direction — falsy
     to truthy (the user did X) and truthy to falsy (the user undid X). The
@@ -95,7 +95,7 @@ _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
 
 # Upper bound on the serialized JSON body of an artifact-action summary.
-# Every action writes a ``system_context`` part the LLM replays verbatim, so
+# Every action writes a durable system event the LLM replays verbatim, so
 # large summaries inflate every subsequent turn. 16 KB is generous for the
 # shape multi-event artifacts produce (field deltas, task names) while still
 # bounding authenticated-user write volume.
@@ -380,10 +380,10 @@ async def record_artifact_action(
 
     For terminal-action artifacts (e.g. ``draft_email``'s ``sent``), the
     state-diff path in ``PATCH /state`` is sufficient — one action fires
-    once, upserting a single ``system_context`` slot. This endpoint supports
+    once, upserting a single system-event slot. This endpoint supports
     artifacts whose users produce multiple events over time (e.g. a tasks
     table where a user creates, edits, or deletes rows): each event carries
-    a client-generated ``eventId`` so its ``system_context`` part is
+    a client-generated ``eventId`` so its system-event part is
     independently addressable and re-delivery is idempotent.
 
     ``actionName`` must be declared in the artifact type's ``actions`` spec —

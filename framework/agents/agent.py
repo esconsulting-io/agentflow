@@ -129,53 +129,6 @@ def _stringify_user_input_for_capabilities(user_input: Any) -> str:
     return str(user_input)
 
 
-def _extract_text_input(user_input: Any) -> str:
-    """Pull the existing text portion out of a multimodal input.
-
-    Returns the first `type=="text"` part's text, or the input itself if
-    it's already a string. Falls back to empty string for unexpected
-    shapes — the caller is expected to pass either a string or a list of
-    content parts (the OpenAI/Anthropic chat-message convention).
-    """
-    if isinstance(user_input, str):
-        return user_input
-    if not isinstance(user_input, list):
-        return ""
-    for part in user_input:
-        if isinstance(part, dict) and part.get("type") == "text":
-            text = part.get("text")
-            if isinstance(text, str):
-                return text
-    return ""
-
-
-def _replace_text_input(user_input: Any, text: str) -> Any:
-    """Replace text content parts while preserving non-text parts."""
-    if isinstance(user_input, str):
-        return text
-    if not isinstance(user_input, list):
-        return text
-
-    updated_parts: list[Any] = []
-    replaced = False
-    for part in user_input:
-        if not isinstance(part, dict):
-            updated_parts.append(part)
-            continue
-        if part.get("type") != "text":
-            updated_parts.append(dict(part))
-            continue
-        if replaced:
-            continue
-        updated = dict(part)
-        updated["text"] = text
-        updated_parts.append(updated)
-        replaced = True
-    if not replaced:
-        updated_parts.insert(0, {"type": "text", "text": text})
-    return updated_parts
-
-
 def _reflection_attempt_metadata(
     reflection_result: dict[str, Any],
     *,
@@ -395,7 +348,7 @@ class Agent(PromptMixin, Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """Register planning / reflection capability tools when their flags are set.
+        """Register built-in capability tools when their flags are set.
 
         Raises on registration failure: a tool registry that can't hand us the
         capability tools, or a ``ToolManager`` that rejects them, points at a
@@ -405,8 +358,6 @@ class Agent(PromptMixin, Executable):
         enabled: set[str] = set()
         if self.config.enable_planning:
             enabled.add("planning")
-        if self.config.enable_retrieval:
-            enabled.add("retrieval")
         if self.config.enable_reflection:
             enabled.add("reflection")
         capability_tools = tool_registry.get_capability_tools()
@@ -683,7 +634,6 @@ class Agent(PromptMixin, Executable):
         """Get agent capabilities."""
         return {
             "planning": self.config.enable_planning,
-            "retrieval": self.config.enable_retrieval,
             "reflection": self.config.enable_reflection,
         }
 
@@ -831,7 +781,7 @@ class Agent(PromptMixin, Executable):
         ):
             working_messages[0:0] = system_messages
 
-        working_messages = self._inject_system_reminders_into_messages(
+        working_messages = self._inject_runtime_context_into_messages(
             messages=working_messages,
             request_context=request_context,
         )
@@ -1440,12 +1390,10 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         enable_planning: bool | None = None,
-        enable_retrieval: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
         capability_query: str | None = None,
-        retrieval_options: dict[str, Any] | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str] | None = None,
@@ -1492,60 +1440,6 @@ class Agent(PromptMixin, Executable):
         normalized_capability_query = _stringify_user_input_for_capabilities(
             capability_query if capability_query is not None else input
         )
-        effective_retrieval = enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval
-        if effective_retrieval:
-            # Match the planning/reflection contract: a runtime override that
-            # asks for a capability the persisted config disabled raises rather
-            # than silently mutating the cached agent. The previous on-the-fly
-            # `_register_tools([retrieval_tool])` here permanently added the
-            # retrieval tool to a shared agent instance — subsequent requests
-            # without the override would still see it in the LLM's tool catalog,
-            # bypassing the admin's "retrieval=False" intent.
-            if self.tool_manager.get_tool("retrieval") is None:
-                raise ValueError(
-                    "Retrieval requested at runtime but the agent's persisted config has "
-                    "enable_retrieval=False; the capability tool was not registered at init. "
-                    "Update the agent config to enable retrieval, or drop the runtime override."
-                )
-            retrieval_kwargs = dict(retrieval_options or {})
-            retrieval_knowledge_bases = retrieval_kwargs.pop("knowledge_bases", None)
-            retrieval_limit = retrieval_kwargs.pop("limit", 5)
-            retrieval_search_type = retrieval_kwargs.pop("search_type", "hybrid")
-            retrieval_result: dict[str, Any] | None = None
-            async for event in self.retrieve(
-                query=normalized_capability_query,
-                knowledge_bases=retrieval_knowledge_bases,
-                limit=retrieval_limit,
-                search_type=retrieval_search_type,
-                conversation_history=context.conversation_history[-10:],
-                verbose=context.verbose,
-                parent_call_id=context.call_id,
-                root_call_id=context.root_call_id,
-                conversation_id=context.conversation_id,
-                message_id=context.message_id,
-                **retrieval_kwargs,
-            ):
-                yield event
-                if event.type == EventType.END and isinstance(event.content, dict):
-                    result = event.content.get("result")
-                    if isinstance(result, dict):
-                        retrieval_result = result
-
-            if retrieval_result and int(retrieval_result.get("total_results") or 0) > 0:
-                from framework.prompts.context_aggregation import build_llm_input_with_context_tags
-
-                # Use the *existing* text part (which the execution endpoint
-                # may have already enriched with `<entity>`/`<document>` tags
-                # from `agent_input`) as the message body so the KB tags get
-                # prepended to it, not on top of it. Falling back to
-                # `normalized_capability_query` keeps the bare-query path
-                # working when the endpoint did no upstream enrichment.
-                existing_text = _extract_text_input(input) or normalized_capability_query
-                packed = build_llm_input_with_context_tags(
-                    message=existing_text,
-                    kb_results=retrieval_result,
-                )
-                input = _replace_text_input(input, packed.llm_input)
 
         run_state = await self._prepare_run(
             input=input,
@@ -1561,7 +1455,6 @@ class Agent(PromptMixin, Executable):
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
             enable_planning=enable_planning,
-            enable_retrieval=enable_retrieval,
             enable_reflection=enable_reflection,
             selected_tools=selected_tools,
             request_context=request_context,
@@ -1609,7 +1502,6 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None,
         reasoning_summary: str | None,
         enable_planning: bool | None,
-        enable_retrieval: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
         request_context: dict[str, Any] | None,
@@ -1688,7 +1580,7 @@ class Agent(PromptMixin, Executable):
 
         # Append before memory management (which may prune). Never gate on
         # last-message role: a trailing user-role replay (e.g. artifact
-        # system_context) would silently suppress the real user input.
+        # system_event) would silently suppress the real user input.
         context.conversation_history.append({"role": MessageRole.USER, "content": input})
         if history_seq_map is not None:
             history_seq_map.append(None)
@@ -1727,7 +1619,6 @@ class Agent(PromptMixin, Executable):
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_capabilities = {
             "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
-            "retrieval": (enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval),
             "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
         }
 

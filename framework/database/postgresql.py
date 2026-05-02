@@ -42,6 +42,7 @@ from framework.database.base import (
     DatabaseInterface,
     ExecutionMetricData,
     MemoryBlockData,
+    PromptBlockData,
     PromptConfigData,
     UserSettingsData,
     is_execution_request_part_type,
@@ -58,6 +59,7 @@ from framework.database.migration_models import (
     ConversationRun,
     ExecutionMetric,
     MemoryBlock,
+    PromptBlock,
     PromptConfig,
     ToolModel,
     UserSettings,
@@ -1735,7 +1737,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     additional_context=agent.additional_context,
                     max_turns=agent.max_turns,
                     enable_planning=agent.enable_planning,
-                    enable_retrieval=agent.enable_retrieval,
                     enable_reflection=agent.enable_reflection,
                     max_reflection_attempts=agent.max_reflection_attempts,
                     max_conversation_messages=agent.max_conversation_messages,
@@ -1915,7 +1916,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                         additional_context=agent_data.get("additional_context"),
                         max_turns=agent_data.get("max_turns", 10),
                         enable_planning=agent_data.get("enable_planning", False),
-                        enable_retrieval=agent_data.get("enable_retrieval", False),
                         enable_reflection=agent_data.get("enable_reflection", False),
                         max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
                         max_conversation_messages=agent_data.get("max_conversation_messages", 50),
@@ -3003,6 +3003,133 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete prompt config for agent_id={agent_id} user_id={user_id}: {e}")
             raise
 
+    # Prompt block operations
+    async def create_prompt_block(
+        self,
+        *,
+        name: str,
+        description: str,
+        message: str,
+        block_type: str,
+        mode: str,
+        scope: str,
+        tags: list[str],
+        order: int | None,
+        ttl: int | None,
+        agents: list[str],
+        body: str | None,
+        enabled: bool,
+        created_by_user_id: str | None,
+    ) -> PromptBlockData:
+        try:
+            async with self.async_session_factory() as session:
+                now = utc_now_naive()
+                db_block = PromptBlock(
+                    id=uuid.uuid4(),
+                    name=name,
+                    description=description,
+                    message=message,
+                    block_type=block_type,
+                    mode=mode,
+                    scope=scope,
+                    tags=tags,
+                    order_index=order,
+                    ttl=ttl,
+                    agents=agents,
+                    body=body,
+                    enabled=enabled,
+                    created_by_user_id=created_by_user_id,
+                    created_at=now,
+                    updated_at=now,
+                    is_active=True,
+                )
+                session.add(db_block)
+                await session.commit()
+                return self._prompt_block_to_data(db_block)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create prompt block {name!r}: {e}")
+            raise
+
+    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                result = await session.execute(stmt)
+                db_block = result.scalar_one_or_none()
+                return self._prompt_block_to_data(db_block) if db_block else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get prompt block {name!r}: {e}")
+            raise
+
+    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(PromptBlock)
+                    .where(PromptBlock.is_active.is_(True))
+                    .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
+                )
+                result = await session.execute(stmt)
+                rows = [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                if agent_name is None:
+                    return rows
+                return [row for row in rows if not row.agents or agent_name in row.agents]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
+            raise
+
+    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
+        if not updates:
+            return await self.get_prompt_block(name)
+        column_updates = {
+            "description": "description",
+            "message": "message",
+            "type": "block_type",
+            "block_type": "block_type",
+            "mode": "mode",
+            "scope": "scope",
+            "tags": "tags",
+            "order": "order_index",
+            "ttl": "ttl",
+            "agents": "agents",
+            "body": "body",
+            "enabled": "enabled",
+        }
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                result = await session.execute(stmt)
+                db_block = result.scalar_one_or_none()
+                if db_block is None:
+                    return None
+                for key, value in updates.items():
+                    column = column_updates.get(key)
+                    if column is not None:
+                        setattr(db_block, column, value)
+                db_block.updated_at = utc_now_naive()
+                await session.commit()
+                return self._prompt_block_to_data(db_block)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update prompt block {name!r}: {e}")
+            raise
+
+    async def delete_prompt_block(self, name: str) -> bool:
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                result = await session.execute(stmt)
+                db_block = result.scalar_one_or_none()
+                if db_block is None:
+                    return False
+                db_block.is_active = False
+                db_block.enabled = False
+                db_block.updated_at = utc_now_naive()
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete prompt block {name!r}: {e}")
+            raise
+
     # Access control operations
     async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
         """Verify conversation access within this tenant.
@@ -3296,7 +3423,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             additional_context=db_agent.additional_context,
             max_turns=db_agent.max_turns,
             enable_planning=db_agent.enable_planning,
-            enable_retrieval=db_agent.enable_retrieval,
             enable_reflection=db_agent.enable_reflection,
             max_reflection_attempts=db_agent.max_reflection_attempts,
             knowledge_bases=None,
@@ -3329,6 +3455,26 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_by_user_id=db_config.created_by_user_id,
             created_at=db_config.created_at,
             updated_at=db_config.updated_at,
+        )
+
+    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+        return PromptBlockData(
+            id=str(db_block.id),
+            name=db_block.name,
+            description=db_block.description or "",
+            message=db_block.message,
+            type=db_block.block_type,
+            mode=db_block.mode,
+            scope=db_block.scope,
+            tags=list(db_block.tags or []),
+            order=db_block.order_index,
+            ttl=db_block.ttl,
+            agents=list(db_block.agents or []),
+            body=db_block.body,
+            enabled=bool(db_block.enabled),
+            created_by_user_id=db_block.created_by_user_id,
+            created_at=db_block.created_at,
+            updated_at=db_block.updated_at,
         )
 
     # Memory block operations

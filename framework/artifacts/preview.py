@@ -3,7 +3,7 @@
 The artifact ``preview`` is the bridge between agent and UI:
 
 - The backend ``summarize(content)`` function returns a dict.
-- That dict is (a) embedded into ``system_context`` parts the LLM replays
+- That dict is (a) embedded into durable system events the LLM replays
   on subsequent turns, and (b) rendered by the inline card chip + detail
   panels in the chat UI.
 

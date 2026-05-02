@@ -2,20 +2,19 @@
 PROMPT.py — dynamic prompt block template.
 
 Copy this folder to prompts/<your_block_name>/ and:
-1. Set ``name=`` in the decorator to match the folder name.
-2. Implement ``render()`` to return the content the LLM should see.
-3. Add an ``agent_name: str`` parameter if the rendered content should
-   vary by agent — the framework detects the parameter via ``inspect``.
+1. Implement ``render()`` to return the body text the LLM should see.
+2. Add ``ctx: PromptContext`` if the rendered content needs request context.
+3. Set ``ttl=`` when the block can be cached across requests.
 
-Return ``""`` to opt out of rendering this block for the current request
-(e.g. when required context is missing).
+AgentFlow validates, wraps, caches, orders, and injects the returned body.
+Return ``None`` or ``""`` to skip this block for the current request.
 """
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptContext, prompt_block
 
 
-@prompt_block(name="your_block_name", agent=["MainAgent"], ttl=300)
-async def render() -> str:
-    return "<example>replace me</example>"
+@prompt_block(scope="conversation", tags=["context"], ttl=300)
+async def render(ctx: PromptContext) -> str | None:
+    return f"agent: {ctx.agent_name}\nreplace me"

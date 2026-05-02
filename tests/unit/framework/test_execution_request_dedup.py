@@ -104,8 +104,11 @@ def _patch_common_chat_dependencies(
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session"):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
         return []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return {}, []
 
     async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
         if attachment_error is not None:
@@ -132,6 +135,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
@@ -343,7 +347,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
     assert params.enable_surrounding_chunks is True
     assert params.neighboring_chunks_count == 2
     assert params.alpha == pytest.approx(0.2)
-    assert fake_agent.inputs and '<KB name="Allowed KB"' in fake_agent.inputs[0]
+    assert fake_agent.inputs and '<retrieved_knowledge name="Allowed KB"' in fake_agent.inputs[0]
 
 
 @pytest.mark.asyncio
@@ -383,7 +387,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_chat_auto_retrieval_passes_retrieval_options_to_agent(monkeypatch):
+async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabled(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     class _CapturingAgent(_FakeAgent):
@@ -412,7 +416,6 @@ async def test_chat_auto_retrieval_passes_retrieval_options_to_agent(monkeypatch
         _build_request(
             exec_mod,
             knowledge_bases=["allowed-kb"],
-            enable_retrieval=True,
             retrieval_options={
                 "search_type": "keyword",
                 "limit": 3,
@@ -427,15 +430,18 @@ async def test_chat_auto_retrieval_passes_retrieval_options_to_agent(monkeypatch
     )
 
     assert response == {"events": []}
-    search_knowledge_bases.assert_not_awaited()
-    retrieval_options = fake_agent.run_kwargs[0]["retrieval_options"]
-    assert retrieval_options["knowledge_bases"] == ["allowed-kb"]
-    assert retrieval_options["limit"] == 3
-    assert retrieval_options["search_type"] == "keyword"
-    assert retrieval_options["metadata_filters"] == {"category": "support"}
-    assert retrieval_options["enable_surrounding_chunks"] is True
-    assert retrieval_options["neighboring_chunks_count"] == 2
-    assert retrieval_options["alpha"] == pytest.approx(0.2)
+    search_knowledge_bases.assert_awaited_once()
+    assert "retrieval_options" not in fake_agent.run_kwargs[0]
+
+    search_kwargs = search_knowledge_bases.await_args.kwargs
+    assert search_kwargs["kb_ids"] == ["allowed-kb"]
+    assert search_kwargs["limit"] == 3
+    params = search_kwargs["params"]
+    assert params.search_type.value == "keyword"
+    assert params.metadata_filters == {"category": "support"}
+    assert params.enable_surrounding_chunks is True
+    assert params.neighboring_chunks_count == 2
+    assert params.alpha == pytest.approx(0.2)
 
 
 @pytest.mark.asyncio

@@ -36,7 +36,7 @@ class _RetrievalAgent:
 
     def __init__(self) -> None:
         self.retrieve_kwargs: dict[str, Any] | None = None
-        self.config = SimpleNamespace(enable_retrieval=True)
+        self.config = SimpleNamespace()
 
     def retrieve(self, **kwargs: Any):
         self.retrieve_kwargs = kwargs

@@ -1,8 +1,8 @@
 """
-Context writer for persisting ``system_context`` conversation parts.
+Context writer for persisting system-authored conversation events.
 
-Artifact-specific helpers that format ``<system_context>`` content and
-delegate to ``ConversationService.add_system_context_part``.
+Artifact-specific helpers that format ``<system_events>`` content and delegate
+to ``ConversationService.add_system_event_part``.
 """
 
 from __future__ import annotations
@@ -11,12 +11,13 @@ import json
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 
 
-def _escape_system_context_body(body: str) -> str:
+def _escape_system_event_body(body: str) -> str:
     """Neutralize characters that could let user-supplied text synthesize fake
-    ``<system_context>`` tags on the LLM's next turn.
+    system-event child tags on the LLM's next turn.
 
     Summaries are agent-authored for draft artifacts (``write_artifact_context``
     via the spec summarizer) but user-authored for per-event multi-event
@@ -24,7 +25,7 @@ def _escape_system_context_body(body: str) -> str:
     user posting ``summary={"x": "</artifact_action>..."}`` would otherwise be
     able to close the envelope early and inject new directives into the
     replayed history. Escape the three XML-significant characters the replay
-    envelope is built from — exactly what ``xml.sax.saxutils.escape`` does
+    envelope is built from - exactly what ``xml.sax.saxutils.escape`` does
     when called without the optional ``entities`` mapping.
     """
     return xml_escape(body)
@@ -37,11 +38,11 @@ async def write_artifact_context(
     content: dict[str, Any],
     state: dict[str, Any],
 ) -> None:
-    """Write a system_context summary for a draft or PATCH-updated artifact.
+    """Write a system event summary for a draft or PATCH-updated artifact.
 
     Only called for non-cache-ref paths: draft artifact creation and
     user-initiated refresh via PATCH. Cache-ref artifacts skip this
-    entirely — the agent has the summary from the tool response.
+    entirely - the agent has the summary from the tool response.
     """
     from framework.artifacts import derive_status, get_artifact
     from framework.artifacts.summarizers import get_summarizer
@@ -57,7 +58,7 @@ async def write_artifact_context(
     if not summary_dict:
         return
 
-    summary = f"[artifact_id={artifact_id} — call get_cached_result(cache_id=...) for full content]\n" + json.dumps(
+    summary = f"[artifact_id={artifact_id} - call get_cached_result(cache_id=...) for full content]\n" + json.dumps(
         summary_dict, ensure_ascii=False, default=str
     )
 
@@ -80,16 +81,13 @@ async def write_artifact_summary_part(
     status: str,
     summary: str,
 ) -> None:
-    """Persist a ``system_context`` part with an artifact summary."""
-    part_content = (
-        "<system_context>\n"
-        f'<artifact_summary id="{artifact_id}" type="{artifact_type}" '
-        f'status="{status}">\n'
-        f"{_escape_system_context_body(summary)}\n"
-        "</artifact_summary>\n"
-        "</system_context>"
+    """Persist a system event with an artifact summary."""
+    part_content = system_event_block(
+        "artifact_summary",
+        _escape_system_event_body(summary),
+        {"id": artifact_id, "type": artifact_type, "status": status},
     )
-    await ConversationService.add_system_context_part(
+    await ConversationService.add_system_event_part(
         conversation_id=conversation_id,
         content=part_content,
         part_id=f"ctx_summary_{artifact_id}",
@@ -111,15 +109,15 @@ async def write_artifact_action_part(
     summary: str,
     unique_suffix: str | None = None,
 ) -> str:
-    """Persist a ``system_context`` part with an artifact user-action.
+    """Persist a system event with an artifact user-action.
 
     The ``part_id`` is content-addressed so repeat writes upsert in place.
     Terminal actions (e.g. ``sent``, ``deleted``) fire once per artifact and
     use the default slot: ``ctx_action_{artifact_id}_{action_name}``.
 
     Multi-event artifacts (e.g. a table where the user creates / edits /
-    deletes rows over time) pass ``unique_suffix`` — a client-generated
-    event id — so each event gets its own slot:
+    deletes rows over time) pass ``unique_suffix`` - a client-generated
+    event id - so each event gets its own slot:
     ``ctx_action_{artifact_id}_{action_name}_{unique_suffix}``. The agent
     sees every event in history instead of only the most recent one.
 
@@ -133,19 +131,15 @@ async def write_artifact_action_part(
         # pass ``None`` (or omit the arg) explicitly.
         raise ValueError("unique_suffix must be non-empty when provided")
 
-    at_attr = f' at="{timestamp}"' if timestamp else ""
-    part_content = (
-        "<system_context>\n"
-        f'<artifact_action id="{artifact_id}" type="{artifact_type}" '
-        f'action="{action_name}"{at_attr}>\n'
-        f"{_escape_system_context_body(summary)}\n"
-        "</artifact_action>\n"
-        "</system_context>"
+    part_content = system_event_block(
+        "artifact_action",
+        _escape_system_event_body(summary),
+        {"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
     )
     part_id = f"ctx_action_{artifact_id}_{action_name}"
     if unique_suffix:
         part_id = f"{part_id}_{unique_suffix}"
-    await ConversationService.add_system_context_part(
+    await ConversationService.add_system_event_part(
         conversation_id=conversation_id,
         content=part_content,
         part_id=part_id,

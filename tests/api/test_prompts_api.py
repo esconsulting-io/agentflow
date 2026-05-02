@@ -17,6 +17,7 @@ from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
+from framework.prompts.runtime_blocks import compose_user_content_with_runtime_context
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
 
@@ -77,7 +78,7 @@ class FakeAgent:
             {"role": "system", "content": f"blocks={','.join(configured_blocks)}"},
         ]
 
-    def _inject_system_reminders_into_messages(
+    def _inject_runtime_context_into_messages(
         self,
         *,
         messages: list[dict[str, Any]],
@@ -89,9 +90,12 @@ class FakeAgent:
         for index in range(len(updated) - 1, -1, -1):
             if updated[index].get("role") == "user":
                 user_message = dict(updated[index])
-                content = str(user_message.get("content", "")).rstrip()
-                reminder = "<system_reminders>\npreview-datetime\n</system_reminders>"
-                user_message["content"] = f"{content}\n\n{reminder}" if content else reminder
+                user_message["content"] = compose_user_content_with_runtime_context(
+                    user_message.get("content"),
+                    prefixes=request_context.get("_user_prompt_prefix_blocks"),
+                    context_blocks=["preview-datetime"],
+                    reminders=request_context.get("_user_prompt_reminder_blocks"),
+                )
                 updated[index] = user_message
                 break
         return updated
@@ -187,6 +191,7 @@ def prompt_api_harness(monkeypatch):
     }
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
+    recall_archival_mock = AsyncMock(return_value=None)
 
     async def _current_user() -> Auth0User:
         return Auth0User(
@@ -440,8 +445,8 @@ def prompt_api_harness(monkeypatch):
     async def _resolve_entities(_context_refs: list[dict[str, str]] | None) -> list[dict[str, Any]]:
         return [{"id": "entity-1"}] if _context_refs else []
 
-    async def _build_context_blocks(_agent_name: str, **_kwargs: Any) -> dict[str, str]:
-        return {"context": "snapshot"}
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {"context": "snapshot"}, []
 
     async def _fetch_user_profile() -> dict[str, Any]:
         return {"title": "Prompt Tester"}
@@ -474,7 +479,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
-    monkeypatch.setattr(prompts_endpoints.prompt_block_registry, "build_blocks", _build_context_blocks)
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     recall_archival_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(prompts_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
@@ -760,7 +765,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert len(data["messages"]) == 5
     assert data["messages"][-1]["role"] == "user"
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
-    assert "<system_reminders>" in data["messages"][-1]["content"]
+    assert "<system_context>" in data["messages"][-1]["content"]
 
     assert captures["attachment_calls"][0] == {"file_id": "file-1", "tenant": "test-tenant"}
     assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
@@ -797,6 +802,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
 
     assert resp.status_code == 200
     user_content = resp.json()["messages"][-1]["content"]
+    assert "<system_reminders>" in user_content
     assert "<archival_memory>" in user_content
     assert "Acme renewal: CFO wants options by May 12." in user_content
     recall_archival.assert_awaited_once()

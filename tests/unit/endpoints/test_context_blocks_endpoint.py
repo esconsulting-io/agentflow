@@ -53,6 +53,9 @@ def _reg(
     order: int | None = None,
     ttl: int | None = 300,
     category: str = "context",
+    scope: str = "conversation",
+    mode: str = "cached",
+    no_cache: bool = False,
 ) -> PromptBlockRegistration:
     return PromptBlockRegistration(
         name=name,
@@ -65,12 +68,20 @@ def _reg(
         category=category,  # type: ignore[arg-type]
         order=order,
         configurable=True,
-        scope_key=lambda: "scope" if name.startswith("available_") else "",
+        scope=scope,  # type: ignore[arg-type]
+        mode=mode,  # type: ignore[arg-type]
+        no_cache=no_cache,
+        scope_key=None if no_cache else (lambda: "scope" if name.startswith("available_") else ""),
     )
 
 
 @pytest.fixture(autouse=True)
-def _clear_tool_context():
+def _clear_tool_context(monkeypatch):
+    async def _load_db_prompt_blocks(_agent_name: str, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+        assert include_disabled is True
+        return []
+
+    monkeypatch.setattr(context_blocks, "load_db_prompt_blocks", _load_db_prompt_blocks)
     clear_context()
     yield
     clear_context()
@@ -151,6 +162,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         tier: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
+        **_kwargs: Any,
     ):
         block_name = names[0] if names else ""
         build_calls.append(
@@ -252,7 +264,7 @@ async def test_build_context_blocks_can_include_content(monkeypatch):
     assert result["blocks"][0]["content"] == "visible content"
 
 
-async def test_warm_context_blocks_returns_per_block_status(monkeypatch):
+async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
     build_calls: list[dict[str, Any]] = []
 
     async def _get_agent_by_id(_agent_id: str):
@@ -275,6 +287,7 @@ async def test_warm_context_blocks_returns_per_block_status(monkeypatch):
         tier: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
+        **_kwargs: Any,
     ):
         block_name = names[0] if names else ""
         build_calls.append(
@@ -299,7 +312,7 @@ async def test_warm_context_blocks_returns_per_block_status(monkeypatch):
     monkeypatch.setattr(context_blocks.prompt_block_registry, "list", _list)
     monkeypatch.setattr(context_blocks.prompt_block_registry, "build_blocks", _build_blocks)
 
-    result = await context_blocks.warm_context_blocks(
+    result = await context_blocks.preload_context_blocks(
         "agent-db-id",
         current_user=_user(),
         credentials=_credentials(),
@@ -319,3 +332,124 @@ async def test_warm_context_blocks_returns_per_block_status(monkeypatch):
     assert all(call["skills"] == ["skill-warm"] for call in build_calls)
     assert all(call["artifacts"] == ["artifact-warm"] for call in build_calls)
     assert all(call["knowledge_bases"] is None for call in build_calls)
+
+
+async def test_preload_context_blocks_skips_non_preloadable_blocks(monkeypatch):
+    build_calls: list[list[str] | None] = []
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _load_user_settings(_user_id: str) -> dict[str, Any]:
+        return {}
+
+    def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
+        assert kwargs == {"tier": "session", "renderable_only": True}
+        return [
+            _reg("cached_context", order=1),
+            _reg("turn_context", order=2, scope="turn"),
+            _reg("realtime_context", order=3, mode="real_time"),
+            _reg("no_cache_context", order=4, no_cache=True),
+        ]
+
+    async def _build_blocks(
+        _agent_name: str,
+        *,
+        names: list[str] | None = None,
+        **_kwargs: Any,
+    ):
+        build_calls.append(list(names) if names else None)
+        block_name = names[0] if names else ""
+        return {block_name: "warm content"}
+
+    monkeypatch.setattr(context_blocks, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(context_blocks, "_load_user_settings", _load_user_settings)
+    monkeypatch.setattr(context_blocks.prompt_block_registry, "list", _list)
+    monkeypatch.setattr(context_blocks.prompt_block_registry, "build_blocks", _build_blocks)
+
+    result = await context_blocks.preload_context_blocks(
+        "agent-db-id",
+        current_user=_user(),
+        credentials=_credentials(),
+        request=context_blocks.ContextBlocksBuildRequest(
+            names=["cached_context", "turn_context", "realtime_context", "no_cache_context"]
+        ),
+    )
+
+    assert result["status"] == "ok"
+    assert result["preloadable_only"] is True
+    assert build_calls == [["cached_context"]]
+    assert {block["name"]: block["status"] for block in result["blocks"]} == {
+        "cached_context": "ok",
+        "turn_context": "not_preloadable",
+        "realtime_context": "not_preloadable",
+        "no_cache_context": "not_preloadable",
+    }
+
+
+async def test_preload_context_blocks_respects_prompt_block_metadata_overrides(monkeypatch):
+    build_calls: list[list[str] | None] = []
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _load_user_settings(_user_id: str) -> dict[str, Any]:
+        return {}
+
+    async def _load_db_prompt_blocks(_agent_name: str, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+        assert include_disabled is True
+        return [
+            {
+                "name": "turn_context",
+                "type": "dynamic",
+                "mode": "cached",
+                "scope": "conversation",
+                "order": 1,
+                "enabled": True,
+            },
+            {
+                "name": "cached_context",
+                "type": "dynamic",
+                "mode": "cached",
+                "scope": "conversation",
+                "order": 2,
+                "enabled": True,
+            },
+        ]
+
+    def _list(agent_name: str | None, **kwargs: Any) -> list[PromptBlockRegistration]:
+        assert agent_name is None
+        assert kwargs == {"tier": "session", "renderable_only": True}
+        return [
+            _reg("cached_context", order=10),
+            _reg("turn_context", order=20, scope="turn"),
+        ]
+
+    async def _build_blocks(
+        _agent_name: str,
+        *,
+        names: list[str] | None = None,
+        metadata_overrides: dict[str, dict[str, Any]] | None = None,
+        **_kwargs: Any,
+    ):
+        assert metadata_overrides is not None
+        build_calls.append(list(names) if names else None)
+        block_name = names[0] if names else ""
+        return {block_name: "preloaded content"}
+
+    monkeypatch.setattr(context_blocks, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(context_blocks, "_load_user_settings", _load_user_settings)
+    monkeypatch.setattr(context_blocks, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(context_blocks.prompt_block_registry, "list", _list)
+    monkeypatch.setattr(context_blocks.prompt_block_registry, "build_blocks", _build_blocks)
+
+    result = await context_blocks.preload_context_blocks(
+        "agent-db-id",
+        current_user=_user(),
+        credentials=_credentials(),
+        request=context_blocks.ContextBlocksBuildRequest(names=["cached_context", "turn_context"]),
+    )
+
+    assert result["status"] == "ok"
+    assert build_calls == [["turn_context"], ["cached_context"]]
+    assert [block["name"] for block in result["blocks"]] == ["turn_context", "cached_context"]

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
+    SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
@@ -28,6 +29,7 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
+from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.serialization import serialize_tool_result
@@ -81,7 +83,7 @@ def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
 
 
 def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
-    """Prepend a ``<system_reminders><datetime/></system_reminders>`` block
+    """Prepend a ``<system_context><datetime/></system_context>`` block
     to a historical user message using the part's persisted ``started_at``.
 
     Gives the LLM a temporal anchor on every prior user turn so it can
@@ -94,7 +96,7 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str 
     """
     if not isinstance(started_at, datetime):
         return content
-    reminder = f"<system_reminders>\n{format_datetime_block(started_at, user_tz=user_tz)}\n</system_reminders>"
+    reminder = wrap_system_context(format_datetime_block(started_at, user_tz=user_tz))
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
         # reminder renders inline with image parts.
@@ -422,8 +424,8 @@ class _HistoryRebuilder:
                 )
                 i += 1
 
-            elif part.part_type == "system_context":
-                # system_context parts are replayed as user-role messages because:
+            elif part.part_type in SYSTEM_EVENT_PART_TYPES:
+                # Stored system-authored context/event rows replay as user-role messages because:
                 # 1. Some LLM APIs don't support multiple system messages
                 # 2. User-role context is more reliably attended to for injected content
                 # 3. The content is not LLM instructions but factual context (e.g., compaction markers)

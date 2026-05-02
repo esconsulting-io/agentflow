@@ -101,7 +101,7 @@ ID must come from tool output. Wrap attribute values in double quotes. Always us
 **Source citations:**
 `<cite type="TYPE" url="..." ...attrs></cite>`
 Cite inline each time a distinct source is referenced. Never output bare URLs — always wrap them in a `<cite>` tag.
-Context tags (<DOCUMENT>, <RESULT>, <ENTITY>) use the same attribute names as cite tags. Carry them through when citing.
+Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_mention>` use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid:
 - `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output
@@ -116,7 +116,11 @@ Do NOT use cite tags for entity references (accounts, contacts, opportunities, c
 Never wrap XML in code fences.
 
 ## Runtime Context
-The runtime persists `<system_context>` blocks as separate conversation parts that appear as user-role messages at three points:
+The runtime injects generated context and events that appear as user-role messages.
+
+Current-turn context uses `<system_context>` for resolved references, retrieval results, attachments, datetime, page context, selection context, and other request-scoped material.
+
+Durable conversation events use `<system_event>` for artifact summaries, artifact actions, history compaction notes, and conversation summaries.
 
 1. After you render an artifact, a summary event describes what was shown.
    The user sees the full interactive artifact; you receive a compact summary.
@@ -132,6 +136,6 @@ Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
 - For deep analysis beyond what the summary provides: call `get_cached_result` with the `artifact_id` from the summary.
-- Do not emit `<system_context>`, `<artifact_summary>`, or `<artifact_action>` tags.
+- Do not emit `<system_context>`, `<system_event>`, `<artifact_summary>`, or `<artifact_action>` tags.
   These are runtime-provided only.
 </ui>

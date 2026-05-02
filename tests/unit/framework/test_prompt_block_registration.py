@@ -23,6 +23,29 @@ class TestCategoryValidation:
             PromptBlockRegistration(name="x", category=category)
 
 
+class TestPromptBlockMetadataDefaults:
+    def test_conversation_defaults_to_system_cached(self):
+        reg = PromptBlockRegistration(name="conversation_context")
+
+        assert reg.scope == "conversation"
+        assert reg.message == "system"
+        assert reg.mode == "cached"
+
+    def test_turn_defaults_to_user_real_time(self):
+        reg = PromptBlockRegistration(name="turn_context", scope="turn")
+
+        assert reg.message == "user"
+        assert reg.mode == "real_time"
+
+    def test_invalid_mode_raises(self):
+        with pytest.raises(ValueError, match="Invalid prompt block mode"):
+            PromptBlockRegistration(name="turn_context", mode="realtime")  # type: ignore[arg-type]
+
+    def test_invalid_name_raises(self):
+        with pytest.raises(ValueError, match="Invalid prompt block name"):
+            PromptBlockRegistration(name="Bad-Name")
+
+
 class TestTTLValidation:
     def test_valid_ttls_accepted(self):
         PromptBlockRegistration(name="x", ttl=1)
@@ -48,15 +71,15 @@ class TestNoCacheScopeKeyConflict:
         # registration whose ``scope_key`` would silently do nothing.
         with pytest.raises(ValueError, match="no_cache.*scope_key"):
             PromptBlockRegistration(
-                name="broken-block",
+                name="broken_block",
                 no_cache=True,
                 scope_key=lambda: "scope",
             )
 
     def test_error_message_includes_block_name(self):
-        with pytest.raises(ValueError, match="'broken-block'"):
+        with pytest.raises(ValueError, match="'broken_block'"):
             PromptBlockRegistration(
-                name="broken-block",
+                name="broken_block",
                 no_cache=True,
                 scope_key=lambda: "scope",
             )

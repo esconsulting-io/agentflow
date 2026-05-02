@@ -81,7 +81,16 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
         description=reg.description or f"{reg.name.replace('_', ' ').title()} prompt block",
         category=reg.category,
         content=reg.content or "",
+        body=reg.content or "",
         block_type="dynamic" if is_dynamic else "static",
+        message=reg.message or "system",
+        mode=reg.mode or "cached",
+        scope=reg.scope or "conversation",
+        tags=list(reg.tags),
+        order=reg.order,
+        ttl=reg.ttl,
+        agents=list(reg.agents),
+        enabled=reg.enabled,
     )
 
 
@@ -180,6 +189,8 @@ def get_block_details(block_id: str, agent_name: str | None = None) -> dict[str,
         return None
 
     details = block_metadata.model_dump()
+    reg = prompt_block_registry.get_block(block_id)
+    details["body"] = reg.body if reg and reg.body is not None else ""
     details["content"] = prompt_block_registry.render_block_sync(block_id) or ""
     details["is_dynamic"] = block_metadata.is_dynamic
     return details
@@ -222,6 +233,7 @@ class PromptBuilder:
         if block is None or content is None:
             return self
         block.content = content
+        block.body = content
         block.block_type = "static"
         return self
 

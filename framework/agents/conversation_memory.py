@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
+from framework.prompts.system_context import conversation_summary_event, system_event_block
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -180,7 +181,7 @@ class ConversationMemoryManager:
         for msg, seq in zip(history, raw_seq_map, strict=False):
             if isinstance(seq, int) and seq > last_seq:
                 last_seq = seq
-            if msg.get("role") in (MessageRole.SYSTEM, "system"):
+            if msg.get("role") in (MessageRole.SYSTEM, "system") or self._is_system_event_message(msg):
                 system_msgs.append(msg)
             else:
                 conversation_msgs.append(msg)
@@ -230,8 +231,8 @@ class ConversationMemoryManager:
             if covered_count < target_covered_count:
                 # Stale but usable — return immediately, update in background
                 summary_msg = {
-                    "role": MessageRole.SYSTEM,
-                    "content": f"<conversation_summary>\n{existing_checkpoint.summary_text}\n</conversation_summary>",
+                    "role": MessageRole.USER,
+                    "content": conversation_summary_event(existing_checkpoint.summary_text),
                 }
                 if can_persist:
                     self._schedule_background_summarization(
@@ -261,8 +262,8 @@ class ConversationMemoryManager:
             elif covered_count >= target_covered_count:
                 # Checkpoint is current — use it directly
                 summary_msg = {
-                    "role": MessageRole.SYSTEM,
-                    "content": f"<conversation_summary>\n{existing_checkpoint.summary_text}\n</conversation_summary>",
+                    "role": MessageRole.USER,
+                    "content": conversation_summary_event(existing_checkpoint.summary_text),
                 }
                 return system_msgs + [summary_msg] + recent_msgs
 
@@ -320,8 +321,8 @@ class ConversationMemoryManager:
             return system_msgs + recent_msgs
 
         summary_msg = {
-            "role": MessageRole.SYSTEM,
-            "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
+            "role": MessageRole.USER,
+            "content": conversation_summary_event(summary_text),
         }
         pruned_history = system_msgs + [summary_msg] + recent_msgs
 
@@ -535,21 +536,22 @@ class ConversationMemoryManager:
         try:
             from framework.services.conversation_service import ConversationService
 
-            await ConversationService.add_system_context_part(
+            await ConversationService.add_system_event_part(
                 conversation_id=conversation_id,
-                content=(
-                    "<system_context>\n"
+                content=system_event_block(
+                    "history_compacted",
                     "The conversation above this point was summarized to manage context "
-                    "length. The summary appears in the system prompt. If you need specific "
-                    "details from the earlier conversation that the summary does not cover, "
-                    "use the search_past_conversations tool.\n"
-                    "</system_context>"
+                    "length. If you need specific details from the earlier conversation "
+                    "that the summary does not cover, "
+                    "use the search_past_conversations tool.",
                 ),
                 part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
                 extra_metadata={
                     "trigger_type": "history_compaction",
                     "trigger_display": "History summarized",
                     "covered_until_seq": covered_until_seq,
+                    "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
+                    "show_in_timeline": False,
                 },
             )
         except (RuntimeError, ValueError, OSError) as e:
@@ -558,6 +560,14 @@ class ConversationMemoryManager:
                 conversation_id,
                 e,
             )
+
+    @staticmethod
+    def _is_system_event_message(message: dict[str, Any]) -> bool:
+        # Durable system-event parts replay as user-role messages for provider
+        # compatibility, but they must not count as actual user turns for
+        # pruning or summarization.
+        content = message.get("content")
+        return isinstance(content, str) and "<system_events>" in content and "</system_events>" in content
 
     @staticmethod
     def _count_messages_covered_by_seq(seqs: list[int], covered_until_seq: int) -> int:

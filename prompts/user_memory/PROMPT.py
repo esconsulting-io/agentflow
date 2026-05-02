@@ -32,7 +32,6 @@ async def render() -> str:
         get_memory_block(user_id, "core", scope="agent", agent_id=agent_id) if include_agent_core and agent_id else None
     )
     results = await asyncio.gather(*(task for task in (user_task, agent_task) if task is not None))
-
     user_block = results[0] if user_task is not None and results else None
     user_content = user_block.content if user_block and user_block.content else ""
 

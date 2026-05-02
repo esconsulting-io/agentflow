@@ -87,23 +87,28 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     async def _fake_fetch_user_profile():
         return {}
 
-    async def _fake_build_request_context(**_kwargs):
+    def _fake_build_request_context(**_kwargs):
         return {}
 
     async def _fake_reserve_seq(**_kwargs):
         return 0
+
+    async def _fake_resolve_agent_knowledge_base_scope(**kwargs):
+        return kwargs.get("requested_kb_ids")
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
     monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(exec_mod, "resolve_agent_knowledge_base_scope", _fake_resolve_agent_knowledge_base_scope)
 
 
 # Utilities
 class FakeAgent:
     def __init__(self, name: str = "TestAgent"):
         self.name = name
+        self._db_agent_id = "agent-db-id"
         self._config_overrides = {
             "llm_config": {"model": "openai/gpt-4o", "temperature": 0.2},
             "max_turns": 1,
@@ -210,7 +215,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["file123"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
@@ -272,7 +277,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["file-docx-1"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
@@ -330,7 +335,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         stream=False,
         attachment_ids=["file-big"],
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+    resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
     assert "Processing..." in fake_agent.last_input
@@ -398,12 +403,12 @@ and more widgets.
                 stream=False,
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+            resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
-            # Should contain the KB context block (XML-style <KB> tags)
-            assert "<KB " in fake_agent.last_input
+            # Should contain the KB context block inside system_context.
+            assert "<retrieved_knowledge " in fake_agent.last_input
             assert "KB fact about widgets" in fake_agent.last_input
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -490,12 +495,12 @@ This ensures combined context formatting includes a knowledge_base_context block
                 attachment_ids=["fileA"],
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+            resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
-            assert "<KB " in fake_agent.last_input
-            assert "<DOCUMENT " in fake_agent.last_input
+            assert "<retrieved_knowledge " in fake_agent.last_input
+            assert "<attached_document " in fake_agent.last_input
             assert "data.csv" in fake_agent.last_input
             assert "KB content here" in fake_agent.last_input
     finally:
@@ -577,12 +582,11 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         attachment_ids=["img1"],
         image_detail="high",
     )
-    await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+    await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
-    # Assert multimodal content was appended to conversation history
-    assert fake_agent.last_conversation_history is not None
-    assert isinstance(fake_agent.last_conversation_history[-1]["content"], list)
-    parts = fake_agent.last_conversation_history[-1]["content"]
+    # Assert multimodal content was passed to the agent as the current user input.
+    assert isinstance(fake_agent.last_input, list)
+    parts = fake_agent.last_input
     # Expect text + image parts
     assert parts and parts[0].get("type") == "text"
     assert any(p.get("type") == "image_url" for p in parts[1:])
@@ -673,7 +677,7 @@ results.
                 knowledge_bases=[kb.id],
             )
 
-            await exec_mod.chat_with_agent(req, agent_id="AnyAgent", current_user=TEST_USER)
+            await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
             # Assert the mock LLM saw the combined context message
             assert mock_llm.calls_made, "Mock LLM should have been called"
@@ -685,8 +689,8 @@ results.
             user_msgs = [m for m in messages if m.get("role") == "user"]
             assert user_msgs, "Expected a user message"
             user_text = user_msgs[-1].get("content")
-            assert isinstance(user_text, str) and "<KB " in user_text
+            assert isinstance(user_text, str) and "<retrieved_knowledge " in user_text
             assert "doc.txt" in user_text
-            assert "<DOCUMENT " in user_text or "<file_document " in user_text
+            assert "<attached_document " in user_text or "<file_document " in user_text
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

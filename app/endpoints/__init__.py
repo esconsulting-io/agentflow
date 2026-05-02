@@ -24,6 +24,7 @@ from app.endpoints.management import router as management_router
 from app.endpoints.manifests import router as manifests_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.meta import router as meta_router
+from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
 from app.endpoints.settings import router as settings_router
@@ -53,6 +54,7 @@ __all__ = [
     "email_ai_drafting_router",
     "emails_router",
     "prompts_router",
+    "prompt_blocks_router",
     "s3_management_router",
     "settings_router",
     "subagents_router",

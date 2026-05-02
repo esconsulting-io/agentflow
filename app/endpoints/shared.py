@@ -5,7 +5,7 @@ import json
 from typing import Any, Literal, cast
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.knowledge_bases import RetrievalOptions
 
@@ -14,6 +14,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
 from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
 
@@ -177,6 +178,9 @@ class ToolInfo(BaseModel):
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
+    source_type: str | None = None
+    show_in_timeline: bool = True
+    show_in_panel: bool = False
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
     agent_id: str | None = None
@@ -242,6 +246,50 @@ async def recall_archival_for_memory_policy(
         return None
 
 
+class InlinePromptBlock(BaseModel):
+    """Request-time prompt block body supplied by an SDK/client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str | None = None
+    message: Literal["system", "user"] | None = None
+    type: Literal["static"] = "static"
+    mode: Literal["cached", "real_time"] | None = None
+    scope: Literal["conversation", "turn"] | None = None
+    tags: list[str] = Field(default_factory=list)
+    order: int | None = None
+    ttl: int | None = Field(default=None, ge=1, le=3600)
+    body: str
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: list[str]) -> list[str]:
+        return normalize_prompt_tags(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("'body' must be a string")
+        return value
+
+    @model_validator(mode="after")
+    def apply_prompt_block_defaults(self) -> "InlinePromptBlock":
+        if self.scope is None:
+            self.scope = "turn"
+        if self.message is None:
+            self.message = "user" if self.scope == "turn" else "system"
+        self.mode = normalize_prompt_mode(self.mode, default="real_time" if self.scope == "turn" else "cached")
+        return self
+
+
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
 
@@ -276,6 +324,10 @@ class BaseAgentRequest(BaseModel):
     # memory is tool-only unless a caller explicitly opts into auto recall.
     memory_policy: MemoryPolicy | None = None
 
+    # Request-time prompt context supplied by SDK/client. These persist as
+    # hidden model input with the turn, separate from visible chat content.
+    prompt_blocks: list[InlinePromptBlock] | None = None
+
     # Unified context references (CRM records, Slack channels/users, future sources)
     # Example: [{"system": "crm", "type": "account", "id": "001xxx"},
     #           {"system": "slack", "type": "public_channel", "id": "C0123..."}]
@@ -288,7 +340,6 @@ class BaseAgentRequest(BaseModel):
     # Conversation-specific capability overrides. These default from user
     # settings when absent and are passed through to Agent._do().
     enable_planning: bool | None = None
-    enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
 
     # LLM overrides
@@ -369,6 +420,13 @@ class BaseAgentRequest(BaseModel):
     def validate_context_refs(cls, v: list[dict[str, str]] | None):
         """Bound per-turn entity resolution fan-out and prompt-visible field sizes."""
         return _normalize_context_refs(v)
+
+    @field_validator("prompt_blocks")
+    @classmethod
+    def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
+        if v is not None and len(v) > 25:
+            raise ValueError("'prompt_blocks' cannot contain more than 25 entries")
+        return v
 
     @field_validator("session_context")
     @classmethod
@@ -475,6 +533,9 @@ class ToolRegistrationRequest(BaseModel):
     icon_color: str | None = None
     icon_variant: str | None = None
     animation_type: str | None = None
+    source_type: str | None = None
+    show_in_timeline: bool = True
+    show_in_panel: bool = False
     require_approval: bool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None
@@ -589,7 +650,6 @@ class AgentConfigResponse(BaseModel):
     additional_context: dict[str, Any] | None
     max_turns: int
     enable_planning: bool
-    enable_retrieval: bool
     enable_reflection: bool
     max_reflection_attempts: int
     knowledge_bases: list[str] | None
@@ -611,7 +671,6 @@ class AgentConfigUpdate(BaseModel):
     additional_context: dict[str, Any] | None = None
     max_turns: int | None = None
     enable_planning: bool | None = None
-    enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None
@@ -660,6 +719,7 @@ class SystemPromptPreviewRequest(BaseModel):
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None
     memory_policy: MemoryPolicy | None = None
+    prompt_blocks: list[InlinePromptBlock] | None = None
 
     @field_validator("attachment_ids", "knowledge_bases")
     @classmethod
@@ -670,6 +730,13 @@ class SystemPromptPreviewRequest(BaseModel):
     @classmethod
     def validate_context_refs(cls, v: list[dict[str, str]] | None):
         return _normalize_context_refs(v)
+
+    @field_validator("prompt_blocks")
+    @classmethod
+    def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
+        if v is not None and len(v) > 25:
+            raise ValueError("'prompt_blocks' cannot contain more than 25 entries")
+        return v
 
     @field_validator("session_context")
     @classmethod

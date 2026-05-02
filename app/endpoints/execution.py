@@ -77,6 +77,16 @@ from framework.models.enums import FileType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
+from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
+from framework.prompts.runtime_blocks import (
+    add_system_blocks_to_request_context,
+    add_user_blocks_to_request_context,
+    build_user_turn_input_with_runtime_context,
+    extract_runtime_user_context_blocks,
+    route_prompt_blocks,
+    route_registered_prompt_blocks,
+)
+from framework.prompts.system_context import conversation_summary_event, named_context_block
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -266,6 +276,36 @@ async def _reserve_seq_and_persist_user_message(
     return initial_seq
 
 
+def _build_persisted_turn_input(
+    content: Any,
+    *,
+    request_context: dict[str, Any],
+    runtime_prompt_groups: Any,
+    registered_prompt_groups: Any | None = None,
+    reminder_blocks: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build hidden replay input for the exact turn context added at runtime.
+
+    The user-facing transcript remains the raw user message. Runtime prompt
+    blocks that are injected on the active user message are persisted here so
+    future history rebuilds can show the model the same per-turn context.
+    """
+    prefixes = list(runtime_prompt_groups.sorted_user_prefixes())
+    reminders = list(runtime_prompt_groups.sorted_user_reminders())
+    if registered_prompt_groups is not None:
+        prefixes.extend(registered_prompt_groups.sorted_user_prefixes())
+        reminders.extend(registered_prompt_groups.sorted_user_reminders())
+    if reminder_blocks:
+        reminders.extend(reminder_blocks)
+    replay_content = build_user_turn_input_with_runtime_context(
+        content,
+        prefixes=prefixes,
+        context_blocks=extract_runtime_user_context_blocks(request_context),
+        reminders=reminders,
+    )
+    return build_turn_input_artifact(replay_content)
+
+
 def _build_runtime_kwargs(
     request: Any,
     *,
@@ -288,10 +328,6 @@ def _build_runtime_kwargs(
             kwargs["reasoning_effort"] = request.reasoning_effort
         if request.reasoning_summary is not None:
             kwargs["reasoning_summary"] = request.reasoning_summary
-
-    retrieval_options = _build_agent_retrieval_options(request)
-    if retrieval_options:
-        kwargs["retrieval_options"] = retrieval_options
 
     return kwargs
 
@@ -335,35 +371,6 @@ def _effective_enable_query_rewrite(request: Any) -> bool:
     return bool(getattr(request, "enable_query_rewrite", False))
 
 
-def _search_type_value(search_type: Any) -> str:
-    return str(getattr(search_type, "value", search_type))
-
-
-def _search_params_to_retrieval_tool_kwargs(params: SearchParams) -> dict[str, Any]:
-    candidates = {
-        "limit": params.top_k,
-        "search_type": _search_type_value(params.search_type),
-        "similarity_threshold": params.similarity_threshold,
-        "enable_query_rewrite": params.enable_query_rewrite,
-        "enable_query_expansion": params.enable_query_expansion,
-        "enable_hyde": params.enable_hyde,
-        "enable_surrounding_chunks": params.enable_surrounding_chunks,
-        "neighboring_chunks_count": params.neighboring_chunks_count,
-        "enable_mmr": params.enable_mmr,
-        "mmr_lambda": params.mmr_lambda,
-        "metadata_filters": params.metadata_filters,
-        "filters_sql": params.filters_sql,
-        "alpha": params.alpha,
-        "rrf_k": params.rrf_k,
-        "freshness_boost": params.freshness_boost,
-        "freshness_half_life_days": params.freshness_half_life_days,
-        "title_alpha": params.title_alpha,
-        "field_alphas": params.field_alphas,
-        "rerank": params.rerank,
-    }
-    return {key: value for key, value in candidates.items() if value is not None}
-
-
 def _build_retrieval_search_params(
     request: Any,
     *,
@@ -388,16 +395,6 @@ def _build_retrieval_search_params(
         enable_query_rewrite=_effective_enable_query_rewrite(request),
         conversation_history=conversation_history,
     )
-
-
-def _build_agent_retrieval_options(request: Any) -> dict[str, Any] | None:
-    retrieval_options = getattr(request, "retrieval_options", None)
-    if not retrieval_options:
-        if _effective_enable_query_rewrite(request):
-            return {"enable_query_rewrite": True}
-        return None
-
-    return _search_params_to_retrieval_tool_kwargs(_build_retrieval_search_params(request))
 
 
 def _clean_origin_string(value: Any) -> str | None:
@@ -1024,15 +1021,15 @@ async def _consume_detached_chat_stream(
             await relay.finish()
 
 
-# --- Context pre-warm ---
+# --- Context preload ---
 
 
-@router.post("/context/warm")
-async def warm_context(
+@router.post("/context/preload", summary="Preload Current User Context", operation_id="preload_current_user_context")
+async def preload_context(
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """Pre-warm context blocks for the current user.
+    """Preload cacheable context blocks for the current user.
 
     Frontend calls this when the chat page opens so CRM profile, tasks,
     and knowledge-base context data are cached before the first message.
@@ -1054,10 +1051,10 @@ async def warm_context(
         set_agent_id(agent._db_agent_id)
 
     await _with_timeout(
-        prompt_block_registry.build_blocks(MAIN_AGENT_NAME, tier="session"),
+        build_registered_prompt_blocks(MAIN_AGENT_NAME, registry=prompt_block_registry, preload_only=True),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
         None,
-        "warm_context_blocks",
+        "preload_context_blocks",
     )
     return {"status": "ok"}
 
@@ -1220,8 +1217,8 @@ async def chat_with_agent(
                     )
                     if summary_text and history is not None:
                         summary_msg = {
-                            "role": "system",
-                            "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
+                            "role": "user",
+                            "content": conversation_summary_event(summary_text),
                         }
                         history.insert(0, summary_msg)
                         if seq_map is not None:
@@ -1245,13 +1242,6 @@ async def chat_with_agent(
 
         async def _search_kb():
             if not allowed_kb_ids:
-                return None
-            effective_auto_retrieval = (
-                request.enable_retrieval
-                if request.enable_retrieval is not None
-                else getattr(getattr(agent, "config", None), "enable_retrieval", False)
-            )
-            if effective_auto_retrieval:
                 return None
             try:
                 # Rewrite is opt-in: auto-enabling on any existing history
@@ -1295,7 +1285,7 @@ async def chat_with_agent(
             file_contents,
             all_entities,
             kb_results,
-            context_blocks_snapshot,
+            prompt_block_sources,
             archival_recall_results,
             user_profile,
             prompt_configs,
@@ -1305,10 +1295,10 @@ async def chat_with_agent(
             _with_timeout(_resolve_context_refs(), _GATHER_TIMEOUT_CONTEXT_REFS, [], "context_refs"),
             _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search"),
             _with_timeout(
-                prompt_block_registry.build_blocks(agent.name, tier="session"),
+                build_registered_prompt_blocks(agent.name, registry=prompt_block_registry),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                None,
-                "context_blocks",
+                (None, []),
+                "prompt_blocks",
             ),
             recall_archival_for_memory_policy(
                 memory_policy=request.memory_policy,
@@ -1333,6 +1323,7 @@ async def chat_with_agent(
             conversation_history_seq_map,
             preloaded_last_response,
         ) = conv_history_result  # type: ignore[misc]
+        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -1355,9 +1346,9 @@ async def chat_with_agent(
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
 
+        archival_reminder_blocks: list[str] = []
         if archival_recall_results:
-            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
-            llm_input = recall_block + "\n\n" + llm_input
+            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
             if enrichment_data is None:
                 enrichment_data = {}
             enrichment_data["archival_recall"] = {"count": len(archival_recall_results)}
@@ -1371,17 +1362,12 @@ async def chat_with_agent(
             image_detail=request.image_detail,
             has_images=has_images,
         )
-        persisted_turn_input = build_turn_input_artifact(agent_input)
 
         kwargs = _build_runtime_kwargs(
             request,
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        if allowed_kb_ids:
-            retrieval_options = dict(kwargs.get("retrieval_options") or {})
-            retrieval_options["knowledge_bases"] = allowed_kb_ids
-            kwargs["retrieval_options"] = retrieval_options
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
@@ -1390,11 +1376,37 @@ async def chat_with_agent(
             prompt_configs=prompt_configs,
             session_context=request.session_context,
         )
+        if request.memory_policy:
+            request_context["memory_policy"] = request.memory_policy.model_dump()
+        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+        if prompt_block_overrides:
+            request_context["_prompt_block_overrides"] = prompt_block_overrides
+
+        prompt_block_payloads = list(db_prompt_blocks or [])
+        if request.prompt_blocks:
+            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+        runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+        registered_prompt_groups = route_registered_prompt_blocks(
+            context_blocks_snapshot,
+            agent_name=agent.name,
+            prompt_block_overrides=prompt_block_overrides,
+        )
+        add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
+        add_user_blocks_to_request_context(
+            request_context,
+            prefixes=runtime_prompt_groups.sorted_user_prefixes(),
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+        )
+        persisted_turn_input = _build_persisted_turn_input(
+            agent_input,
+            request_context=request_context,
+            runtime_prompt_groups=runtime_prompt_groups,
+            registered_prompt_groups=registered_prompt_groups,
+            reminder_blocks=archival_reminder_blocks,
+        )
         # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
         request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
-        if request.memory_policy:
-            request_context["memory_policy"] = request.memory_policy.model_dump()
 
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -1472,6 +1484,12 @@ async def chat_with_agent(
                         in_progress_marker_id=_in_progress_marker_id,
                     )
                     _conversation_run_finalized = True
+                    schedule_memory_creation(
+                        conversation_id,
+                        current_user.auth0_user_id,
+                        current_user.tenant_name,
+                        agent_id=agent._db_agent_id,
+                    )
 
                 fire_and_forget(
                     _consume_detached_stream(),
@@ -1908,9 +1926,6 @@ async def run_sub_agent_directly(
             )
             if allowed_kb_ids:
                 set_knowledge_bases(allowed_kb_ids)
-                retrieval_options = dict(kwargs.get("retrieval_options") or {})
-                retrieval_options["knowledge_bases"] = allowed_kb_ids
-                kwargs["retrieval_options"] = retrieval_options
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         try:
@@ -1918,7 +1933,7 @@ async def run_sub_agent_directly(
         except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
             logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {exc}")
 
-        archival_recall_results, user_profile, prompt_configs = await asyncio.gather(
+        archival_recall_results, user_profile, prompt_configs, prompt_block_sources = await asyncio.gather(
             recall_archival_for_memory_policy(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
@@ -1929,24 +1944,9 @@ async def run_sub_agent_directly(
             ),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
+            build_registered_prompt_blocks(sub_agent.name, registry=prompt_block_registry),
         )
-
-        sub_agent_input = request.message
-        enrichment_data: dict[str, Any] | None = None
-        if archival_recall_results:
-            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
-            sub_agent_input = recall_block + "\n\n" + sub_agent_input
-            enrichment_data = {"archival_recall": {"count": len(archival_recall_results)}}
-
-        initial_seq = await _reserve_seq_and_persist_user_message(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=request.message,
-            log_label="direct sub-agent",
-            enrichment_data=enrichment_data,
-            turn_input=build_turn_input_artifact(sub_agent_input),
-        )
-        _persisted_conversation_id = conversation_id
+        _context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
 
         request_context = _build_request_context(
             current_user=current_user,
@@ -1958,6 +1958,50 @@ async def run_sub_agent_directly(
         )
         if request.memory_policy:
             request_context["memory_policy"] = request.memory_policy.model_dump()
+
+        archival_reminder_blocks: list[str] = []
+        enrichment_data: dict[str, Any] | None = None
+        if archival_recall_results:
+            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
+            enrichment_data = {"archival_recall": {"count": len(archival_recall_results)}}
+
+        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+        if prompt_block_overrides:
+            request_context["_prompt_block_overrides"] = prompt_block_overrides
+        request_context["_context_snapshots"] = {sub_agent.name: _context_blocks_snapshot}
+        prompt_block_payloads = list(db_prompt_blocks or [])
+        if request.prompt_blocks:
+            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+        runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+        registered_prompt_groups = route_registered_prompt_blocks(
+            _context_blocks_snapshot,
+            agent_name=sub_agent.name,
+            prompt_block_overrides=prompt_block_overrides,
+        )
+        add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
+        add_user_blocks_to_request_context(
+            request_context,
+            prefixes=runtime_prompt_groups.sorted_user_prefixes(),
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+        )
+        persisted_turn_input = _build_persisted_turn_input(
+            request.message,
+            request_context=request_context,
+            runtime_prompt_groups=runtime_prompt_groups,
+            registered_prompt_groups=registered_prompt_groups,
+            reminder_blocks=archival_reminder_blocks,
+        )
+        sub_agent_input = request.message
+
+        initial_seq = await _reserve_seq_and_persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=request.message,
+            log_label="direct sub-agent",
+            enrichment_data=enrichment_data,
+            turn_input=persisted_turn_input,
+        )
+        _persisted_conversation_id = conversation_id
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)

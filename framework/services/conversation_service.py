@@ -15,6 +15,7 @@ from framework.database.base import (
     CONVERSATION_MARKER_STATES,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    SYSTEM_EVENT_PART_TYPE,
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
@@ -592,17 +593,20 @@ class ConversationService:
         )
 
     @staticmethod
-    async def add_system_context_part(
+    async def add_system_event_part(
         conversation_id: str,
         content: str,
         part_id: str,
         extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
-        """Add or update a system_context conversation part.
+        """Add or update a durable system-authored conversation event.
 
         If a part with the same ``part_id`` already exists (e.g. artifact
         content was refreshed), the content and extra_metadata are replaced
         in-place while the original seq is preserved.
+
+        Stored rows use ``part_type='system_event'``. The rendered envelope
+        is ``<system_events>``.
         """
         db = await get_database()
         existing = await db.update_conversation_part(
@@ -621,7 +625,7 @@ class ConversationService:
             ConversationPartData(
                 id=part_id,
                 conversation_id=conversation_id,
-                part_type="system_context",
+                part_type=SYSTEM_EVENT_PART_TYPE,
                 seq=seq,
                 content=content,
                 extra_metadata=extra_metadata,

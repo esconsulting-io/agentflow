@@ -147,11 +147,6 @@ async def call_retrieval_capability(
 ):
     """Call the retrieval capability of an agent."""
     agent = await get_agent_by_id(id)
-    _ensure_capability_enabled(
-        agent,
-        "enable_retrieval",
-        "Agent does not have retrieval capability enabled",
-    )
     allowed_kb_ids: list[str] | None = None
     if request.knowledge_bases:
         db = await get_database()

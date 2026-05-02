@@ -24,7 +24,8 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
         ],
     }
     packed = build_llm_input_with_context_tags(message="Tell me about widgets", kb_results=kb_results)
-    assert "<KB" in packed.llm_input
+    assert "<system_context>" in packed.llm_input
+    assert "<retrieved_knowledge" in packed.llm_input
     assert 'name="AcmeKB"' in packed.llm_input
     assert "KB fact about widgets" in packed.llm_input
     assert "query=" not in packed.llm_input
@@ -52,8 +53,8 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
         kb_results=kb_results,
         file_contents=file_contents,
     )
-    assert "<KB" in packed.llm_input
-    assert "<DOCUMENT" in packed.llm_input
+    assert "<retrieved_knowledge" in packed.llm_input
+    assert "<attached_document" in packed.llm_input
     assert 'file="data.csv"' in packed.llm_input
     assert 'id="fileA"' in packed.llm_input
     assert "KB content here" in packed.llm_input
@@ -67,7 +68,8 @@ def test_pack_files_only_includes_uploaded_documents_block():
         }
     ]
     packed = build_llm_input_with_context_tags(message="Use my file", file_contents=file_contents)
-    assert "<DOCUMENT" in packed.llm_input
+    assert "<system_context>" in packed.llm_input
+    assert "<attached_document" in packed.llm_input
     assert 'file="notes.txt"' in packed.llm_input
 
 
@@ -77,7 +79,7 @@ def test_pack_context_escapes_xml_like_attributes():
         "results": [
             {
                 "kb_id": 'kb"1',
-                "kb_name": "Acme & Sons <KB>",
+                "kb_name": "Acme & Sons <Source>",
                 "chunk": {"id": "chunk&1", "content": "safe body", "source_file": 'bad"name<&.txt'},
             }
         ],
@@ -95,7 +97,7 @@ def test_pack_context_escapes_xml_like_attributes():
         entities=[{"system": "crm", "type": "account", "id": "001<&", "name": 'A " B', "content": "entity"}],
     )
 
-    assert 'name="Acme &amp; Sons &lt;KB&gt;"' in packed.llm_input
+    assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
     assert 'uuid="kb&quot;1"' in packed.llm_input
     assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
     assert 'id="file&quot;1"' in packed.llm_input
