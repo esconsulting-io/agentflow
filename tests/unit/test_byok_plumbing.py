@@ -94,6 +94,16 @@ class TestResolveApiKey:
         result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
         assert result is None
 
+    async def test_non_byok_google_uses_gemini_env_key_when_syncly_key_missing(self, service):
+        """Google platform calls use GEMINI_API_KEY when no platform secret is configured."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "AIza-local-gemini"}):
+            result = await service.resolve_api_key("tenant-abc", "google/gemini-2.5-flash")
+
+        assert result == "AIza-local-gemini"
+
     async def test_byok_tenant_with_key_returns_key(self, service):
         """BYOK tenant with configured key -> returns the decrypted key."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)

@@ -5,6 +5,7 @@ import contextlib
 from dataclasses import dataclass
 from functools import cache
 import hashlib
+import os
 import time
 from typing import Literal
 import uuid
@@ -359,9 +360,12 @@ class TenantLLMService:
             if default_key:
                 logger.debug(f"Using default platform-default key for {tenant_id}/{provider}")
                 return default_key
-            else:
-                logger.debug(f"No default platform-default API key available for provider {provider}")
-                return None
+            if provider == "google":
+                gemini_api_key = os.getenv("GEMINI_API_KEY")
+                if gemini_api_key:
+                    return gemini_api_key
+            logger.debug(f"No default platform-default API key available for provider {provider}")
+            return None
 
     async def resolve_api_key(self, tenant_id: str | None, model: str) -> str | None:
         """
