@@ -112,7 +112,7 @@ ID must come from tool output. Wrap attribute values in double quotes. Always us
 **Source citations:**
 `<cite type="TYPE" url="..." ...attrs></cite>`
 Cite inline each time a distinct source is referenced. Never output bare URLs — always wrap them in a `<cite>` tag.
-Context tags (<DOCUMENT>, <RESULT>, <ENTITY>) use the same attribute names as cite tags. Carry them through when citing.
+Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_mention>` use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid:
 - `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output

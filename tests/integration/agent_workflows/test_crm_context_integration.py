@@ -99,10 +99,13 @@ class TestPromptBlockRegistry:
 
         result = await fresh_registry.build_blocks("TestAgent")
 
+        # ``build_blocks`` wraps each builder's body in ``<{block_name}>`` tags
+        # (see ``wrap_prompt_block``) so the block registry produces a
+        # consistently-named XML envelope regardless of what the builder emits.
         assert "block_a" in result
         assert "block_b" in result
-        assert result["block_a"] == "<a>content</a>"
-        assert result["block_b"] == "<b>content</b>"
+        assert result["block_a"] == "<block_a>\n<a>content</a>\n</block_a>"
+        assert result["block_b"] == "<block_b>\n<b>content</b>\n</block_b>"
 
     async def test_build_blocks_handles_failures_gracefully(self, fresh_registry):
         async def good_builder():
@@ -174,7 +177,7 @@ class TestPromptBlockRegistry:
 
         result = await fresh_registry.build_blocks("TestAgent", names=["block_b"])
 
-        assert result == {"block_b": "<b>content</b>"}
+        assert result == {"block_b": "<block_b>\n<b>content</b>\n</block_b>"}
 
     async def test_decorator_registers_globally(self):
         @prompt_block(name="decorator_test", agent="TestDecoratorAgent", tier="session")

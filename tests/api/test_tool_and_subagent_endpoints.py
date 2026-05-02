@@ -303,11 +303,17 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         )
 
     assert resp.status_code == 200
-    assert InputCapturingSubAgent.captured_input == (
-        "<archival_memory>\nAcme renewal deadline is May 12.\n</archival_memory>\n\nWhat should I do about Acme?"
-    )
+    # PR #540 routes archival recall through the user-block reminder pipeline
+    # rather than splicing it into the message body, so the sub-agent sees the
+    # bare user message and the reminder block lands in the request context.
+    assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
     assert InputCapturingSubAgent.captured_request_context["memory_policy"]["archival_mode"] == "auto"
+    reminder_blocks = InputCapturingSubAgent.captured_request_context.get("_user_prompt_reminder_blocks")
+    assert isinstance(reminder_blocks, list)
+    assert any(
+        "<archival_memory>" in block and "Acme renewal deadline is May 12." in block for block in reminder_blocks
+    )
     recall_archival_mock.assert_awaited_once()
     recall_kwargs = recall_archival_mock.await_args.kwargs
     assert recall_kwargs["user_id"] == "auth0|test-user"
@@ -321,7 +327,13 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "What should I do about Acme?"
     assert user_parts[0]["enrichment_data"] == {"archival_recall": {"count": 1}}
-    assert user_parts[0]["turn_input"]["content"] == InputCapturingSubAgent.captured_input
+    # The persisted replay (``turn_input``) bakes the archival reminder into a
+    # ``<system_reminders>`` envelope so HistoryRebuilder sees the same
+    # current-turn context. The bare message is preserved verbatim too.
+    persisted_turn_input = user_parts[0]["turn_input"]["content"]
+    assert "What should I do about Acme?" in persisted_turn_input
+    assert "<archival_memory>" in persisted_turn_input
+    assert "Acme renewal deadline is May 12." in persisted_turn_input
 
 
 @pytest.mark.asyncio

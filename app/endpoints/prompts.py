@@ -342,7 +342,7 @@ async def preview_system_prompt(
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
         )
-        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
+        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")

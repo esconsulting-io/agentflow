@@ -1323,7 +1323,7 @@ async def chat_with_agent(
             conversation_history_seq_map,
             preloaded_last_response,
         ) = conv_history_result  # type: ignore[misc]
-        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
+        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
