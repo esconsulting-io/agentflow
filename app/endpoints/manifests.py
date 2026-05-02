@@ -15,6 +15,7 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import get_current_principal
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
+from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
@@ -92,17 +93,23 @@ def prompts(agent_name: str) -> dict[str, list[dict]]:
 
 
 async def artifacts(db, agent_id: str) -> list[dict]:
-    return [
-        {
-            "id": spec.id,
-            "name": spec.name,
-            "label": spec.label,
-            "icon": spec.icon,
-            "actions": list(spec.actions.keys()),
-            "display_mode": spec.display_mode,
-        }
-        for spec in await list_artifacts(db=db, agent_id=agent_id)
-    ]
+    result = []
+    for spec in await list_artifacts(db=db, agent_id=agent_id):
+        runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+        result.append(
+            {
+                "id": spec.id,
+                "name": spec.name,
+                "label": spec.label,
+                "icon": spec.icon,
+                "actions": list(spec.actions.keys()),
+                "display_mode": spec.display_mode,
+                "auto_open": runtime_config["auto_open"],
+                "stream_progress": runtime_config["stream_progress"],
+                "stream_result": runtime_config["stream_result"],
+            }
+        )
+    return result
 
 
 async def skills(db, agent_id: str) -> list[dict]:

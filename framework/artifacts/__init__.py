@@ -11,6 +11,10 @@ from framework.artifacts.catalog import (
     get_artifact as get_artifact,
     list_artifacts as list_artifacts,
 )
+from framework.artifacts.defaults import (
+    ArtifactAutoOpen as ArtifactAutoOpen,
+    ArtifactProgressUpdate as ArtifactProgressUpdate,
+)
 from framework.artifacts.preview import (
     compute_artifact_preview as compute_artifact_preview,
     validate_preview as validate_preview,

@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "type": "start",
+      "call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "name": "MainAgent",
+        "role": "agent",
+        "input": "Create a live artifact"
+      },
+      "metadata": {
+        "content_type": "json",
+        "display_name": "Main Agent"
+      },
+      "timestamp": "2026-05-01T12:00:00Z",
+      "seq": 0
+    },
+    {
+      "type": "start",
+      "call_id": "tool_call_live",
+      "parent_call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "name": "make_call",
+        "role": "tool",
+        "input": {
+          "contact_name": "Alex"
+        }
+      },
+      "metadata": {
+        "content_type": "json",
+        "display_name": "Make Call",
+        "show_in_panel": false
+      },
+      "timestamp": "2026-05-01T12:00:01Z",
+      "seq": 1
+    },
+    {
+      "type": "delta",
+      "call_id": "tool_call_live",
+      "parent_call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "type": "tool_progress",
+        "phase": "dialing",
+        "status": "Calling Alex"
+      },
+      "metadata": {
+        "content_type": "tool_progress",
+        "live_output": true,
+        "display_name": "Make Call",
+        "show_in_panel": false
+      },
+      "timestamp": "2026-05-01T12:00:02Z",
+      "seq": 2
+    },
+    {
+      "type": "delta",
+      "call_id": "tool_call_live",
+      "parent_call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "type": "tool_result_delta",
+        "result_type": "vapi_call_transcript",
+        "status": "in_progress",
+        "transcript_messages": [
+          {
+            "role": "assistant",
+            "content": "Hi Alex, this is Syncly."
+          }
+        ],
+        "partial_transcript": "Does tomorrow still work?"
+      },
+      "metadata": {
+        "content_type": "tool_result_delta",
+        "live_output": true,
+        "display_name": "Make Call",
+        "show_in_panel": false
+      },
+      "timestamp": "2026-05-01T12:00:03Z",
+      "seq": 3
+    },
+    {
+      "type": "delta",
+      "call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "type": "artifact_progress",
+        "artifact_id": "art_magazine_live",
+        "artifact_type": "magazine",
+        "phase": "feature_spread",
+        "status": "Laying out the feature spread..."
+      },
+      "metadata": {
+        "content_type": "artifact_progress",
+        "live_output": true,
+        "display_name": "Main Agent"
+      },
+      "timestamp": "2026-05-01T12:00:04Z",
+      "seq": 4
+    },
+    {
+      "type": "delta",
+      "call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "type": "artifact_result_delta",
+        "artifact_id": "art_report_live",
+        "artifact_type": "report",
+        "delta": {
+          "title": "Live Report",
+          "content_preview": "The first section is ready."
+        }
+      },
+      "metadata": {
+        "content_type": "artifact_result_delta",
+        "live_output": true,
+        "display_name": "Main Agent"
+      },
+      "timestamp": "2026-05-01T12:00:05Z",
+      "seq": 5
+    },
+    {
+      "type": "end",
+      "call_id": "tool_call_live",
+      "parent_call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "result": {
+          "status": "completed",
+          "transcript": "Hi Alex, this is Syncly. Does tomorrow still work?"
+        },
+        "duration": 12.4
+      },
+      "metadata": {
+        "content_type": "json",
+        "display_name": "Make Call"
+      },
+      "timestamp": "2026-05-01T12:00:06Z",
+      "seq": 6
+    },
+    {
+      "type": "end",
+      "call_id": "agent_root",
+      "root_call_id": "agent_root",
+      "content": {
+        "result": "Done",
+        "duration": 14.1
+      },
+      "metadata": {
+        "content_type": "markdown",
+        "display_name": "Main Agent"
+      },
+      "timestamp": "2026-05-01T12:00:07Z",
+      "seq": 7
+    }
+  ],
+  "expectedLiveContentTypes": [
+    "tool_progress",
+    "tool_result_delta",
+    "artifact_progress",
+    "artifact_result_delta"
+  ]
+}

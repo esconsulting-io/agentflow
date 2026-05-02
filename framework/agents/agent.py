@@ -74,6 +74,7 @@ from framework.services.outbox_service import enqueue_outbox
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
+from framework.tools.progress import get_live_stream_content_type
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
@@ -907,6 +908,26 @@ class Agent(PromptMixin, Executable):
                 expand_cache_refs=(context.depth == 0),
             )
 
+        def _drain_artifact_live_stream_events() -> list[Event]:
+            if artifact_middleware is None:
+                return []
+            events: list[Event] = []
+            for payload in artifact_middleware.drain_live_stream_payloads():
+                content_type = get_live_stream_content_type(payload)
+                if not content_type:
+                    continue
+                events.append(
+                    Event.delta(
+                        call_id=context.call_id,
+                        content=payload,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=(context.metadata or EventMetadata()).with_live_output(content_type),
+                        seq=context.next_seq(),
+                    )
+                )
+            return events
+
         # Drain the full stream — no early break on finish_reason — so
         # LiteLLM can finalise primary_* custom metrics.
         async for chunk in stream_generator:
@@ -948,6 +969,8 @@ class Agent(PromptMixin, Executable):
                         artifact_passthrough_markers.extend(artifact_markers)
                         for processed_event in events:
                             yield processed_event
+                    for live_event in _drain_artifact_live_stream_events():
+                        yield live_event
                 else:
                     processed_buffer += delta.content
                     yield Event.delta(
@@ -999,6 +1022,8 @@ class Agent(PromptMixin, Executable):
                 artifact_passthrough_markers.extend(artifact_markers)
                 for processed_event in events:
                     yield processed_event
+            for live_event in _drain_artifact_live_stream_events():
+                yield live_event
 
         # Drop incomplete tool calls (fragments without a resolved name).
         tool_calls_list = [

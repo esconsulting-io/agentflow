@@ -31,7 +31,8 @@ from framework.models.agent_models import DeepResearchOutcome
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
-from tools.research.search_web import search_web
+from framework.tools.progress import ToolProgress
+from tools.research.search_web import _search_web_impl
 
 logger = get_logger()
 
@@ -147,6 +148,21 @@ class ResearchState:
     completion_assessment: dict[str, Any] | None = None
 
 
+def _tool_progress(phase: str, status: str, state: ResearchState, **extra: Any) -> ToolProgress:
+    return ToolProgress(
+        phase=phase,
+        status=status,
+        query=state.query,
+        iteration=state.iterations_completed,
+        max_iterations=state.max_iterations,
+        quality_score=state.current_quality_score,
+        quality_threshold=state.quality_threshold,
+        sources_found=len(state.all_findings),
+        knowledge_gaps_count=len(state.knowledge_gaps),
+        **extra,
+    )
+
+
 @tool(
     agent="ResearchAgent",
     label="Run Deep Research",
@@ -154,6 +170,7 @@ class ResearchState:
     group="Research & Analysis",
     icon="document_magnifying_glass",
     retry_config=RetryConfig(strategy=RetryStrategy.NONE, max_retries=0),
+    show_in_panel=True,
 )
 async def deep_research(
     query: str,
@@ -248,16 +265,40 @@ async def deep_research(
         raise Exception("LLM service not available")
 
     try:
+        yield _tool_progress(
+            phase="starting",
+            status="Preparing research plan",
+            state=state,
+        )
+
         # Phase 1: Strategic Planning (Optional)
         if use_planning:
             logger.info("Starting planning phase...")
+            yield _tool_progress(
+                phase="planning",
+                status="Generating research strategy",
+                state=state,
+            )
             try:
                 state.research_plan = await _planning_phase(llm_service, query)
                 strategies_count = len(state.research_plan.get("search_strategies", []))
                 logger.info(f"Research strategy developed with {strategies_count} search approaches")
+                yield _tool_progress(
+                    phase="planning_complete",
+                    status=f"Generated {strategies_count} search strategies",
+                    state=state,
+                    search_strategies=state.research_plan.get("search_strategies", []),
+                    information_areas=state.research_plan.get("information_areas", []),
+                )
             except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Planning phase failed: {e}. Using fallback strategy.")
                 state.research_plan = None
+                yield _tool_progress(
+                    phase="planning_fallback",
+                    status="Planning failed; using fallback search strategy",
+                    state=state,
+                    error=str(e),
+                )
 
         # Phase 2: Iterative Research with Gap Analysis
         logger.info(f"Starting main research loop (max_iterations={max_iterations})")
@@ -265,6 +306,11 @@ async def deep_research(
         for iteration in range(max_iterations):
             state.iterations_completed = iteration + 1
             logger.info(f"Starting iteration {state.iterations_completed}/{max_iterations}")
+            yield _tool_progress(
+                phase="iteration_start",
+                status=f"Starting research iteration {state.iterations_completed}",
+                state=state,
+            )
 
             # Generate intelligent search queries based on planning and previous findings
             logger.info(f"Generating search queries for iteration {state.iterations_completed}")
@@ -285,6 +331,12 @@ async def deep_research(
                 )
 
             logger.info(f"Generated {len(search_queries)} search queries: {search_queries}")
+            yield _tool_progress(
+                phase="queries_generated",
+                status=f"Generated {len(search_queries[:sources_per_iteration])} search queries",
+                state=state,
+                search_queries=search_queries[:sources_per_iteration],
+            )
 
             # Execute searches in parallel for this iteration
             # Prepare all search tasks
@@ -293,7 +345,7 @@ async def deep_research(
 
             for _i, search_query in enumerate(limited_queries):
                 logger.info(f"Preparing search task for: {search_query}")
-                task = search_web(
+                task = _search_web_impl(
                     query=search_query,
                     num_results=sources_per_iteration,
                     include_metadata=True,
@@ -427,14 +479,37 @@ async def deep_research(
                     domains = [url.split("/")[2] if "/" in url else url for url in unique_urls[:3]]
                     completion_message += f" including {', '.join(domains)}"
 
+            yield _tool_progress(
+                phase="iteration_search_complete",
+                status=completion_message,
+                state=state,
+                search_queries=limited_queries,
+                iteration_results_count=iteration_results_count,
+                total_findings=len(state.all_findings),
+                source_urls=iteration_source_urls[:10],
+            )
+
             # Phase 3: Gap Analysis - Analyze findings and identify gaps
             try:
+                yield _tool_progress(
+                    phase="gap_analysis",
+                    status="Analyzing knowledge gaps",
+                    state=state,
+                    total_findings=len(state.all_findings),
+                )
                 gap_analysis = await _gap_analysis_phase(llm_service, state, query)
 
                 # Update state with gap analysis results
                 state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
                 state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
                 logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
+                yield _tool_progress(
+                    phase="gap_analysis_complete",
+                    status=f"Identified {len(state.knowledge_gaps)} knowledge gaps",
+                    state=state,
+                    knowledge_gaps=state.knowledge_gaps,
+                    assessment_notes=gap_analysis.get("assessment_notes"),
+                )
             except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Gap analysis failed: {e}")
                 # Fallback quality calculation - more conservative
@@ -442,10 +517,21 @@ async def deep_research(
                 unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
                 iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
                 state.current_quality_score = unique_findings_score + iteration_progress
+                yield _tool_progress(
+                    phase="gap_analysis_fallback",
+                    status="Gap analysis failed; using fallback quality estimate",
+                    state=state,
+                    error=str(e),
+                )
 
             # Phase 4: Quality Assessment - Evaluate research completeness
             if use_reflection:
                 try:
+                    yield _tool_progress(
+                        phase="quality_assessment",
+                        status="Assessing research completeness",
+                        state=state,
+                    )
                     completion_assessment = await _quality_assessment_phase(
                         llm_service, state, query, quality_threshold
                     )
@@ -459,10 +545,27 @@ async def deep_research(
                     )
                     completion_label = "complete" if is_complete else "continuing"
                     logger.info(f"Quality assessment: {state.current_quality_score:.1%} quality, {completion_label}")
+                    yield _tool_progress(
+                        phase="quality_assessment_complete",
+                        status=f"Quality {state.current_quality_score:.0%}; {completion_label}",
+                        state=state,
+                        is_complete=is_complete,
+                        coverage_score=completion_assessment.get("coverage_score"),
+                        depth_score=completion_assessment.get("depth_score"),
+                        reliability_score=completion_assessment.get("reliability_score"),
+                        assessment_reasoning=completion_assessment.get("assessment_reasoning"),
+                    )
                 except (RuntimeError, ValueError, KeyError) as e:
                     logger.warning(f"Quality assessment failed: {e}")
                     # Fallback completion check
                     is_complete = state.current_quality_score >= quality_threshold
+                    yield _tool_progress(
+                        phase="quality_assessment_fallback",
+                        status="Quality assessment failed; using current score",
+                        state=state,
+                        is_complete=is_complete,
+                        error=str(e),
+                    )
             else:
                 # Simple completion check fallback
                 is_complete = state.current_quality_score >= quality_threshold
@@ -478,6 +581,12 @@ async def deep_research(
 
         # Phase 5: Synthesis
         logger.info(f"Starting synthesis phase with {len(state.all_findings)} findings...")
+        yield _tool_progress(
+            phase="synthesizing",
+            status=f"Synthesizing {len(state.all_findings)} findings",
+            state=state,
+            total_findings=len(state.all_findings),
+        )
 
         try:
             # Create AI-enhanced research outcome
@@ -551,7 +660,7 @@ async def deep_research(
         logger.info(
             f"Research completed: {len(research_outcome.summary)} character summary, {len(state.all_findings)} sources"
         )
-        yield research_outcome.model_dump(mode="json", exclude_none=True)
+        yield {"type": "deep_research_result", **research_outcome.model_dump(mode="json", exclude_none=True)}
 
     except Exception as e:
         logger.error(f"Deep research failed: {str(e)}", exc_info=True)

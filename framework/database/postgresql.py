@@ -31,6 +31,7 @@ from framework.database.base import (
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    EXECUTION_REQUEST_PART_TYPES,
     ArtifactData,
     AttachmentData,
     ConversationData,
@@ -64,6 +65,8 @@ from framework.database.migration_models import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
+from framework.services.conversation_stream_signatures import pending_execution_signature
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
@@ -1092,6 +1095,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
                     func.coalesce(ConversationPart.content, ""),
                 )
+                pending_execution_filter = and_(
+                    ConversationPart.part_type.in_(tuple(EXECUTION_REQUEST_PART_TYPES)),
+                    ConversationPart.status.in_(tuple(PENDING_EXECUTION_STATUSES)),
+                )
                 aggregate_stmt = select(
                     func.max(ConversationPart.seq).label("max_seq"),
                     func.count().filter(streaming_text_filter).label("streaming_text_count"),
@@ -1108,9 +1115,24 @@ class PostgreSQLDatabase(DatabaseInterface):
                             "",
                         )
                     ).label("streaming_text_signature"),
+                    func.count().filter(pending_execution_filter).label("pending_execution_count"),
                 ).where(ConversationPart.conversation_id == conversation_id)
                 aggregate_row = (await session.execute(aggregate_stmt)).one()
                 streaming_text_count = aggregate_row.streaming_text_count or 0
+                pending_execution_count = aggregate_row.pending_execution_count or 0
+                pending_signature = None
+                if pending_execution_count:
+                    pending_stmt = select(
+                        ConversationPart.id,
+                        ConversationPart.seq,
+                        ConversationPart.status,
+                        ConversationPart.output_data,
+                    ).where(
+                        ConversationPart.conversation_id == conversation_id,
+                        pending_execution_filter,
+                    )
+                    pending_rows = (await session.execute(pending_stmt)).all()
+                    pending_signature = pending_execution_signature(pending_rows)
 
                 return {
                     "type_counts": type_counts,
@@ -1121,6 +1143,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     "streaming_text_signature": aggregate_row.streaming_text_signature
                     if streaming_text_count
                     else None,
+                    "pending_execution_count": pending_execution_count,
+                    "pending_execution_signature": pending_signature,
                 }
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")

@@ -20,6 +20,7 @@ from framework.database.base import (
     is_execution_response_part_type,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
 
@@ -310,6 +311,30 @@ class TimelineBuilder:
         )
         seq_cursor += 1
 
+        live_output = ep.output_data if response_part is None and isinstance(ep.output_data, dict) else None
+        live_content_type = get_live_stream_content_type(live_output)
+        if live_output and live_content_type:
+            events.append(
+                {
+                    "type": "delta",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": live_output,
+                    "metadata": {
+                        "content_type": live_content_type,
+                        "live_output": True,
+                        "show_in_panel": dm.get("show_in_panel", False),
+                        "execution_status": execution_status,
+                    },
+                    "timestamp": ep.started_at.isoformat() if ep.started_at else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": seq_cursor,
+                }
+            )
+            seq_cursor += 1
+
         # Emit nested children rebased after START
         if ep.call_id and ep.call_id in self._children_by_parent:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
@@ -429,7 +454,7 @@ class TimelineBuilder:
         ui_messages: list[dict[str, Any]] = []
 
         for turn_parts in turns:
-            # Separate system_context events
+            # Separate system-authored events stored as system_context parts.
             sc_events, non_sc_parts = self._extract_system_context(turn_parts)
             if not non_sc_parts:
                 ui_messages.extend(sc_events)
@@ -471,7 +496,7 @@ class TimelineBuilder:
         self,
         turn_parts: list[ConversationPartData],
     ) -> tuple[list[dict[str, Any]], list[ConversationPartData]]:
-        """Split system_context parts from regular parts."""
+        """Split durable system events from regular conversation parts."""
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
         for p in turn_parts:

@@ -64,10 +64,6 @@ Split example:
 `<bar_chart title="Outbound" x="Q1,Q2,Q3" y="30,28,35" />`
 `</split>`
 
-**Magazine:**
-`<magazine>` ... full self-contained HTML document ... `</magazine>`
-Use for rich editorial layouts, account overviews, and visual presentations. The HTML renders in an isolated iframe with full CSS support (Google Fonts, viewport units, scroll-snap). Load the `account-magazine` skill for design instructions before composing.
-
 **Calendar View:**
 When search_meetings results include a `cache_id`, use the self-closing ref tag so the frontend renders the cached meetings instantly:
 `<calendar start_date="2026-03-15" end_date="2026-03-21" view="week" ref="CACHE_ID" />`
@@ -87,6 +83,10 @@ Optional fields for scoping the view:
 When a sub-agent tool result contains an artifact marker like
 `[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,
 include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it.
+
+**Artifact Streaming:**
+Artifact XML is the final artifact result. Do not invent loading XML, progress tags, or placeholder artifact bodies. The runtime persists artifact content and emits artifact markers/progress updates from the artifact definition while generation is underway.
+Use normal artifact XML only for the artifact's saved content. Use plain prose around it only when helpful.
 
 **Entity mentions:**
 `<mention type="TYPE" id="ID" name="DISPLAY_NAME" />`

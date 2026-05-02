@@ -8,6 +8,7 @@ with mocked ConversationService and database dependencies.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
@@ -153,6 +154,30 @@ def _make_metric(*, call_id: str, custom_metrics: dict | None = None) -> SimpleN
             "primary_context_window_size": 128000,
             "primary_context_usage_percentage": 0.08,
         },
+    )
+
+
+def test_pending_execution_signature_uses_stable_json_order_and_hash():
+    part_with_seq = _make_part(part_id="tool_b", part_type="tool_request", seq=2, status="running")
+    part_with_seq.output_data = {"b": 2, "a": 1}
+    part_without_seq = _make_part(part_id="tool_a", part_type="tool_request", seq=None, status="queued")
+    part_without_seq.output_data = None
+
+    separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR
+    row_separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR
+    expected_payload = row_separator.join(
+        [
+            separator.join(["tool_b", "2", "running", '{"a":1,"b":2}']),
+            separator.join(["tool_a", "", "queued", ""]),
+        ]
+    )
+
+    assert (
+        conversations.pending_execution_signature([part_without_seq, part_with_seq])
+        == hashlib.md5(
+            expected_payload.encode("utf-8"),
+            usedforsecurity=False,
+        ).hexdigest()
     )
 
 
@@ -935,6 +960,166 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
     # Complete sentinel suffixes `:complete` so a reconnecting client's
     # `Last-Event-ID` distinguishes it from the snapshot at the same `seq`.
     assert events[1]["event_id"] == "conversation:conv_resume:seq:9:complete"
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_stays_active_for_pending_tool_progress():
+    conv = _make_conversation(conversation_id="conv_stream_tool_progress")
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_stream_tool_progress",
+        part_type="user",
+        seq=0,
+        content="Call Alex",
+    )
+    agent_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_tool_progress",
+        part_type="agent_text",
+        seq=1,
+        content="Starting the call.",
+        call_id="agent_root",
+        status="completed",
+        extra_metadata={"stream_state": "completed", "partial": False},
+    )
+    running_tool_first = _make_part(
+        part_id="tool_call_1",
+        conversation_id="conv_stream_tool_progress",
+        part_type="tool_request",
+        seq=2,
+        call_id="tool_call_1",
+        parent_call_id="agent_root",
+        root_call_id="agent_root",
+        tool_name="make_call",
+        status="running",
+        input_data={"phone_number": "+14155551234"},
+        display_metadata={"label": "Make Call", "show_in_panel": True},
+    )
+    running_tool_first.output_data = {
+        "type": "tool_result_delta",
+        "result_type": "vapi_call_transcript",
+        "call_id": "vapi_1",
+        "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
+    }
+    running_tool_second = _make_part(
+        part_id="tool_call_1",
+        conversation_id="conv_stream_tool_progress",
+        part_type="tool_request",
+        seq=2,
+        call_id="tool_call_1",
+        parent_call_id="agent_root",
+        root_call_id="agent_root",
+        tool_name="make_call",
+        status="running",
+        input_data={"phone_number": "+14155551234"},
+        display_metadata={"label": "Make Call", "show_in_panel": True},
+    )
+    running_tool_second.output_data = {
+        "type": "tool_result_delta",
+        "result_type": "vapi_call_transcript",
+        "call_id": "vapi_1",
+        "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}, {"role": "user", "content": "Hello"}],
+    }
+    completed_tool = _make_part(
+        part_id="tool_call_1",
+        conversation_id="conv_stream_tool_progress",
+        part_type="tool_request",
+        seq=2,
+        call_id="tool_call_1",
+        parent_call_id="agent_root",
+        root_call_id="agent_root",
+        tool_name="make_call",
+        status="completed",
+        input_data={"phone_number": "+14155551234"},
+        display_metadata={"label": "Make Call", "show_in_panel": True},
+    )
+    tool_response = _make_part(
+        part_id="tool_call_1__response",
+        conversation_id="conv_stream_tool_progress",
+        part_type="tool_response",
+        seq=3,
+        call_id="tool_call_1",
+        parent_call_id="agent_root",
+        root_call_id="agent_root",
+        tool_name="make_call",
+        status="completed",
+    )
+    tool_response.output_data = {"status": "completed", "transcript": "assistant: Hi Alex\nuser: Hello"}
+
+    part_snapshots = [
+        [user_part, agent_part, running_tool_first],
+        [user_part, agent_part, running_tool_second],
+        [user_part, agent_part, completed_tool, tool_response],
+    ]
+    state = {"index": 0}
+
+    async def fake_get_conversation_parts(*args, **kwargs):
+        return part_snapshots[state["index"]]
+
+    async def fake_list_runs(*args, **kwargs):
+        return []
+
+    async def fake_sleep(_delay):
+        state["index"] = min(state["index"] + 1, len(part_snapshots) - 1)
+
+    async def fake_get_conversation_parts_stats(_conversation_id):
+        parts = part_snapshots[state["index"]]
+        pending_count = sum(1 for part in parts if conversations._is_pending_execution_part(part))
+        return {
+            "type_counts": {},
+            "total": len(parts),
+            "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
+            "max_seq": max((part.seq for part in parts), default=0),
+            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
+            "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "pending_execution_count": pending_count,
+            "pending_execution_signature": conversations.pending_execution_signature(
+                [part for part in parts if conversations._is_pending_execution_part(part)]
+            ),
+        }
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
+        patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_stream_tool_progress",
+                "auth0|user_test",
+                poll_interval=0,
+            )
+        ]
+
+    assert [event["type"] for event in events] == [
+        "conversation_snapshot",
+        "conversation_update",
+        "conversation_update",
+        "conversation_stream_complete",
+    ]
+    live_deltas = [
+        next(
+            event
+            for message in snapshot["content"]["messages"]
+            for event in message.get("unifiedEvents", [])
+            if event["type"] == "delta" and event["call_id"] == "tool_call_1"
+        )
+        for snapshot in events[:2]
+    ]
+    assert live_deltas[0]["content"]["transcript_messages"][-1]["content"] == "Hi Alex"
+    assert live_deltas[1]["content"]["transcript_messages"][-1]["content"] == "Hello"
+    assert events[0]["content"]["is_active"] is True
+    assert events[1]["content"]["is_active"] is True
+    assert events[2]["content"]["is_active"] is False
 
 
 @pytest.mark.asyncio

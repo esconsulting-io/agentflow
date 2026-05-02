@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator
 import os
 from typing import Any
 
@@ -6,6 +7,7 @@ import httpx
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.progress import ToolProgress
 
 logger = get_logger()
 
@@ -17,12 +19,13 @@ logger = get_logger()
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
     source_type="web",
+    show_in_panel=True,
 )
 async def search_web(
     query: str,
     num_results: int = 3,
     include_metadata: bool = True,
-) -> dict[str, Any]:
+) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
     """
     Search the web using Perplexity AI for intelligent, research-focused results.
 
@@ -33,7 +36,32 @@ async def search_web(
         query: The search query.
         num_results: Max results to return. Includes AI synthesis + individual sources.
         include_metadata: Include source metadata and result classification.
+
+    Returns:
+        Progress updates followed by the final web search result.
     """
+    yield ToolProgress(
+        phase="requesting",
+        query=query,
+        engine="perplexity",
+        status="Searching the web",
+    )
+    result = await _search_web_impl(query=query, num_results=num_results, include_metadata=include_metadata)
+    search_metadata = result.get("search_metadata") if isinstance(result, dict) else None
+    if isinstance(search_metadata, dict):
+        yield ToolProgress(
+            phase="received_results",
+            query=query,
+            engine=search_metadata.get("engine", "perplexity"),
+            result_count=search_metadata.get("num_results", 0),
+            total_sources=search_metadata.get("total_sources", 0),
+            has_ai_synthesis=bool(search_metadata.get("has_ai_synthesis")),
+            status="Formatting web results",
+        )
+    yield {"type": "search_web_result", **result}
+
+
+async def _search_web_impl(query: str, num_results: int = 3, include_metadata: bool = True) -> dict[str, Any]:
     api_key = os.getenv("PERPLEXITY_API_KEY")
     if not api_key:
         raise ValueError("PERPLEXITY_API_KEY not found in environment variables")

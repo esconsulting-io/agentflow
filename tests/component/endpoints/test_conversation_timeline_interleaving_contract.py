@@ -26,6 +26,7 @@ def _part(
     input_data: dict | None = None,
     output_data: dict | None = None,
     completed_at: datetime | None = None,
+    display_metadata: dict | None = None,
     extra_metadata: dict | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
@@ -41,6 +42,7 @@ def _part(
         status=status,
         input_data=input_data,
         output_data=output_data,
+        display_metadata=display_metadata,
         started_at=started_at,
         completed_at=completed_at,
         extra_metadata=extra_metadata,
@@ -198,6 +200,69 @@ def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasonin
     assert assistant_message["seq"] == 10
     assert assistant_message["content"] == "Here is the gallery."
     assert assistant_message["reasoningSummary"] == "I found two usable images."
+
+
+def test_timeline_emits_live_tool_output_for_pending_panel_tool():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_live_call"
+
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="call Alex",
+            started_at=base_ts,
+        ),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=10,
+            part_id="a1",
+            content="Starting the call.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+        ),
+        _part(
+            part_type="tool_request",
+            seq=20,
+            part_id="tool_call_live",
+            call_id="tool_call_live",
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            tool_name="make_call",
+            status="running",
+            input_data={"phone_number": "+14155551234"},
+            output_data={
+                "type": "tool_result_delta",
+                "result_type": "vapi_call_transcript",
+                "call_id": "vapi_123",
+                "status": "in-progress",
+                "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
+            },
+            display_metadata={"label": "Make Call", "show_in_panel": True},
+            started_at=base_ts + timedelta(milliseconds=20),
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assistant = next(m for m in messages if m["role"] == "assistant")
+    live_delta = next(
+        event
+        for event in assistant["unifiedEvents"]
+        if event["type"] == "delta" and event["call_id"] == "tool_call_live"
+    )
+
+    assert live_delta["content"]["call_id"] == "vapi_123"
+    assert live_delta["content"]["transcript_messages"][0]["content"] == "Hi Alex"
+    assert live_delta["metadata"]["content_type"] == "tool_result_delta"
+    assert live_delta["metadata"]["live_output"] is True
+    assert live_delta["metadata"]["show_in_panel"] is True
 
 
 def test_timeline_marks_reasoning_only_assistant_message_as_not_feedbackable():

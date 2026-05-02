@@ -7,6 +7,7 @@ GET /api/calls/{vapi_call_id}.
 
 import asyncio
 from dataclasses import dataclass, field
+import json
 import time
 from typing import Any
 
@@ -25,6 +26,9 @@ class VapiCallState:
     phone_number: str
     contact_name: str | None
     objective: str
+    tool_call_id: str | None = None
+    conversation_id: str | None = None
+    root_call_id: str | None = None
     transcript_messages: list[dict[str, Any]] = field(default_factory=list)
     partial_transcript: str | None = None
     summary: str | None = None
@@ -34,6 +38,7 @@ class VapiCallState:
     cost: float | None = None
     created_at: float = field(default_factory=time.monotonic)
     updated_at: float = field(default_factory=time.monotonic)
+    _last_result_delta_signature: str | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -51,6 +56,32 @@ class VapiCallState:
             "cost": self.cost,
         }
 
+    def to_live_output(self) -> dict[str, Any]:
+        transcript_lines = [
+            f"{m.get('role', 'unknown')}: {m.get('content', '')}" for m in self.transcript_messages if m.get("content")
+        ]
+        if self.partial_transcript:
+            transcript_lines.append(f"partial: {self.partial_transcript}")
+        return {
+            "type": "tool_result_delta",
+            "result_type": "vapi_call_transcript",
+            "live": self.status != "ended",
+            "call_id": self.vapi_call_id,
+            "vapi_call_id": self.vapi_call_id,
+            "status": self.status,
+            "phone_number": self.phone_number,
+            "contact_name": self.contact_name,
+            "objective": self.objective,
+            "transcript_messages": list(self.transcript_messages),
+            "partial_transcript": self.partial_transcript,
+            "transcript": "\n".join(transcript_lines),
+            "summary": self.summary,
+            "recording_url": self.recording_url,
+            "ended_reason": self.ended_reason,
+            "duration_seconds": self.duration_seconds,
+            "cost": self.cost,
+        }
+
 
 async def register_call(
     vapi_call_id: str,
@@ -58,6 +89,9 @@ async def register_call(
     phone_number: str,
     contact_name: str | None,
     objective: str,
+    tool_call_id: str | None = None,
+    conversation_id: str | None = None,
+    root_call_id: str | None = None,
 ) -> VapiCallState:
     state = VapiCallState(
         vapi_call_id=vapi_call_id,
@@ -65,10 +99,14 @@ async def register_call(
         phone_number=phone_number,
         contact_name=contact_name,
         objective=objective,
+        tool_call_id=tool_call_id,
+        conversation_id=conversation_id,
+        root_call_id=root_call_id,
     )
     async with _lock:
         _store[vapi_call_id] = state
     logger.info(f"Registered call state for {vapi_call_id}")
+    await _persist_live_result_delta(state)
     return state
 
 
@@ -83,6 +121,7 @@ async def update_status(vapi_call_id: str, status: str) -> None:
         return
     state.status = status
     state.updated_at = time.monotonic()
+    await _persist_live_result_delta(state)
 
 
 async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) -> None:
@@ -127,6 +166,7 @@ async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) ->
                 state.transcript_messages = parsed
 
     state.updated_at = time.monotonic()
+    await _persist_live_result_delta(state)
 
 
 async def append_transcript(vapi_call_id: str, *, role: str, text: str, is_final: bool) -> None:
@@ -139,6 +179,7 @@ async def append_transcript(vapi_call_id: str, *, role: str, text: str, is_final
     else:
         state.partial_transcript = text
     state.updated_at = time.monotonic()
+    await _persist_live_result_delta(state)
 
 
 async def set_conversation(vapi_call_id: str, messages: list[dict[str, Any]]) -> None:
@@ -151,6 +192,7 @@ async def set_conversation(vapi_call_id: str, messages: list[dict[str, Any]]) ->
         if m.get("role") in ("assistant", "user")
     ]
     state.updated_at = time.monotonic()
+    await _persist_live_result_delta(state)
 
 
 async def finalize_call(
@@ -180,6 +222,7 @@ async def finalize_call(
         state.transcript_messages = [{"role": "assistant", "content": transcript}]
     state.partial_transcript = None
     state.updated_at = time.monotonic()
+    await _persist_live_result_delta(state)
 
 
 async def find_active_by_phone(phone_number: str) -> VapiCallState | None:
@@ -192,3 +235,35 @@ async def find_active_by_phone(phone_number: str) -> VapiCallState | None:
         if state.phone_number == phone_number:
             return state
     return None
+
+
+async def _persist_live_result_delta(state: VapiCallState) -> None:
+    if not state.conversation_id or not state.tool_call_id:
+        return
+
+    output = state.to_live_output()
+    signature = json.dumps(output, sort_keys=True, default=str)
+    if signature == state._last_result_delta_signature:
+        return
+
+    try:
+        from framework.tools.progress import report_tool_result_delta
+
+        updated = await report_tool_result_delta(
+            output,
+            call_id=state.tool_call_id,
+            conversation_id=state.conversation_id,
+            tool_name="make_call",
+        )
+        if updated:
+            state._last_result_delta_signature = signature
+    except Exception as exc:  # noqa: BLE001 - live transcript persistence is best-effort
+        logger.warning(
+            f"Failed to persist live Vapi call result delta for {state.vapi_call_id}",
+            data={
+                "vapi_call_id": state.vapi_call_id,
+                "tool_call_id": state.tool_call_id,
+                "conversation_id": state.conversation_id,
+                "error": str(exc),
+            },
+        )

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, list_artifacts
+from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
@@ -74,6 +75,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
 
 
 def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
+    runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
     result = {
         "id": spec.id,
         "name": spec.name,
@@ -85,6 +87,9 @@ def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
         "actions": dict(spec.actions),
         "supports_streaming": spec.supports_streaming,
         "display_mode": spec.display_mode,
+        "auto_open": runtime_config["auto_open"],
+        "stream_progress": runtime_config["stream_progress"],
+        "stream_result": runtime_config["stream_result"],
         "summarizer_name": spec.summarizer_name,
     }
     if include_body:

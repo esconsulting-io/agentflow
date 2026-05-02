@@ -39,7 +39,9 @@ from framework.scheduling.store import (
 )
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
 from framework.utils.datetime_utils import utc_now_naive
@@ -410,6 +412,10 @@ def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
     return part.status == "streaming" or extra.get("stream_state") == "streaming"
 
 
+def _is_pending_execution_part(part: ConversationPartData) -> bool:
+    return is_execution_request_part_type(part.part_type) and part.status in PENDING_EXECUTION_STATUSES
+
+
 _RUN_FINGERPRINT_VOLATILE_FIELDS = frozenset({"updated_at", "last_heartbeat_at"})
 _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
     {
@@ -424,6 +430,8 @@ _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
         "active_run_ids",
         "streaming_text_count",
         "streaming_text_signature",
+        "pending_execution_count",
+        "pending_execution_signature",
         "marker_signatures",
     }
 )
@@ -529,7 +537,12 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
     )
     runs, active_runs = run_result
     active_run_ids = [run.id for run in active_runs]
-    is_active = bool(active_runs) or (not runs and bool(parts_stats.get("streaming_text_count")))
+    pending_execution_count = parts_stats.get("pending_execution_count") or 0
+    is_active = (
+        bool(active_runs)
+        or bool(pending_execution_count)
+        or (not runs and bool(parts_stats.get("streaming_text_count")))
+    )
 
     return {
         "is_active": is_active,
@@ -545,6 +558,8 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
             "active_run_ids": active_run_ids,
             "streaming_text_count": parts_stats.get("streaming_text_count") or 0,
             "streaming_text_signature": parts_stats.get("streaming_text_signature"),
+            "pending_execution_count": pending_execution_count,
+            "pending_execution_signature": parts_stats.get("pending_execution_signature"),
             "marker_signatures": [_conversation_marker_to_response(marker).model_dump() for marker in markers],
         },
     }
@@ -579,10 +594,11 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
         conversation_metadata=conversation.metadata,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
+    pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
     # Historical conversations may have a durable streaming assistant row but no
     # conversation_runs row. Prefer runs when they exist so a stale streaming part
     # from a terminal run does not hold the reconnect stream open forever.
-    is_active = bool(active_runs) or (not runs and bool(streaming_parts))
+    is_active = bool(active_runs) or bool(pending_execution_parts) or (not runs and bool(streaming_parts))
     max_seq = max((part.seq for part in parts), default=0)
     parts_latest_time = max((part.started_at for part in parts if part.started_at), default=None)
 
@@ -590,6 +606,7 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
     marker_payloads = [_conversation_marker_to_response(marker).model_dump() for marker in markers]
     active_run_ids = [run.id for run in active_runs]
     streaming_part_ids = [part.id for part in streaming_parts]
+    pending_execution_part_ids = [part.id for part in pending_execution_parts]
     conversation_payload = _conversation_metadata_payload(conversation)
     conversation_payload["has_active_generation"] = any(
         run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES for run in runs
@@ -615,6 +632,9 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
             "streaming_part_ids": streaming_part_ids,
             "streaming_text_count": len(streaming_parts),
             "streaming_text_signature": _streaming_text_signature(streaming_parts),
+            "pending_execution_part_ids": pending_execution_part_ids,
+            "pending_execution_count": len(pending_execution_parts),
+            "pending_execution_signature": pending_execution_signature(pending_execution_parts),
             "marker_signatures": marker_payloads,
         },
     }

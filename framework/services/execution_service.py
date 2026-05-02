@@ -163,6 +163,24 @@ class ExecutionService:
         return await db.update_conversation_part(part_id, {"status": status}, touch_conversation=True)
 
     @staticmethod
+    async def update_execution_part_progress(
+        part_id: str,
+        output_data: dict[str, Any],
+    ) -> ConversationPartData | None:
+        """Update live output for a still-running execution request row.
+
+        Terminal tool output is written to the deterministic response row by
+        ``complete_execution_part``. Long-running tools can use this request-row
+        field for UI progress while the response row does not exist yet.
+        """
+        db = await get_database()
+        return await db.update_conversation_part(
+            part_id,
+            {"output_data": output_data},
+            touch_conversation=True,
+        )
+
+    @staticmethod
     async def complete_execution_part(
         part_id: str,
         output_data: dict[str, Any] | None = None,

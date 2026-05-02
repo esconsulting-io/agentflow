@@ -28,7 +28,7 @@ from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.records.records_tools import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
-from tools.research.search_web import search_web
+from tools.research.search_web import _search_web_impl
 
 logger = get_logger()
 
@@ -171,7 +171,7 @@ async def company_news(
     search_query = _build_search_query(company_name, domain)
 
     web_result, sec_result = await asyncio.gather(
-        search_web(query=search_query, num_results=5, include_metadata=True),
+        _search_web_impl(query=search_query, num_results=5, include_metadata=True),
         fetch_company_filings_sec(company_name=company_name),
         return_exceptions=True,
     )

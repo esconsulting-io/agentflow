@@ -20,6 +20,7 @@ from app.endpoints.request_context import (
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import get_event_actions
 from framework.artifacts.summarizers import get_summarizer
@@ -296,19 +297,25 @@ async def list_artifact_types() -> list[dict]:
     surfacing in the SPA as a misleading CORS failure.
     """
     db = await get_database()
-    return [
-        {
-            "id": spec.id,
-            "name": spec.name,
-            "label": spec.label,
-            "inlineTitle": spec.inline_title,
-            "icon": spec.icon,
-            "streamingStatus": spec.streaming_status,
-            "defaultStatus": spec.default_status,
-            "displayMode": spec.display_mode,
-        }
-        for spec in await _list_artifacts(db=db)
-    ]
+    result = []
+    for spec in await _list_artifacts(db=db):
+        runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+        result.append(
+            {
+                "id": spec.id,
+                "name": spec.name,
+                "label": spec.label,
+                "inlineTitle": spec.inline_title,
+                "icon": spec.icon,
+                "streamingStatus": spec.streaming_status,
+                "defaultStatus": spec.default_status,
+                "displayMode": spec.display_mode,
+                "autoOpen": runtime_config["auto_open"],
+                "streamProgress": runtime_config["stream_progress"],
+                "streamResult": runtime_config["stream_result"],
+            }
+        )
+    return result
 
 
 @router.get("/{artifact_id}", response_model=ArtifactResponse)

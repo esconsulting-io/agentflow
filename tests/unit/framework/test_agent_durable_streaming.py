@@ -10,6 +10,17 @@ from tests.utils.mock_services import MockLLMService
 pytestmark = pytest.mark.unit
 
 
+def test_live_stream_metadata_marks_live_output_without_mutating_base():
+    base = EventMetadata(display_name="MainAgent", additional_data={"existing": True})
+
+    metadata = base.with_live_output("artifact_progress")
+
+    assert metadata.content_type == "artifact_progress"
+    assert metadata.display_name == "MainAgent"
+    assert metadata.additional_data == {"existing": True, "live_output": True}
+    assert base.additional_data == {"existing": True}
+
+
 @pytest.mark.asyncio
 async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monkeypatch):
     agent = Agent(name="DurableAgent")
@@ -101,6 +112,9 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
 
         async def flush(self) -> str:
             return ""
+
+        def drain_live_stream_payloads(self) -> list[dict]:
+            return []
 
     agent = Agent(
         name="ArtifactAgent",

@@ -292,29 +292,105 @@ class TestUIComponentBuffering:
         assert "<timeline>{}</timeline>" in result
 
     @pytest.mark.asyncio
-    async def test_magazine_loading_marker_includes_topic_from_intro(self, middleware):
-        """Magazine placeholders can carry a lightweight topic for UI status copy."""
+    async def test_magazine_artifact_marker_replaces_loading_xml(self, middleware, monkeypatch):
+        """Magazine loading now flows through artifact markers/progress, not a UI XML tag."""
+
+        async def fake_create_artifact(**kwargs):
+            return SimpleNamespace(id="art_magazine_123", content=kwargs["content"], state=kwargs.get("state") or {})
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+
         result = await middleware.process_chunk(
             "Here's a magazine on **customer onboarding** -- built to stick. <magazine>"
         )
 
-        assert '<magazine_loading topic="customer onboarding" />' in result
+        assert (
+            artifact_marker(
+                artifact_type="magazine",
+                artifact_id="art_magazine_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+            in result
+        )
+        assert "<magazine_loading" not in result
         assert "<magazine>" not in result
+        assert middleware.drain_live_stream_payloads() == [
+            {
+                "type": "artifact_progress",
+                "artifact_id": "art_magazine_123",
+                "artifact_type": "magazine",
+                "phase": "cover",
+                "status": "Choosing the cover energy...",
+            }
+        ]
 
     @pytest.mark.asyncio
-    async def test_magazine_loading_marker_escapes_topic_attribute(self, middleware):
-        result = await middleware.process_chunk("Here's a magazine about **sales & expansion** -- built. <magazine>")
+    async def test_magazine_progress_streams_declared_updates(self, middleware, monkeypatch):
+        states = []
 
-        assert '<magazine_loading topic="sales &amp; expansion" />' in result
+        async def fake_create_artifact(**kwargs):
+            states.append(kwargs.get("state") or {})
+            return SimpleNamespace(id="art_magazine_123", content=kwargs["content"], state=kwargs.get("state") or {})
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            states.append({"artifact_id": artifact_id, **state})
+            return SimpleNamespace(id=artifact_id, state=state)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+
+        await middleware.process_chunk("<magazine>")
+        middleware.drain_live_stream_payloads()
+        result = await middleware.process_chunk("x" * 1700)
+
+        assert result == artifact_marker(
+            artifact_type="magazine",
+            artifact_id="art_magazine_123",
+            stream_status="executing",
+            has_renderable_payload=False,
+            renderable_unit_count=0,
+            renderable_unit_type="field",
+        )
+        assert states[-1]["progress_phase"] == "pull_quotes"
+        assert middleware.drain_live_stream_payloads()[-1]["status"] == "Setting the pull quotes just so..."
 
     @pytest.mark.asyncio
-    async def test_magazine_loading_marker_includes_topic_from_previous_chunk(self, middleware):
-        """Topic hints survive normal token streaming before the magazine tag opens."""
+    async def test_magazine_artifact_marker_works_after_previous_chunk(self, middleware, monkeypatch):
+        async def fake_create_artifact(**kwargs):
+            return SimpleNamespace(id="art_magazine_123", content=kwargs["content"], state=kwargs.get("state") or {})
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+
         intro = await middleware.process_chunk("Here's a magazine on **customer onboarding** -- built to stick. ")
         result = await middleware.process_chunk("<magazine>")
 
         assert "customer onboarding" in intro
-        assert '<magazine_loading topic="customer onboarding" />' in result
+        assert (
+            artifact_marker(
+                artifact_type="magazine",
+                artifact_id="art_magazine_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+            in result
+        )
         assert "<magazine>" not in result
 
 

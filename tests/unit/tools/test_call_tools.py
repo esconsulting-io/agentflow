@@ -1,7 +1,10 @@
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 
-from tools.calls import call_tools
+from framework.services.execution_service import ExecutionService
+from tools.calls import call_state, call_tools
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -55,3 +58,32 @@ async def test_poll_call_status_retries_after_transient_http_error(monkeypatch: 
 
     assert result == {"id": "call_123", "status": "ended"}
     assert fake_client.request_count == 2
+
+
+async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pytest.MonkeyPatch) -> None:
+    update_progress = AsyncMock(return_value=object())
+    monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
+
+    await call_state.register_call(
+        "vapi_live_123",
+        phone_number="+14155551234",
+        contact_name="Alex",
+        objective="Confirm renewal timing",
+        tool_call_id="tool_call_123",
+        conversation_id="conv_123",
+        root_call_id="agent_root_123",
+    )
+    await call_state.append_transcript(
+        "vapi_live_123",
+        role="assistant",
+        text="Hi Alex, this is Syncly.",
+        is_final=True,
+    )
+
+    assert update_progress.await_count == 2
+    part_id, output_data = update_progress.await_args.args
+    assert part_id == "tool_call_123"
+    assert output_data["type"] == "tool_result_delta"
+    assert output_data["result_type"] == "vapi_call_transcript"
+    assert output_data["call_id"] == "vapi_live_123"
+    assert output_data["transcript_messages"] == [{"role": "assistant", "content": "Hi Alex, this is Syncly."}]

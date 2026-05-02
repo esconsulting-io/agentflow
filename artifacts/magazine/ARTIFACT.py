@@ -1,0 +1,64 @@
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+
+
+class MagazineContent(BaseModel):
+    html: str = Field(description="Complete self-contained HTML document rendered in the magazine iframe.")
+    title: str | None = Field(default=None, description="Optional title extracted from the HTML document.")
+
+
+MAGAZINE_PROGRESS_UPDATES = (
+    ArtifactProgressUpdate(phase="cover", status="Choosing the cover energy..."),
+    ArtifactProgressUpdate(phase="pull_quotes", status="Setting the pull quotes just so..."),
+    ArtifactProgressUpdate(phase="feature_spread", status="Laying out the feature spread..."),
+    ArtifactProgressUpdate(phase="headline", status="Giving the headline a little sparkle..."),
+    ArtifactProgressUpdate(phase="captions", status="Threading captions into place..."),
+    ArtifactProgressUpdate(phase="masthead", status="Dusting off the masthead..."),
+    ArtifactProgressUpdate(phase="polish", status="Sending the layout through glam..."),
+)
+
+
+@artifact(
+    artifact_type="magazine",
+    label="Magazine",
+    icon="article",
+    default_status="Ready",
+    streaming_status="Designing",
+    actions={
+        "viewed": StateAction(timestamp_key="viewed_at"),
+        "downloaded": StateAction(timestamp_key="downloaded_at"),
+    },
+    content_schema=MagazineContent,
+    display_mode="inline",
+    auto_open="never",
+    stream_progress=True,
+    stream_result=False,
+    progress_updates=MAGAZINE_PROGRESS_UPDATES,
+    progress_update_interval_bytes=1600,
+    description="A rich, self-contained HTML magazine rendered inline and saved as a durable artifact.",
+    agent=["MainAgent"],
+)
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """**Magazine:**
+    `<magazine><!DOCTYPE html><html>...</html></magazine>`
+    Required: a complete, self-contained HTML document inside the `magazine` tag.
+    Use for rich editorial layouts, account overviews, and visual presentations.
+    The HTML renders in an isolated iframe with full CSS support.
+    Load the `account-magazine` skill for design instructions before composing.
+    Do not use this for short inline answers or simple tables.
+    To revise: add `id="art_xxx"` attribute.
+    """
+    html = content.get("html") or ""
+    title = content.get("title") or "Magazine"
+    preview = ""
+    if isinstance(html, str):
+        preview = " ".join(html[:500].split())
+
+    return {
+        "title": title,
+        "subtitle": preview[:80] if preview else None,
+        "content_preview": preview[:200] if preview else "",
+    }

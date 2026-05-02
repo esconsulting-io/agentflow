@@ -47,6 +47,11 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_parameters_clean,
 )
+from framework.tools.progress import (
+    TOOL_PROGRESS_CONTENT_TYPE,
+    TOOL_RESULT_DELTA_CONTENT_TYPE,
+    get_live_stream_content_type,
+)
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.secure_executor import SecureExecutor
 from framework.utils.timeout_utils import run_with_timeout
@@ -105,6 +110,10 @@ class Tool(Executable):
 
         All returns are serialized via tool_result_to_jsonable() before
         being emitted as Event.delta content.
+
+        ``ToolProgress`` chunks yielded from an async generator are persisted
+        as live inline progress while the tool request is still running.
+        ``show_in_panel`` only controls whether a sidebar panel opens.
     """
 
     # Default icon for all tools
@@ -998,7 +1007,7 @@ class Tool(Executable):
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
             interaction_timeout_pause_started_at: float | None = None
-            emitted_parent_delta = False
+            emitted_result_delta = False
             terminal_result_from_events: Any | None = None
             try:
                 while True:
@@ -1050,37 +1059,56 @@ class Tool(Executable):
                             chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
                         )
                         normalized_metadata = chunk.metadata or context.metadata
+                        live_content_type = get_live_stream_content_type(chunk.content)
+                        if chunk_type == EventType.DELTA and live_content_type:
+                            normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(
+                                live_content_type
+                            )
                         normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
-                        yield replace(
+                        normalized_event = replace(
                             chunk,
                             parent_call_id=normalized_parent_call_id,
                             root_call_id=context.root_call_id,
                             metadata=normalized_metadata,
                             seq=normalized_seq,
                         )
+                        await self._maybe_persist_live_stream(normalized_event, context)
+                        yield normalized_event
                         if (
                             chunk_type == EventType.DELTA
                             and chunk.call_id == context.call_id
                             and chunk.content is not None
+                            and not live_content_type
                         ):
-                            emitted_parent_delta = True
+                            emitted_result_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
                         normalized_chunk = tool_result_to_jsonable(chunk)
                         if normalized_chunk is None:
                             continue
-                        emitted_parent_delta = True
-                        yield Event.delta(
+                        live_content_type = get_live_stream_content_type(chunk) or get_live_stream_content_type(
+                            normalized_chunk
+                        )
+                        event_metadata = (
+                            (context.metadata or EventMetadata()).with_live_output(live_content_type)
+                            if live_content_type
+                            else context.metadata
+                        )
+                        if not live_content_type:
+                            emitted_result_delta = True
+                        event = Event.delta(
                             call_id=context.call_id,
                             content=normalized_chunk,
                             parent_call_id=context.parent_call_id,
                             root_call_id=context.root_call_id,
-                            metadata=context.metadata,
+                            metadata=event_metadata,
                             seq=context.next_seq(),
                         )
+                        await self._maybe_persist_live_stream(event, context)
+                        yield event
 
-                if not emitted_parent_delta and terminal_result_from_events is not None:
-                    yield Event.delta(
+                if not emitted_result_delta and terminal_result_from_events is not None:
+                    event = Event.delta(
                         call_id=context.call_id,
                         content=tool_result_to_jsonable(terminal_result_from_events),
                         parent_call_id=context.parent_call_id,
@@ -1088,6 +1116,8 @@ class Tool(Executable):
                         metadata=context.metadata,
                         seq=context.next_seq(),
                     )
+                    await self._maybe_persist_live_stream(event, context)
+                    yield event
             except asyncio.TimeoutError as e:
                 raise ToolExecutionError(
                     message=f"Tool execution timed out after {timeout_seconds} seconds",
@@ -1111,6 +1141,40 @@ class Tool(Executable):
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
                 seq=context.next_seq(),
+            )
+
+    async def _maybe_persist_live_stream(self, event: Event, context: ExecutionContext) -> None:
+        if event.type != EventType.DELTA or event.call_id != context.call_id:
+            return
+        if not context.conversation_id or not context.call_id:
+            return
+
+        output_data = tool_result_to_jsonable(event.content)
+        if not isinstance(output_data, dict):
+            return
+        live_content_type = get_live_stream_content_type(event.content) or get_live_stream_content_type(output_data)
+        if not live_content_type:
+            return
+
+        if live_content_type == TOOL_PROGRESS_CONTENT_TYPE:
+            from framework.tools.progress import report_tool_progress
+
+            await report_tool_progress(
+                output_data,
+                call_id=context.call_id,
+                conversation_id=context.conversation_id,
+                tool_name=self.name,
+            )
+            return
+
+        if live_content_type == TOOL_RESULT_DELTA_CONTENT_TYPE:
+            from framework.tools.progress import report_tool_result_delta
+
+            await report_tool_result_delta(
+                output_data,
+                call_id=context.call_id,
+                conversation_id=context.conversation_id,
+                tool_name=self.name,
             )
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
@@ -1184,6 +1248,7 @@ class Tool(Executable):
             "source_type": self.source_type,
             "show_prompt_to_user": self.show_prompt_to_user,
             "show_in_timeline": self.show_in_timeline,
+            "show_in_panel": self.show_in_panel,
         }
 
 

@@ -164,7 +164,6 @@ UI_COMPONENT_TAGS: set[str] = {
     "cta",
     "word_cloud",
     "cite",
-    "magazine",
     "task_list",
     "tasks",
     "mention",
@@ -273,6 +272,27 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     return fields or None
 
 
+def _parse_magazine_content(xml_content: str) -> dict[str, Any]:
+    """Treat magazine HTML as opaque artifact content.
+
+    Generic XML parsing is a poor fit here because a magazine is a complete
+    HTML document wrapped in ``<magazine>``. Preserve the full inner document
+    and only extract a lightweight title preview.
+    """
+    inner_content = _extract_inner_content_from_artifact_xml("magazine", xml_content)
+    html_content = (inner_content if inner_content is not None else xml_content).strip()
+    content: dict[str, Any] = {"html": html_content}
+
+    title_match = re.search(r"<title(?:\s+[^>]*)?>([\s\S]*?)</title>", html_content, re.IGNORECASE)
+    if title_match:
+        title = re.sub(r"<[^>]+>", " ", title_match.group(1))
+        title = re.sub(r"\s+", " ", title).strip()
+        if title:
+            content["title"] = title
+
+    return content
+
+
 def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
 
@@ -283,6 +303,9 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     Returns:
         Structured artifact content as a dict
     """
+    if artifact_type == "magazine":
+        return _parse_magazine_content(xml_content)
+
     try:
         # Fast path: many artifacts embed raw JSON inside the tag body.
         # Parsing that directly avoids XML parser failures when message text

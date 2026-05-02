@@ -308,6 +308,25 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
 
 
 @pytest.mark.core
+def test_timeline_preserves_legacy_system_context_trigger_type_default():
+    parts = [
+        _part(
+            "system_context",
+            0,
+            content="<system_context>Artifact viewed</system_context>",
+            extra_metadata={"trigger_display": "Artifact viewed"},
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=None)
+
+    assert len(messages) == 1
+    event_message = messages[0]
+    assert event_message.get("type") == "event"
+    assert event_message.get("metadata", {}).get("trigger_type") == "system_context"
+
+
+@pytest.mark.core
 def test_timeline_treats_naive_datetimes_as_utc():
     original_tz = os.environ.get("TZ")
     try:

@@ -24,7 +24,8 @@ from framework.agents.tool_executor import (
     remap_history_seq_map,
 )
 from framework.models.enums import ExecutionType, MessageRole
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 
 pytestmark = [pytest.mark.unit]
 
@@ -583,6 +584,59 @@ async def test_normal_tool_run_receives_conversation_history():
         pass
 
     assert captured_kwargs["conversation_history"] is history
+
+
+@pytest.mark.asyncio
+async def test_execute_emits_tool_progress_when_not_verbose():
+    class _ProgressTool:
+        id = "tool_progress_probe"
+        name = "progress_probe"
+        role = ExecutionType.TOOL
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            async def _events():
+                yield Event.delta(
+                    call_id=kwargs["call_id"],
+                    parent_call_id=kwargs["parent_call_id"],
+                    root_call_id=kwargs["root_call_id"],
+                    content={"type": "tool_progress", "phase": "working", "status": "Working"},
+                    metadata=EventMetadata(
+                        content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                        additional_data={"live_output": True},
+                    ),
+                )
+                yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+            return _events()
+
+    class _ProgressToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _ProgressTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    executor = ToolExecutor(
+        tool_manager=_ProgressToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", stream=True, verbose=False)
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "progress_probe", "arguments": "{}"}}
+
+    events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx)]
+
+    assert len(events) == 1
+    assert events[0].type == EventType.DELTA
+    assert events[0].content["phase"] == "working"
+    assert events[0].metadata.content_type == TOOL_PROGRESS_CONTENT_TYPE
 
 
 @pytest.mark.asyncio

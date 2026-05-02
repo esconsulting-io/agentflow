@@ -103,3 +103,19 @@ def test_parse_xml_fields_keeps_numeric_and_boolean_like_values_as_strings() -> 
     assert parsed["scheduled_at"] == "2026-03-07T14:30:00-05:00"
     assert parsed["send_now"] == "true"
     assert parsed["cursor"] == "null"
+
+
+def test_parse_magazine_preserves_inner_html_document() -> None:
+    xml_content = (
+        "<magazine>"
+        "<!DOCTYPE html><html><head><title>Renewal Room</title></head>"
+        "<body><main><h1>Do not split me into XML fields</h1></main></body></html>"
+        "</magazine>"
+    )
+
+    parsed = parse_artifact_xml("magazine", xml_content)
+
+    assert parsed["title"] == "Renewal Room"
+    assert parsed["html"].startswith("<!DOCTYPE html>")
+    assert "<h1>Do not split me into XML fields</h1>" in parsed["html"]
+    assert "raw_xml" not in parsed

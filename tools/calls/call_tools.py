@@ -161,6 +161,28 @@ def _call_state_to_vapi_data(state: Any) -> dict[str, Any]:
     }
 
 
+def _fill_result_from_state(result: dict[str, Any], state: Any | None) -> dict[str, Any]:
+    if state is None:
+        return result
+    if not result.get("transcript") and getattr(state, "transcript_messages", None):
+        result["transcript"] = "\n".join(
+            f"{m.get('role', 'unknown')}: {m.get('content', '')}" for m in state.transcript_messages if m.get("content")
+        )
+    if not result.get("summary") and getattr(state, "summary", None):
+        result["summary"] = state.summary
+    if not result.get("recording_url") and getattr(state, "recording_url", None):
+        result["recording_url"] = state.recording_url
+    if result.get("duration_seconds") is None and getattr(state, "duration_seconds", None) is not None:
+        result["duration_seconds"] = state.duration_seconds
+    if result.get("cost") is None and getattr(state, "cost", None) is not None:
+        result["cost"] = state.cost
+    if (not result.get("ended_reason") or result.get("ended_reason") == "unknown") and getattr(
+        state, "ended_reason", None
+    ):
+        result["ended_reason"] = state.ended_reason
+    return result
+
+
 def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     ended_reason = call_data.get("endedReason", "unknown")
     transcript = call_data.get("transcript", "")
@@ -234,6 +256,7 @@ async def make_call(
     context: str | None = None,
     first_message: str | None = None,
     contact_name: str | None = None,
+    **kwargs: Any,
 ) -> dict[str, Any]:
     """
     Place an outbound voice call via Vapi.
@@ -255,19 +278,24 @@ async def make_call(
     call_id = call_data["id"]
     logger.info(f"Call initiated: {call_id}, polling for completion")
 
-    from tools.calls.call_state import register_call as register_call_state
+    from tools.calls.call_state import get_call, register_call as register_call_state
 
     await register_call_state(
         call_id,
         phone_number=phone_number,
         contact_name=contact_name,
         objective=objective,
+        tool_call_id=kwargs.get("call_id"),
+        conversation_id=kwargs.get("conversation_id"),
+        root_call_id=kwargs.get("root_call_id"),
     )
 
     completed = await _poll_call_status(call_id)
-    result = _extract_result(completed)
+    state = await get_call(call_id)
+    result = _fill_result_from_state(_extract_result(completed), state)
     logger.info(f"Call {call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
     return result
 
 
 make_call.get().timeout = TOOL_TIMEOUT_SECONDS
+make_call.get().inferred_content_type = "json"

@@ -24,6 +24,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.tools.progress import is_live_stream_content_type
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
 
@@ -115,6 +116,13 @@ class EventMetadata:
         if self.description == description:
             return self
         return replace(self, description=description)
+
+    def with_live_output(self, content_type: str) -> "EventMetadata":
+        """Return metadata marked as inline live progress/result output."""
+        base = self.with_content_type(content_type)
+        additional_data = dict(base.additional_data or {})
+        additional_data["live_output"] = True
+        return replace(base, additional_data=additional_data)
 
 
 @dataclass
@@ -720,11 +728,15 @@ class Executable(ABC):
                 # for root/direct callers, but never concatenate it into the answer
                 # string or expose it through a sub-agent's tool response.
                 is_tool_called_sub_agent = self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
-                is_reasoning_delta = getattr(event.metadata, "content_type", None) == "reasoning"
+                content_type = getattr(event.metadata, "content_type", None)
+                is_reasoning_delta = content_type == "reasoning"
+                is_live_stream_delta = is_live_stream_content_type(content_type)
                 if is_this_call and event.type == EventType.DELTA and event.content is not None:
                     if is_reasoning_delta:
                         if not is_tool_called_sub_agent:
                             full_reasoning_result.append(event.content)
+                    elif is_live_stream_delta:
+                        continue
                     else:
                         full_result.append(event.content)
 

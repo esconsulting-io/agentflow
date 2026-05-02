@@ -1,0 +1,177 @@
+"""Helpers for publishing live tool/artifact stream payloads into timelines."""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"
+TOOL_RESULT_DELTA_CONTENT_TYPE = "tool_result_delta"
+ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
+ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
+LIVE_STREAM_CONTENT_TYPES = frozenset(
+    {
+        TOOL_PROGRESS_CONTENT_TYPE,
+        TOOL_RESULT_DELTA_CONTENT_TYPE,
+        ARTIFACT_PROGRESS_CONTENT_TYPE,
+        ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
+    }
+)
+
+
+class ToolProgress(BaseModel):
+    """Structured progress payload emitted by a running tool.
+
+    ``show_in_panel`` controls whether a side panel opens. ``ToolProgress`` is
+    independent of that flag: it marks a delta as live progress for the tool's
+    inline result area whether or not the tool has a panel.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["tool_progress"] = TOOL_PROGRESS_CONTENT_TYPE
+    phase: str
+    status: str | None = None
+
+
+class ToolResultDelta(BaseModel):
+    """Structured partial result emitted by a running tool."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["tool_result_delta"] = TOOL_RESULT_DELTA_CONTENT_TYPE
+
+
+class ArtifactProgress(BaseModel):
+    """Structured progress payload for durable artifact generation."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
+    artifact_id: str
+    artifact_type: str
+    phase: str
+    status: str | None = None
+
+
+class ArtifactResultDelta(BaseModel):
+    """Structured partial result emitted for a durable artifact."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+    artifact_id: str
+    artifact_type: str
+
+
+def _payload_type(payload: Any) -> str | None:
+    payload_type = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+    return payload_type if isinstance(payload_type, str) else None
+
+
+def is_tool_progress_payload(payload: Any) -> bool:
+    """Return True when a payload should be treated as live tool progress."""
+    return _payload_type(payload) == TOOL_PROGRESS_CONTENT_TYPE
+
+
+def is_tool_result_delta_payload(payload: Any) -> bool:
+    """Return True when a payload is a live tool result delta."""
+    return _payload_type(payload) == TOOL_RESULT_DELTA_CONTENT_TYPE
+
+
+def is_artifact_progress_payload(payload: Any) -> bool:
+    """Return True when a payload is live artifact progress."""
+    return _payload_type(payload) == ARTIFACT_PROGRESS_CONTENT_TYPE
+
+
+def is_artifact_result_delta_payload(payload: Any) -> bool:
+    """Return True when a payload is a live artifact result delta."""
+    return _payload_type(payload) == ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+
+
+def get_live_stream_content_type(payload: Any) -> str | None:
+    """Return the exact live stream content type for a supported payload."""
+    payload_type = _payload_type(payload)
+    return payload_type if payload_type in LIVE_STREAM_CONTENT_TYPES else None
+
+
+def is_live_stream_content_type(content_type: Any) -> bool:
+    """Return True when ``content_type`` is one of the live stream channels."""
+    return isinstance(content_type, str) and content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+async def _report_live_stream(
+    output_data: dict[str, Any],
+    *,
+    content_type: str,
+    call_id: str | None,
+    conversation_id: str | None,
+    tool_name: str | None = None,
+    label: str,
+) -> bool:
+    """Persist the latest live payload for a running tool request row."""
+    if not call_id or not conversation_id:
+        return False
+
+    try:
+        from framework.services.execution_service import ExecutionService
+
+        normalized = dict(output_data)
+        normalized["type"] = content_type
+        updated = await ExecutionService.update_execution_part_progress(call_id, normalized)
+        return updated is not None
+    except Exception as exc:  # noqa: BLE001 - live streams should never fail tool execution
+        logger.warning(
+            f"Failed to persist live {label} for tool '{tool_name or '<unknown>'}'",
+            data={
+                "tool_name": tool_name,
+                "call_id": call_id,
+                "conversation_id": conversation_id,
+                "error": str(exc),
+            },
+        )
+        return False
+
+
+async def report_tool_progress(
+    output_data: dict[str, Any],
+    *,
+    call_id: str | None,
+    conversation_id: str | None,
+    tool_name: str | None = None,
+) -> bool:
+    """Persist live progress for a running tool request row.
+
+    Tools can usually just yield progress dicts from an async generator. This
+    helper is for progress arriving outside that generator path, such as
+    webhooks or provider callbacks.
+    """
+    return await _report_live_stream(
+        output_data,
+        content_type=TOOL_PROGRESS_CONTENT_TYPE,
+        call_id=call_id,
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+        label="progress",
+    )
+
+
+async def report_tool_result_delta(
+    output_data: dict[str, Any],
+    *,
+    call_id: str | None,
+    conversation_id: str | None,
+    tool_name: str | None = None,
+) -> bool:
+    """Persist the latest live result delta for a running tool request row."""
+    return await _report_live_stream(
+        output_data,
+        content_type=TOOL_RESULT_DELTA_CONTENT_TYPE,
+        call_id=call_id,
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+        label="result delta",
+    )

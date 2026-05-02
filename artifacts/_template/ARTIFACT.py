@@ -42,7 +42,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import EventAction, StateAction, artifact
+from framework.artifacts import ArtifactProgressUpdate, EventAction, StateAction, artifact
 
 
 class MyTypeContent(BaseModel):
@@ -64,6 +64,13 @@ class MyTypeEventSummary(BaseModel):
     description="One-sentence summary of what this artifact represents.",
     icon="sparkles",
     streaming_status="Composing",
+    # Optional live streaming hints:
+    # auto_open="on_complete",
+    # stream_progress=True,
+    # stream_result=True,
+    # progress_updates=(
+    #     ArtifactProgressUpdate(phase="drafting", status="Drafting..."),
+    # ),
     content_schema=MyTypeContent,
     actions={
         # Pick the trigger that fits each action:
@@ -83,4 +90,4 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
 
 
 # Reference unused symbols so linters see them exported for copy targets.
-_ = EventAction, StateAction, MyTypeEventSummary
+_ = ArtifactProgressUpdate, EventAction, StateAction, MyTypeEventSummary

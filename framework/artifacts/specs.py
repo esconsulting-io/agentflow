@@ -25,14 +25,14 @@ Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import inspect
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
-from framework.artifacts.defaults import ArtifactDefault, register_default
+from framework.artifacts.defaults import ArtifactAutoOpen, ArtifactDefault, ArtifactProgressUpdate, register_default
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
 from framework.content_layout import normalize_agents
 
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 # uses clean; hyphens would force tag quoting + block Python identifier pairing.
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
+_AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 
 # In-memory registries populated at import time by ``@artifact``. These are
 # the source of truth for the per-event contract (event action names + their
@@ -109,6 +110,11 @@ def artifact(
     content_schema: type[BaseModel] | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
+    auto_open: ArtifactAutoOpen = "on_complete",
+    stream_progress: bool = False,
+    stream_result: bool = True,
+    progress_updates: Sequence[ArtifactProgressUpdate | tuple[str, str] | dict[str, str]] = (),
+    progress_update_interval_bytes: int = 1600,
     description: str = "",
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -140,6 +146,12 @@ def artifact(
     ``content_schema`` and each ``EventAction.summary_schema`` are in-memory
     only (not persisted) because their contract is code-owned, not
     tenant-configurable.
+
+    ``stream_progress`` and ``progress_updates`` declare artifact-generation
+    progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
+    declares whether partial artifact content should continue to be persisted
+    during XML streaming. ``auto_open`` is the frontend hint for when the
+    artifact panel may open automatically.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -156,6 +168,14 @@ def artifact(
         raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {_MAX_NAME_LENGTH} chars.")
     if not label:
         raise ValueError(f"@artifact(artifact_type={type_name!r}) requires a non-empty label.")
+    if auto_open not in _AUTO_OPEN_VALUES:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) auto_open must be one of {sorted(_AUTO_OPEN_VALUES)!r}."
+        )
+    if progress_update_interval_bytes <= 0:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) progress_update_interval_bytes must be greater than zero."
+        )
 
     # Split the unified ``actions`` dict into the two concrete trigger modes.
     # State actions land in ``ArtifactDefault.actions`` (the DB-persisted
@@ -182,6 +202,7 @@ def artifact(
             )
 
     default_agents = normalize_agents(agent)
+    normalized_progress_updates = tuple(_normalize_progress_update(type_name, update) for update in progress_updates)
 
     def decorator(fn: Summarizer) -> Summarizer:
         existing = _SUMMARIZERS.get(type_name)
@@ -211,6 +232,11 @@ def artifact(
                 actions=state_actions,
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
+                auto_open=auto_open,
+                stream_progress=stream_progress,
+                stream_result=stream_result,
+                progress_updates=normalized_progress_updates,
+                progress_update_interval_bytes=progress_update_interval_bytes,
                 summarizer_name=type_name,
                 default_agents=default_agents,
             )
@@ -218,6 +244,32 @@ def artifact(
         return fn
 
     return decorator
+
+
+def _normalize_progress_update(
+    type_name: str,
+    update: ArtifactProgressUpdate | tuple[str, str] | dict[str, str],
+) -> ArtifactProgressUpdate:
+    if isinstance(update, ArtifactProgressUpdate):
+        normalized = update
+    elif isinstance(update, tuple) and len(update) == 2:
+        normalized = ArtifactProgressUpdate(phase=str(update[0]), status=str(update[1]))
+    elif isinstance(update, dict):
+        normalized = ArtifactProgressUpdate(
+            phase=str(update.get("phase") or ""),
+            status=str(update.get("status") or ""),
+        )
+    else:
+        raise TypeError(
+            f"@artifact(artifact_type={type_name!r}) progress_updates entries must be "
+            "ArtifactProgressUpdate, (phase, status), or {'phase': ..., 'status': ...}."
+        )
+
+    if not normalized.phase or not normalized.status:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) progress_updates entries require non-empty phase and status."
+        )
+    return normalized
 
 
 def _resolve_teaching_body(fn: Summarizer) -> str:

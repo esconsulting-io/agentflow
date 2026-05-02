@@ -22,6 +22,7 @@ import json
 import re
 from typing import Any
 
+from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
@@ -38,6 +39,7 @@ from framework.streaming.plan_payload import (
     compute_plan_render_meta,
     parse_partial_draft_plan_xml,
 )
+from framework.tools.progress import ArtifactProgress
 
 logger = get_logger()
 
@@ -111,12 +113,6 @@ _MAGAZINE_CHART_SLOT_PATTERN = re.compile(
     r")>\s*</div>",
     re.IGNORECASE,
 )
-
-_MAGAZINE_TOPIC_PATTERN = re.compile(
-    r"\bmagazine\s+(?:on|about|for)\s+(?:[*_`\"']|\s)*([A-Za-z0-9][^\n\.,;:!\?\u2013\u2014-]{0,80})",
-    re.IGNORECASE,
-)
-_MAGAZINE_TOPIC_CONTEXT_CHARS = 1200
 
 # SVG placeholder returned when a chart-slot cannot be rendered (cache miss,
 # unknown type, invalid data). Keeps the page layout intact without injecting
@@ -223,6 +219,8 @@ class ArtifactMiddleware:
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
         self.current_artifact_stream_status: str | None = None
+        self._queued_live_stream_payloads: list[dict[str, Any]] = []
+        self._artifact_progress_index = -1
         # Track markdown code context so literal tag references like
         # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
@@ -233,7 +231,12 @@ class ArtifactMiddleware:
         # emits the same artifact twice). None is a legit value (expired
         # ref); the dict's absence vs presence is the "looked up?" signal.
         self._resolved_cache_refs: dict[tuple[str, str], Any] = {}
-        self._recent_emitted_text = ""
+
+    def drain_live_stream_payloads(self) -> list[dict[str, Any]]:
+        """Return and clear live stream payloads produced while processing chunks."""
+        payloads = self._queued_live_stream_payloads
+        self._queued_live_stream_payloads = []
+        return payloads
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -249,11 +252,7 @@ class ArtifactMiddleware:
         else:
             output = await self._process_normal_buffer()
 
-        if output and _MAGAZINE_CHART_SLOT_PATTERN.search(output):
-            output = await self._resolve_magazine_chart_slots(output)
-        if output and _MAGAZINE_DATA_REF_PATTERN.search(output):
-            output = await self._resolve_magazine_data_refs(output)
-        self._remember_emitted_text(output)
+        output = await self._resolve_magazine_payload(output)
         return output
 
     async def rescue_on_exception(self, exc: BaseException) -> str:
@@ -497,6 +496,15 @@ class ArtifactMiddleware:
         parts.append(output[last_end:])
         return "".join(parts)
 
+    async def _resolve_magazine_payload(self, output: str) -> str:
+        if not output:
+            return output
+        if _MAGAZINE_CHART_SLOT_PATTERN.search(output):
+            output = await self._resolve_magazine_chart_slots(output)
+        if _MAGAZINE_DATA_REF_PATTERN.search(output):
+            output = await self._resolve_magazine_data_refs(output)
+        return output
+
     async def _resolve_magazine_data_refs(self, output: str) -> str:
         """Resolve data-ref="cr_..." attributes in magazine HTML to inline data-values.
 
@@ -587,8 +595,6 @@ class ArtifactMiddleware:
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if self.tag_type in get_artifact_types():
                 output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
-            elif self.tag_type == "magazine":
-                output += self._build_magazine_loading_marker(self._recent_emitted_text + prefix + output)
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
@@ -624,44 +630,6 @@ class ArtifactMiddleware:
         self.buffer = ""
         self._advance_markdown_code_context(output)
         return prefix + output
-
-    @staticmethod
-    def _escape_xml_attr(value: str) -> str:
-        return (
-            value.replace("&", "&amp;")
-            .replace('"', "&quot;")
-            .replace("'", "&#39;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-        )
-
-    @staticmethod
-    def _extract_magazine_loading_topic(text: str) -> str | None:
-        if not text:
-            return None
-
-        matches = list(_MAGAZINE_TOPIC_PATTERN.finditer(text[-_MAGAZINE_TOPIC_CONTEXT_CHARS:]))
-        if not matches:
-            return None
-
-        match = matches[-1]
-        topic = re.sub(r"<[^>]+>", "", match.group(1))
-        topic = re.sub(r"[*_`]+", "", topic)
-        topic = re.sub(r"\s+", " ", topic).strip(" \t\r\n\"'()[]")
-        if len(topic) < 2:
-            return None
-        return topic[:80]
-
-    def _build_magazine_loading_marker(self, preceding_text: str) -> str:
-        topic = self._extract_magazine_loading_topic(preceding_text)
-        if not topic:
-            return "<magazine_loading />"
-        return f'<magazine_loading topic="{self._escape_xml_attr(topic)}" />'
-
-    def _remember_emitted_text(self, text: str) -> None:
-        if not text:
-            return
-        self._recent_emitted_text = (self._recent_emitted_text + text)[-_MAGAZINE_TOPIC_CONTEXT_CHARS:]
 
     def _advance_markdown_code_context(self, text: str) -> None:
         """Advance markdown code-span state for emitted text."""
@@ -784,6 +752,8 @@ class ArtifactMiddleware:
             tag_end = closing_idx + len(closing_tag)
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
+            if self.tag_type == "magazine":
+                tag_xml = await self._resolve_magazine_payload(tag_xml)
 
             # Determine how to handle based on tag type
             if self.tag_type in get_artifact_types():
@@ -1034,6 +1004,11 @@ class ArtifactMiddleware:
         artifact_type: str,
         artifact_xml: str,
     ) -> dict[str, Any]:
+        if artifact_type == "magazine":
+            # A magazine is one complete HTML document. Partial fragments are
+            # not useful to render or persist; stream progress separately.
+            return {}
+
         if artifact_type == "draft_plan":
             return parse_partial_draft_plan_xml(artifact_xml)
 
@@ -1108,6 +1083,14 @@ class ArtifactMiddleware:
         if f"</{artifact_type}>" in self.buffer:
             return ""
 
+        progress_marker = await self._emit_artifact_progress_marker_if_needed()
+        if progress_marker:
+            return progress_marker
+
+        artifact_default = get_artifact_default(artifact_type)
+        if artifact_default and not artifact_default.stream_result:
+            return ""
+
         if not self.artifact_execution_marked:
             try:
                 self._assert_stream_status_transition("executing")
@@ -1166,6 +1149,81 @@ class ArtifactMiddleware:
             logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
             return ""
 
+    def _artifact_uses_progress_stream(self, artifact_default: ArtifactDefault | None = None) -> bool:
+        resolved = artifact_default or (get_artifact_default(self.tag_type) if self.tag_type else None)
+        return bool(resolved and resolved.stream_progress and resolved.progress_updates)
+
+    def _artifact_progress_state(self, artifact_default: ArtifactDefault, index: int) -> dict[str, str]:
+        update = artifact_default.progress_updates[index]
+        return {
+            "progress_phase": update.phase,
+            "status_label": update.status,
+        }
+
+    def _queue_artifact_progress(self, *, phase: str, status: str) -> None:
+        if not self.active_artifact_id or not self.tag_type:
+            return
+        payload = ArtifactProgress(
+            artifact_id=self.active_artifact_id,
+            artifact_type=self.tag_type,
+            phase=phase,
+            status=status,
+        ).model_dump()
+        self._queued_live_stream_payloads.append(payload)
+
+    def _terminal_artifact_state(self, artifact_type: str, stream_status: str) -> dict[str, Any]:
+        state: dict[str, Any] = {"stream_status": stream_status}
+        if stream_status in {"complete", "error"} and self._artifact_uses_progress_stream(
+            get_artifact_default(artifact_type)
+        ):
+            state.update({"status_label": None, "progress_phase": None})
+        return state
+
+    async def _emit_artifact_progress_marker_if_needed(self) -> str:
+        if not self.active_artifact_id or not self.tag_type:
+            return ""
+        artifact_default = get_artifact_default(self.tag_type)
+        if artifact_default is None or not self._artifact_uses_progress_stream(artifact_default):
+            return ""
+
+        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
+        next_index = min(
+            len(artifact_default.progress_updates) - 1,
+            body_size // artifact_default.progress_update_interval_bytes,
+        )
+        if next_index <= self._artifact_progress_index:
+            return ""
+
+        self._artifact_progress_index = next_index
+        state_update = {
+            "stream_status": "executing",
+            **self._artifact_progress_state(artifact_default, next_index),
+        }
+        try:
+            if not self.artifact_execution_marked:
+                self._assert_stream_status_transition("executing")
+                self.artifact_execution_marked = True
+            await ArtifactService.update_artifact_state(
+                artifact_id=self.active_artifact_id,
+                state=state_update,
+            )
+        except (TypeError, RuntimeError, ValueError) as e:
+            logger.warning(f"Failed to persist {self.tag_type} artifact progress: {e}")
+            return ""
+
+        self._queue_artifact_progress(
+            phase=state_update["progress_phase"],
+            status=state_update["status_label"],
+        )
+        return self._emit_artifact_marker_if_changed(
+            artifact_type=self.tag_type,
+            artifact_id=self.active_artifact_id,
+            stream_status="executing",
+            has_renderable_payload=False,
+            renderable_unit_count=0,
+            renderable_unit_type="field",
+        )
+
     def _is_streaming_artifact(self) -> bool:
         return bool(self.tag_type and self.tag_type in get_streaming_artifact_types())
 
@@ -1200,7 +1258,7 @@ class ArtifactMiddleware:
             )
             return ""
 
-        state_update: dict[str, Any] = {"stream_status": "error"}
+        state_update = self._terminal_artifact_state(artifact_type, "error")
         if extra_state:
             state_update.update(extra_state)
 
@@ -1309,6 +1367,7 @@ class ArtifactMiddleware:
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature = None
         self.current_artifact_stream_status = None
+        self._artifact_progress_index = -1
 
     async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
         if not self._is_streaming_artifact():
@@ -1320,13 +1379,19 @@ class ArtifactMiddleware:
         if not artifact_type:
             return ""
 
+        initial_state: dict[str, Any] = {"stream_status": "in_progress"}
+        artifact_default = get_artifact_default(artifact_type)
+        if self._artifact_uses_progress_stream(artifact_default):
+            self._artifact_progress_index = 0
+            initial_state.update(self._artifact_progress_state(artifact_default, 0))
+
         artifact = None
         existing_id = self._extract_artifact_id(opening_tag)
         try:
             if existing_id:
                 artifact = await ArtifactService.update_artifact_state(
                     artifact_id=existing_id,
-                    state={"stream_status": "in_progress"},
+                    state=initial_state,
                 )
                 if artifact is None:
                     artifact = await ArtifactService.create_artifact(
@@ -1335,7 +1400,7 @@ class ArtifactMiddleware:
                         content={},
                         created_by_part_id=self.message_id,
                         artifact_id=existing_id,
-                        state={"stream_status": "in_progress"},
+                        state=initial_state,
                     )
             else:
                 artifact = await ArtifactService.create_artifact(
@@ -1343,7 +1408,7 @@ class ArtifactMiddleware:
                     artifact_type=artifact_type,
                     content={},
                     created_by_part_id=self.message_id,
-                    state={"stream_status": "in_progress"},
+                    state=initial_state,
                 )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
@@ -1351,6 +1416,11 @@ class ArtifactMiddleware:
 
         self._assert_stream_status_transition("in_progress")
         self.active_artifact_id = artifact.id
+        if self._artifact_uses_progress_stream(artifact_default):
+            self._queue_artifact_progress(
+                phase=initial_state["progress_phase"],
+                status=initial_state["status_label"],
+            )
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
         has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
@@ -1426,9 +1496,10 @@ class ArtifactMiddleware:
             )
             if artifact:
                 self._assert_stream_status_transition("complete")
+                terminal_state = self._terminal_artifact_state(artifact_type, "complete")
                 await ArtifactService.update_artifact_state(
                     artifact_id=artifact.id,
-                    state={"stream_status": "complete"},
+                    state=terminal_state,
                 )
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
                     self._compute_artifact_render_meta(artifact_type, content)
@@ -1502,9 +1573,10 @@ class ArtifactMiddleware:
             )
             if artifact:
                 if stream_status:
+                    state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
                     await ArtifactService.update_artifact_state(
                         artifact_id=artifact.id,
-                        state={"stream_status": stream_status_to_emit},
+                        state=state_update,
                     )
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
                     self._compute_artifact_render_meta(self.tag_type, content)
@@ -1533,7 +1605,9 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             content=content,
             created_by_part_id=self.message_id,
-            state={"stream_status": stream_status_to_emit},
+            state={
+                **self._terminal_artifact_state(self.tag_type, stream_status_to_emit),
+            },
         )
 
         has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(

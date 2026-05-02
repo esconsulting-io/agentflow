@@ -32,14 +32,23 @@ class FakeResultCache:
         return self._entries.get(cache_id)
 
 
+class FakeArtifactStore:
+    def __init__(self):
+        self.created: list[dict[str, Any]] = []
+        self.updated_content: list[dict[str, Any]] = []
+        self.updated_state: list[dict[str, Any]] = []
+
+
 @pytest.fixture
 def make_middleware(monkeypatch):
     def _build(entries: dict[str, Any]) -> tuple[ArtifactMiddleware, FakeResultCache]:
         cache = FakeResultCache(entries)
+        artifact_store = FakeArtifactStore()
         mw = ArtifactMiddleware(
             conversation_id="conv_chart_slot",
             message_id="msg_chart_slot",
         )
+        mw._fake_artifact_store = artifact_store
 
         def _get_result_cache() -> FakeResultCache:
             return cache
@@ -49,6 +58,42 @@ def make_middleware(monkeypatch):
         import framework.tools.result_cache as rc
 
         monkeypatch.setattr(rc, "get_result_cache", _get_result_cache)
+
+        async def fake_create_artifact(**kwargs):
+            artifact_store.created.append(kwargs)
+            state = kwargs.get("state") or {}
+            return type(
+                "Artifact",
+                (),
+                {"id": kwargs.get("artifact_id") or "art_magazine_123", "content": {}, "state": state},
+            )()
+
+        async def fake_update_artifact_content(artifact_id: str, content: dict, updated_by_part_id: str):
+            artifact_store.updated_content.append(
+                {
+                    "artifact_id": artifact_id,
+                    "content": content,
+                    "updated_by_part_id": updated_by_part_id,
+                }
+            )
+            return type("Artifact", (), {"id": artifact_id, "content": content, "state": {}})()
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            artifact_store.updated_state.append({"artifact_id": artifact_id, "state": state})
+            return type("Artifact", (), {"id": artifact_id, "state": state})()
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
         return mw, cache
 
     return _build
@@ -301,8 +346,10 @@ class TestChartSlotResolution:
         )
         out = await mw.process_chunk(full)
         out += await mw.flush()
-        assert "<svg" in out
-        assert "chart-slot" not in out
+        store = mw._fake_artifact_store
+        assert "[artifact:magazine:art_magazine_123:complete:true:" in out
+        assert "<svg" in store.updated_content[-1]["content"]["html"]
+        assert "chart-slot" not in store.updated_content[-1]["content"]["html"]
 
     @pytest.mark.asyncio
     async def test_inline_chart_values_inside_magazine_unescape_and_escape_labels(self, make_middleware):
@@ -321,12 +368,15 @@ class TestChartSlotResolution:
         out = await mw.process_chunk(full)
         out += await mw.flush()
 
-        assert "<svg" in out
-        assert "chart-slot" not in out
+        store = mw._fake_artifact_store
+        html = store.updated_content[-1]["content"]["html"]
+        assert "[artifact:magazine:art_magazine_123:complete:true:" in out
+        assert "<svg" in html
+        assert "chart-slot" not in html
         assert cache.get_calls == []
-        assert "R&amp;D" in out
-        assert "O&#x27;Reilly" in out
-        assert "&lt;tag&gt;" in out
-        assert ">R&D<" not in out
-        assert ">O'Reilly<" not in out
-        assert "><tag><" not in out
+        assert "R&amp;D" in html
+        assert "O&#x27;Reilly" in html
+        assert "&lt;tag&gt;" in html
+        assert ">R&D<" not in html
+        assert ">O'Reilly<" not in html
+        assert "><tag><" not in html

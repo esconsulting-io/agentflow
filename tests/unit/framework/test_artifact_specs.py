@@ -18,6 +18,7 @@ _summarize_draft_scheduled_task = get_summarizer("draft_scheduled_task")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
+_summarize_magazine = get_summarizer("magazine")
 
 # ---------------------------------------------------------------------------
 # _summarize_draft_email
@@ -332,6 +333,28 @@ class TestSummarizeCalendar:
         assert result["meeting_count"] == 0
 
 
+class TestSummarizeMagazine:
+    def test_full_content(self):
+        html = "<!DOCTYPE html><html><body>Executive sponsor sync and procurement path.</body></html>"
+        result = _summarize_magazine(
+            {
+                "title": "Renewal Room",
+                "html": html,
+            }
+        )
+
+        assert result["title"] == "Renewal Room"
+        assert result["subtitle"] == html[:80]
+        assert "Executive sponsor sync" in result["content_preview"]
+
+    def test_empty_content(self):
+        result = _summarize_magazine({})
+
+        assert result["title"] == "Magazine"
+        assert result["subtitle"] is None
+        assert result["content_preview"] == ""
+
+
 # ---------------------------------------------------------------------------
 # ARTIFACTS registry
 # ---------------------------------------------------------------------------
@@ -428,6 +451,18 @@ EXPECTED_ARTIFACTS = {
         "supports_streaming": False,
         "default_agents": [],
     },
+    "magazine": {
+        "label": "Magazine",
+        "icon": "article",
+        "default_status": "Ready",
+        "streaming_status": "Designing",
+        "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
+        "default_agents": ["MainAgent"],
+        "display_mode": "inline",
+        "auto_open": "never",
+        "stream_progress": True,
+        "stream_result": False,
+    },
 }
 
 
@@ -463,3 +498,12 @@ class TestArtifactDefaults:
 
     def test_report_has_teaching_body(self):
         assert _by_name()["report"].body
+
+    def test_magazine_declares_progress_updates(self):
+        magazine = _by_name()["magazine"]
+        assert [step.phase for step in magazine.progress_updates[:3]] == [
+            "cover",
+            "pull_quotes",
+            "feature_spread",
+        ]
+        assert magazine.progress_update_interval_bytes == 1600

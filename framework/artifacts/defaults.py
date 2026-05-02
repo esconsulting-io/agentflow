@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
 import sys
+from typing import Literal
 import uuid
 
 from framework.content_paths import customer_artifact_roots
@@ -39,6 +40,15 @@ _ARTIFACT_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000002")
 def artifact_id_for(name: str) -> str:
     """Deterministic UUID for a framework-shipped artifact, keyed on name."""
     return str(uuid.uuid5(_ARTIFACT_ID_NAMESPACE, name))
+
+
+@dataclass(slots=True)
+class ArtifactProgressUpdate:
+    phase: str
+    status: str
+
+
+ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
 
 
 @dataclass(slots=True)
@@ -59,6 +69,11 @@ class ArtifactDefault:
     actions: dict[str, str | None] = field(default_factory=dict)
     supports_streaming: bool = True
     display_mode: str = "panel"
+    auto_open: ArtifactAutoOpen = "on_complete"
+    stream_progress: bool = False
+    stream_result: bool = True
+    progress_updates: tuple[ArtifactProgressUpdate, ...] = field(default_factory=tuple)
+    progress_update_interval_bytes: int = 1600
     summarizer_name: str | None = None
     default_agents: list[str] = field(default_factory=list)
 
@@ -138,6 +153,23 @@ def load_artifact_defaults(
     return list(_DEFAULTS.values())
 
 
+def get_artifact_default(name: str) -> ArtifactDefault | None:
+    """Return the code-owned default for an artifact type, loading discoveries if needed."""
+    if name not in _DEFAULTS:
+        load_artifact_defaults()
+    return _DEFAULTS.get(name)
+
+
+def get_artifact_runtime_config(name: str, *, supports_streaming: bool = True) -> dict[str, bool | str]:
+    """Return non-DB runtime streaming/display hints for an artifact type."""
+    default = get_artifact_default(name)
+    return {
+        "auto_open": default.auto_open if default else "on_complete",
+        "stream_progress": bool(default and default.stream_progress),
+        "stream_result": bool(supports_streaming and (default.stream_result if default else True)),
+    }
+
+
 def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = False) -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
@@ -214,8 +246,12 @@ def register_default(default: ArtifactDefault) -> None:
 
 
 __all__ = [
+    "ArtifactAutoOpen",
     "ArtifactDefault",
+    "ArtifactProgressUpdate",
     "artifact_id_for",
+    "get_artifact_default",
+    "get_artifact_runtime_config",
     "load_artifact_defaults",
     "register_default",
 ]

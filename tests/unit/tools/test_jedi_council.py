@@ -73,6 +73,8 @@ async def _run_tool(**overrides) -> list[dict[str, Any]]:
     kwargs = {**_KWARGS, **overrides.pop("kwargs", {})}
     results = []
     async for item in jedi_council(**overrides, **kwargs):
+        if hasattr(item, "model_dump"):
+            item = item.model_dump()
         results.append(item)
     return results
 
@@ -128,7 +130,11 @@ async def test_happy_path_council_size_2_rounds_1():
     ):
         results = await _run_tool(question="Should we ship the new feature?", council_size=2, rounds=1)
 
+    from tools.internal.jedi_council import jedi_council
+
+    assert jedi_council.get().show_in_panel is True
     final = results[-1]
+    assert final["type"] == "jedi_council_result"
     assert final["artifact_id"] == _ART_ID
     # ``artifact_type`` must round-trip on the final result so ToolDisplay can
     # resolve the re-open chip on a fresh page load (when the artifact store
@@ -139,6 +145,7 @@ async def test_happy_path_council_size_2_rounds_1():
     assert final["rounds_run"] == 1
 
     phases_seen = [r.get("phase") for r in results if "phase" in r]
+    assert all(r["type"] == "tool_progress" for r in results[:-1] if "phase" in r)
     # Each phase transition must have been yielded at least once.
     assert "casting" in phases_seen
     assert "cast_assembled" in phases_seen

@@ -33,6 +33,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
 from framework.tools.result_summarizers import cache_large_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.serialization import serialize_tool_result
@@ -46,6 +47,13 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 MAX_SUB_AGENT_DEPTH = 4
+
+
+def _is_live_stream_event(event: Event) -> bool:
+    metadata = event.metadata
+    if metadata is None:
+        return False
+    return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
 
 
 def _read_max_concurrent_tools_from_env() -> int:
@@ -1016,7 +1024,8 @@ class ToolExecutor:
                                     _ctx, "ExecutionService.record_interaction_event (background)", exc
                                 ),
                             )
-                    if context.verbose or is_user_interaction_event:
+                    is_live_stream_event = _is_live_stream_event(event_with_seq)
+                    if context.verbose or is_user_interaction_event or is_live_stream_event:
                         await batch.event_queue.put(event_with_seq)
 
                     if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
