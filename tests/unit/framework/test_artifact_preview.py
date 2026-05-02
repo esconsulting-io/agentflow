@@ -86,7 +86,7 @@ _MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "churn_likelihood": {"risk_band": "low", "churn_score": 12},
     "calendar": {"meetings": []},
     "records_table": {"object_type": "accounts", "records": []},
-    "snowflake_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
+    "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
     "jedi_council_debate": {"question": "Should we?", "cast": [], "turns": []},
     "magazine": {"title": "Quarterly Magazine", "html": "<!doctype html><html><body>Highlights</body></html>"},
     "slack_channel_history": {"messages": []},
