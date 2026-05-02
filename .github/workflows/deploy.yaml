@@ -385,6 +385,24 @@ jobs:
           echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
           echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
 
+          ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)
+          jq \
+            --arg container "${{ steps.meta.outputs.container }}" \
+            --argjson envNames "$ENV_NAMES_JSON" \
+            '
+              .containerDefinitions |= map(
+                if .name == $container then
+                  .secrets = (
+                    (.secrets // [])
+                    | map(select(.name as $name | ($envNames | index($name) | not)))
+                  )
+                else
+                  .
+                end
+              )
+            ' task-definition.json > task-definition-clean.json
+          mv task-definition-clean.json task-definition.json
+
           # Create multiline output
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
@@ -576,6 +594,24 @@ jobs:
           echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
           echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
           echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)
+          jq \
+            --arg container "${{ needs.determine-context.outputs.migration_container }}" \
+            --argjson envNames "$ENV_NAMES_JSON" \
+            '
+              .containerDefinitions |= map(
+                if .name == $container then
+                  .secrets = (
+                    (.secrets // [])
+                    | map(select(.name as $name | ($envNames | index($name) | not)))
+                  )
+                else
+                  .
+                end
+              )
+            ' task-definition.json > task-definition-clean.json
+          mv task-definition-clean.json task-definition.json
 
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"

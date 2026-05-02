@@ -134,3 +134,26 @@ def test_deploy_migrations_are_pinned_to_registered_new_image_revision() -> None
     )
     assert 'MIGRATION_TASK_DEF="${{ needs.register-migration-task-def.outputs.revision_arn }}"' in run_task_script
     assert '--task-definition "$MIGRATION_TASK_DEF"' in run_task_script
+
+
+def test_deploy_render_steps_scrub_stale_secret_refs_before_env_rendering() -> None:
+    workflow = _workflow("deploy.yaml")
+    jobs = workflow["jobs"]
+
+    deploy_prepare_script = next(
+        step["run"] for step in jobs["deploy"]["steps"] if step.get("name") == "Prepare environment variables"
+    )
+    migration_prepare_script = next(
+        step["run"]
+        for step in jobs["register-migration-task-def"]["steps"]
+        if step.get("name") == "Prepare environment variables"
+    )
+
+    for script in (deploy_prepare_script, migration_prepare_script):
+        assert "ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)" in script
+        assert ".secrets = (" in script
+        assert "($envNames | index($name) | not)" in script
+        assert "mv task-definition-clean.json task-definition.json" in script
+
+    assert '--arg container "${{ steps.meta.outputs.container }}"' in deploy_prepare_script
+    assert '--arg container "${{ needs.determine-context.outputs.migration_container }}"' in migration_prepare_script
