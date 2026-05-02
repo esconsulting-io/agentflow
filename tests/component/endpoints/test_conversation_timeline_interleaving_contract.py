@@ -265,6 +265,77 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
     assert live_delta["metadata"]["show_in_panel"] is True
 
 
+def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_completed_live_call"
+
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="call Alex",
+            started_at=base_ts,
+        ),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=10,
+            part_id="a1",
+            content="The call is done.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+        ),
+        _part(
+            part_type="tool_request",
+            seq=20,
+            part_id="tool_call_completed",
+            call_id="tool_call_completed",
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            tool_name="make_call",
+            status="completed",
+            input_data={"phone_number": "+14155551234"},
+            output_data={
+                "type": "tool_result_delta",
+                "result_type": "vapi_call_transcript",
+                "call_id": "vapi_123",
+                "status": "in-progress",
+                "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
+            },
+            display_metadata={"label": "Make Call", "show_in_panel": True},
+            started_at=base_ts + timedelta(milliseconds=20),
+        ),
+        _part(
+            part_type="tool_response",
+            seq=21,
+            part_id="tool_call_completed__response",
+            call_id="tool_call_completed",
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            tool_name="make_call",
+            status="completed",
+            output_data={"result": {"call_id": "vapi_123", "status": "completed"}},
+            started_at=base_ts + timedelta(milliseconds=21),
+            completed_at=base_ts + timedelta(milliseconds=21),
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assistant = next(m for m in messages if m["role"] == "assistant")
+    tool_events = [event for event in assistant["unifiedEvents"] if event.get("call_id") == "tool_call_completed"]
+
+    assert [event["type"] for event in tool_events] == ["start", "end"]
+    end_event = tool_events[-1]
+    assert end_event["content"] == {"result": {"call_id": "vapi_123", "status": "completed"}}
+    assert all(event.get("metadata", {}).get("live_output") is not True for event in tool_events)
+
+
 def test_timeline_marks_reasoning_only_assistant_message_as_not_feedbackable():
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_reasoning_only"
