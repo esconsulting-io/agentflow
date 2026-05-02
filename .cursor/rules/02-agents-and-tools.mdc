@@ -127,22 +127,26 @@ For tools whose result should be cached + rendered as an artifact, declare the a
 
 Registers a lazy async prompt-block builder that expands into the system prompt at build time:
 ```python
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptContext, prompt_block
 
-@prompt_block(name="crm_context", agent=[MAIN_AGENT_NAME, "RecordsAgent"], tier="session", ttl=1800)
-async def build_crm_context() -> str:
+@prompt_block(scope="conversation", tags=["crm", "context"], ttl=1800)
+async def render(ctx: PromptContext) -> str:
     ...
 ```
-- `name`: unique block id
+- `name`: optional unique block id; during `prompts/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
 - `agent`: `""` / `str` / `list[str]` — which agents receive this block (empty = all)
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content (1-3600 seconds when set)
+- `message`: `"system"` or `"user"` — final model-message placement
+- `mode`: `"cached"` or `"real_time"` — defaults to real-time for turn-scoped blocks, cached otherwise
+- `scope`: `"conversation"` or `"turn"` — whether content is stable for the conversation or varies per user turn
+- `tags`: metadata used by runtime routing, including user reminders
 - `no_cache`: bypass the per-block TTL cache for request-scoped content
 - `scope_key`: callable that appends a per-call scope string to the cache key; mutually exclusive with `no_cache`
 - `configurable`: surfaces the block in the prompt configuration UI
-- If the builder takes `agent_name: str`, the registry detects that parameter and passes the current agent name.
+- If the builder takes `ctx`/`context`, the registry passes `PromptContext`; if it takes `agent_name: str`, the registry passes the current agent name.
 
-`static_block(name, content, *, category, description)` — immediate one-shot registration for fixed content (no builder function).
+`static_block(name, content, *, agent, category, order, description)` — immediate one-shot registration for fixed content (no builder function).
 
 ## @entity_resolver Decorator
 
@@ -204,6 +208,10 @@ async def render() -> str:
 ```
 
 **Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents."
+
+**Database-backed prompt blocks** — tenant admin APIs persist prompt blocks in the `prompt_blocks` table. Static DB rows provide body content; dynamic DB rows are metadata overrides for same-named registry blocks. Fields include `message`, `type`, `mode`, `scope`, `tags`, `order`, `ttl`, `agents`, `body`, and `enabled`.
+
+**Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns generated `<system_context>`, `<system_events>`, and `<system_reminders>` wrappers.
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework entries are skipped with a WARN log (first-wins). Rename to keep both versions.
 
@@ -267,7 +275,11 @@ Registry: `framework/skills/`
 
 ## Prompt Engineering
 `framework/prompts/` — structured prompt system:
-- `blocks/` — composable prompt blocks (capabilities, context)
+- `blocks/` — startup discovery side effects for repo-root and customer prompt folders
+- `block_registry.py` — `@prompt_block`, `static_block`, cache policy, and registry metadata
+- `discovery.py` — folder-per-prompt loader for `PROMPT.md` and `PROMPT.py`
+- `db_blocks.py` — DB-backed prompt block loading and metadata overrides
+- `runtime_blocks.py` / `system_context.py` — final message placement and XML-like context wrappers
 - `builder/` — core prompt builder (`prompt_builder.py`, `prompt.py`)
 - `builders/` — higher-level prompt assembly
 - `templates.py` — prompt templates

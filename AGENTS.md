@@ -47,19 +47,19 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
-| `@prompt_block(name, agent=...)` | Register a lazy async prompt-block builder | `global_prompt_block_registry` | Import of `framework/context/blocks/*.py` |
+| `@prompt_block(name, agent=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/<name>/PROMPT.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |
 | `load_artifact_defaults()` / `register_default(...)` | Scan `artifacts/<type>/ARTIFACT.py` and upsert into the tenant `artifacts` table during bootstrap | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` |
 
-Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → context modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `framework/context/blocks/` is auto-discovered — no manual import needed.
+Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → prompt/content modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `prompts/` is auto-discovered — no manual import needed.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |
 |---|---|---|---|
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
-| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func) | Auto at startup |
+| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func, folder name used by default) | Auto at startup |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` | Auto-discovered, then synced per tenant at bootstrap |
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
@@ -68,6 +68,9 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
+
+**Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
+block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 
@@ -98,6 +101,8 @@ make db-shell     # psql shell
 |------|---------|
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
+| `app/endpoints/prompt_blocks.py` | Tenant-admin prompt block CRUD, preview, and cache invalidation |
+| `app/endpoints/context_blocks.py` | Runtime context block listing, build, and preload |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
@@ -111,6 +116,8 @@ make db-shell     # psql shell
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
 | `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2654 lines) |
 | `framework/llm/http_client.py` | Shared LiteLLM HTTP client, provider prewarm, stale-client healing, and shutdown-safe cancellation/draining |
+| `framework/prompts/block_registry.py` | Prompt block registry, decorators, cache behavior, and metadata |
+| `framework/prompts/runtime_blocks.py` | Prompt block placement into system/user messages and reminders |
 | `config/settings.py` | Centralized configuration |
 | `app/endpoints/__init__.py` | Router registration |
 | `pyproject.toml` | Ruff + pytest configuration |

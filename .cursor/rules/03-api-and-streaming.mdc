@@ -18,7 +18,8 @@ app/endpoints/
   budget.py              # Admin tenant/user LLM budget endpoints
   cancellation.py        # Request cancellation
   llm.py                 # Direct LLM service access
-  prompts.py             # Prompt configuration
+  prompts.py             # Legacy prompt configuration/preview
+  prompt_blocks.py       # Tenant-admin prompt block CRUD/preview/cache invalidation
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
@@ -40,7 +41,7 @@ app/endpoints/
   usage.py               # Admin LLM usage summary endpoints
   skills.py              # Skill catalog + agent skill assignment
   artifact_types.py      # Artifact type catalog + agent artifact assignment
-  context_blocks.py      # Prompt/context block introspection + rendering
+  context_blocks.py      # Runtime context block introspection, build, and preload
   vapi_webhook.py        # VAPI voice AI webhook
   journey_webhook.py     # Customer journey webhook
   knowledge_bases/       # KB sub-package (20 files: browse, create, delete, filter, preview, search, etc.)
@@ -59,7 +60,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Tools**: `/api/v1/agent/{agent_id}/tools/{tool_id}/run`
 - **Sub-agents**: `/api/v1/agent/{agent_id}/subagents/{subagent_id}/*`
 - **Agent KB assignment/search**: `/api/v1/agents/{id}/knowledge-bases/*`
-- **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`
+- **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,cancel,completions,conversations,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`

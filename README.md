@@ -115,7 +115,7 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 | Tool | `tools/<domain>/*.py` | function with `@tool(agent="AgentName")` |
 | Agent / sub-agent | `agents/<name>.py` | `@agent` / `@sub_agent`, registered in `agents/__init__.py` |
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
-| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` with `@prompt_block` |
+| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` |
 | Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + playbook) |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |
@@ -131,6 +131,10 @@ Inspect what a given agent has registered:
 uv run python scripts/inspect_agent.py MainAgent
 # or: GET /api/v1/agents/MainAgent/manifest
 ```
+
+Tenant-admin prompt block CRUD/preview/cache invalidation lives under
+`/api/v1/prompt-blocks/*`. Runtime context block list/build/preload endpoints
+live under `/api/v1/agent/{id}/context/*`.
 
 ## Further reading
 
