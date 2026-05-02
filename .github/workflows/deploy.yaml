@@ -286,11 +286,6 @@ jobs:
           role-session-name: github-deploy-${{ github.run_id }}
           aws-region: ${{ env.AWS_DEFAULT_REGION }}
 
-      - name: Check out workflow scripts
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
       - name: Set deployment metadata
         id: meta
         run: |
@@ -363,17 +358,40 @@ jobs:
         if: steps.target-check.outputs.exists == 'true'
         id: env-vars
         run: |
+          # Create files for secrets and vars
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
-          ECS_CONTAINER_NAME="${{ steps.meta.outputs.container }}" \
-          bash .github/scripts/prepare_ecs_task_env.sh
+          # Remove GitHub internal variables
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
 
+          # Convert to KEY=VALUE format
+          touch env-vars.txt
+
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
+
+          # Ensure DD_API_KEY is set alongside DATADOG_API_KEY for ddtrace
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          if [ -n "$DATADOG_KEY" ]; then
+            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
+          fi
+
+          # Add deployment-specific variables
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          # Create multiline output
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
           cat env-vars.txt >> "$GITHUB_OUTPUT"
           echo "$EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Total environment variables: $(wc -l < env-vars.txt)"
 
       - name: Render ECS task definition
         if: steps.target-check.outputs.exists == 'true'
@@ -479,8 +497,8 @@ jobs:
           echo "- Service: \`${{ steps.meta.outputs.service }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- Reason: Optional ECS target not configured yet" >> $GITHUB_STEP_SUMMARY
 
-  # Register a fresh revision of the migration task definition with the latest
-  # image, non-secret deploy metadata, and ECS Secrets Manager references.
+  # Register a fresh revision of the migration task definition with all
+  # GitHub-Environment-scoped secrets/vars baked into the container env.
   #
   # Why this exists: the Terraform-defined task def for `agentflow-migration-next`
   # only ships DataDog env vars. The CI/CD `run-migrations` job below works
@@ -490,11 +508,10 @@ jobs:
   # those values, so the container starts without `AURORA_*`/`DATABASE_URL`
   # and bombs in `_get_connection_params`.
   #
-  # By registering a new revision with ECS secret references on every deploy,
-  # callers of `runTask agentflow-migration-next` (without specifying revision)
-  # pick up the latest revision without storing plaintext secrets in the task
-  # definition. Mirrors the pattern used for the API task def in the `deploy`
-  # matrix above.
+  # By registering a new revision with env baked in on every deploy, any
+  # caller of `runTask agentflow-migration-next` (without specifying revision)
+  # picks up the latest revision and inherits the creds. Mirrors the pattern
+  # used for the API task def in the `deploy` matrix above.
   register-migration-task-def:
     name: Register Migration Task Definition
     needs: [determine-context, build-and-push-image]
@@ -513,11 +530,6 @@ jobs:
           role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
           role-session-name: github-register-migration-${{ github.run_id }}
           aws-region: ${{ env.AWS_DEFAULT_REGION }}
-
-      - name: Check out workflow scripts
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
 
       - name: Download current migration task definition
         env:
@@ -546,14 +558,31 @@ jobs:
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
-          ECS_CONTAINER_NAME="${{ needs.determine-context.outputs.migration_container }}" \
-          bash .github/scripts/prepare_ecs_task_env.sh
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+
+          touch env-vars.txt
+
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
+
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          if [ -n "$DATADOG_KEY" ]; then
+            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
+          fi
+
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
 
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
           cat env-vars.txt >> "$GITHUB_OUTPUT"
           echo "$EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Total environment variables: $(wc -l < env-vars.txt)"
 
       - name: Render migration task definition
         id: render-task-def
