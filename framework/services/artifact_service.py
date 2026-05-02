@@ -71,7 +71,9 @@ class ArtifactService:
             updated_at=now,
         )
         db = await get_database()
-        return await db.create_artifact(artifact)
+        created = await db.create_artifact(artifact)
+        await ArtifactService._sync_review_marker(created)
+        return created
 
     @staticmethod
     async def get_artifact(artifact_id: str) -> ArtifactData | None:
@@ -112,7 +114,9 @@ class ArtifactService:
             Updated ArtifactData or None if artifact not found
         """
         db = await get_database()
-        return await db.update_artifact_state(artifact_id, state)
+        artifact = await db.update_artifact_state(artifact_id, state)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact
 
     @staticmethod
     async def update_artifact_state_with_previous(
@@ -121,7 +125,9 @@ class ArtifactService:
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         """Update artifact state and return the pre-update state snapshot."""
         db = await get_database()
-        return await db.update_artifact_state_with_previous(artifact_id, state)
+        artifact, previous = await db.update_artifact_state_with_previous(artifact_id, state)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact, previous
 
     @staticmethod
     async def update_artifact_state_for_user(
@@ -158,7 +164,9 @@ class ArtifactService:
         if not has_access:
             return None, {}
 
-        return await db.update_artifact_state_with_previous(artifact_id, state)
+        artifact, previous = await db.update_artifact_state_with_previous(artifact_id, state)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact, previous
 
     @staticmethod
     async def update_artifact_content(
@@ -186,7 +194,9 @@ class ArtifactService:
             ValueError: if expected_version doesn't match the stored version
         """
         db = await get_database()
-        return await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
+        artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact
 
     @staticmethod
     async def create_approval_artifact(request: ApprovalRequest) -> ArtifactData | None:
@@ -297,7 +307,15 @@ class ArtifactService:
         if not has_access:
             return None
 
-        return await db.update_artifact_content(artifact_id, content, updated_by_part_id)
+        artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact
+
+    @staticmethod
+    async def _sync_review_marker(artifact: ArtifactData | None) -> None:
+        from framework.services.artifact_review_markers import sync_review_marker_for_artifact
+
+        await sync_review_marker_for_artifact(artifact)
 
     @staticmethod
     async def get_artifacts_for_context(conversation_id: str) -> list[dict[str, Any]]:

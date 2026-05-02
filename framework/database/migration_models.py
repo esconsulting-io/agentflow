@@ -225,6 +225,7 @@ class ConversationMarker(Base):
             "'notification_level', "
             "'needs_reply', "
             "'needs_approval', "
+            "'needs_review', "
             "'blocked', "
             "'scheduled', "
             "'failed', "
@@ -508,6 +509,8 @@ class ArtifactModel(Base):
     default_status = Column(String(64), nullable=False, server_default="Draft")
     streaming_status = Column(String(64), nullable=False, server_default="")
     actions = Column(postgresql.JSONB, nullable=False, server_default="{}")
+    requires_review = Column(Boolean, nullable=False, server_default=sa.text("false"))
+    review_resolves_on = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
     display_mode = Column(String(32), nullable=False, server_default="panel")
     summarizer_name = Column(String(64), nullable=True)

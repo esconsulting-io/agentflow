@@ -8,6 +8,8 @@ from framework.artifacts import StateAction, artifact
     label="Email",
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},
+    requires_review=True,
+    review_resolves_on=["sent"],
     streaming_status="Composing",
     display_mode="canvas",
     description="An email draft the user can review, edit, and send.",

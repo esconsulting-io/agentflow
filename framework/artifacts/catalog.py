@@ -28,6 +28,8 @@ class Artifact:
     default_status: str
     streaming_status: str
     actions: dict[str, str | None] = field(default_factory=dict)
+    requires_review: bool = False
+    review_resolves_on: tuple[str, ...] = field(default_factory=tuple)
     supports_streaming: bool = True
     display_mode: str = "panel"
     summarizer_name: str | None = None
@@ -51,15 +53,18 @@ def _row_to_artifact(row) -> Artifact:
         default_status=row[6],
         streaming_status=row[7] or "",
         actions=dict(row[8] or {}),
-        supports_streaming=bool(row[9]),
-        display_mode=row[10],
-        summarizer_name=row[11],
+        requires_review=bool(row[9]),
+        review_resolves_on=tuple(row[10] or ()),
+        supports_streaming=bool(row[11]),
+        display_mode=row[12],
+        summarizer_name=row[13],
     )
 
 
 _SELECT = (
     "SELECT id, name, description, label, icon, body, default_status, "
-    "streaming_status, actions, supports_streaming, display_mode, summarizer_name "
+    "streaming_status, actions, requires_review, review_resolves_on, "
+    "supports_streaming, display_mode, summarizer_name "
     "FROM artifacts"
 )
 
@@ -81,8 +86,8 @@ async def list_artifacts(
         if agent_id:
             sql = (
                 "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
-                "a.default_status, a.streaming_status, a.actions, a.supports_streaming, "
-                "a.display_mode, a.summarizer_name "
+                "a.default_status, a.streaming_status, a.actions, a.requires_review, "
+                "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name "
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
                 "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "

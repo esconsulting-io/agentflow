@@ -3,9 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import DatabaseConfig
+from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
 
 
@@ -102,3 +104,45 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     assert "conversation_parts.extra_metadata->>'ui_hidden'" in sql
     assert "conversation_parts.extra_metadata->>'hidden'" in sql
     assert "conversation_parts.extra_metadata->>'injected'" in sql
+
+
+def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
+    db = _make_db()
+    stmt = select(Conversation.id).where(
+        *db._conversation_list_filters(
+            attention_status="needs_review",
+            attention_user_id="auth0|user_test",
+        )
+    )
+
+    sql = _compile_sql(stmt)
+    assert "needs_review" in sql
+    assert "needs_approval" in sql
+    assert "needs_reply" in sql
+    assert "conversation_markers.user_id = 'auth0|user_test'" in sql
+    assert "conversation_markers.user_id IS NULL" in sql
+
+
+def test_attention_status_none_excludes_any_active_attention_marker() -> None:
+    db = _make_db()
+    stmt = select(Conversation.id).where(
+        *db._conversation_list_filters(
+            attention_status="none",
+            attention_user_id="auth0|user_test",
+        )
+    )
+
+    sql = _compile_sql(stmt)
+    assert "needs_approval" in sql
+    assert "needs_reply" in sql
+    assert "needs_review" in sql
+    assert "NOT (EXISTS" in sql
+
+
+def test_attention_status_without_viewer_only_considers_global_markers() -> None:
+    db = _make_db()
+    stmt = select(Conversation.id).where(*db._conversation_list_filters(attention_status="needs_reply"))
+
+    sql = _compile_sql(stmt)
+    assert "conversation_markers.user_id IS NULL" in sql
+    assert "conversation_markers.user_id =" not in sql

@@ -10,6 +10,7 @@ import uuid
 
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
+    CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_MARKER_KINDS,
     CONVERSATION_MARKER_SEVERITIES,
     CONVERSATION_MARKER_STATES,
@@ -178,8 +179,13 @@ class ConversationService:
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
+        if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
+            raise ValueError(f"Unsupported conversation attention status: {attention_status}")
+        resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         db = await get_database()
         return await db.list_conversations(
             user_id=user_id,
@@ -189,6 +195,8 @@ class ConversationService:
             source_ref_id=source_ref_id,
             source=source,
             exclude_source=exclude_source,
+            attention_status=attention_status,
+            attention_user_id=resolved_attention_user_id,
         )
 
     @staticmethod
@@ -198,8 +206,13 @@ class ConversationService:
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
+        if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
+            raise ValueError(f"Unsupported conversation attention status: {attention_status}")
+        resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         db = await get_database()
         return await db.count_conversations(
             user_id=user_id,
@@ -207,6 +220,8 @@ class ConversationService:
             source_ref_id=source_ref_id,
             source=source,
             exclude_source=exclude_source,
+            attention_status=attention_status,
+            attention_user_id=resolved_attention_user_id,
         )
 
     @staticmethod
@@ -235,10 +250,24 @@ class ConversationService:
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
+        resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         db = await get_database()
-        return await db.search_conversations(query, limit, user_id=user_id)
+        return await db.search_conversations(
+            query,
+            limit,
+            user_id=user_id,
+            attention_user_id=resolved_attention_user_id,
+        )
+
+    @staticmethod
+    async def get_attention_status(conversation_id: str, user_id: str | None = None) -> str | None:
+        """Return the priority active attention marker for one conversation."""
+        db = await get_database()
+        statuses = await db.conversation_attention_statuses([conversation_id], user_id=user_id)
+        return statuses.get(conversation_id)
 
     @staticmethod
     async def get_max_seq(conversation_id: str) -> int:
@@ -422,6 +451,7 @@ class ConversationService:
         value: dict[str, Any] | None = None,
         expires_at: datetime | None = None,
         resolved_at: datetime | None = None,
+        clear_resolved_at: bool = False,
     ) -> ConversationMarkerData | None:
         """Update a conversation marker."""
         updates: dict[str, Any] = {}
@@ -439,6 +469,8 @@ class ConversationService:
             updates["expires_at"] = expires_at
         if resolved_at is not None:
             updates["resolved_at"] = resolved_at
+        if clear_resolved_at:
+            updates["resolved_at"] = None
 
         if existing_kind is not None or existing_state is not None or severity is not None:
             current = await ConversationService.get_marker(marker_id)

@@ -8,6 +8,8 @@ from framework.artifacts import StateAction, artifact
     label="Task",
     icon="checklist",
     actions={"created": StateAction(timestamp_key="created_at")},
+    requires_review=True,
+    review_resolves_on=["created"],
     streaming_status="Composing",
     description="A task draft the user can review, edit, and save.",
     agent=["MainAgent"],

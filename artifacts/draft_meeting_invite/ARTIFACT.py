@@ -8,6 +8,8 @@ from framework.artifacts import StateAction, artifact
     label="Meeting Invitation",
     icon="calendar",
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
+    requires_review=True,
+    review_resolves_on=["scheduled"],
     streaming_status="Composing",
     description="A meeting invitation the user can review, edit, and schedule.",
     agent=["MainAgent"],

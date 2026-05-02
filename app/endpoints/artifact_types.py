@@ -11,12 +11,14 @@ Mirrors ``app/endpoints/skills.py`` exactly.
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.artifacts import Artifact, get_all_schemas, get_artifact, list_artifacts
+from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -56,6 +58,8 @@ class ArtifactTypeCreateRequest(BaseModel):
     default_status: str = "Draft"
     streaming_status: str = ""
     actions: dict[str, str | None] = Field(default_factory=dict)
+    requires_review: bool = False
+    review_resolves_on: list[str] = Field(default_factory=list)
     supports_streaming: bool = True
     display_mode: str = "panel"
     summarizer_name: str | None = None
@@ -69,6 +73,8 @@ class ArtifactTypeUpdateRequest(BaseModel):
     default_status: str | None = None
     streaming_status: str | None = None
     actions: dict[str, str | None] | None = None
+    requires_review: bool | None = None
+    review_resolves_on: list[str] | None = None
     supports_streaming: bool | None = None
     display_mode: str | None = None
     summarizer_name: str | None = None
@@ -85,6 +91,8 @@ def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
         "default_status": spec.default_status,
         "streaming_status": spec.streaming_status,
         "actions": dict(spec.actions),
+        "requires_review": spec.requires_review,
+        "review_resolves_on": list(spec.review_resolves_on),
         "supports_streaming": spec.supports_streaming,
         "display_mode": spec.display_mode,
         "auto_open": runtime_config["auto_open"],
@@ -95,6 +103,42 @@ def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
     if include_body:
         result["body"] = spec.body
     return result
+
+
+def _validate_review_metadata(
+    *,
+    artifact_name: str,
+    actions: dict[str, str | None],
+    requires_review: bool,
+    review_resolves_on: list[str] | tuple[str, ...],
+) -> None:
+    resolver_names = list(review_resolves_on)
+    if requires_review and not resolver_names:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Artifact type '{artifact_name}' requires at least one review_resolves_on action.",
+        )
+
+    malformed_resolvers = sorted(name for name in set(resolver_names) if re.fullmatch(_NAME_PATTERN, name) is None)
+    if malformed_resolvers:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Artifact type '{artifact_name}' review_resolves_on entries must match {_NAME_PATTERN}: "
+                f"{', '.join(malformed_resolvers)}"
+            ),
+        )
+
+    action_names = set(actions) | set(get_event_actions(artifact_name))
+    unknown_resolvers = sorted(set(resolver_names) - action_names)
+    if unknown_resolvers:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Artifact type '{artifact_name}' review_resolves_on entries must also be declared in actions: "
+                f"{', '.join(unknown_resolvers)}"
+            ),
+        )
 
 
 @router.get("/artifact-types", summary="List All Artifact Types", dependencies=[Depends(get_current_user)])
@@ -155,6 +199,12 @@ async def create_artifact_type(
     db = await get_database()
     if await get_artifact(db, request.name) is not None:
         raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")
+    _validate_review_metadata(
+        artifact_name=request.name,
+        actions=request.actions,
+        requires_review=request.requires_review,
+        review_resolves_on=request.review_resolves_on,
+    )
     row = await db.create_db_artifact(
         name=request.name,
         description=request.description,
@@ -164,6 +214,8 @@ async def create_artifact_type(
         default_status=request.default_status,
         streaming_status=request.streaming_status,
         actions=request.actions,
+        requires_review=request.requires_review,
+        review_resolves_on=request.review_resolves_on,
         supports_streaming=request.supports_streaming,
         display_mode=request.display_mode,
         summarizer_name=request.summarizer_name,
@@ -186,6 +238,14 @@ async def update_artifact_type(
     spec = await get_artifact(db, id_or_name)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    _validate_review_metadata(
+        artifact_name=spec.name,
+        actions=request.actions if request.actions is not None else spec.actions,
+        requires_review=request.requires_review if request.requires_review is not None else spec.requires_review,
+        review_resolves_on=request.review_resolves_on
+        if request.review_resolves_on is not None
+        else spec.review_resolves_on,
+    )
     row = await db.update_db_artifact(
         spec.id,
         description=request.description,
@@ -195,6 +255,8 @@ async def update_artifact_type(
         default_status=request.default_status,
         streaming_status=request.streaming_status,
         actions=request.actions,
+        requires_review=request.requires_review,
+        review_resolves_on=request.review_resolves_on,
         supports_streaming=request.supports_streaming,
         display_mode=request.display_mode,
         summarizer_name=request.summarizer_name,

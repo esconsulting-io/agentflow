@@ -67,6 +67,8 @@ class ArtifactDefault:
     # that can be either ``sent`` or ``deleted`` should declare ``deleted``
     # last so deletion masks a prior send.
     actions: dict[str, str | None] = field(default_factory=dict)
+    requires_review: bool = False
+    review_resolves_on: tuple[str, ...] = field(default_factory=tuple)
     supports_streaming: bool = True
     display_mode: str = "panel"
     auto_open: ArtifactAutoOpen = "on_complete"

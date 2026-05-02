@@ -27,6 +27,8 @@ from sqlalchemy.orm import sessionmaker
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+    CONVERSATION_ATTENTION_PRIORITIES,
+    CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -154,6 +156,54 @@ class PostgreSQLDatabase(DatabaseInterface):
             if hasattr(db_obj, column):
                 setattr(db_obj, column, value)
 
+    @staticmethod
+    def _active_attention_marker_exists(
+        *,
+        kind: str | None = None,
+        user_id: str | None = None,
+        now: datetime | None = None,
+    ) -> Any:
+        clauses: list[Any] = [
+            ConversationMarker.conversation_id == Conversation.id,
+            ConversationMarker.state == "active",
+            (
+                ConversationMarker.kind.in_(CONVERSATION_ATTENTION_PRIORITIES)
+                if kind is None
+                else ConversationMarker.kind == kind
+            ),
+            or_(
+                ConversationMarker.expires_at.is_(None),
+                ConversationMarker.expires_at > (now or utc_now_naive()),
+            ),
+        ]
+        if user_id is None:
+            clauses.append(ConversationMarker.user_id.is_(None))
+        else:
+            clauses.append(or_(ConversationMarker.user_id == user_id, ConversationMarker.user_id.is_(None)))
+        return exists(select(ConversationMarker.id).where(and_(*clauses)))
+
+    def _attention_status_filter_clause(
+        self,
+        *,
+        attention_status: str,
+        user_id: str | None,
+    ) -> Any:
+        if attention_status not in CONVERSATION_ATTENTION_STATUSES:
+            raise ValueError(f"Unsupported conversation attention status: {attention_status}")
+
+        now = utc_now_naive()
+        has_approval = self._active_attention_marker_exists(kind="needs_approval", user_id=user_id, now=now)
+        has_reply = self._active_attention_marker_exists(kind="needs_reply", user_id=user_id, now=now)
+        has_review = self._active_attention_marker_exists(kind="needs_review", user_id=user_id, now=now)
+
+        if attention_status == "needs_approval":
+            return has_approval
+        if attention_status == "needs_reply":
+            return and_(has_reply, ~has_approval)
+        if attention_status == "needs_review":
+            return and_(has_review, ~has_approval, ~has_reply)
+        return ~self._active_attention_marker_exists(user_id=user_id, now=now)
+
     def _conversation_list_filters(
         self,
         *,
@@ -162,6 +212,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
@@ -196,6 +248,14 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         if exclude_source:
             filters.append(or_(source_expr.is_(None), source_expr != exclude_source))
+
+        if attention_status:
+            filters.append(
+                self._attention_status_filter_clause(
+                    attention_status=attention_status,
+                    user_id=attention_user_id,
+                )
+            )
 
         return filters
 
@@ -363,6 +423,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user.
 
@@ -381,6 +443,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                         source_ref_id=source_ref_id,
                         source=source,
                         exclude_source=exclude_source,
+                        attention_status=attention_status,
+                        attention_user_id=attention_user_id,
                     )
                 )
 
@@ -391,6 +455,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return await self._list_conversation_data_with_run_flags(
                     session,
                     conversations,
+                    attention_user_id=attention_user_id,
                 )
 
         except SQLAlchemyError as e:
@@ -404,6 +469,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
@@ -418,12 +485,34 @@ class PostgreSQLDatabase(DatabaseInterface):
                             source_ref_id=source_ref_id,
                             source=source,
                             exclude_source=exclude_source,
+                            attention_status=attention_status,
+                            attention_user_id=attention_user_id,
                         )
                     )
                 )
                 return int((await session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
             logger.error(f"Failed to count conversations: {e}")
+            raise
+
+    async def conversation_attention_statuses(
+        self,
+        conversation_ids: Sequence[str],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, str]:
+        """Return priority active attention statuses for conversations."""
+        if not conversation_ids:
+            return {}
+        try:
+            async with self.async_session_factory() as session:
+                return await self._conversation_attention_statuses(
+                    session,
+                    list(dict.fromkeys(conversation_ids)),
+                    user_id=user_id,
+                )
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to load conversation attention statuses: {e}")
             raise
 
     async def delete_conversation(self, conversation_id: str) -> bool:
@@ -2582,6 +2671,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         default_status: str = "Draft",
         streaming_status: str = "",
         actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
@@ -2593,10 +2684,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.execute(
                     text(
                         "INSERT INTO artifacts (id, name, description, body, label, icon, "
-                        "default_status, streaming_status, actions, supports_streaming, "
+                        "default_status, streaming_status, actions, requires_review, review_resolves_on, "
+                        "supports_streaming, "
                         "display_mode, summarizer_name, created_by_user_id, is_active) "
                         "VALUES (CAST(:id AS uuid), :name, :description, :body, :label, :icon, "
                         ":default_status, :streaming_status, CAST(:actions AS jsonb), "
+                        ":requires_review, CAST(:review_resolves_on AS jsonb), "
                         ":supports_streaming, :display_mode, :summarizer_name, :created_by, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
                         "name = EXCLUDED.name, "
@@ -2607,6 +2700,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "default_status = EXCLUDED.default_status, "
                         "streaming_status = EXCLUDED.streaming_status, "
                         "actions = EXCLUDED.actions, "
+                        "requires_review = EXCLUDED.requires_review, "
+                        "review_resolves_on = EXCLUDED.review_resolves_on, "
                         "supports_streaming = EXCLUDED.supports_streaming, "
                         "display_mode = EXCLUDED.display_mode, "
                         "summarizer_name = EXCLUDED.summarizer_name, "
@@ -2623,6 +2718,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "default_status": default_status,
                         "streaming_status": streaming_status,
                         "actions": json.dumps(actions or {}),
+                        "requires_review": requires_review,
+                        "review_resolves_on": json.dumps(list(review_resolves_on or ())),
                         "supports_streaming": supports_streaming,
                         "display_mode": display_mode,
                         "summarizer_name": summarizer_name,
@@ -2642,7 +2739,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
-                    "streaming_status, actions, supports_streaming, display_mode, "
+                    "streaming_status, actions, requires_review, review_resolves_on, supports_streaming, display_mode, "
                     "summarizer_name, created_by_user_id, created_at, updated_at"
                 )
                 if id:
@@ -2666,7 +2763,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
-                    "streaming_status, actions, supports_streaming, display_mode, "
+                    "streaming_status, actions, requires_review, review_resolves_on, supports_streaming, display_mode, "
                     "summarizer_name, created_by_user_id, created_at, updated_at"
                 )
                 result = await session.execute(
@@ -2688,6 +2785,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         default_status: str = "Draft",
         streaming_status: str = "",
         actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
@@ -2703,6 +2802,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             default_status=default_status,
             streaming_status=streaming_status,
             actions=actions,
+            requires_review=requires_review,
+            review_resolves_on=review_resolves_on,
             supports_streaming=supports_streaming,
             display_mode=display_mode,
             summarizer_name=summarizer_name,
@@ -2720,6 +2821,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         default_status: str | None = None,
         streaming_status: str | None = None,
         actions: dict[str, str | None] | None = None,
+        requires_review: bool | None = None,
+        review_resolves_on: Sequence[str] | None = None,
         supports_streaming: bool | None = None,
         display_mode: str | None = None,
         summarizer_name: str | None = None,
@@ -2747,6 +2850,12 @@ class PostgreSQLDatabase(DatabaseInterface):
         if actions is not None:
             sets.append("actions = CAST(:actions AS jsonb)")
             params["actions"] = json.dumps(actions)
+        if requires_review is not None:
+            sets.append("requires_review = :requires_review")
+            params["requires_review"] = requires_review
+        if review_resolves_on is not None:
+            sets.append("review_resolves_on = CAST(:review_resolves_on AS jsonb)")
+            params["review_resolves_on"] = json.dumps(list(review_resolves_on))
         if supports_streaming is not None:
             sets.append("supports_streaming = :supports_streaming")
             params["supports_streaming"] = supports_streaming
@@ -2793,6 +2902,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
         try:
@@ -2844,6 +2954,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     session,
                     conversations,
                     include_message_counts=False,
+                    attention_user_id=attention_user_id,
                 )
 
         except SQLAlchemyError as e:
@@ -3292,21 +3403,64 @@ class PostgreSQLDatabase(DatabaseInterface):
         result = await session.execute(stmt)
         return {str(conversation_id): int(count) for conversation_id, count in result.all()}
 
+    async def _conversation_attention_statuses(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, str]:
+        """Priority active attention marker per conversation for a page of conversations."""
+        if not conversation_ids:
+            return {}
+        clauses: list[Any] = [
+            ConversationMarker.conversation_id.in_(conversation_ids),
+            ConversationMarker.state == "active",
+            ConversationMarker.kind.in_(CONVERSATION_ATTENTION_PRIORITIES),
+            or_(
+                ConversationMarker.expires_at.is_(None),
+                ConversationMarker.expires_at > utc_now_naive(),
+            ),
+        ]
+        if user_id is None:
+            clauses.append(ConversationMarker.user_id.is_(None))
+        else:
+            clauses.append(or_(ConversationMarker.user_id == user_id, ConversationMarker.user_id.is_(None)))
+
+        result = await session.execute(
+            select(ConversationMarker.conversation_id, ConversationMarker.kind).where(and_(*clauses))
+        )
+        priority = {kind: index for index, kind in enumerate(CONVERSATION_ATTENTION_PRIORITIES)}
+        statuses: dict[str, str] = {}
+        for conversation_id, kind in result.all():
+            conversation_key = str(conversation_id)
+            existing = statuses.get(conversation_key)
+            if existing is None or priority[kind] < priority[existing]:
+                statuses[conversation_key] = str(kind)
+        return statuses
+
     async def _list_conversation_data_with_run_flags(
         self,
         session: AsyncSession,
         conversations: list[Conversation],
         *,
         include_message_counts: bool = True,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         conv_ids = [c.id for c in conversations]
         busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
         message_counts = await self._conversation_message_counts(session, conv_ids) if include_message_counts else {}
+        attention_statuses = await self._conversation_attention_statuses(
+            session,
+            conv_ids,
+            user_id=attention_user_id,
+        )
         return [
             self._conversation_to_data(
                 conv,
                 has_active_generation=(conv.id in busy_ids),
                 message_count=message_counts.get(conv.id, 0) if include_message_counts else None,
+                attention_status=attention_statuses.get(conv.id),
             )
             for conv in conversations
         ]
@@ -3318,6 +3472,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         has_active_generation: bool = False,
         message_count: int | None = None,
+        attention_status: str | None = None,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
@@ -3335,6 +3490,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             is_active=db_conversation.is_active,
             has_active_generation=has_active_generation,
             message_count=message_count,
+            attention_status=attention_status,
         )
 
     def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData:

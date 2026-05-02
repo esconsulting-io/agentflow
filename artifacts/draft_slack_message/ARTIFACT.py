@@ -11,6 +11,8 @@ from framework.artifacts import StateAction, artifact
         "sent": StateAction(timestamp_key="sent_at"),
         "scheduled": StateAction(timestamp_key="scheduled_at"),
     },
+    requires_review=True,
+    review_resolves_on=["sent", "scheduled"],
     streaming_status="Composing",
     display_mode="canvas",
     description="A Slack message draft the user can review and send/schedule.",

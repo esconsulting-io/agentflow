@@ -53,6 +53,7 @@ CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_STREAM_MARKER_LIMIT = 200
 CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
+AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
 
 # Singleton title service (module-level): shared by the conversation-title
 # endpoints below and by the agent-execution handlers that fire-and-forget
@@ -241,6 +242,7 @@ class ConversationSummary(BaseModel):
     last_read_at: str | None = None
     has_active_generation: bool = False
     message_count: int | None = None
+    attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
 
 
 class ConversationListResponse(BaseModel):
@@ -361,6 +363,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
+        "attention_status": getattr(conversation, "attention_status", None),
     }
 
 
@@ -572,7 +575,7 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, parts, run_result, markers = await asyncio.gather(
+    metrics, attachments, parts, run_result, markers, attention_status = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
@@ -584,6 +587,7 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
             include_expired=False,
             limit=CONVERSATION_STREAM_MARKER_LIMIT,
         ),
+        ConversationService.get_attention_status(conversation_id, user_id),
     )
     runs, active_runs = run_result
 
@@ -611,6 +615,7 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
     conversation_payload["has_active_generation"] = any(
         run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES for run in runs
     )
+    conversation_payload["attention_status"] = attention_status
 
     return {
         "conversation": conversation_payload,
@@ -823,6 +828,10 @@ async def list_all_conversations(
     source_ref_id: str | None = Query(None, description="Filter by source_ref.playbookUuid in metadata"),
     source: str | None = Query(None, description="Filter by metadata.source (e.g. 'playground', 'sidebar')"),
     exclude_source: str | None = Query(None, description="Exclude conversations with this metadata.source"),
+    attention_status: AttentionStatusQuery | None = Query(
+        None,
+        description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
+    ),
 ) -> ConversationListResponse:
     """
     List all conversations with pagination (tenant-scoped).
@@ -852,6 +861,8 @@ async def list_all_conversations(
                 source_ref_id=source_ref_id,
                 source=source,
                 exclude_source=exclude_source,
+                attention_status=attention_status,
+                attention_user_id=current_user.auth0_user_id,
             ),
             ConversationService.count_conversations(
                 user_id=user_filter,
@@ -859,6 +870,8 @@ async def list_all_conversations(
                 source_ref_id=source_ref_id,
                 source=source,
                 exclude_source=exclude_source,
+                attention_status=attention_status,
+                attention_user_id=current_user.auth0_user_id,
             ),
         )
 
@@ -890,6 +903,7 @@ async def search_conversations(
             normalized_query,
             limit=limit,
             user_id=current_user.auth0_user_id,
+            attention_user_id=current_user.auth0_user_id,
         )
         return ConversationSearchResponse(
             conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
@@ -924,7 +938,12 @@ async def get_conversation(
         if not conversation:
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        return _conversation_metadata_payload(conversation)
+        payload = _conversation_metadata_payload(conversation)
+        payload["attention_status"] = await ConversationService.get_attention_status(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+        return payload
     except HTTPException:
         raise
     except Exception as e:
@@ -1058,10 +1077,11 @@ async def get_conversation_timeline(
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
         db = await get_database()
-        metrics, attachments, conv_parts = await asyncio.gather(
+        metrics, attachments, conv_parts, attention_status = await asyncio.gather(
             db.get_conversation_metrics(conversation_id),
             db.get_conversation_attachments(conversation_id),
             ConversationService.get_conversation_parts(conversation_id, limit=None),
+            ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
         )
         conversation_metadata = getattr(conversation, "metadata", None) or {}
         ui_messages = _build_timeline_from_parts(
@@ -1071,12 +1091,15 @@ async def get_conversation_timeline(
             conversation_metadata=conversation_metadata,
         )
 
+        conversation_payload = _conversation_metadata_payload(conversation)
+        conversation_payload["attention_status"] = attention_status
+
         return {
             # ``_conversation_metadata_payload`` already normalizes
             # ``metadata`` to ``{}`` when the row's value is None;
             # don't override with the raw nullable field — that would
             # regress the response shape clients see.
-            "conversation": _conversation_metadata_payload(conversation),
+            "conversation": conversation_payload,
             "messages": ui_messages,
         }
     except HTTPException:
@@ -1650,6 +1673,7 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
         last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
         has_active_generation=bool(getattr(conv, "has_active_generation", False)),
         message_count=getattr(conv, "message_count", None),
+        attention_status=getattr(conv, "attention_status", None),
     )
 
 
@@ -1722,6 +1746,10 @@ async def list_conversations(
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
     include_total: bool = Query(False, description="Return an exact total count"),
+    attention_status: AttentionStatusQuery | None = Query(
+        None,
+        description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
+    ),
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
@@ -1738,6 +1766,8 @@ async def list_conversations(
             limit=fetch_limit,
             offset=offset,
             agent_id=agent_id,
+            attention_status=attention_status,
+            attention_user_id=current_user.auth0_user_id,
         )
         sentinel_has_more = len(conversations) > limit
         conversations = conversations[:limit]
@@ -1747,6 +1777,8 @@ async def list_conversations(
             total = await ConversationService.count_conversations(
                 user_id=current_user.auth0_user_id,
                 agent_id=agent_id,
+                attention_status=attention_status,
+                attention_user_id=current_user.auth0_user_id,
             )
             has_more = (offset + limit) < total
         else:
@@ -1791,7 +1823,14 @@ async def get_full_conversation(
 
         parts = await ConversationService.get_conversation_parts(conversation_id)
 
-        conversation_summary = _to_conversation_summary(conversation)
+        conversation_summary = _to_conversation_summary(conversation).model_copy(
+            update={
+                "attention_status": await ConversationService.get_attention_status(
+                    conversation_id,
+                    current_user.auth0_user_id,
+                )
+            }
+        )
 
         message_summaries = [
             MessageSummary(

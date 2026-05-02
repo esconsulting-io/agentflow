@@ -326,6 +326,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         default_status="draft",
         streaming_status="streaming",
         actions=[],
+        requires_review=False,
+        review_resolves_on=(),
         supports_streaming=False,
         display_mode="inline",
         summarizer_name=None,

@@ -25,6 +25,16 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _mock_attention_status_lookup():
+    with patch.object(
+        conversations.ConversationService,
+        "get_attention_status",
+        new=AsyncMock(return_value=None),
+    ):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -76,6 +86,7 @@ def _make_conversation(
     source_metadata: dict | None = None,
     last_read_at: datetime | None = None,
     has_active_generation: bool = False,
+    attention_status: str | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -92,6 +103,7 @@ def _make_conversation(
         source_metadata=source_metadata,
         last_read_at=last_read_at,
         has_active_generation=has_active_generation,
+        attention_status=attention_status,
     )
 
 
@@ -216,22 +228,32 @@ def test_list_all_conversations_returns_paginated_results():
     client = TestClient(app)
 
     convs = [
-        _make_conversation(conversation_id="conv_1", title="First", has_active_generation=True),
+        _make_conversation(
+            conversation_id="conv_1",
+            title="First",
+            has_active_generation=True,
+            attention_status="needs_approval",
+        ),
         _make_conversation(conversation_id="conv_2", title=None),
     ]
+    list_conversations = AsyncMock(return_value=convs)
+    count_conversations = AsyncMock(return_value=42)
     with (
         patch.object(
             conversations.ConversationService,
             "list_conversations",
-            new=AsyncMock(return_value=convs),
+            new=list_conversations,
         ),
         patch.object(
             conversations.ConversationService,
             "count_conversations",
-            new=AsyncMock(return_value=42),
+            new=count_conversations,
         ),
     ):
-        response = client.get("/conversations", params={"limit": 10, "offset": 0})
+        response = client.get(
+            "/conversations",
+            params={"limit": 10, "offset": 0, "attention_status": "needs_review"},
+        )
 
     assert response.status_code == 200
     body = response.json()
@@ -243,6 +265,28 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["conversations"][1]["title"] == "New Conversation"
     assert body["conversations"][0]["has_active_generation"] is True
     assert body["conversations"][1]["has_active_generation"] is False
+    assert body["conversations"][0]["attention_status"] == "needs_approval"
+    assert body["conversations"][1]["attention_status"] is None
+    list_conversations.assert_awaited_once_with(
+        user_id="auth0|user_test",
+        limit=10,
+        offset=0,
+        agent_id=None,
+        source_ref_id=None,
+        source=None,
+        exclude_source=None,
+        attention_status="needs_review",
+        attention_user_id="auth0|user_test",
+    )
+    count_conversations.assert_awaited_once_with(
+        user_id="auth0|user_test",
+        agent_id=None,
+        source_ref_id=None,
+        source=None,
+        exclude_source=None,
+        attention_status="needs_review",
+        attention_user_id="auth0|user_test",
+    )
 
 
 def test_search_conversations_rejects_blank_query():
@@ -273,7 +317,12 @@ def test_search_conversations_returns_normalized_query():
     body = response.json()
     assert body["query"] == "renewal"
     assert body["total"] == 1
-    mock_search.assert_awaited_once_with("renewal", limit=5, user_id="auth0|user_test")
+    mock_search.assert_awaited_once_with(
+        "renewal",
+        limit=5,
+        user_id="auth0|user_test",
+        attention_user_id="auth0|user_test",
+    )
 
 
 def test_cached_result_routes_remain_available():
@@ -787,6 +836,11 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
         ),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(
+            conversations.ConversationService,
+            "get_attention_status",
+            new=AsyncMock(return_value="needs_reply"),
+        ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         snapshot = await conversations._build_conversation_stream_snapshot(
@@ -796,6 +850,7 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
 
     assert snapshot["is_active"] is True
     assert snapshot["conversation"]["has_active_generation"] is False
+    assert snapshot["conversation"]["attention_status"] == "needs_reply"
     assert snapshot["active_run_ids"] == ["run_active"]
     assert [run["id"] for run in snapshot["runs"]] == ["run_recent", "run_active"]
     active_run_limit = conversations.CONVERSATION_STREAM_RUN_LIMIT * len(conversations.CONVERSATION_RUN_OPEN_STATUSES)

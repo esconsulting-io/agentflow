@@ -120,6 +120,49 @@ def test_mixed_state_and_event_actions_split_correctly():
         _teardown(type_name)
 
 
+def test_requires_review_registers_explicit_resolvers():
+    type_name = "test_review_metadata"
+    try:
+
+        @artifact(
+            artifact_type=type_name,
+            label="Test",
+            actions={"sent": StateAction(timestamp_key="sent_at")},
+            requires_review=True,
+            review_resolves_on=["sent"],
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        default = _DEFAULTS[type_name]
+        assert default.requires_review is True
+        assert default.review_resolves_on == ("sent",)
+    finally:
+        _teardown(type_name)
+
+
+def test_requires_review_accepts_event_action_resolvers():
+    type_name = "test_review_event_metadata"
+    try:
+
+        @artifact(
+            artifact_type=type_name,
+            label="Test",
+            actions={"row_created": EventAction()},
+            requires_review=True,
+            review_resolves_on=["row_created"],
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        default = _DEFAULTS[type_name]
+        assert default.requires_review is True
+        assert default.review_resolves_on == ("row_created",)
+        assert get_event_actions(type_name) == frozenset({"row_created"})
+    finally:
+        _teardown(type_name)
+
+
 def test_event_action_summary_schema_registers():
     type_name = "test_event_with_schema"
 
@@ -193,6 +236,41 @@ def test_get_all_schemas_aggregates_types_with_schemas():
     finally:
         _teardown(type_name_a)
         _teardown(type_name_b)
+
+
+def test_requires_review_requires_resolving_action():
+    type_name = "test_review_missing_resolver"
+    try:
+        with pytest.raises(ValueError, match="requires_review=True requires at least one"):
+
+            @artifact(
+                artifact_type=type_name,
+                label="Test",
+                actions={"sent": StateAction()},
+                requires_review=True,
+            )
+            def summarize(content):
+                return {}
+    finally:
+        _teardown(type_name)
+
+
+def test_review_resolver_must_be_declared_action():
+    type_name = "test_review_bad_resolver"
+    try:
+        with pytest.raises(ValueError, match="must also be declared in actions"):
+
+            @artifact(
+                artifact_type=type_name,
+                label="Test",
+                actions={"sent": StateAction()},
+                requires_review=True,
+                review_resolves_on=["scheduled"],
+            )
+            def summarize(content):
+                return {}
+    finally:
+        _teardown(type_name)
 
 
 def test_rejects_non_spec_action_value():

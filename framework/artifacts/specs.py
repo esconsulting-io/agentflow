@@ -107,6 +107,8 @@ def artifact(
     default_status: str = "Draft",
     streaming_status: str = "",
     actions: dict[str, ActionSpec] | None = None,
+    requires_review: bool = False,
+    review_resolves_on: Sequence[str] = (),
     content_schema: type[BaseModel] | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
@@ -133,6 +135,10 @@ def artifact(
       - ``EventAction(summary_schema=...)`` fires per-event via
         ``POST /artifacts/{id}/action`` (one slot per ``event_id``).
     The two kinds coexist in one dict; mix freely.
+
+    ``requires_review`` marks per-conversation artifact instances that should
+    project an active ``needs_review`` conversation marker until one of the
+    action names in ``review_resolves_on`` is recorded.
 
     ``content_schema`` optionally declares a Pydantic model describing the
     artifact's ``content`` dict. When set, the schema is published via the
@@ -200,6 +206,24 @@ def artifact(
                 f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must be StateAction(...) or "
                 f"EventAction(...); got {spec.__class__.__name__}."
             )
+    review_action_names = tuple(review_resolves_on)
+    if requires_review and not review_action_names:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) requires_review=True requires at least one "
+            "review_resolves_on action."
+        )
+    known_action_names = set(state_actions) | event_action_names
+    for action_name in review_action_names:
+        if not _NAME_PATTERN.match(action_name):
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) review_resolves_on entry {action_name!r} must match "
+                f"{_NAME_PATTERN.pattern}."
+            )
+        if action_name not in known_action_names:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) review_resolves_on entry {action_name!r} must also be "
+                "declared in actions."
+            )
 
     default_agents = normalize_agents(agent)
     normalized_progress_updates = tuple(_normalize_progress_update(type_name, update) for update in progress_updates)
@@ -230,6 +254,8 @@ def artifact(
                 default_status=default_status,
                 streaming_status=streaming_status,
                 actions=state_actions,
+                requires_review=requires_review,
+                review_resolves_on=review_action_names,
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
                 auto_open=auto_open,

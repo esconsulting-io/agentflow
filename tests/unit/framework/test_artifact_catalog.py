@@ -19,6 +19,8 @@ def _artifact_row(
     label: str,
     default_status: str = "Draft",
     actions: dict[str, str | None] | None = None,
+    requires_review: bool = False,
+    review_resolves_on: tuple[str, ...] = (),
     supports_streaming: bool = True,
     display_mode: str = "panel",
     summarizer_name: str | None = None,
@@ -33,6 +35,8 @@ def _artifact_row(
         default_status,
         "Streaming",
         actions or {},
+        requires_review,
+        review_resolves_on,
         supports_streaming,
         display_mode,
         summarizer_name,
@@ -183,6 +187,8 @@ class TestGetArtifact:
             label="Report",
             default_status="Ready",
             actions={"viewed": "viewed_at"},
+            requires_review=True,
+            review_resolves_on=("viewed",),
             supports_streaming=False,
             display_mode="inline",
             summarizer_name="report",
@@ -196,6 +202,8 @@ class TestGetArtifact:
         assert artifact.id == "id-report"
         assert artifact.name == "report"
         assert artifact.actions == {"viewed": "viewed_at"}
+        assert artifact.requires_review is True
+        assert artifact.review_resolves_on == ("viewed",)
         assert artifact.inline_title == "Report"
         assert session.executed[0].params == {"v": "report"}
         assert "(name = :v OR id::text = :v)" in session.executed[0].statement

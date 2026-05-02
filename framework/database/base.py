@@ -38,6 +38,8 @@ CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 # ``needs_reply`` / ``needs_approval`` for inbox affordances). Do not derive this from
 # ``conversation_markers`` (e.g. ``in_progress``) or from ``conversation_parts``.
 CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
+CONVERSATION_ATTENTION_PRIORITIES = ("needs_approval", "needs_reply", "needs_review")
+CONVERSATION_ATTENTION_STATUSES = frozenset((*CONVERSATION_ATTENTION_PRIORITIES, "none"))
 
 CONVERSATION_MARKER_KINDS = frozenset(
     {
@@ -50,6 +52,7 @@ CONVERSATION_MARKER_KINDS = frozenset(
         "notification_level",
         "needs_reply",
         "needs_approval",
+        "needs_review",
         "blocked",
         "scheduled",
         "failed",
@@ -109,6 +112,7 @@ class ConversationData(BaseModel):
     is_active: bool = True
     has_active_generation: bool = False
     message_count: int | None = None
+    attention_status: str | None = None
 
 
 class ConversationRunData(BaseModel):
@@ -413,6 +417,8 @@ class DatabaseInterface(ABC):
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
         pass
@@ -425,8 +431,20 @@ class DatabaseInterface(ABC):
         source_ref_id: str | None = None,
         source: str | None = None,
         exclude_source: str | None = None,
+        attention_status: str | None = None,
+        attention_user_id: str | None = None,
     ) -> int:
         """Count conversations matching the same filters as list_conversations."""
+        pass
+
+    @abstractmethod
+    async def conversation_attention_statuses(
+        self,
+        conversation_ids: Sequence[str],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, str]:
+        """Return priority attention statuses for conversations."""
         pass
 
     @abstractmethod
@@ -659,6 +677,7 @@ class DatabaseInterface(ABC):
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
         pass

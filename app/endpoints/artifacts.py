@@ -28,6 +28,7 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_review_markers import resolve_review_marker_for_action
 from framework.services.artifact_service import ArtifactService
 from framework.utils.graphql_helper import execute_graphql
 
@@ -310,6 +311,8 @@ async def list_artifact_types() -> list[dict]:
                 "streamingStatus": spec.streaming_status,
                 "defaultStatus": spec.default_status,
                 "displayMode": spec.display_mode,
+                "requiresReview": spec.requires_review,
+                "reviewResolvesOn": list(spec.review_resolves_on),
                 "autoOpen": runtime_config["auto_open"],
                 "streamProgress": runtime_config["stream_progress"],
                 "streamResult": runtime_config["stream_result"],
@@ -439,6 +442,7 @@ async def record_artifact_action(
         summary=summary_text,
         unique_suffix=body.event_id,
     )
+    await resolve_review_marker_for_action(artifact, body.action_name)
 
     return ArtifactActionResponse(ok=True, part_id=part_id)
 

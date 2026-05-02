@@ -8,6 +8,8 @@ from framework.artifacts import StateAction, artifact
     label="Scheduled Task",
     icon="schedule",
     actions={"scheduled": StateAction(), "deleted": StateAction()},
+    requires_review=True,
+    review_resolves_on=["scheduled", "deleted"],
     streaming_status="Composing",
     description="A scheduled-task draft the user can review, edit, and save.",
     agent=["MainAgent"],
