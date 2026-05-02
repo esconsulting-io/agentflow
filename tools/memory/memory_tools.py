@@ -1,3 +1,5 @@
+from typing import Literal
+
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.memory.memory_service import (
@@ -15,9 +17,11 @@ from framework.memory.sleep_time import suppress_memory_creation
     label="Remember",
     description=(
         "Update your memory about the current user. Your memory persists across "
-        "conversations. Use this to remember important facts, preferences, corrections, "
-        "and context about the user. Pass the COMPLETE updated memory content (not just "
-        "the changes). Use block_type 'core' for durable preferences/identity (always "
+        "conversations. Use this sparingly for durable facts, preferences, corrections, "
+        "and context the user explicitly wants remembered. Pass the COMPLETE updated "
+        "memory content (not just the changes). Recall archival memory before replacing "
+        "it so you do not accidentally drop existing facts. Use block_type 'core' for "
+        "durable preferences/identity (always "
         "visible to you) or 'archival' for specific facts like projects and accounts "
         "(searchable on demand). Use scope='user' for facts that are true regardless of "
         "which agent is active (the default — most facts go here). Use scope='agent' for "
@@ -28,7 +32,12 @@ from framework.memory.sleep_time import suppress_memory_creation
     group="Memory",
     icon="sparkles",
 )
-async def update_memory(content: str, block_type: str = "core", scope: str = "user", **kwargs) -> str:
+async def update_memory(
+    content: str,
+    block_type: Literal["core", "archival"] = "core",
+    scope: Literal["user", "agent"] = "user",
+    **kwargs,
+) -> str:
     """
     Args:
         content: The complete, updated memory block content.

@@ -198,11 +198,14 @@ async def recall_memory_endpoint(
 ):
     if request.limit < 1 or request.limit > 50:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be between 1 and 50")
-    results = await recall_archival_entries(
-        current_user.auth0_user_id,
-        request.query,
-        agent_id=request.agent_id,
-        limit=request.limit,
+    results = (
+        await recall_archival_entries(
+            current_user.auth0_user_id,
+            request.query,
+            agent_id=request.agent_id,
+            limit=request.limit,
+        )
+        or []
     )
     return [
         MemoryRecallResultResponse(

@@ -21,6 +21,7 @@ from app.endpoints.shared import (
     SystemPromptPreviewResponse,
     get_agent_by_id,
     logger,
+    recall_archival_for_memory_policy,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -31,7 +32,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_agent_id, set_personalization
+from framework.context.tool_context import set_agent_id, set_memory_policy, set_personalization
 from framework.execution.attachments import build_user_content, gather_attachment_contents
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -42,7 +43,6 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
-from framework.memory.memory_service import recall_archival
 from framework.models.enums import FileType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
@@ -69,6 +69,7 @@ security = HTTPBearer(auto_error=False)
 
 
 IMAGE_FILE_TYPES = FileType.image_types()
+_PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 
 
 def _get_default_blocks(agent_name: str) -> list[str]:
@@ -265,6 +266,7 @@ async def preview_system_prompt(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
 
         # Bind agent_id so available_<r>s blocks resolve their junction grants
         # during the gather() below; without it the catalog comes back empty.
@@ -309,16 +311,6 @@ async def preview_system_prompt(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        async def _recall_archival_memory():
-            return (
-                await recall_archival(
-                    current_user.auth0_user_id,
-                    request.message or "",
-                    agent_id=getattr(agent, "_db_agent_id", None),
-                )
-                or None
-            )
-
         (
             file_contents,
             all_entities,
@@ -332,7 +324,14 @@ async def preview_system_prompt(
             _resolve_context_refs(),
             _search_kb(),
             prompt_block_registry.build_blocks(agent.name, tier="session"),
-            _recall_archival_memory(),
+            recall_archival_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                message=request.message,
+                agent_id=getattr(agent, "_db_agent_id", None),
+                timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
+                label="prompt_preview archival_recall",
+            ),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
         )
@@ -379,6 +378,8 @@ async def preview_system_prompt(
             prompt_configs=prompt_configs,
             session_context=request.session_context,
         )
+        if request.memory_policy:
+            request_context["memory_policy"] = request.memory_policy.model_dump()
         if context_blocks_snapshot:
             request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 

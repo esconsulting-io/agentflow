@@ -39,7 +39,7 @@ from typing import Literal
 
 from framework.database.base import MemoryBlockData
 from framework.database.connection import get_database
-from framework.memory.recall import search_archival_memory, search_archival_memory_scored
+from framework.memory.recall import search_archival_memory_scored
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 
 BLOCK_SIZE_LIMITS = {"core": 4000, "archival": 8000}
@@ -306,25 +306,20 @@ async def recall_archival(
     query: str,
     *,
     agent_id: str | None = None,
+    limit: int | None = 10,
+    min_score: float | None = None,
 ) -> list[str] | None:
-    """Return matching archival lines from user-scope, plus agent-scope when active.
-
-    When ``agent_id`` is provided, both blocks are concatenated with a newline
-    before scoring, so the LLM sees a single ranked list across scopes — matches
-    the ``recall_memory`` tool semantics. ``[]`` for no matches, ``None`` when
-    neither block exists.
-    """
-    user_block = await get_memory_block(user_id, "archival")
-    user_content = user_block.content if user_block and user_block.content else ""
-    agent_content = ""
-    if agent_id:
-        agent_block = await get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id)
-        if agent_block and agent_block.content:
-            agent_content = agent_block.content
-    if not user_content and not agent_content:
+    """Return matching archival lines from user-scope, plus agent-scope when active."""
+    entries = await recall_archival_entries(
+        user_id,
+        query,
+        agent_id=agent_id,
+        limit=limit,
+        min_score=min_score,
+    )
+    if entries is None:
         return None
-    combined = "\n".join(part for part in (user_content, agent_content) if part)
-    return search_archival_memory(combined, query)
+    return [entry.content for entry in entries]
 
 
 async def recall_archival_entries(
@@ -332,8 +327,9 @@ async def recall_archival_entries(
     query: str,
     *,
     agent_id: str | None = None,
-    limit: int = 10,
-) -> list[MemoryRecallResult]:
+    limit: int | None = 10,
+    min_score: float | None = None,
+) -> list[MemoryRecallResult] | None:
     """Structured archival recall across user scope plus optional agent scope."""
     blocks: list[tuple[Scope, str | None, MemoryBlockData]] = []
     if agent_id:
@@ -350,11 +346,14 @@ async def recall_archival_entries(
     if agent_id and agent_block and agent_block.content:
         blocks.append(("agent", agent_id, agent_block))
     if not blocks:
-        return []
+        return None
 
     results: list[MemoryRecallResult] = []
+    search_limit = None if not query.strip() else limit
     for scope, scoped_agent_id, block in blocks:
-        for match in search_archival_memory_scored(block.content, query, max_results=limit):
+        for match in search_archival_memory_scored(block.content, query, max_results=search_limit):
+            if min_score is not None and match.score < min_score:
+                continue
             results.append(
                 MemoryRecallResult(
                     content=match.content,
@@ -368,4 +367,6 @@ async def recall_archival_entries(
             )
 
     results.sort(key=lambda result: (-result.score, 0 if result.scope == "user" else 1, result.line_number))
+    if limit is None:
+        return results
     return results[:limit]

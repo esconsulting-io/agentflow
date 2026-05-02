@@ -475,7 +475,8 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints.prompt_block_registry, "build_blocks", _build_context_blocks)
-    monkeypatch.setattr(prompts_endpoints, "recall_archival", AsyncMock(return_value=None))
+    recall_archival_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(prompts_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
@@ -492,6 +493,7 @@ def prompt_api_harness(monkeypatch):
             "settings_service": settings_service,
             "prompt_config_service": prompt_config_service,
             "captures": captures,
+            "recall_archival": recall_archival_mock,
         }
     finally:
         if previous_user_override is None:
@@ -768,3 +770,43 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert agent.system_message_requests[0]["personalization"]["baseStyleTone"] == "warm"
     assert agent.system_message_requests[0]["prompt_configs"][agent_id]["block_ids"] == ["role"]
     assert agent.system_message_requests[0]["_context_snapshots"] == {"PromptAgent": {"context": "snapshot"}}
+    prompt_api_harness["recall_archival"].assert_awaited_once()
+    recall_kwargs = prompt_api_harness["recall_archival"].await_args.kwargs
+    assert recall_kwargs["memory_policy"] is None
+    assert "<archival_memory>" not in data["messages"][-1]["content"]
+
+
+async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(prompt_api_harness):
+    agent_id = prompt_api_harness["agent_id"]
+    agent = prompt_api_harness["primary_agent"]
+    recall_archival = prompt_api_harness["recall_archival"]
+    recall_archival.return_value = ["Acme renewal: CFO wants options by May 12."]
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "What should I remember about Acme?",
+            "memory_policy": {
+                "archival_mode": "auto",
+                "archival_limit": 3,
+                "archival_min_score": 0.5,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<archival_memory>" in user_content
+    assert "Acme renewal: CFO wants options by May 12." in user_content
+    recall_archival.assert_awaited_once()
+    recall_kwargs = recall_archival.await_args.kwargs
+    assert recall_kwargs["user_id"] == "auth0|prompt-test-user"
+    assert recall_kwargs["message"] == "What should I remember about Acme?"
+    assert recall_kwargs["agent_id"] == agent_id
+    assert recall_kwargs["timeout_sec"] == prompts_endpoints._PREVIEW_ARCHIVAL_RECALL_TIMEOUT
+    assert recall_kwargs["label"] == "prompt_preview archival_recall"
+    assert recall_kwargs["memory_policy"].archival_mode == "auto"
+    assert recall_kwargs["memory_policy"].archival_limit == 3
+    assert recall_kwargs["memory_policy"].archival_min_score == 0.5
+    assert agent.system_message_requests[0]["memory_policy"]["archival_mode"] == "auto"

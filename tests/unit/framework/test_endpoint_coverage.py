@@ -5,6 +5,8 @@ Focuses on real validation behavior: rejected fields, model override
 validation, and required field enforcement.
 """
 
+from unittest.mock import AsyncMock
+
 from pydantic import ValidationError
 import pytest
 
@@ -17,9 +19,11 @@ from app.endpoints.shared import (
     AgentConfigUpdate,
     BaseAgentRequest,
     CapabilityRequest,
+    MemoryPolicy,
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
+    recall_archival_for_memory_policy,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.tools.tool import Tool
@@ -129,6 +133,67 @@ class TestRemovedFieldsRejected:
         assert request.enable_planning is None
         assert request.enable_retrieval is None
         assert request.enable_reflection is None
+
+    def test_memory_policy_is_strict_and_bounded(self):
+        request = BaseAgentRequest(
+            message="Test",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            memory_policy=MemoryPolicy(archival_mode="auto", archival_limit=5, archival_min_score=0.25),
+        )
+
+        assert request.memory_policy is not None
+        assert request.memory_policy.archival_mode == "auto"
+        assert request.memory_policy.archival_limit == 5
+        assert request.memory_policy.archival_min_score == 0.25
+
+        with pytest.raises(ValidationError, match="archival_mode"):
+            MemoryPolicy(archival_mode="ranked")
+
+        with pytest.raises(ValidationError, match="archival_limit"):
+            MemoryPolicy(archival_limit=0)
+
+        with pytest.raises(ValidationError, match="include_use_core"):
+            MemoryPolicy(include_use_core=False)
+
+    @pytest.mark.asyncio
+    async def test_recall_archival_for_memory_policy_uses_auto_policy(self, monkeypatch):
+        recall_archival_mock = AsyncMock(return_value=["Acme deadline is May 12."])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+
+        result = await recall_archival_for_memory_policy(
+            memory_policy=MemoryPolicy(archival_mode="auto", archival_limit=3, archival_min_score=0.25),
+            user_id="auth0|user",
+            message="What about Acme?",
+            agent_id="agent-123",
+            timeout_sec=1.0,
+            label="test archival_recall",
+        )
+
+        assert result == ["Acme deadline is May 12."]
+        recall_archival_mock.assert_awaited_once_with(
+            "auth0|user",
+            "What about Acme?",
+            agent_id="agent-123",
+            limit=3,
+            min_score=0.25,
+        )
+
+    @pytest.mark.asyncio
+    async def test_recall_archival_for_memory_policy_skips_without_auto_policy(self, monkeypatch):
+        recall_archival_mock = AsyncMock(return_value=["unused"])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+
+        result = await recall_archival_for_memory_policy(
+            memory_policy=MemoryPolicy(),
+            user_id="auth0|user",
+            message="What about Acme?",
+            agent_id="agent-123",
+            timeout_sec=1.0,
+        )
+
+        assert result is None
+        recall_archival_mock.assert_not_awaited()
 
 
 class TestModelOverrideValidation:

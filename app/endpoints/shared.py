@@ -1,7 +1,8 @@
 """Shared components for agent endpoints."""
 
+import asyncio
 import json
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -185,6 +186,62 @@ class ToolInfo(BaseModel):
     updated_at: str | None = None
 
 
+class MemoryPolicy(BaseModel):
+    """Per-request memory retrieval and injection controls."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    archival_mode: Literal["tool_only", "auto", "off"] = "tool_only"
+    archival_limit: int = Field(default=10, ge=1, le=50)
+    archival_min_score: float | None = Field(default=None, ge=0.0)
+    include_user_core: bool = True
+    include_agent_core: bool = True
+
+
+async def recall_archival_for_memory_policy(
+    *,
+    memory_policy: MemoryPolicy | None,
+    user_id: str,
+    message: str | None,
+    agent_id: str | None = None,
+    timeout_sec: float | None = None,
+    label: str = "archival_recall",
+) -> list[str] | None:
+    """Recall archival memory when the request policy opts into automatic recall.
+
+    This is best-effort enrichment: failures and timeouts should not fail the
+    user turn or prompt preview.
+    """
+    if not memory_policy or memory_policy.archival_mode != "auto":
+        return None
+
+    async def _recall() -> list[str] | None:
+        from framework.memory.memory_service import recall_archival
+
+        return (
+            await recall_archival(
+                user_id,
+                message or "",
+                agent_id=agent_id,
+                limit=memory_policy.archival_limit,
+                min_score=memory_policy.archival_min_score,
+            )
+            or None
+        )
+
+    try:
+        if timeout_sec is None:
+            return await _recall()
+        return await asyncio.wait_for(_recall(), timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
+        logger.warning(f"Archival memory recall timed out after {timeout_label}s (non-fatal): {label}")
+        return None
+    except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
+        logger.warning(f"Archival memory recall failed (non-fatal): {e}")
+        return None
+
+
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
 
@@ -214,6 +271,10 @@ class BaseAgentRequest(BaseModel):
 
     # Artifacts override (allowlist; narrows agent's effective artifact catalog for this run)
     artifacts: list[str] | None = None
+
+    # Memory context controls. Core memory is included by default; archival
+    # memory is tool-only unless a caller explicitly opts into auto recall.
+    memory_policy: MemoryPolicy | None = None
 
     # Unified context references (CRM records, Slack channels/users, future sources)
     # Example: [{"system": "crm", "type": "account", "id": "001xxx"},
@@ -598,6 +659,7 @@ class SystemPromptPreviewRequest(BaseModel):
     image_detail: str | None = "auto"
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None
+    memory_policy: MemoryPolicy | None = None
 
     @field_validator("attachment_ids", "knowledge_bases")
     @classmethod

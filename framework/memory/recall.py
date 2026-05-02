@@ -47,7 +47,7 @@ def _tokenize(text: str) -> list[str]:
     return [_stem(t) for t in raw if len(t) >= _MIN_TOKEN_LEN]
 
 
-def search_archival_memory_scored(content: str, query: str, max_results: int = 10) -> list[ArchivalMemoryMatch]:
+def search_archival_memory_scored(content: str, query: str, max_results: int | None = 10) -> list[ArchivalMemoryMatch]:
     """Return archival memory lines matching the query, ranked by relevance.
 
     If query is empty, returns all lines (supports "view all" mode).
@@ -84,11 +84,10 @@ def search_archival_memory_scored(content: str, query: str, max_results: int = 1
             scored.append((score, idx, line))
 
     scored.sort(key=lambda x: (-x[0], x[1]))
-    return [
-        ArchivalMemoryMatch(content=line, score=score, line_number=idx + 1) for score, idx, line in scored[:max_results]
-    ]
+    selected = scored if max_results is None else scored[:max_results]
+    return [ArchivalMemoryMatch(content=line, score=score, line_number=idx + 1) for score, idx, line in selected]
 
 
-def search_archival_memory(content: str, query: str, max_results: int = 10) -> list[str]:
+def search_archival_memory(content: str, query: str, max_results: int | None = 10) -> list[str]:
     """Return matching archival memory lines without scores."""
     return [match.content for match in search_archival_memory_scored(content, query, max_results)]

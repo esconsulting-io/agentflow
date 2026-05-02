@@ -30,6 +30,7 @@ _FILTERED_PART_TYPES = frozenset(
         AGENT_REASONING_PART_TYPE,
     }
 )
+_FILTERED_PART_STATUSES = frozenset({"streaming", "failed_partial", "cancelled_partial"})
 
 _MAX_TRACKED_CONVERSATIONS = 5000
 
@@ -91,7 +92,7 @@ CORE MEMORY contains durable facts the assistant should ALWAYS have in context:
 - Communication preferences (format, tone, style)
 - Identity (role, team, company, manager, timezone)
 - Corrections the user has made (terminology, tools, processes)
-- Behavioral patterns (what frustrates them, what they value)
+- Behavioral patterns the user explicitly states or repeatedly demonstrates
 Keep core memory under 20 entries. Every entry should matter on most turns.
 
 ARCHIVAL MEMORY contains specific facts useful when relevant:
@@ -102,7 +103,10 @@ ARCHIVAL MEMORY contains specific facts useful when relevant:
 One fact per line, each starting with "- ". Typically 20-50 entries.
 
 Update rules for BOTH sections:
-- ADD new facts from the conversation worth remembering long-term.
+- ADD facts only when they are stated by the user, are explicit corrections, are
+  accepted decisions, or are tool-grounded facts the user relied on.
+- DO NOT save assistant speculation, draft content, rejected suggestions,
+  secrets, credentials, or one-off operational chatter.
 - MERGE overlapping or redundant entries into a single line.
 - REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
@@ -188,15 +192,19 @@ over-using it loses the fact in cross-agent contexts.
 CORE vs ARCHIVAL (applies to both scopes):
 - CORE contains durable facts the assistant should ALWAYS have in context: \
 preferences (format, tone, style), identity (role, team, company, manager, \
-timezone), corrections, behavioral patterns. Keep each core section under \
-20 entries — every entry should matter on most turns.
+timezone), corrections, and behavioral patterns the user explicitly states or \
+repeatedly demonstrates. Keep each core section under 20 entries — every entry \
+should matter on most turns.
 - ARCHIVAL contains specific facts useful when relevant: active projects, \
 deals, accounts, deadlines, decisions and rationale, people mentioned and \
 their relationships, time-bound context. One fact per line, each starting \
 with "- ". Typically 20-50 entries per archival section.
 
 Update rules for ALL FOUR sections:
-- ADD new facts from the conversation worth remembering long-term.
+- ADD facts only when they are stated by the user, are explicit corrections, are \
+accepted decisions, or are tool-grounded facts the user relied on.
+- DO NOT save assistant speculation, draft content, rejected suggestions, \
+secrets, credentials, or one-off operational chatter.
 - MERGE overlapping or redundant entries into a single line.
 - REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
@@ -376,7 +384,13 @@ def schedule_memory_creation(
                 _outcome("skipped_no_parts")
                 return
 
-            substantive_count = sum(1 for p in parts if p.part_type not in _FILTERED_PART_TYPES and p.content)
+            substantive_count = sum(
+                1
+                for p in parts
+                if p.part_type not in _FILTERED_PART_TYPES
+                and getattr(p, "status", None) not in _FILTERED_PART_STATUSES
+                and p.content
+            )
             last_count = await _get_last_creation_count(conversation_id)
             if substantive_count - last_count < MIN_NEW_PARTS:
                 _outcome("skipped_min_parts", new_parts=substantive_count - last_count)
@@ -652,8 +666,16 @@ async def _create_with_agent_scope(
 def _format_parts(parts: list[Any]) -> str:
     lines: list[str] = []
     for part in parts:
-        if part.part_type in _FILTERED_PART_TYPES or not part.content:
+        if (
+            part.part_type in _FILTERED_PART_TYPES
+            or getattr(part, "status", None) in _FILTERED_PART_STATUSES
+            or not part.content
+        ):
             continue
         display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
-        lines.append(f"{display_type}: {part.content[:500]}")
+        started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)
+        if hasattr(started_at, "isoformat"):
+            started_at = started_at.isoformat()
+        label = f"{display_type} [{started_at}]" if started_at else display_type
+        lines.append(f"{label}: {part.content[:500]}")
     return "\n".join(lines[-20:])

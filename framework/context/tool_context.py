@@ -17,6 +17,7 @@ current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
+current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
 
 
 def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
@@ -226,6 +227,16 @@ def get_personalization() -> dict[str, Any] | None:
     return current_personalization.get()
 
 
+def set_memory_policy(data: dict[str, Any] | None) -> None:
+    """Set memory retrieval/injection policy for the current request."""
+    current_memory_policy.set(data)
+
+
+def get_memory_policy() -> dict[str, Any] | None:
+    """Get memory retrieval/injection policy for the current request."""
+    return current_memory_policy.get()
+
+
 def clear_context() -> None:
     """Clear all context variables (useful for testing)."""
     current_bearer_token.set(None)
@@ -234,6 +245,7 @@ def clear_context() -> None:
     current_agent_id.set(None)
     current_request_cache.set(None)
     current_personalization.set(None)
+    current_memory_policy.set(None)
 
 
 def set_full_context(

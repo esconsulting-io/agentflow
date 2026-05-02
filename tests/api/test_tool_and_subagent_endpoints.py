@@ -72,7 +72,7 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr(execution_endpoints, "recall_archival", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     try:
@@ -88,6 +88,26 @@ class MinimalSubAgent(SubAgent):
         super().__init__(name="Mini", description="Minimal")
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
+class InputCapturingSubAgent(SubAgent):
+    captured_input: str | None = None
+    captured_request_context: dict[str, object] | None = None
+
+    def __init__(self):
+        super().__init__(name="MemoryMini", description="Capture enriched input")
+
+    async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+        InputCapturingSubAgent.captured_input = _input
+        request_context = kwargs.get("request_context")
+        InputCapturingSubAgent.captured_request_context = request_context if isinstance(request_context, dict) else None
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -222,7 +242,86 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "c1"
         assert user_parts[0]["part_id"] == "m1"
-        assert user_parts[0]["content"] == "hi"
+    assert user_parts[0]["content"] == "hi"
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent memory policy")
+    sub = InputCapturingSubAgent()
+    sub._db_agent_id = "db-sub-agent-memory"
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+    recall_archival_mock = AsyncMock(return_value=["Acme renewal deadline is May 12."])
+    user_parts: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+        return 5
+
+    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+
+    InputCapturingSubAgent.captured_input = None
+    InputCapturingSubAgent.captured_request_context = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "What should I do about Acme?",
+            "conversation_id": "c_direct_memory",
+            "message_id": "m_direct_memory",
+            "stream": False,
+            "memory_policy": {
+                "archival_mode": "auto",
+                "archival_limit": 3,
+                "archival_min_score": 0.25,
+            },
+        }
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert InputCapturingSubAgent.captured_input == (
+        "<archival_memory>\nAcme renewal deadline is May 12.\n</archival_memory>\n\nWhat should I do about Acme?"
+    )
+    assert InputCapturingSubAgent.captured_request_context is not None
+    assert InputCapturingSubAgent.captured_request_context["memory_policy"]["archival_mode"] == "auto"
+    recall_archival_mock.assert_awaited_once()
+    recall_kwargs = recall_archival_mock.await_args.kwargs
+    assert recall_kwargs["user_id"] == "auth0|test-user"
+    assert recall_kwargs["message"] == "What should I do about Acme?"
+    assert recall_kwargs["agent_id"] == "db-sub-agent-memory"
+    assert recall_kwargs["timeout_sec"] == execution_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
+    assert recall_kwargs["label"] == "direct_sub_agent archival_recall"
+    assert recall_kwargs["memory_policy"].archival_mode == "auto"
+    assert recall_kwargs["memory_policy"].archival_limit == 3
+    assert recall_kwargs["memory_policy"].archival_min_score == 0.25
+    assert len(user_parts) == 1
+    assert user_parts[0]["content"] == "What should I do about Acme?"
+    assert user_parts[0]["enrichment_data"] == {"archival_recall": {"count": 1}}
+    assert user_parts[0]["turn_input"]["content"] == InputCapturingSubAgent.captured_input
 
 
 @pytest.mark.asyncio

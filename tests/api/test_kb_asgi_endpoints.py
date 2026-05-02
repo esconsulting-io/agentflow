@@ -484,7 +484,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(execution_endpoints, "gather_attachment_contents", _fake_gather_attachment_contents)
     monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(execution_endpoints, "refresh_tenant_artifact_types", _fake_refresh_tenant_artifact_types)
-    monkeypatch.setattr(execution_endpoints, "recall_archival", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)

@@ -31,6 +31,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     get_agent_registry,
     logger,
+    recall_archival_for_memory_policy,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
@@ -52,6 +53,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_artifacts,
     set_knowledge_bases,
+    set_memory_policy,
     set_personalization,
     set_skills,
 )
@@ -70,7 +72,6 @@ from framework.execution.request_preparation import (
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import is_supported_model
-from framework.memory.memory_service import recall_archival
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.enums import FileType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
@@ -1129,6 +1130,7 @@ async def chat_with_agent(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
 
         # Required for the available_<r>s prompt blocks to resolve their
         # junction-grant query during the pre-LLM gather; without it the
@@ -1288,16 +1290,6 @@ async def chat_with_agent(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        async def _recall_archival_memory():
-            return (
-                await recall_archival(
-                    current_user.auth0_user_id,
-                    request.message or "",
-                    agent_id=agent._db_agent_id,
-                )
-                or None
-            )
-
         (
             conv_history_result,
             file_contents,
@@ -1318,7 +1310,14 @@ async def chat_with_agent(
                 None,
                 "context_blocks",
             ),
-            _with_timeout(_recall_archival_memory(), _GATHER_TIMEOUT_ARCHIVAL_RECALL, None, "archival_recall"),
+            recall_archival_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                message=request.message,
+                agent_id=agent._db_agent_id,
+                timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
+                label="chat archival_recall",
+            ),
             _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile"),
             _with_timeout(
                 _load_prompt_configs(current_user.auth0_user_id),
@@ -1394,6 +1393,8 @@ async def chat_with_agent(
         # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
         request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
+        if request.memory_policy:
+            request_context["memory_policy"] = request.memory_policy.model_dump()
 
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -1895,6 +1896,7 @@ async def run_sub_agent_directly(
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
+        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
         allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
             db = await get_database()
@@ -1916,16 +1918,33 @@ async def run_sub_agent_directly(
         except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
             logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {exc}")
 
-        initial_seq, user_profile, prompt_configs = await asyncio.gather(
-            _reserve_seq_and_persist_user_message(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                content=request.message,
-                log_label="direct sub-agent",
-                turn_input=build_turn_input_artifact(request.message),
+        archival_recall_results, user_profile, prompt_configs = await asyncio.gather(
+            recall_archival_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                message=request.message,
+                agent_id=getattr(sub_agent, "_db_agent_id", None),
+                timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
+                label="direct_sub_agent archival_recall",
             ),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
+        )
+
+        sub_agent_input = request.message
+        enrichment_data: dict[str, Any] | None = None
+        if archival_recall_results:
+            recall_block = "<archival_memory>\n" + "\n".join(archival_recall_results) + "\n</archival_memory>"
+            sub_agent_input = recall_block + "\n\n" + sub_agent_input
+            enrichment_data = {"archival_recall": {"count": len(archival_recall_results)}}
+
+        initial_seq = await _reserve_seq_and_persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=request.message,
+            log_label="direct sub-agent",
+            enrichment_data=enrichment_data,
+            turn_input=build_turn_input_artifact(sub_agent_input),
         )
         _persisted_conversation_id = conversation_id
 
@@ -1937,11 +1956,13 @@ async def run_sub_agent_directly(
             prompt_configs=prompt_configs,
             session_context=request.session_context,
         )
+        if request.memory_policy:
+            request_context["memory_policy"] = request.memory_policy.model_dump()
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
         event_generator = sub_agent.execute_as_tool(
-            message=request.message,
+            message=sub_agent_input,
             stream=request.stream,
             verbose=request.verbose,
             call_id=runtime_call_id,
